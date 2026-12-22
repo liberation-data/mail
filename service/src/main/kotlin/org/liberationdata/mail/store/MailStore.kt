@@ -912,6 +912,20 @@ class MailStore(private val file: Path) : AutoCloseable {
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(String::class.java)).sorted()
 
     /**
+     * A one-time pass's work ([keepListings], [keepPeople]): [each] of [ids], [batch] at a time, ending between batches
+     * once [stop] says so. Gives how many were done, and whether all were (the pass's marker is saved then).
+     */
+    private fun inBatches(ids: List<String>, batch: Int, stop: () -> Boolean, each: (List<String>) -> Unit): Pair<Int, Boolean> {
+        var n = 0
+        for (some in ids.chunked(batch)) {
+            if (stop()) return n to false
+            each(some)
+            n += some.size
+        }
+        return n to true
+    }
+
+    /**
      * The one fallback of threads from headers, JWZ's: a reply whose mail app sent no In-Reply-To or References
      * ([Subjects.headerless]) joins the conversation of the latest message before it, within [Subjects.WINDOW_MS],
      * with the same subject ([MessageNode.subjectKey]), in the same account, and between the same people
@@ -1689,12 +1703,13 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * [account]'s correspondent [email] from its mail, by the index on account and sender and by the address's own
      * relationships: of the threads whose people are kept, as a correspondent is their sum (till [keepPeople] has
-     * kept every thread's, not all are).
+     * kept every thread's, not all are). The threads it was counted from are added to [threads].
      */
-    private fun recount(account: String, email: String): CorrespondentNode? {
+    private fun recount(account: String, email: String, threads: MutableSet<String>? = null): CorrespondentNode? {
         val from = rows(HEARD_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
         val to = rows(WRITTEN_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
         val kept = (from + to).map { it.thread }.distinct().chunked(500).flatMapTo(HashSet()) { ids(PEOPLE_KEPT_OF, it) }
+        threads?.addAll(kept)
         val heard = People.entries(from.filter { it.thread in kept }, emptyMap()).first
         // Each row is one relationship to the address.
         val written = to.filter { it.thread in kept }.let { rows -> People.entries(rows, rows.associate { it.id to listOf(email) }).second }
@@ -1714,14 +1729,11 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun keepPeople(batch: Int = 500, stop: () -> Boolean = { false }): Int {
         if (peopleKept) return checkPeople(batch, stop)
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (p:ThreadPeople) RETURN p.id")).distinct().sorted()
-        var n = 0
-        for (some in ids.chunked(batch)) {
-            if (stop()) return n
-            keepPeopleStored(some)
-            n += some.size
+        val (n, all) = inBatches(ids, batch, stop, ::keepPeopleStored)
+        if (all) {
+            transaction { gom.save(PeopleKeptNode(People.KEPT)) }
+            peopleKept = true
         }
-        transaction { gom.save(PeopleKeptNode(People.KEPT)) }
-        peopleKept = true
         return n
     }
 
@@ -1730,7 +1742,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * time. A Mail from before them, run on this store meanwhile, changes threads' mail and leaves their people as
      * they were; a thread whose mail says otherwise is kept again, in a transaction, from what it reads there, and told
      * on [changes] as mail changed (Compose's suggestions read again on it). Then each correspondent is checked against
-     * the sum of its threads' people, and one that differs counted again. Read outside the writer lock, so a write
+     * the sum of its threads' people, and one that differs counted again, its threads told as changed too. Read outside the writer lock, so a write
      * meanwhile may look like a difference. This reads every message, as the suggestions did before, but in the
      * background and once a start. Gives how many threads were kept again.
      */
@@ -1759,15 +1771,19 @@ class MailStore(private val file: Path) : AutoCloseable {
             val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
             if (wrong.isEmpty()) continue
             transaction {
-                // Each counted again in the transaction, from its mail of the threads whose people are kept.
+                // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
+                // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
                 val now = wrong.chunked(500).flatMap { batch ->
                     pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
                 }.associateBy { it.id }
+                val threads = HashSet<String>()
                 for (id in wrong) {
-                    val c = recount(a, id.substringAfter('|'))
-                    if (c == null) now[id]?.let { exec("MATCH (c:Correspondent {id: \$id}) DETACH DELETE c", mapOf("id" to it.id)) }
-                    else if (c != now[id]) gom.save(c, nullPolicy = NullPolicy.CLEAR)
+                    val mine = HashSet<String>()
+                    val c = recount(a, id.substringAfter('|'), mine)
+                    if (c == null) now[id]?.let { exec("MATCH (c:Correspondent {id: \$id}) DETACH DELETE c", mapOf("id" to it.id)); threads += mine }
+                    else if (c != now[id]) { gom.save(c, nullPolicy = NullPolicy.CLEAR); threads += mine }
                 }
+                if (threads.isNotEmpty()) changed(Changes.Kind.MAIL, threads)
             }
         }
         return n
@@ -1845,14 +1861,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (listingsKept) return checkListings(batch, stop)
         // Those listed already too: a thread gone that a store from other rules lists.
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (l:Listing) RETURN DISTINCT l.thread")).distinct().sorted()
-        var n = 0
-        for (some in ids.chunked(batch)) {
-            if (stop()) return n
-            relistStored(some)
-            n += some.size
+        val (n, all) = inBatches(ids, batch, stop, ::relistStored)
+        if (all) {
+            transaction { gom.save(ListingsKeptNode(Listings.KEPT)) }
+            listingsKept = true
         }
-        transaction { gom.save(ListingsKeptNode(Listings.KEPT)) }
-        listingsKept = true
         return n
     }
 
@@ -2478,7 +2491,6 @@ class MailStore(private val file: Path) : AutoCloseable {
                 "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) " +
                 "WITH p.email AS e, p.name AS n, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, c: c, t: t}"
 
-        /** An account's threads in the mailbox, and its labels: each by the index on account. */
         /** The people of the threads `$ids` ([keepPeopleOf]). */
         internal const val PEOPLE_OF_THREADS = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN properties(p)"
         /** What [keepPeopleOf] reads of the messages of the threads `$ids`, by the index on thread: every one, fetched or not, as [heardFrom] does. */
@@ -2509,6 +2521,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** [Heard] in the order of address, then name (none first). */
         private val HEARD_ORDER = compareBy<Heard> { it.email }.thenBy(nullsFirst()) { it.name }
 
+        /** An account's threads in the mailbox, and its labels: each by the index on account. */
         internal const val THREAD_COUNT = "MATCH (t:Thread {account: \$a}) WHERE t.mailbox IS NOT NULL RETURN count(t)"
         internal const val LABEL_COUNT = "MATCH (l:Label {account: \$a}) RETURN count(l)"
 

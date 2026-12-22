@@ -286,4 +286,23 @@ class PeopleKeptTest {
             assertEquals(0, store.keepPeople(), "and nothing the next time")
         }
     }
+
+    @Test
+    fun `a correspondent counted again at the start, its threads' people right, is told as changed, so the suggestions read again`() {
+        val file = dir.resolve("mail.db")
+        MailStore(file).use { store ->
+            fill(store, Random(21), n = 120, threads = 40)
+            val bo = store.rowsForTest("MATCH (c:Correspondent {account: \$a}) WHERE c.written > 0 RETURN {id: c.id}", mapOf("a" to a1)).first()["id"] as String
+            store.execForTest("MATCH (c:Correspondent {id: \$id}) SET c.written = c.written + 5", mapOf("id" to bo))
+        }
+        MailStore(file).use { store ->
+            // Read before the check, as the first suggestion may be: kept in memory till told.
+            val wrong = store.correspondents(a1)
+            val told = ArrayList<String>()
+            store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL) told += ids }.use { store.keepPeople() }
+            assertNotEquals(wrong, store.correspondents(a1), "counted again")
+            assertTrue(told.isNotEmpty() && told.all { Ids.accountOf(it) == a1 }, "told, as the account's mail: $told")
+            assertSame(store, "checked")
+        }
+    }
 }
