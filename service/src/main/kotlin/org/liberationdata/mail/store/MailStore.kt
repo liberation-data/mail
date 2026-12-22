@@ -1459,6 +1459,14 @@ class MailStore(private val file: Path) : AutoCloseable {
     }
 
     /**
+     * Asks a server something with [ask] (never inside [alone]), then gives its answer to [write] inside [alone], with
+     * the messages whose labels another write (a sync's) set while it was asked: what the server said then isn't to be
+     * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws.
+     */
+    fun <T> askThenWrite(ask: () -> T, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
+        watchingLabels { changed -> ask().also { answer -> alone { write(answer, changed) } } }
+
+    /**
      * Messages moved on their server (IMAP: to another folder, with a new UID there): each one's provider id and labels
      * set (node id to the two), its own id and its thread's kept, so the conversation stays where the app has it.
      */

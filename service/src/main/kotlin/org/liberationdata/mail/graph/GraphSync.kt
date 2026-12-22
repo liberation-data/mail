@@ -273,10 +273,15 @@ class GraphSync(
          * is `flagged`. A change that leaves one of those out keeps what [before] had of it.
          */
         fun labels(n: JsonNode, role: FolderRole, before: Set<String> = emptySet()): List<String> {
-            val seen = n.path("isRead").takeIf { it.isBoolean }?.asBoolean() ?: ("UNREAD" !in before)
-            val flagged = n.path("flag").path("flagStatus").takeIf { it.isTextual }?.asText()?.let { it == "flagged" } ?: ("STARRED" in before)
+            val (seen, flagged) = readAndFlagged(n, "UNREAD" !in before, "STARRED" in before)
             return Folders.labels(role, seen, flagged)
         }
+
+        /** Whether Graph says message [n] is read, and flagged; one it leaves out is [seen] or [flagged] still. */
+        fun readAndFlagged(n: JsonNode, seen: Boolean, flagged: Boolean): Pair<Boolean, Boolean> = Pair(
+            n.path("isRead").takeIf { it.isBoolean }?.asBoolean() ?: seen,
+            n.path("flag").path("flagStatus").takeIf { it.isTextual }?.asText()?.let { it == "flagged" } ?: flagged,
+        )
 
         /**
          * A Graph message (its delta fields, [GraphClient.SELECT]) as a Gmail message would come, for [Mapping.parse]:

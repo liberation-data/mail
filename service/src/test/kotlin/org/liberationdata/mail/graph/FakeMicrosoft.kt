@@ -121,6 +121,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     @Volatile var onLaterPage: (offset: Int) -> Unit = {}
     /** Called as each delta page has been read, before it is answered. */
     @Volatile var beforeAnswer: (offset: Int) -> Unit = {}
+    /** Called as each write (its method and path) has been made, before it is answered: where a sync can come between. */
+    @Volatile var afterWrite: (method: String, path: String) -> Unit = { _, _ -> }
 
     // ---- the identity platform -----------------------------------------------------------------------------------
 
@@ -229,7 +231,11 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
                 send(ex, 429, error("ApplicationThrottled"))
             }
-            parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { send(ex, 200, fields(it)) } ?: send(ex, 404, error("ErrorItemNotFound"))
+            // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
+            parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
+                val select = q["\$select"]?.split(',')?.toSet()
+                send(ex, 200, fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } })
+            } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
                 val bytes = m.mime ?: "Subject: ${m.subject}\r\nFrom: ${m.from}\r\nContent-Type: text/plain\r\n\r\nHello from ${m.subject}\r\n".toByteArray()
@@ -318,6 +324,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         }
         if (failing && fail == Fail.LOST) return ex.close()
         val (status, answer) = synchronized(this) { made(ex.requestMethod, parts, body) }
+        afterWrite(ex.requestMethod, ex.requestURI.rawPath.removePrefix("/v1.0"))
         if (failing) when (fail) {
             Fail.DROP -> return ex.close()
             Fail.SLOW -> Thread.sleep(slowMillis)
@@ -429,6 +436,13 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     fun delete(id: String) {
         val m = messages.remove(id) ?: return
+        changes += Triple(seq.incrementAndGet(), m.folder, id)
+    }
+
+    /** Flagged or not elsewhere (in Outlook). */
+    fun flag(id: String, flagged: Boolean = true) {
+        val m = messages.getValue(id)
+        m.flagged = flagged
         changes += Triple(seq.incrementAndGet(), m.folder, id)
     }
 
