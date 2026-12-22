@@ -15,6 +15,7 @@ import { entryEnd, notAddressWords, readField } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
+import { changing } from './invites'
 import { fieldShown } from './people'
 import { playSound } from './sounds'
 import { ownAddresses } from './data'
@@ -24,6 +25,18 @@ import { Commands, SEND_KEY, sendKeyNamed } from './ui'
 
 /** The route a New Invitation window opens with; one taken back from the Outbox opens with `outbox:<sendId>`. */
 export const INVITE_ROUTE = 'invite'
+/** The route of a window that changes an invitation sent from Mail (#241): `invite:change:<event>`. */
+const CHANGE_ROUTE = `${INVITE_ROUTE}:change:`
+export const changeRoute = (event: string) => `${CHANGE_ROUTE}${event}`
+export const inviteRoute = (route: string | undefined): boolean => route === INVITE_ROUTE || Boolean(route?.startsWith(CHANGE_ROUTE))
+/** The event the window at [route] changes, one taken back from the Outbox too; null for a new invitation. */
+export const changedBy = (route: string): string | null => {
+  const from = route.startsWith('outbox:') ? takenBack.get(route.slice(7))?.route : route
+  return from?.startsWith(CHANGE_ROUTE) ? from.slice(CHANGE_ROUTE.length) : null
+}
+/** The most earlier tries the service takes ([Outgoing.tried]). */
+const MAX_TRIED = 20
+export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
 export interface InviteForm {
@@ -148,17 +161,29 @@ export function formOf(event: NewEvent, guests: string): InviteForm {
   }
 }
 
+/** Whether two say the same meeting to the same guests: then there is nothing to send, or nothing was changed. */
+const sameMeeting = (a: NewEvent, aGuests: string, b: NewEvent, bGuests: string): boolean => {
+  const words = (e: NewEvent, guests: string) =>
+    JSON.stringify([e.summary, e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.location ?? '', e.note ?? '', readField(guests).emails.map(sameAddress).sort()])
+  return words(a, aGuests) === words(b, bGuests)
+}
+
 export function NewInvitation() {
   const [route] = useWindowRoute()
   const id = useWindowId()
   const desk = useDesk()
   // Undo Send, or Edit on one not sent: as it was, with its send id, so it still goes once.
   const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
-  const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : startingForm()))
+  // One sent already, being changed (#241): as it is now, its times in its own zone, from the account that sent it.
+  const [change] = useState(() => {
+    const event = changedBy(route)
+    return event === null ? undefined : changing.get(event)
+  })
+  const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
   const accounts = useAccounts()
   const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
-  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? null)
+  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? change?.account ?? null)
   const fromNow = from ?? senders[0]?.email ?? null
   // Who isn't a guest (#262): the From account's own address, as the service leaves out; with no account to go from
   // (the made-up mail), the addresses Mail calls "me".
@@ -184,6 +209,9 @@ export function NewInvitation() {
   }, [form, pressed, notAddresses.bad, own.join()])
   const guestsField = useRef<HTMLInputElement>(null)
   const [said, setSaid] = useState('')
+  // Send pressed on a change that changes nothing (#241): said, until something is.
+  const [unchanged, setUnchanged] = useState(false)
+  useEffect(() => setUnchanged(false), [form])
   useEffect(() => {
     const input = guestsField.current
     const entry = notAddresses.bad[0]
@@ -220,6 +248,13 @@ export function NewInvitation() {
   const close = () => {
     if (id) desk.close(id)
   }
+  // The window came back without what it was changing (the page started again): never a new invitation in its place.
+  const lost = changedBy(route) !== null && !change
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (lost && close()), [lost])
+
+  const zone = change?.event.zone
+  const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const send = () => {
     setPressed(true)
@@ -229,20 +264,28 @@ export function NewInvitation() {
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
     else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
     if (Object.keys(problems).length) return
+    const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
+    // One taken back is sent all the same: a try of it may have gone.
+    if (change && !restored && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
     playSound('sent')
     takenBack.delete(sendId.current)
-    const event = eventOf(form)
+    // What a try that may have gone said, if it has been changed since: those only it invited are then told (#241).
+    const was = restored?.message
+    const mayHaveGone = restored?.state.k === 'failed' && restored.state.uncertain && was?.event && !sameMeeting(event, form.guests, was.event, was.to)
+    const tried = [...(was?.tried ?? []), ...(mayHaveGone ? [{ to: was!.to, event: was!.event! }] : [])].slice(-MAX_TRIED)
     outbox.add({
       message: {
         to: form.guests,
-        subject: `Invitation: ${event.summary}`,
+        subject: `${change ? 'Updated invitation' : 'Invitation'}: ${event.summary}`,
         text: '',
         html: '',
         sendId: sendId.current,
         event,
+        ...(change ? { change: change.version } : {}),
+        ...(tried.length ? { tried } : {}),
         ...(fromNow ? { account: fromNow } : {}),
       },
-      route: INVITE_ROUTE,
+      route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
       tries: restored?.tries ?? 0,
     })
@@ -265,7 +308,7 @@ export function NewInvitation() {
       }}
     >
       <div className="compose-fields invite-fields">
-        {senders.length > 1 && fromNow && (
+        {!change && senders.length > 1 && fromNow && (
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
         )}
         <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />
@@ -280,6 +323,7 @@ export function NewInvitation() {
             </>
           )}
         </div>
+        {elsewhere && <p className="invite-zone">{elsewhere}</p>}
         <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
         <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
@@ -290,6 +334,7 @@ export function NewInvitation() {
       </div>
       <div className="compose-foot">
         <span className="visually-hidden" role="status">{said}</span>
+        <span className="invite-unchanged" role="status">{unchanged ? NOTHING_CHANGED : ''}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}

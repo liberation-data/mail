@@ -20,12 +20,13 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Collections
 import java.util.Locale
+import java.util.UUID
 
 /*
  * Invitations sent from Mail (#238): GNOME Calendar can't send them, so Mail does. The page gives the meeting as the
  * person set it ([NewEvent]); the service writes the mail and its REQUEST ([InviteRequest]), sends it as any message
  * (the Outbox, Undo, OnceOutbox), keeps the event ([OrganisedEventNode]) once it has gone, counts the guests' replies
- * as they arrive ([countReplies], [GuestReplies]), and makes the organiser's own copy for their calendar app ([publish]).
+ * as they arrive ([countReplies], [GuestReplies]), changes or cancels it ([plan], [cancel], #241), and makes the organiser's own copy for their calendar app ([publish]).
  */
 
 /** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name). */
@@ -44,6 +45,12 @@ data class NewEvent(
     val location: String? = null,
     val note: String? = null,
 )
+
+/** An event organised here as the page had it when it was changed or cancelled (#241): its id, and the SEQUENCE it had. */
+data class EventVersion(val event: String, val sequence: Long)
+
+/** What an earlier try of an invitation, or of a change of one, said (#241): its guests, and the meeting. */
+data class TriedEvent(val to: String, val event: NewEvent)
 
 /**
  * A guest of an event organised here, and their answer as their own replies say it (accepted, tentative, declined; null:
@@ -105,11 +112,169 @@ class Organised(
     private val onDisk: (AttachmentNode) -> Path? = fileOf,
 ) {
     /**
+     * A send about an event organised here: the message, and the event to keep once it has gone ([keep]), with what is
+     * still owed to guests taken off it ([OrganisedEventNode.untold]).
+     */
+    class Plan(val send: SendRequest, val event: OrganisedEventNode)
+
+    /**
      * The send that invites [asked]'s To to [e], from the account it names ([organizerName] its name, if Mail has one),
      * and the event to keep once it has gone. Refused in words when it can't be sent as asked. The UID is made from the
-     * send id, so every try of one press is the same invitation.
+     * send id, so every try of one press is the same invitation. With [SendRequest.change], the next version of that event
+     * instead (#241).
      */
-    fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Pair<SendRequest, OrganisedEventNode> {
+    fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Plan {
+        val planned = planned(asked, e, account, organizerName, own)
+        val change = asked.change ?: return Plan(message(asked, planned, InviteRequest.Kind.NEW, asked.sendId!!), OrganisedEventNode(
+            id = OrganisedEventNode.idOf(account, planned.uid),
+            account = account,
+            uid = planned.uid,
+            sequence = planned.sequence,
+            calendar = InviteRequest.request(planned, now()),
+            guests = JSON.writeValueAsString(planned.guests.map { Guest(it.email, it.name) }),
+            sendId = asked.sendId,
+            sentAt = now().toEpochMilli(),
+        ))
+        return update(asked, planned.copy(sequence = change.sequence + 1), changing(asked, change), emptyList(), account, asked.sendId!!)
+    }
+
+    /**
+     * What follows when an earlier try of [asked] had gone, saying something else (#241): what it says now, as a later
+     * version, to its guests; anyone only the tries had is told they are off it. Its SEQUENCE is above every try's, and
+     * it has a send id of its own, both made from what is asked, so it goes once however often it is asked for.
+     */
+    fun follow(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Plan {
+        val planned = planned(asked, e, account, organizerName, own)
+        val sequence = (asked.change?.let { it.sequence + 1 } ?: 0) + maxOf(1, asked.tried.size)
+        val kept = asked.change?.let { changing(asked, it) } ?: store.organisedEvent(OrganisedEventNode.idOf(account, planned.uid))?.also { stillAsked(it, asked, null) }
+        // One that couldn't be read as a meeting was refused then, so it never went.
+        val tries = asked.tried.mapNotNull { t -> runCatching { planned(asked.copy(to = t.to), t.event, account, organizerName, own) }.getOrNull() }
+        return update(asked, planned.copy(sequence = sequence), kept, tries, account, derived(asked.sendId!!, "update", sequence))
+    }
+
+    /** The send that cancels the event [asked] names (#241): to every guest, and any still not told they were taken off it. */
+    fun cancel(asked: SendRequest, version: EventVersion): Plan {
+        val e = changing(asked, version, cancelling = true)
+        val was = Planned.of(e.calendar) ?: throw SendRefusedException(UNREADABLE)
+        val guests = (guests(e).map { Party(it.email, it.name) } + untold(e)).distinctBy { Invites.normal(it.email) }
+        val planned = was.copy(sequence = version.sequence + 1, guests = guests)
+        return Plan(
+            message(asked, planned, InviteRequest.Kind.CANCELLED, asked.sendId!!),
+            e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId, untold = null),
+        )
+    }
+
+    /** The CANCEL [e] still owes the guests its last change took off it; null for none. Always the same send, so it goes once. */
+    fun owed(e: OrganisedEventNode, asked: SendRequest): SendRequest? {
+        val planned = e.untold?.let(Planned::of) ?: return null
+        return message(asked, planned, InviteRequest.Kind.REMOVED, derived(e.sendId, "removed", e.sequence))
+    }
+
+    /** The event a change or a cancellation names, as it is kept: refused when it has gone, was cancelled, or has changed since the page had it. */
+    private fun changing(asked: SendRequest, version: EventVersion, cancelling: Boolean = false): OrganisedEventNode {
+        val e = store.organisedEvent(version.event) ?: throw SendRefusedException("This invitation is no longer in Mail, so nothing was sent.")
+        if (cancelled(e) && !(cancelling && e.sendId == asked.sendId)) throw SendRefusedException("This event was cancelled, so nothing was sent.")
+        stillAsked(e, asked, version)
+        return e
+    }
+
+    /** Refuses a change of [e] made from another version than the one kept, unless [asked] itself made that one. */
+    private fun stillAsked(e: OrganisedEventNode, asked: SendRequest, version: EventVersion?) {
+        if (e.sendId != asked.sendId && e.sequence != version?.sequence) {
+            throw SendRefusedException("This invitation has been changed since, so nothing was sent. Open the newest one in Sent and change it there.")
+        }
+    }
+
+    /**
+     * [planned] as the next version of [kept] (null: an invitation whose going Mail only learnt of now), [tries] being
+     * versions that may have gone since. The answers so far stay, unless the time isn't what every one of those had: then
+     * everyone is asked again, as Google does.
+     */
+    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, sendId: String): Plan {
+        val was = kept?.let { Planned.of(it.calendar) ?: throw SendRefusedException(UNREADABLE) }
+        val askAgain = (tries + listOfNotNull(was)).any { it.time != planned.time }
+        val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
+        val guests = planned.guests.map { p ->
+            val g = before[Invites.normal(p.email)]?.takeIf { !askAgain }
+            g?.copy(email = p.email, name = p.name ?: g.name) ?: Guest(p.email, p.name)
+        }
+        val update = planned.copy(answers = guests.mapNotNull { g -> Answer.of(g.answer)?.let { g.email to it } }.toMap())
+        val invited = planned.guests.map { Invites.normal(it.email) }.toSet()
+        val removed = (before.values.map { Party(it.email, it.name) } + kept?.let(::untold).orEmpty() + tries.flatMap { it.guests })
+            .distinctBy { Invites.normal(it.email) }.filter { Invites.normal(it.email) !in invited }
+        return Plan(
+            message(asked, update, InviteRequest.Kind.CHANGED, sendId),
+            OrganisedEventNode(
+                id = OrganisedEventNode.idOf(account, planned.uid),
+                account = account,
+                uid = planned.uid,
+                sequence = planned.sequence,
+                calendar = InviteRequest.request(update, now()),
+                guests = JSON.writeValueAsString(guests),
+                sendId = asked.sendId!!,
+                sentAt = kept?.sentAt ?: now().toEpochMilli(),
+                askedAt = if (askAgain || kept == null) planned.sequence else kept.askedAt ?: kept.sequence,
+                // The meeting as those guests knew it.
+                untold = removed.takeIf { it.isNotEmpty() }?.let { InviteRequest.cancel((was ?: tries.last()).copy(sequence = planned.sequence, guests = it), now()) },
+            ),
+        )
+    }
+
+    /** Those [e]'s last change took off it, not told yet. */
+    private fun untold(e: OrganisedEventNode): List<Party> = e.untold?.let(Planned::of)?.guests.orEmpty()
+
+    /** Whether [e] was cancelled (#241): what was last sent of it is its CANCEL. */
+    fun cancelled(e: OrganisedEventNode): Boolean = Invitation.read(e.calendar.toByteArray())?.cancelled == true
+
+    /** The meeting [e] is, as New invitation sets it, to change it there (#241); null once cancelled. */
+    fun event(e: OrganisedEventNode): NewEvent? = if (cancelled(e)) null else Planned.of(e.calendar)?.event()
+
+    /** Keeps [e], a version that has gone, unless a later one, or that one, is kept already; with the answers counted while it went. Gives the one kept. */
+    fun keep(e: OrganisedEventNode): OrganisedEventNode = synchronized(counting) {
+        val now = store.organisedEvent(e.id)
+        if (now != null && now.sequence >= e.sequence) return now
+        val next = if (now == null || e.askedAt == e.sequence) e else {
+            val counted = guests(now).associateBy { Invites.normal(it.email) }
+            e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.copy(email = g.email, name = g.name) ?: g }))
+        }
+        store.saveOrganisedEvent(next)
+        if (now != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(next.id))
+        next
+    }
+
+    /** The guests [e]'s change took off it have been told. */
+    fun told(e: OrganisedEventNode): Unit = synchronized(counting) {
+        store.organisedEvent(e.id)?.takeIf { it.sequence == e.sequence }?.let { store.saveOrganisedEvent(it.copy(untold = null)) }
+    }
+
+    /** The send id of a message that follows from [sendId]'s: the same each time it is asked for. */
+    private fun derived(sendId: String, what: String, sequence: Long): String = UUID.nameUUIDFromBytes("$sendId:$what:$sequence".toByteArray()).toString()
+
+    /** [p] as the message [kind] says, to its guests, sent as [sendId]. */
+    private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, sendId: String): SendRequest {
+        val cancel = kind == InviteRequest.Kind.CANCELLED || kind == InviteRequest.Kind.REMOVED
+        return asked.copy(
+            to = p.guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email },
+            cc = null,
+            bcc = null,
+            subject = InviteRequest.subject(p, kind),
+            text = InviteRequest.text(p, kind),
+            html = InviteRequest.html(p, kind),
+            inReplyTo = null,
+            account = p.organizer.email,
+            draft = null,
+            attachments = emptyList(),
+            sendId = sendId,
+            // One of the service's own making: whatever was tried of it is kept (OnceOutbox), so nothing kept means never tried.
+            retry = asked.retry && sendId == asked.sendId,
+            calendar = if (cancel) InviteRequest.cancel(p, now()) else InviteRequest.request(p, now()),
+            calendarMethod = if (cancel) "CANCEL" else "REQUEST",
+            calendarFile = true,
+        )
+    }
+
+    /** The meeting [asked] and [e] set, SEQUENCE 0: checked, and refused in words. */
+    private fun planned(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Planned {
         val email = Ids.emailOf(account)
         val summary = e.summary.replace(Regex("\\s+"), " ").trim().take(MAX_SUMMARY).ifEmpty { throw SendRefusedException("Add what the meeting is, so nothing was sent.") }
         val zone = e.zone?.trim()?.takeIf { '/' in it || it == "UTC" }?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: here()
@@ -125,8 +290,8 @@ class Organised(
         val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")
-        val planned = Planned(
-            uid = "${asked.sendId}@${email.substringAfter('@')}",
+        return Planned(
+            uid = asked.change?.let { store.organisedEvent(it.event)?.uid } ?: "${asked.sendId}@${email.substringAfter('@')}",
             sequence = 0,
             summary = summary,
             allDay = e.allDay,
@@ -140,33 +305,6 @@ class Organised(
             organizer = Party(email, organizerName?.trim()?.ifEmpty { null }),
             guests = guests.map { Party(it.email, it.name?.trim()?.ifEmpty { null }) },
         )
-        val calendar = InviteRequest.request(planned, now())
-        val sent = asked.copy(
-            to = guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email },
-            cc = null,
-            bcc = null,
-            subject = InviteRequest.subject(planned),
-            text = InviteRequest.text(planned),
-            html = InviteRequest.html(planned),
-            inReplyTo = null,
-            account = email,
-            draft = null,
-            attachments = emptyList(),
-            calendar = calendar,
-            calendarMethod = "REQUEST",
-            calendarFile = true,
-        )
-        val kept = OrganisedEventNode(
-            id = OrganisedEventNode.idOf(account, planned.uid),
-            account = account,
-            uid = planned.uid,
-            sequence = planned.sequence,
-            calendar = calendar,
-            guests = JSON.writeValueAsString(planned.guests.map { Guest(it.email, it.name) }),
-            sendId = asked.sendId!!,
-            sentAt = now().toEpochMilli(),
-        )
-        return sent to kept
     }
 
     fun guests(e: OrganisedEventNode): List<Guest> = runCatching { JSON.readValue<List<Guest>>(e.guests) }.getOrDefault(emptyList())
@@ -211,7 +349,7 @@ class Organised(
      * another guest) says nothing.
      */
     private fun heard(e: OrganisedEventNode, guests: List<Guest>, r: SeenReply): Heard? {
-        if (r.reply.uid != e.uid || r.reply.sequence < e.sequence) return null
+        if (r.reply.uid != e.uid || r.reply.sequence < (e.askedAt ?: e.sequence)) return null
         val from = r.from?.let(Invites::normal) ?: return null
         val line = r.reply.attendees.firstOrNull { Invites.normal(it.party.email) == from } ?: return null
         fun guest(email: String) = guests.indexOfFirst { Invites.normal(it.email) == Invites.normal(email) }.takeIf { it >= 0 }
@@ -334,6 +472,7 @@ class Organised(
 
     companion object {
         private val JSON = jacksonObjectMapper()
+        private const val UNREADABLE = "Mail can't read this invitation any more, so nothing was sent."
         const val MAX_SUMMARY = 500
         const val MAX_TEXT = 2000
         const val MAX_NOTE = 20_000

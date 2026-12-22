@@ -43,7 +43,7 @@ class InviteCasesTest {
         val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "UTC")
         val asked = SendRequest(to = guests, subject = "", text = "", html = "", sendId = "send-id-invite-cases", account = from, event = event)
         // Planned as ApiServer plans it, the account's own addresses as the service finds them (Invites.own).
-        return invites.organised.plan(asked, event, acct, null, invites.own(acct)).first
+        return invites.organised.plan(asked, event, acct, null, invites.own(acct)).send
     }
 
     @Test

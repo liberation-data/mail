@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { unlockKeyring } from './accounts'
-import { openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
+import { editable, openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
 import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar, handOverAnswer, handOverFailedWords } from './invites'
@@ -26,7 +26,7 @@ export const cameBackWords = (messages: number): string =>
  */
 export function invitationSentWords(item: Queued, organised: string | undefined, can: boolean = canAddToCalendar()): string | null {
   if (!item.message.event || !organised || !can) return null
-  return `Invitation sent to ${item.toShown}. Add to calendar ${ADD_TO_CALENDAR_HELP.charAt(0).toLowerCase()}${ADD_TO_CALENDAR_HELP.slice(1)}`
+  return `${item.message.change ? 'Change' : 'Invitation'} sent to ${item.toShown}. Add to calendar ${ADD_TO_CALENDAR_HELP.charAt(0).toLowerCase()}${ADD_TO_CALENDAR_HELP.slice(1)}`
 }
 
 /**
@@ -84,8 +84,8 @@ export function OutboxToasts() {
             id,
             message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            // An invitation's answer has nothing to edit: it is tried again.
-            action: item.message.invite
+            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again.
+            action: !editable(item)
               ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
               : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read.
@@ -153,8 +153,8 @@ function SendAgain({ item, about }: { readonly item: Queued; readonly about: str
   )
 }
 
-/** Edit opens a message in Compose again; an invitation's answer, which has nothing to edit, is only taken out. */
-const editLabel = (item: Queued) => (item.message.invite ? 'Remove' : 'Edit')
+/** Edit opens a message in Compose again; an invitation's answer or an event's cancellation, which has nothing to edit, is only taken out. */
+const editLabel = (item: Queued) => (editable(item) ? 'Edit' : 'Remove')
 
 /** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
 export function OutboxList() {

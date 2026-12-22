@@ -1586,6 +1586,18 @@ img.quicklook-picture.photo {
   gap: var(--desk-field-gap);
 }
 
+/* A change of one set in another zone (#241): whose clock its times are. */
+.invite-zone {
+  margin: 0;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-unchanged {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
 .invite-note textarea {
   resize: vertical;
   min-block-size: calc(var(--desk-control-height) * 2.5);

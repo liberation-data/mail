@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersCounted, answersLine, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -301,6 +301,27 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(await loadInvite(id, (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch)).toEqual(ours)
     answersCounted(null)
     expect(await loadInvite(id, (async () => Promise.reject(new TypeError('offline'))) as unknown as typeof fetch)).toEqual(ours)
+  })
+
+  it('changed or cancelled (#241): its two buttons, held while either is in the Outbox; the cancellation waits for Undo, once', () => {
+    const planned = { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney' }
+    const on: Invite = { ...ours, sequence: 2, planned }
+    expect(banner(ours)).not.toContain('Cancel event')
+    expect(banner(on)).toContain('>Change…<')
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    cancelEvent(on, box, 'cancel-1')
+    cancelEvent(on, box, 'cancel-2')
+    expect(box.items).toHaveLength(1)
+    expect(box.items[0]!.message).toMatchObject({ sendId: 'cancel-1', to: 'Sushila Rao <sushila.rao@example.com>, bo@example.net', cancel: { event: ours.organised, sequence: 2 } })
+    const held = renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={on} items={box.items} /></ToastProvider>)
+    expect(held.match(/disabled=""/g)).toHaveLength(2)
+    expect(held).toContain('Sending your cancellation')
+    // Undo: out of the Outbox, nothing opened.
+    expect(reopen('cancel-1', box)).toBe(true)
+    expect(box.items).toHaveLength(0)
+    const off = banner({ ...on, cancelled: true, planned: null, sequence: null, guestAnswers: null })
+    expect(off).toContain('Cancelled')
+    expect(off).not.toContain('Cancel event')
   })
 
   it('the answers in a line', () => {

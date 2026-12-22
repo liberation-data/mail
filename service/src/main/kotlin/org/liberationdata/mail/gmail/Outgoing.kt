@@ -53,7 +53,7 @@ data class OutgoingMessage(
     val files: List<OutgoingFile> = emptyList(),
     /** An iTIP message's iCalendar (#227, #238): a third part of the alternative, `text/calendar; method=<calendarMethod>` (RFC 6047). */
     val calendar: String? = null,
-    /** REPLY or REQUEST: the calendar part's METHOD, which its Content-Type repeats. */
+    /** REPLY, REQUEST or CANCEL: the calendar part's METHOD, which its Content-Type repeats. */
     val calendarMethod: String = "REPLY",
     /** The calendar part attached as invite.ics too (`application/ics`), as Google's invitations carry it. */
     val calendarFile: Boolean = false,

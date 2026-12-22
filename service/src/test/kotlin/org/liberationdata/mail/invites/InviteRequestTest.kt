@@ -86,6 +86,40 @@ class InviteRequestTest {
         )
     }
 
+    /** The VEVENT's lines, unfolded. */
+    private fun event(text: String) = text.replace("\r\n ", "").substringAfter("BEGIN:VEVENT\r\n").substringBefore("END:VEVENT").trim().split("\r\n")
+
+    @Test
+    fun `an update and a cancellation, exactly, and the meeting read back from each (#241)`() {
+        val p = planned().copy(sequence = 3, answers = mapOf("sushila.rao@example.com" to Answer.ACCEPTED))
+        val head = listOf(
+            "UID:0b5b1a52-6c6e-4c1f-9d2a-3e4f5a6b7c8d@example.org", "SEQUENCE:3", "DTSTAMP:20261221T093000Z",
+            "DTSTART;TZID=Australia/Sydney:20261222T080000", "DTEND;TZID=Australia/Sydney:20261222T090000",
+            "SUMMARY:Planning\\, and lunch\\; maybe", "LOCATION:Room 4\\, Level 2", "DESCRIPTION:Bring the Q1 numbers.\\nAnd ideas.",
+            "ORGANIZER;CN=Ada Lovelace:mailto:ada.lovelace@example.org",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Ada Lovelace:mailto:ada.lovelace@example.org",
+        )
+        val update = InviteRequest.request(p, now)
+        assertEquals(head + listOf(
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;RSVP=TRUE;CN=Sushila Rao:mailto:sushila.rao@example.com",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.net",
+            "STATUS:CONFIRMED", "TRANSP:OPAQUE",
+        ), event(update))
+        val cancel = InviteRequest.cancel(p.copy(answers = emptyMap()), now)
+        assertTrue("\r\nMETHOD:CANCEL\r\n" in cancel)
+        assertEquals(head + listOf(
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Sushila Rao:mailto:sushila.rao@example.com",
+            "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:bo@example.net",
+            "STATUS:CANCELLED", "TRANSP:OPAQUE",
+        ), event(cancel))
+        assertTrue(assertNotNull(Invitation.read(cancel.toByteArray())).cancelled)
+        for (text in listOf(update, cancel)) assertEquals(p.copy(answers = emptyMap()), Planned.of(text))
+        // All day, and in UTC: read back as they were set.
+        val days = p.copy(allDay = true, startDate = LocalDate.of(2026, 12, 26), endDate = LocalDate.of(2026, 12, 28), start = null, end = null)
+        assertEquals("2026-12-26" to "2026-12-27", Planned.of(InviteRequest.request(days, now))!!.event().let { it.date to it.endDate })
+        assertEquals("08:00" to "UTC", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("UTC")), now))!!.event().let { it.start to it.zone })
+    }
+
     @Test
     fun `read back by Mail's own reader - by the zone's name, as Google and Apple read it, and by its VTIMEZONE alone, as Outlook does`() {
         val text = InviteRequest.request(planned(), now)
