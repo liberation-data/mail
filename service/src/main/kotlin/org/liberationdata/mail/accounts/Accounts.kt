@@ -18,6 +18,7 @@ import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.graph.GraphClient
 import org.liberationdata.mail.graph.GraphContent
+import org.liberationdata.mail.graph.GraphNames
 import org.liberationdata.mail.graph.GraphSync
 import org.liberationdata.mail.graph.GraphChanges
 import org.liberationdata.mail.graph.GraphDrafts
@@ -34,6 +35,7 @@ import org.liberationdata.mail.imap.ImapDrafts
 import org.liberationdata.mail.imap.ImapConnection
 import org.liberationdata.mail.imap.ImapContent
 import org.liberationdata.mail.imap.ImapIdle
+import org.liberationdata.mail.imap.ImapNames
 import org.liberationdata.mail.imap.ImapOutbox
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettings
@@ -58,8 +60,10 @@ import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.GmailContent
+import org.liberationdata.mail.sync.GmailNames
 import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
@@ -135,7 +139,7 @@ internal fun writeOwnerOnly(file: Path, bytes: ByteArray) = OwnerOnly.write(file
 
 /**
  * One signed-in account at work: its sync, content fetch, outbox and changes, the sync and fetch each on a thread of
- * its own. Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
+ * its own (and older mail's names, [NamesAgain], until they are read). Gmail's are [SyncEngine], [GmailContent], [GmailOutbox] and [ThreadChanges]; an IMAP account's are
  * [ImapSync], [ImapContent], [ImapOutbox] (SMTP, and the copy in Sent) and [ImapChanges]; a Microsoft account's
  * [GraphSync], [GraphContent], [GraphOutbox] (sendMail, filed in Sent Items by Graph) and [GraphChanges].
  */
@@ -182,6 +186,8 @@ class AccountRun(
     internal val google: OAuthToken? = null,
     /** Waited in when the keyring doesn't give its sign-in, until it does, or the stop check says so ([Keyring.await]). */
     private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
+    /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
+    private val names: NamesAgain? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -190,6 +196,8 @@ class AccountRun(
     /** Sync rounds begun and ended, a first sync's looks for new mail counted too: how [checked] knows the round asked for. Only the sync's thread writes them. */
     @Volatile private var begun = 0
     @Volatile private var ended = 0
+    /** Whether the sync waits for its next round, the last having worked, with nobody asking for one yet: what [names] goes by. */
+    @Volatile private var resting = false
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
     /** The [state] of a sign-in the last round to say found ended: refused (Gmail's too), or signed-out with no password kept. Kept while the next one runs. */
@@ -283,13 +291,24 @@ class AccountRun(
                     continue
                 }
                 // Asked for while the round ran, however often: one more round, as it may have passed the Inbox already.
+                resting = problem == null
                 syncNow.poll(everyMillis, TimeUnit.MILLISECONDS)
+                resting = false
                 syncNow.clear()
             }
         }
         threads += worker("content") {
             startAfter { stopped }
             content.run({ if (stopped) null else id }, stop = { stopped })
+        }
+        if (names != null) threads += worker("names") {
+            try {
+                names.run({ stopped }) {
+                    while (!resting && !stopped) Thread.sleep(REST_LOOK)
+                    if (stopped) throw SyncStoppedException()
+                }
+            } catch (_: SyncStoppedException) {
+            }
         }
         threads.forEach(Thread::start)
         idle?.start()
@@ -377,6 +396,9 @@ class AccountRun(
 
         /** How long [stop] waits for the connection to close, and then for the threads to end: nothing depends on either. */
         const val ENDING = 2_000L
+
+        /** How often [names] looks whether the sync rests, in milliseconds. */
+        const val REST_LOOK = 250L
 
         /** A running round's phases before its server has answered: Gmail's ([SyncEngine]), an IMAP server's ([ImapSync]). */
         val ASKING = setOf("idle", "folders")
@@ -703,8 +725,8 @@ class Accounts(
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, { nameOf(it, id) })
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
-        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
+        val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log))
         replaceWork(entry, run)
     }
 
@@ -746,9 +768,9 @@ class Accounts(
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
-        // Its drafts' copies in its Drafts folder (#43), over the same connection.
-        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
+        val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log))
         replaceWork(entry, run)
     }
 
@@ -770,8 +792,8 @@ class Accounts(
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
-        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
+        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, GraphNames(graph), log))
         replaceWork(entry, run)
     }
 

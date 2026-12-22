@@ -3,7 +3,9 @@ package org.liberationdata.mail.drafts
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Addresses
+import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.NO_FILES
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.gmail.ParsedMessage
@@ -19,7 +21,8 @@ import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.saveInPlace
-import java.nio.charset.StandardCharsets
+import java.net.ConnectException
+import java.net.http.HttpConnectTimeoutException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -33,8 +36,10 @@ import kotlin.concurrent.withLock
  *    yet uploaded, and at once once its window has closed; [flush] uploads every one due or not (quitting).
  *  - What is in the account's Drafts is kept on its own nodes ([DraftCopyNode]), which only this uploader and the
  *    account's send write. One whose draft is gone (discarded, sent), or goes from another account now, is removed.
- *  - A draft with files isn't copied until the copy can hold them (#137, step 4): the copy it had is removed, as it would
- *    look current without them, and one is made again once the files are taken off.
+ *  - A copy carries its draft's files (#157), sent again only once the words or the files have changed; one with [LARGE]
+ *    files or more, still being written, [largeQuietMillis] after it was last kept, not at each pause in typing.
+ *  - A draft whose files its account's copy can't hold ([DraftServer.filesLimit], [CopyTooLarge]) has none: the copy it had
+ *    is removed, as it would look current without them, and one is made again once they fit. [keptHere] says so.
  *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one as its copy.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
  *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
@@ -55,7 +60,12 @@ class DraftUploader(
     private val maxWaitMillis: Long = 60_000,
     private val checkEveryMillis: Long = 5 * 60_000,
     private val retryMillis: List<Long> = listOf(30_000, 60_000, 120_000, 300_000, 600_000),
+    private val largeQuietMillis: Long = 2 * 60_000,
+    private val largeMaxWaitMillis: Long = 10 * 60_000,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val filesOf: FilesOf = NO_FILES,
+    /** How long an Undo, or Compose asking after a draft made elsewhere, waits for the uploader's call under way, inside the page's 10 s for a save. */
+    private val lookWaitMillis: Long = 5_000,
 ) : AutoCloseable {
     private val email = Ids.emailOf(account)
     private val lock get() = ServerDraftLocks.of(account)
@@ -65,9 +75,18 @@ class DraftUploader(
     /** When each draft's oldest revision not yet uploaded was first seen. */
     private val firstPending = HashMap<String, Long>()
 
-    /** Failures by draft id: how many in a row, and when to try again. */
-    private val failures = HashMap<String, Pair<Int, Long>>()
+    /** [n] failures in a row, tried again at [at]. [files]: the large files that were on their way, if any ([sending]). */
+    private class Failure(val n: Int, val at: Long, val files: List<String>?)
+
+    /** Failures by draft id. */
+    private val failures = HashMap<String, Failure>()
+
+    /** The large files the attempt under way has begun to send: failed, it may have sent them all. */
+    private var sending: List<String>? = null
     private var lastCheck = 0L
+
+    /** Drafts the server turned down for their size, by id, with their files then: not tried again with the same ones while Mail runs. */
+    private val refusedFor = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
 
     /** The last check kept a draft without its copy ([finishedElsewhere]): a new one is made at once. */
     private var copyAgain = false
@@ -147,32 +166,37 @@ class DraftUploader(
         }
 
         val drafts = store.drafts().filter { it.account == account }
-        val (bare, filed) = drafts.partition { it.attachments.isEmpty() }
-        val wanted = bare.map { it.id }.toSet()
+        val (whole, filed) = drafts.partition(::fits)
+        val wanted = whole.map { it.id }.toSet()
         val withFiles = filed.map { it.id }.toSet()
+        refusedFor.keys.retainAll(withFiles)
+        // Without the files whose sending failed (or gone, its copy to be removed), it needn't wait as long as they do.
+        val files = drafts.associate { it.id to it.attachments }
+        failures.entries.removeIf { (id, f) -> f.files != null && f.files != files[id] }
         for (c in store.draftCopiesIn(account)) {
             if (stopped || refused) return next
             if (c.draftId in wanted || (c.messageId == null && c.draftId in withFiles)) continue
-            if (waiting(c.draftId, now, all) == null) later(failures.getValue(c.draftId).second)
+            if (waiting(c.draftId, now, all) == null) later(failures.getValue(c.draftId).at)
             else attempt(c.draftId, "removed from") { remove(c.draftId) }
-            failures[c.draftId]?.let { later(it.second) }
+            failures[c.draftId]?.let { later(it.at) }
         }
 
         firstPending.keys.retainAll(wanted)
-        for (d in drafts) {
+        // Those with large files last: the others needn't wait for them, nor miss the few seconds quitting gives.
+        for (d in drafts.partition(::large).let { (large, others) -> others + large }) {
             if (stopped || refused) return next
             if (d.adopt != null && d.adopted != DraftNode.APART && store.draftCopy(d.id, account) == null) {
                 // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none
                 // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
                 if (!d.bccFrom.isNullOrEmpty() && store.messages(listOf(d.adopt)).isNotEmpty()) continue
                 if (waiting(d.id, now, all) == null) {
-                    later(failures.getValue(d.id).second)
+                    later(failures.getValue(d.id).at)
                     continue
                 }
                 attempt(d.id, "adopted from") { adopt(d.id) }
                 // Not asked (offline, quitting or not; the sign-in refused): a copy made now would be a second draft for good.
                 if (store.draftCopy(d.id, account) == null) {
-                    failures[d.id]?.let { later(it.second) }
+                    failures[d.id]?.let { later(it.at) }
                     continue
                 }
             }
@@ -187,15 +211,15 @@ class DraftUploader(
                 continue
             }
             val first = firstPending.getOrPut(d.id) { now }
-            val due = if (all || !kept.open) now else minOf(kept.modifiedAt + quietMillis, first + maxWaitMillis)
-            val retry = failures[d.id]?.second
+            val due = if (all || !kept.open) now else large(kept).let { l -> minOf(kept.modifiedAt + if (l) largeQuietMillis else quietMillis, first + if (l) largeMaxWaitMillis else maxWaitMillis) }
+            val retry = failures[d.id]?.at
             val at = maxOf(due, if (all) now else retry ?: 0)
             if (at > now) {
                 later(at)
                 continue
             }
             attempt(d.id, "copied to") { upload(d.id) }
-            failures[d.id]?.let { later(it.second) }
+            failures[d.id]?.let { later(it.at) }
         }
 
         // Not on a flush: quitting only pushes what is left, and never removes a draft here (rule 3).
@@ -210,11 +234,12 @@ class DraftUploader(
 
     /** Null when [id] waits for its retry (not on a flush); else Unit. */
     private fun waiting(id: String, now: Long, all: Boolean): Unit? {
-        val at = failures[id]?.second ?: return Unit
+        val at = failures[id]?.at ?: return Unit
         return if (all || at <= now) Unit else null
     }
 
     private fun attempt(id: String, what: String, block: () -> Unit) {
+        sending = null
         try {
             block()
             failures.remove(id)
@@ -227,6 +252,11 @@ class DraftUploader(
         } catch (_: KeyringNotOpenException) {
             // As above, but nothing to ask: the sync waits for the keyring too, and works once it is open.
             refused = true
+        } catch (_: CopyTooLarge) {
+            // Said where the draft is listed ([keptHere]); the copy it had goes next round.
+            failures.remove(id)
+            log("Drafts: draft $id is too large for the account's Drafts, so it stays on this computer only")
+            wake.offer(Unit)
         } catch (e: NoDraftsFolder) {
             fail(id, e, "Drafts: the account has no Drafts folder Mail can find; draft $id stays on this computer only", quiet = failures.containsKey(id))
         } catch (e: Exception) {
@@ -235,9 +265,12 @@ class DraftUploader(
     }
 
     private fun fail(id: String, e: Exception, words: String, quiet: Boolean = false) {
-        val n = (failures[id]?.first ?: 0) + 1
-        val wait = retryMillis[minOf(n - 1, retryMillis.size - 1)]
-        failures[id] = n to clock() + wait
+        // Offline as they were to go, none of them went.
+        val files = sending.takeIf { e !is ConnectException && e !is HttpConnectTimeoutException }
+        val n = (failures[id]?.takeIf { it.files == files }?.n ?: 0) + 1
+        // Large files may have been sent again whole each time: from 10 minutes, twice as long each time, a day at most.
+        val wait = if (files != null) minOf(FILES_RETRY_MILLIS shl minOf(n - 1, 8), DAY_MILLIS) else retryMillis[minOf(n - 1, retryMillis.size - 1)]
+        failures[id] = Failure(n, clock() + wait, files)
         if (!quiet) log("$words; trying again in ${wait / 1000} s")
     }
 
@@ -246,8 +279,21 @@ class DraftUploader(
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
     private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account && !store.hasGone(it) }
 
-    /** [mine], if its copy can say all it does: one with files has none. */
-    private fun copied(id: String): DraftNode? = mine(id)?.takeIf { it.attachments.isEmpty() }
+    /** [mine], if its copy can say all it does: none when its files don't fit ([fits]). */
+    private fun copied(id: String): DraftNode? = mine(id)?.takeIf(::fits)
+
+    /** The bytes of [d]'s files, as they were recorded; one no longer here counts for nothing (the copy then isn't made: [filesOf]). */
+    private fun filesSize(d: DraftNode): Long = if (d.attachments.isEmpty()) 0 else store.outgoing(d.attachments).sumOf { it.size }
+
+    /** Whether the account's Drafts can hold [d], its files too. */
+    private fun fits(d: DraftNode): Boolean = d.attachments.isEmpty() ||
+        (server.filesLimit?.let { it > 0 && filesSize(d) <= it } != false && refusedFor[d.id] != d.attachments)
+
+    private fun large(d: DraftNode) = d.attachments.isNotEmpty() && filesSize(d) >= LARGE
+
+    /** Why draft [d] is kept on this computer only, in words to show, when its files are too large for its account's Drafts; else null. */
+    fun keptHere(d: DraftNode): String? =
+        if (d.account != account || server.filesLimit == 0L || fits(d)) null else "Kept on this computer only: too large for ${server.service}’s Drafts"
 
     /** Whether [d] says more than its copy [c] holds. */
     private fun due(d: DraftNode, c: DraftCopyNode?) = c == null || c.rev < d.rev
@@ -263,7 +309,13 @@ class DraftUploader(
         if (h != null && state == CopyState.SAME) {
             // Discarded, moved or signed out since it was asked: left as it is (a copy not wanted is removed next).
             if (copied(id) == null || store.draftCopy(id, account) != c) return
-            return made(c!!, server.replace(h, copyOf(d, h.messageId)), d)
+            // Only its window or its revision changed: its files aren't sent again.
+            if (d.attachments.isNotEmpty() && c!!.says == d.says()) {
+                firstPending.remove(id)
+                store.updateDraftCopy(c) { it.copy(rev = d.rev) }
+                return
+            }
+            return made(c!!, sent(d) { server.replace(h, copyOf(d, h.messageId)) }, d)
         }
         if (h != null) noteAdopted(id, h, state!!)
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
@@ -283,7 +335,18 @@ class DraftUploader(
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
             else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { keepTheirs(theirs) }
         } ?: return
-        made(c, server.create(copyOf(d, messageId), messageId), d)
+        made(c, sent(d) { server.create(copyOf(d, messageId), messageId) }, d)
+    }
+
+    /** [block], which sends [d] and its files: noted, should it fail, as [d]'s files then, which may have changed here since. */
+    private fun sent(d: DraftNode, block: () -> CopyHandle): CopyHandle {
+        sending = d.attachments.takeIf { large(d) }
+        try {
+            return block()
+        } catch (e: CopyTooLarge) {
+            refusedFor[d.id] = d.attachments
+            throw e
+        }
     }
 
     /**
@@ -318,10 +381,12 @@ class DraftUploader(
      * Whether the draft made elsewhere that draft [id] was opened from is still the version Compose read (#347), asked of
      * the server now: [opened] is its message's store id, for a draft not kept yet, and [messageId] its Message-ID as
      * Compose read it, to find its newer version by once the sync has put that in its place. Throws when the server can't
-     * be asked. Mail's own changes to it, once taken over, are no change.
+     * be asked. Mail's own changes to it, once taken over, are no change. With an upload under way, which can take minutes
+     * with files (#157), only that it is as it was can be told ([stillAsOpened]); else it throws.
      */
     fun asOpened(id: String, opened: String?, messageId: String? = null): Opened {
-        if (stopped || refused || !lock.tryLock(LOOK_WAIT_MILLIS, TimeUnit.MILLISECONDS)) throw java.io.IOException("the drafts are busy")
+        if (stopped || refused) throw java.io.IOException("the drafts are busy")
+        if (!lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) return if (stillAsOpened(id, opened)) Opened.SAME else throw java.io.IOException("the drafts are busy")
         try {
             val c = store.draftCopy(id, account)
             val h = c?.handle()?.takeIf { it.id != null }
@@ -351,6 +416,15 @@ class DraftUploader(
         }
     }
 
+    /** [asOpened], asked without the lock: the server has it as it was. False says nothing: it may be the uploader's own change. */
+    private fun stillAsOpened(id: String, opened: String?): Boolean {
+        val d = store.draft(id)
+        if (d?.adopted == DraftNode.CHANGED || d?.adopted == DraftNode.GONE) return false
+        if (tookOne(id)) return store.draftCopy(id, account)?.handle()?.takeIf { it.id != null }?.let(server::state) == CopyState.SAME
+        val from = d?.adopt ?: opened ?: return true
+        return store.messages(listOf(from)).firstOrNull()?.takeIf { it.account == account }?.let(server::adopt) != null
+    }
+
     /** [same]: as Compose read it. Else [changed] when it is known to be changed, not deleted; [latest], the newer version's message here, if known. */
     data class Opened(val same: Boolean, val changed: Boolean = false, val latest: String? = null) {
         companion object {
@@ -358,7 +432,7 @@ class DraftUploader(
         }
     }
 
-    /** Removes draft [id]'s copy, the draft gone, going from another account, or with files now. An Undo meanwhile makes a new one. */
+    /** Removes draft [id]'s copy, the draft gone, going from another account, or with files it can't hold. An Undo meanwhile makes a new one. */
     private fun remove(id: String): Unit = lock.withLock {
         val c = store.draftCopy(id, account) ?: return
         if (copied(id) != null) return
@@ -387,7 +461,7 @@ class DraftUploader(
      * ([noteIfSent]). Not reached in time, or its Drafts away, the draft is kept, and [upload] looks before it copies it.
      */
     fun lookForSent(id: String) {
-        if (stopped || refused || !lock.tryLock(LOOK_WAIT_MILLIS, TimeUnit.MILLISECONDS)) return
+        if (stopped || refused || !lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) return
         try {
             if (store.draft(id) == null) store.draftCopy(id, account)?.let(::noteIfSent)
         } catch (e: Exception) {
@@ -399,12 +473,17 @@ class DraftUploader(
 
     /**
      * The Bcc of draft [message] made elsewhere, in [account]'s Drafts, read from the server now (#254), under the draft
-     * lock: what Compose shows in its Bcc field as that draft opens, so it is never sent without them. Null when the
+     * lock if it is free in time (an upload can hold it for minutes, #157; never one of a draft whose Bcc is still to be read): what Compose shows in its Bcc field as that draft opens, so it is never sent without them. Null when the
      * server no longer has it, or it isn't one of this account's drafts made elsewhere. Throws when the server can't be asked.
      */
     fun bccOf(message: MessageNode): List<Address>? {
         if (message.account != account || Gmail.DRAFT !in message.labelIds.orEmpty()) return null
-        return lock.withLock { server.bcc(message) }
+        val locked = lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)
+        try {
+            return server.bcc(message)
+        } finally {
+            if (locked) lock.unlock()
+        }
     }
 
     /** Whether every Bcc of draft [m] made elsewhere, as its server has it now, is one draft [d] goes to: else adopting it would drop them. */
@@ -493,6 +572,8 @@ class DraftUploader(
         for (listed in store.draftCopiesIn(account)) {
             if (stopped || refused) return
             if (listed.serverId == null) continue
+            // Nothing to ask of one open or still to be uploaded; and done with nothing asked, it would end that one's wait after a failure.
+            if (mine(listed.draftId)?.takeIf { !it.open && !due(it, listed) } == null) continue
             attempt(listed.draftId, "checked in") {
                 lock.withLock {
                     val c = store.draftCopy(listed.draftId, account) ?: return@withLock
@@ -519,7 +600,8 @@ class DraftUploader(
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val same = d != null && !d.open && (!due(d, c) || c.says == d.says())
         // A recipient half typed is only here, the copy without it: both are kept, this one copied anew at once (#341).
-        val more = same && !sent && listOf(d!!.to, d.cc, d.bcc).any(Addresses::halfTyped)
+        // So is one with files: the other's open here without theirs (#157).
+        val more = same && !sent && (d!!.attachments.isNotEmpty() || listOf(d.to, d.cc, d.bcc).any(Addresses::halfTyped))
         val goes = same && !more
         if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@transaction
         keepTheirs(theirs)
@@ -557,12 +639,15 @@ class DraftUploader(
             references = reply?.references.orEmpty(),
             messageId = messageId,
             draft = true,
+            files = filesOf(d.attachments),
         )
-        return CopyMessage(Outgoing.rfc5322(message).toByteArray(StandardCharsets.UTF_8), reply?.thread)
+        return CopyMessage(Outgoing.written(message), reply?.thread)
     }
 
     private companion object {
-        /** How long an Undo waits for the uploader's call under way, inside the page's 10 s for a save. */
-        const val LOOK_WAIT_MILLIS = 5_000L
+        /** Files of this many bytes or more aren't uploaded at each pause in typing. */
+        const val LARGE = 1024L * 1024
+        const val FILES_RETRY_MILLIS = 10 * 60_000L
+        const val DAY_MILLIS = 24 * 60 * 60_000L
     }
 }

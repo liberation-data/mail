@@ -300,6 +300,8 @@ data class DraftJson(
     val adopt: String? = null,
     /** The draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). A save's counts only as the first to name one: without [server], it is never adopted. */
     val openedFrom: String? = null,
+    /** Given back only: why it has no copy in its account's Drafts, in words to show, when its files are too large for one (#157). */
+    val keptHere: String? = null,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -970,6 +972,7 @@ class ApiServer(
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
         adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt,
+        keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) },
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)

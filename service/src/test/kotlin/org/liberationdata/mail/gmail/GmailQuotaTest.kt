@@ -61,8 +61,8 @@ class GmailCostTest {
             Triple("drafts.list", 5) { gmail.findDraft("<m>") },
             Triple("drafts.list, pages", 5) { gmail.draftHolding("b1") },
             Triple("drafts.get, minimal", 20) { gmail.draftMessage("d1") },
-            Triple("drafts.create", 10) { gmail.createDraft("cmF3", null) },
-            Triple("drafts.update", 15) { gmail.updateDraft("d1", "cmF3", null) },
+            Triple("drafts.create", 10) { gmail.createDraft(mail, null) },
+            Triple("drafts.update", 15) { gmail.updateDraft("d1", mail, null) },
             Triple("drafts.delete", 10) { gmail.deleteDraft("d1") },
             Triple("drafts.send", 100) { gmail.sendDraft("d1", mail, null) },
         )

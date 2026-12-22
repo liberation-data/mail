@@ -574,6 +574,8 @@ class GraphDraftsTest {
         val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
         val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
         changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true, mailbox = "trash"), null) { did += it }
+        // For the flag, on a draft in Drafts then (#372).
+        assertEquals(1, asked)
         // A round between the Undo's two steps, the flag and the move: it finds the draft in the Trash still.
         ms.afterWrite = { method, _ ->
             if (method == "PATCH") {
@@ -584,7 +586,7 @@ class GraphDraftsTest {
         changes.undo(did)
         assertEquals("F-DRAFTS", ms.messages.getValue("p1").folder)
         // Neither step could be stored on the version it began with.
-        assertEquals(2, asked)
+        assertEquals(1 + 2, asked)
         sync()
         assertEquals(listOf("First words"), listed())
         assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
@@ -688,6 +690,33 @@ class GraphDraftsTest {
             ms.delete(draft)
             sync()
         }
+    }
+
+    @Test
+    fun `a draft flagged or unflagged from Mail, or that undone, asks for a sync, so one opened from it takes it (#372)`() {
+        outlooks("p1")
+        var asked = 0
+        val changes = GraphChanges(graph, store, acct, syncSoon = { asked++ })
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        fun flag(flagged: Boolean) = changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = flagged), null) { did += it }
+        for ((n, change) in listOf<() -> Unit>({ flag(true) }, { flag(false) }, { changes.undo(listOf(did.last())) }).withIndex()) {
+            change()
+            assertEquals(n + 1, asked)
+            sync()
+            store.readForTest(stored("p1"), acct)
+            assertTrue(uploader().asOpened(id, stored("p1").id).same)
+        }
+        assertTrue("STARRED" in stored("p1").labelIds.orEmpty())
+    }
+
+    @Test
+    fun `flagged, mail that is no draft asks for no sync (#372)`() {
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z")))
+        sync()
+        var asked = 0
+        GraphChanges(graph, store, acct, syncSoon = { asked++ }).apply(stored("m1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true), null)
+        assertTrue(ms.messages.getValue("m1").flagged)
+        assertEquals(0, asked)
     }
 
     @Test

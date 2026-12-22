@@ -273,13 +273,13 @@ class GmailClient(
      */
     fun threadingHeaders(id: String): GmailMessage? = headersLater(id, "Message-ID,In-Reply-To,References")
 
-    /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders]. */
-    fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc")
+    /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders], but given up after a few tries, for its caller to put off: they would go on into a sync's round. */
+    fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc", putsOff = true)
 
-    private fun headersLater(id: String, headers: String): GmailMessage? {
+    private fun headersLater(id: String, headers: String, putsOff: Boolean = false): GmailMessage? {
         val q = query("format" to "metadata", "metadataHeaders" to headers, "fields" to "id,threadId,payload(headers)")
         val n = try {
-            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, BACKGROUND, later = true, putsOff = putsOff)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -376,15 +376,21 @@ class GmailClient(
     }
 
     /**
-     * drafts.create of [raw] (base64url RFC 5322), in [threadId] when it answers a conversation. Not tried again once it
+     * drafts.create of [mail] (uploaded, as [send]'s, over [UPLOAD_OVER]), in [threadId] when it answers a conversation. Not tried again once it
      * may have reached Gmail (a 5xx, a dropped connection: [SendUncertainException]); the caller finds it by Message-ID.
      */
-    fun createDraft(raw: String, threadId: String?): GmailDraft =
-        draftOf(request("POST", "/drafts", GmailCall.DRAFTS_CREATE, URGENT, body = draftBody(null, raw, threadId)))
+    fun createDraft(mail: WrittenMail, threadId: String?): GmailDraft = draftOf(writeDraft("POST", "/drafts", GmailCall.DRAFTS_CREATE, null, mail, threadId))
 
-    /** drafts.update of draft [id] with [raw]: the same draft, a new message. Made twice to no harm, so tried again. */
-    fun updateDraft(id: String, raw: String, threadId: String?): GmailDraft =
-        draftOf(request("PUT", "/drafts/${enc(id)}", GmailCall.DRAFTS_UPDATE, URGENT, body = draftBody(id, raw, threadId), idempotent = true))
+    /** drafts.update of draft [id] with [mail]: the same draft, a new message. Made twice to no harm, so tried again, but for an upload cut off before its end. */
+    fun updateDraft(id: String, mail: WrittenMail, threadId: String?): GmailDraft =
+        draftOf(writeDraft("PUT", "/drafts/${enc(id)}", GmailCall.DRAFTS_UPDATE, id, mail, threadId, idempotent = true))
+
+    private fun writeDraft(method: String, path: String, call: GmailCall, id: String?, mail: WrittenMail, threadId: String?, idempotent: Boolean = false): JsonNode {
+        val upload = mail.takeIf { it.size > UPLOAD_OVER }
+        // An upload has as long as a poor line takes with it, as a send has.
+        val deadline = upload?.let { System.nanoTime() + (Duration.ofSeconds(60) + SendTime.forBytes(it.size)).toNanos() }
+        return request(method, path, call, URGENT, body = draftBody(id, if (upload == null) raw(mail) else null, threadId), idempotent = idempotent, upload = upload, deadline = deadline)
+    }
 
     /** drafts.delete of draft [id]; one gone already (404) is no error. */
     fun deleteDraft(id: String) {
@@ -555,7 +561,8 @@ class GmailClient(
                 upload?.failure?.let { throw it }
                 // No connection was made (this computer is offline, say): the request never left, so nothing was sent.
                 if (write && (e is ConnectException || e is HttpConnectTimeoutException)) throw e
-                if (write && upload?.giveUp() == true) {
+                // Nor is a draft's upload sent whole again at once: the uploader has its own waits.
+                if (upload?.giveUp() == true) {
                     throw if (e is HttpTimeoutException) SendTooSlowException()
                     else NotSentException("Nothing was sent: the connection to Gmail was lost while the files were on their way. Try again in a moment.")
                 }
