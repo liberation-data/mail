@@ -18,6 +18,7 @@ import org.liberationdata.mail.sync.ContentSource
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -219,13 +220,32 @@ class GuestRepliesTest {
         val acct = account()
         event(acct)
         stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        // Waits go by this clock, moved on here only between passes; the passes come by themselves (no one asks again
+        // here), by the real one. So a slow machine only makes it slower, never tried a different number of times.
+        val r = 10L
+        val now = AtomicLong(0)
         val tries = Collections.synchronizedList(mutableListOf<Long>())
-        GuestReplies(store, Organised(store, { null }), open = { tries += System.currentTimeMillis(); null }, retryMillis = 40, log = {}).also(closing::add).soon(acct)
-        Thread.sleep(1_500)
-        // Every 40 ms that would be over 30; twice as long each time (40, 80, 160, 320, 640 ms), a handful.
-        assertTrue(tries.size in 3..8, "tried ${tries.size} times")
-        val gaps = tries.zipWithNext { a, b -> b - a }
-        assertTrue(gaps.zipWithNext().all { (a, b) -> b >= a }, "waits grow: $gaps")
+        val triedIn = AtomicInteger()
+        lateinit var replies: GuestReplies
+        replies = GuestReplies(store, Organised(store, { null }), open = { tries += now.get(); triedIn.set(replies.passes); null },
+            retryMillis = r, clock = now::get, log = {}).also(closing::add)
+        replies.soon(acct)
+        /** The pass that tried last is over, its wait written down, so the clock may move. */
+        fun settled(n: Int) { waitFor { tries.size == n }; waitFor { replies.passes > triedIn.get() } }
+        settled(1)
+        // Twice as long each time (r, 2r, 4r, 8r, 16r), then no longer than the longest, and on and on.
+        val waits = listOf(1L, 2, 4, 8, 16, 16, 16, 16).map { it * r }
+        for ((i, wait) in waits.withIndex()) {
+            val due = tries.last() + wait
+            // Not a moment before its wait is up: a whole pass begun after the clock moved passes it over.
+            now.set(due - 1)
+            val p = replies.passes
+            waitFor { replies.passes >= p + 2 }
+            assertEquals(i + 1, tries.size, "tried before its wait of $wait was up")
+            now.set(due)
+            settled(i + 2)
+        }
+        assertEquals(waits.runningFold(0L, Long::plus), tries.toList())
         assertEquals(1, unread(acct).size)
     }
 
@@ -270,15 +290,20 @@ class GuestRepliesTest {
         val gives = AtomicBoolean(false)
         val r1 = stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
         val tries = Collections.synchronizedList(mutableListOf<String>())
-        val replies = GuestReplies(store, Organised(store, { null }), open = { a ->
+        val triedIn = AtomicInteger()
+        lateinit var replies: GuestReplies
+        replies = GuestReplies(store, Organised(store, { null }), open = { a ->
             tries += a.messageId
+            triedIn.set(replies.passes)
             onDisk(a) ?: if (gives.get()) files.file(files.saveFile(a.id, reply(attendee("sushila.rao@example.com", "ACCEPTED")).toByteArray())) else null
         }, retryMillis = r, clock = now::get, log = {}).also(closing::add)
         fun pass(at: Long, tried: Boolean) {
             now.set(at)
             val before = tries.size
             replies.soon(acct)
-            if (tried) waitFor { tries.size == before + 1 } else { Thread.sleep(150); assertEquals(before, tries.size, "tried at ${at / r}r") }
+            // Tried: its pass over, its wait written down by this clock, before the next moves it.
+            if (tried) { waitFor { tries.size == before + 1 }; waitFor { replies.passes > triedIn.get() } }
+            else { Thread.sleep(150); assertEquals(before, tries.size, "tried at ${at / r}r") }
         }
         // Fails: 1r, then 2r, 4r, 8r and 16r, each passed over until it is due.
         pass(0, tried = true)

@@ -1,7 +1,8 @@
 // A message's frame fitted in Chromium itself (#45): whenParsed (src/mailHtml.ts) finds the message parsed, and as
 // tall as its text, while a picture it carries is still on its way from the mail server, so the frame's load event
-// (which waits for every picture) has not come. On Linux under xvfb-run, so no window reaches the screen; skipped on
-// a Mac. The picture is a request the test's own server never answers; nothing leaves the computer.
+// (which waits for every picture) has not come. On Linux on an Xvfb screen of its own (xvfb-run.mjs), so no window
+// reaches the person's; skipped on a Mac. The picture is a request the test's own server never answers; nothing
+// leaves the computer.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -9,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { SANDBOX, srcdoc, whenParsed } from '../src/mailHtml.ts'
+import { XVFB_RUN } from './xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
 
@@ -34,9 +36,9 @@ app.whenReady().then(() => {
 `
 
 const linux = process.platform === 'linux'
-const canRun = process.platform !== 'darwin' && (!linux || spawnSync('which', ['xvfb-run']).status === 0)
+const canRun = process.platform !== 'darwin' && (!linux || spawnSync('which', ['Xvfb']).status === 0)
 const temps = []
-// Each run's own process group (xvfb-run, its Xvfb and Electron): killed on every way out, so no Xvfb is left behind.
+// Each run's own process group (xvfb-run.mjs, its Xvfb and Electron): killed on every way out, so no Xvfb is left behind.
 const groups = new Set()
 const sweep = () => {
   for (const pid of groups) {
@@ -75,19 +77,19 @@ async function run() {
   const result = join(dir, 'result.json')
   const env = { ...process.env, FRAME_PORT: String(port), FRAME_PAGE: join(dir, 'page.html'), FRAME_RESULT: result, FRAME_USER_DATA: join(dir, 'user-data'), ELECTRON_ENABLE_LOGGING: '0' }
   delete env.ELECTRON_RUN_AS_NODE
-  delete env.WAYLAND_DISPLAY // Xvfb's display, never the session's
   const electron = require('electron')
-  const [command, args] = linux ? ['xvfb-run', ['-a', electron, '--ozone-platform=x11', join(dir, 'main.cjs')]] : [electron, [join(dir, 'main.cjs')]]
+  // Xvfb's display, never the session's: xvfb-run.mjs passes no WAYLAND_DISPLAY on.
+  const [command, args] = linux ? [process.execPath, [XVFB_RUN, electron, '--ozone-platform=x11', join(dir, 'main.cjs')]] : [electron, [join(dir, 'main.cjs')]]
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
     let stderr = ''
     child.stderr.on('data', chunk => (stderr += chunk))
     groups.add(child.pid)
-    const timer = setTimeout(sweep, 60000) // Electron with it, not only xvfb-run
+    const timer = setTimeout(sweep, 60000) // Electron with it, not only xvfb-run.mjs
     child.on('error', reject)
     child.on('exit', code => {
       clearTimeout(timer)
-      sweep() // an Xvfb that xvfb-run left behind goes with its group
+      sweep() // anything left behind goes with its group
       if (!existsSync(result)) return reject(new Error(`Electron exited (${code}) with no result:\n${stderr.slice(-4000)}`))
       resolve(JSON.parse(readFileSync(result, 'utf8')))
     })

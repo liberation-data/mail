@@ -106,7 +106,7 @@ npm run build:electron     # the UI in service mode, in electron/ui
 npx electron .             # the app, on the built UI
 npm run electron:dev       # the app on its own Vite dev server (hot reload), pointed at the service it started
 npm test                   # includes electron/*.test.mjs: service start, reuse and stop, the app’s scheme, menus, spellcheck, a message frame fitted before its pictures arrive
-npm run electron:test      # the app end to end under xvfb-run, on a temp database: no window on the screen
+npm run electron:test      # the app end to end on an Xvfb screen, on a temp database: no window on the screen
 npm run package:linux:installers   # release/liberation-mail-linux-x86_64.rpm, -amd64.deb and -x86_64.AppImage
 ```
 

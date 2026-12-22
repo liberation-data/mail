@@ -389,7 +389,10 @@ async function startDevServer() {
   throw new Error(`Vite did not answer at ${url}`);
 }
 
-/** Tests keep their windows off the person's screen: under xvfb-run on Linux, in the background elsewhere. */
+/**
+ * Tests keep their windows off the person's screen: on an Xvfb screen of their own on Linux (xvfb-run.mjs), in the
+ * background elsewhere.
+ */
 const background = process.env.MAIL_TEST_WINDOWS === 'background';
 
 /**

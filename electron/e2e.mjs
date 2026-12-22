@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// The desktop app end to end, with its windows never on the person's screen: on Linux under xvfb-run (X11, never the
-// Wayland session it was started from), and refused without it; elsewhere in the background (MAIL_TEST_WINDOWS).
+// The desktop app end to end, with its windows never on the person's screen: on Linux on an Xvfb screen of its own
+// (xvfb-run.mjs: X11, never the Wayland session it was started from), and refused without Xvfb; elsewhere in the
+// background (MAIL_TEST_WINDOWS).
 // Never the real mailbox: a database, token and OAuth client path in a temp folder, so no account is signed in and
 // nothing goes to Gmail.
 //
@@ -38,6 +39,7 @@ import assert from 'node:assert/strict'
 import { chromium } from '../test/thisComputerOnly.cjs'
 import { pageDies } from './e2e-page-dies.mjs'
 import { e2eFolder } from './test-temp.mjs'
+import { XVFB_RUN } from './xvfb-run.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
 
 const require = createRequire(import.meta.url)
@@ -49,8 +51,8 @@ const electron = packaged ?? require('electron')
 if (packaged && !existsSync(packaged)) throw new Error(`No packaged app at ${packaged}`)
 if (!packaged && !existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
 const linux = process.platform === 'linux'
-if (linux && spawnSync('which', ['xvfb-run']).status !== 0) {
-  throw new Error('xvfb-run is needed, so the app’s window never opens on the screen (dnf install xorg-x11-server-Xvfb)')
+if (linux && spawnSync('which', ['Xvfb']).status !== 0) {
+  throw new Error('Xvfb is needed, so the app’s window never opens on the screen (dnf install xorg-x11-server-Xvfb)')
 }
 
 const windows = process.platform === 'win32'
@@ -157,10 +159,10 @@ async function runApp(dir, name, extraEnv = {}) {
   if (linux) {
     delete env.WAYLAND_DISPLAY
     env.ELECTRON_OZONE_PLATFORM_HINT = 'x11'
-    command = 'xvfb-run'
-    args = ['-a', '-s', '-screen 0 1600x1000x24', electron, ...appArgs, '--ozone-platform=x11']
+    command = process.execPath
+    args = [XVFB_RUN, '-s', '-screen 0 1600x1000x24', electron, ...appArgs, '--ozone-platform=x11']
   }
-  // A process group of its own (off Windows), so a run that hangs is killed whole: xvfb-run, Xvfb, Electron, its
+  // A process group of its own (off Windows), so a run that hangs is killed whole: xvfb-run.mjs, Xvfb, Electron, its
   // helpers and the service, none left behind. Windows has no groups: taskkill /T takes the tree.
   const app = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'], detached: !windows })
   let output = ''
@@ -342,7 +344,7 @@ async function triedAgain() {
     XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir,
   }
   for (const key of ['MAIL_E2E', 'ELECTRON_DEV', 'WAYLAND_DISPLAY']) delete env[key]
-  const app = spawn('xvfb-run', ['-a', '-s', '-screen 0 1600x1000x24', electron, '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--remote-debugging-port=0', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const app = spawn(process.execPath, [XVFB_RUN, '-s', '-screen 0 1600x1000x24', electron, '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--remote-debugging-port=0', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   let output = ''
   for (const stream of [app.stdout, app.stderr]) stream.on('data', d => (output += d))
   const exited = new Promise(resolve => app.on('exit', resolve))

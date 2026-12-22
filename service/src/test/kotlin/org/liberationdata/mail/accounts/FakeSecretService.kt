@@ -19,7 +19,9 @@ import java.nio.file.Path
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
@@ -88,8 +90,29 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         // The two are answered, and so the name is taken, once the last of them is.
         repeat(2) { while (transport.readMessage() !is MethodReturn) { /* NameAcquired, which the bus sends too. */ } }
         Thread.ofPlatform().daemon().name("fake-secrets").start {
-            runCatching { while (true) (transport.readMessage() as? MethodCall)?.let(::serve) }
+            runCatching {
+                while (true) when (val m = transport.readMessage()) {
+                    is MethodCall -> serve(m)
+                    is MethodReturn, is Error -> replies.remove(m.replySerial)?.complete(m)
+                    else -> {}
+                }
+            }
         }
+    }
+
+    /** The bus's answers waited for ([askBus]), by the serial of the call they answer. */
+    private val replies = ConcurrentHashMap<Long, CompletableFuture<Message>>()
+
+    /**
+     * Asks the bus, and waits for its answer: until then a client's call, on a connection of its own, may still reach the
+     * bus first, and find the name as it was (#321).
+     */
+    private fun askBus(name: String, types: String, vararg args: Any) {
+        val call = busCall(name, types, *args)
+        val answer = CompletableFuture<Message>().also { replies[call.serial] = it }
+        write(call)
+        val got = answer.get(20, TimeUnit.SECONDS)
+        check(got !is Error) { "the bus refused $name: ${got.name}" }
     }
 
     /** A client's connection to this bus. */
@@ -102,11 +125,11 @@ class FakeSecretService(dir: Path) : AutoCloseable {
         this.locked = locked
     }
 
-    /** Gone from the bus, as where none is installed. */
-    fun leave() = write(busCall("ReleaseName", "s", Static.Service.SECRETS))
+    /** Gone from the bus, as where none is installed: once this returns, a client's call finds no one there. */
+    fun leave() = askBus("ReleaseName", "s", Static.Service.SECRETS)
 
-    /** Back on it. */
-    fun comeBack() = write(busCall("RequestName", "su", Static.Service.SECRETS, UInt32(0)))
+    /** Back on it: once this returns, a client's call reaches it. */
+    fun comeBack() = askBus("RequestName", "su", Static.Service.SECRETS, UInt32(0))
 
     fun add(its: Map<String, String>, value: String): ObjectPath =
         path("${Static.ObjectPaths.DEFAULT_COLLECTION}/i${made.incrementAndGet()}").also { entries[it.path] = Entry(its, value) }

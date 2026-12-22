@@ -474,6 +474,13 @@ class Accounts(
     private val microsoft: MicrosoftSignIn? = null,
     /** A Microsoft account's Graph, its refresh token in [TokenStore]. Tests give one reaching their own Graph. */
     private val graphFor: (TokenStore) -> GraphClient = { GraphClient(OAuthToken(it, keepAccess = false), log = log) },
+    /**
+     * How long an IMAP or Microsoft account's send may take ([ImapOutbox], [GraphOutbox]), and how soon after it is asked
+     * it must start ([OnceOutbox]): together inside the 60 s the app waits. Tests that aren't about them make them long,
+     * so a loaded machine isn't taken for a server too slow to take it.
+     */
+    private val sendWithin: Duration = Duration.ofSeconds(45),
+    private val startWithin: Duration = Duration.ofSeconds(10),
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
     private val json = jacksonObjectMapper()
@@ -734,8 +741,8 @@ class Accounts(
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
-        val imapOutbox = ImapOutbox(connection, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
-        val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, service = service, outcomes = outcomes)
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
+        val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, startWithin = startWithin, service = service, outcomes = outcomes)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
@@ -759,8 +766,8 @@ class Accounts(
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
-        val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
-        val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, service = MICROSOFT, outcomes = outcomes)
+        val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
+        val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
         val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log)

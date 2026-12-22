@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The desktop app when its page dies (#167, page-life.cjs), for real: webContents.forcefullyCrashRenderer(), on Linux
-// under xvfb-run, so never on the person's screen. Made-up mail, from a stand-in service (e2e-service.mjs): nothing is
-// sent anywhere. Driven through Node's inspector in the app's main process, as the page is what dies.
+// on an Xvfb screen of its own (xvfb-run.mjs), so never on the person's screen. Made-up mail, from a stand-in service
+// (e2e-service.mjs): nothing is sent anywhere. Driven through Node's inspector in the app's main process, as the page is what dies.
 //
 //   1. a draft being written, a message in its Undo wait, one the service has and hasn't answered, and one it hasn't kept
 //      yet: the page dies, the window shows Mail's list again by itself, the four are open in Compose, and nothing was
@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import '../test/thisComputerOnly.cjs'
 import { e2eFolder } from './test-temp.mjs'
+import { XVFB_RUN } from './xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -73,7 +74,7 @@ export async function launch(dir, more = {}) {
   // running Mail. XDG_CONFIG_HOME alone does that on Linux only.
   const profile = join(dir, 'profile.cjs')
   writeFileSync(profile, `require('electron').app.setPath('appData', ${JSON.stringify(join(dir, 'config'))})\n`)
-  const app = spawn('xvfb-run', ['-a', '-s', '-screen 0 1600x1000x24', require('electron'), '-r', profile, '--inspect=0', '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--mute-audio', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const app = spawn(process.execPath, [XVFB_RUN, '-s', '-screen 0 1600x1000x24', require('electron'), '-r', profile, '--inspect=0', '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--mute-audio', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   const it = { app, output: '', kill: () => { try { process.kill(-app.pid, 'SIGKILL') } catch { /* gone already */ } } }
   for (const stream of [app.stdout, app.stderr]) stream.on('data', d => (it.output += d))
   it.exited = new Promise(resolve => app.on('exit', resolve))
@@ -146,9 +147,9 @@ export async function launch(dir, more = {}) {
 }
 
 export async function pageDies() {
-  // Under xvfb-run, so never on the person's screen; and closing the window quits here, as it doesn't on a Mac.
+  // On an Xvfb screen of its own, so never on the person's screen; and closing the window quits here, as it doesn't on a Mac.
   if (process.platform !== 'linux') throw new Error('e2e-page-dies.mjs runs on Linux only')
-  if (spawnSync('which', ['xvfb-run']).status !== 0) throw new Error('xvfb-run is needed, so no window opens on the screen')
+  if (spawnSync('which', ['Xvfb']).status !== 0) throw new Error('Xvfb is needed, so no window opens on the screen')
   const dir = mkdtempSync(join(e2eFolder(), 'mail-e2e-'))
   const port = await svc.freePort()
   const command = join(dir, 'mail-service')
