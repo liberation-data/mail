@@ -131,6 +131,20 @@ class FileSweepTest {
         assertEquals("held", lockFromAnotherProcess(shm), "the service lost its locks on -shm")
     }
 
+    /**
+     * Nor the store itself under another name (#297): a second link to it in the folder, or on a Mac's folder, which
+     * ignores case, `Mail.db` for a store opened as `mail.db`. Closing a descriptor of the store drops the service's
+     * POSIX locks on it just as one of `-shm` does.
+     */
+    @Test
+    fun `the look for another database never opens the store under another name`() {
+        val db = dir.resolve("mail.db")
+        assertEquals("held", lockFromAnotherProcess(db), "the store holds its file once open")
+        Files.createLink(dir.resolve("also.db"), db)
+        FileSweep(store, files).run()
+        assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
+    }
+
     private fun lockFromAnotherProcess(file: Path): String {
         val source = dir.resolve("TryLock.java")
         Files.writeString(source, """

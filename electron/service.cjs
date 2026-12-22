@@ -446,7 +446,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   return {
     command: java,
     args: [
-      ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir, 'hs_err_pid%p.log')}`] : []),
+      ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
       ...jvmOptions({ env, version: found }),
       '--enable-native-access=ALL-UNNAMED',
       '-Djava.awt.headless=true',

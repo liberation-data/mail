@@ -127,6 +127,7 @@ function crashDir() {
   try {
     const dir = app.getPath('logs');
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700); // One there already keeps its own mode otherwise.
     return dir;
   } catch (error) {
     logError('No logs folder for the service\'s crash report:', error.message);

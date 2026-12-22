@@ -90,12 +90,21 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
      * no database's header anyway. On Linux and macOS SQLite's locks are POSIX ones, the process's own on each file, and
      * closing any descriptor of a file drops them all: a look at the store's `-shm` took away the service's hold on it,
      * and another program opening the store (Drivine Studio, #297) then found it unheld, cut it short and rebuilt it,
-     * while the service still had it mapped: a SIGBUS, and the service gone.
+     * while the service still had it mapped: a SIGBUS, and the service gone. Nor is the store opened, nor the index, nor
+     * either's `-shm`, under another name: by its identity on the disk (a second link, or `Mail.db` on a Mac's folder,
+     * which ignores case, for a store opened as `mail.db`), as a close of any of them drops those locks just the same.
      */
     private fun anotherStore(): Boolean {
         val ours = setOf(store.path.fileName.toString(), SEARCH)
+        val held = listOf(store.path, files.root.resolve(SEARCH))
+            .flatMap { db -> listOf(db, db.resolveSibling("${db.fileName}-shm")) }
+            .mapNotNull { runCatching { Files.readAttributes(it, BasicFileAttributes::class.java).fileKey() }.getOrNull() }.toSet()
         return Files.newDirectoryStream(files.root).use { all ->
-            all.any { f -> f.fileName.toString().let { n -> n !in ours && SIDE.none(n::endsWith) } && Files.isRegularFile(f) && runCatching { Files.newInputStream(f).use { it.readNBytes(SQLITE.size) }.contentEquals(SQLITE) }.getOrDefault(true) }
+            all.any { f ->
+                f.fileName.toString().let { n -> n !in ours && SIDE.none(n::endsWith) } &&
+                    runCatching { Files.readAttributes(f, BasicFileAttributes::class.java) }.getOrNull()?.let { it.isRegularFile && it.fileKey() !in held } == true &&
+                    runCatching { Files.newInputStream(f).use { it.readNBytes(SQLITE.size) }.contentEquals(SQLITE) }.getOrDefault(true)
+            }
         }
     }
 
