@@ -277,9 +277,13 @@ class ApiAccountsTest {
         for ((account, from) in listOf("bob@example.org" to "ada.l@example.net", "ada@example.org" to "eve@example.org", "ada@example.org" to "bob@example.org")) {
             val (status, body) = send(account, from)
             assertEquals(400, status)
-            assertEquals("$account doesn’t have $from as another address to send from now, so nothing was sent. Choose another in From.", body["error"])
+            assertEquals("$account doesn’t have $from as another address to send from now. Choose another in From.", body["error"])
         }
         assertEquals(before, sent.size)
+        // An earlier try may have gone, before the alias was taken away: not said to be unsent.
+        val (status, body) = call("POST", "/api/send", json.writeValueAsString(mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "0b5b1a52-6c6e-4c20", "account" to "ada@example.org", "fromAddress" to "gone@example.net", "retry" to true)))
+        assertEquals(400 to true, status to body["uncertain"])
+        assertTrue("nothing was sent" !in body["error"].toString(), body.toString())
         // Exchange may put the main address in its place (#317).
         assertEquals(emptySet(), accounts.sendsFrom("microsoft:mo@example.net"))
     }

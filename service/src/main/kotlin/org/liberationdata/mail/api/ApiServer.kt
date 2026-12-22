@@ -1048,7 +1048,7 @@ class ApiServer(
         fun notNow(status: Int, why: String) = send(ex, status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         request.fromAddress?.takeIf { it !in accounts?.sendsFrom(account).orEmpty() }?.let {
-            return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now, so nothing was sent. Choose another in From.")
+            return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now. Choose another in From.")
         }
         val service = accounts?.serviceOf(account) ?: "Gmail"
         // Nor is this a try: the window keeps it as it is, and sends it once the keyring is open.

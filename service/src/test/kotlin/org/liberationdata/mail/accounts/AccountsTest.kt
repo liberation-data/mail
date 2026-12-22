@@ -65,6 +65,26 @@ class AccountsTest {
     }
 
     @Test
+    fun `an address two accounts have goes out under the name of the one it is sent from (#275)`() {
+        val names = mutableListOf<(String) -> String?>()
+        val list = AccountList(dir.resolve("accounts.json"))
+        val accounts = Accounts(
+            store, secrets, list, ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1") }, signIn = null, sync = false, log = { logged += it },
+            outboxFor = { _, _, nameFor -> names += nameFor; org.liberationdata.mail.gmail.Outbox { _, _ -> "sent" } },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        for ((email, name) in listOf("ada@example.org" to "Ada at work", "ada@example.net" to "Ada")) {
+            val id = accounts.add(SignedIn(email, token(email).put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
+            accounts.rename(id, name)
+        }
+        list.update { all -> all.map { it.copy(aliases = listOf("shop@example.com") + if (it.email == "ada@example.net") listOf("ada@example.org") else emptyList()) } }
+        val (work, home) = names
+        assertEquals(listOf("Ada at work", "Ada"), listOf(work("shop@example.com"), home("shop@example.com")))
+        assertEquals(listOf("Ada at work", "Ada"), listOf(work("ada@example.org"), home("ada@example.org")))
+    }
+
+    @Test
     fun `an account's aliases are learned after a sync round, kept, and asked for once an hour (#275)`() {
         var asked = 0
         var status = 200

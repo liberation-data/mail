@@ -562,6 +562,18 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `a copy left unmade of a message from an alias says so too, with the account's own Message-ID (#275)`() {
+        folder("Sent")
+        val request = hello().copy(fromAddress = "shop@example.net")
+        val outcomes = unfiled(request)
+        ImapOutbox(connection(), store, acct, nameFor = { "Ada Lovelace" }, log = { logged += it }, outcomes = outcomes).fileWaiting { false }
+        val copy = sent().single().mimeMessage
+        assertEquals(listOf("\"Ada Lovelace\" <shop@example.net>"), copy.getHeader("From").toList())
+        assertEquals(Outgoing.messageIdFor(request.sendId!!, email), copy.getHeader("Message-ID").single())
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
     fun `a copy with files left unmade doesn't hold up the sync that makes it, nor is made twice as the account is signed in to again`() {
         folder("Sent")
         val appending = java.util.concurrent.CountDownLatch(1)

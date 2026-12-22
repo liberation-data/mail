@@ -619,13 +619,15 @@ export function Compose() {
   const fromMenu = fromChoices(senders, replying ? from : null)
   /*
    * The address it goes from: the one chosen, or kept with it as it was written, while the account still has it; a new
-   * reply starts from the one its message was sent to; else the account's own.
+   * reply starts from the one its message was sent to; else the account's own. With the account's addresses not known
+   * (the accounts not read yet, or it can't send now), one kept stays: saved or sent then, it isn't lost.
    */
   const wrote = restored?.message ?? kept ?? elsewhere
   const [chosenAddress, setChosenAddress] = useState<string | null>(() => wrote?.fromAddress ?? null)
   const wanted = chosenAddress ?? (replying && !wrote ? answersFrom(opened.current?.answered, fromMenu) : null)
   const fromChoice = fromMenu.find(c => c.account === from && c.address === wanted) ?? fromMenu.find(c => c.account === from)
-  const fromAddress = fromChoice && fromChoice.address !== from ? fromChoice.address : null
+  const address = fromChoice ? fromChoice.address : wanted
+  const fromAddress = from && address !== from ? address : null
   const fromLabel = (c: { readonly account: string; readonly address: string; readonly theirs?: boolean }) => {
     const name = c.theirs ? null : senders.find(a => a.email === c.account)?.name
     return name ? `${name} <${c.address}>` : c.address
@@ -883,6 +885,8 @@ export function Compose() {
       readBcc()
       return refuse('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')
     }
+    // Which address of yours its message was sent to isn't known yet: it would go from the account's own (#275).
+    if (SOURCE === 'service' && replying && !wrote && !accounts) return refuse('Not sent yet. Mail is still getting your accounts. Try again in a moment.')
     const toRead = readField(to)
     const ccRead = readField(cc)
     const bccEntries = readField(bcc)
@@ -1032,7 +1036,7 @@ export function Compose() {
             // Fixed, so shown as text rather than a field that looks as if it could be typed in.
             <div className="desk-field" role="group" aria-label="From">
               <span className="desk-label" aria-hidden="true">From</span>
-              <span>{fromLabel({ account: from, address: from })}</span>
+              <span>{fromLabel({ account: from, address: address ?? from })}</span>
               <span className="desk-help">A reply goes from the account its conversation is in.</span>
             </div>
           ) : (

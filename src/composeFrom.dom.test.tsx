@@ -11,7 +11,8 @@ const THREAD = `gmail:${ADA}:t:1`
 
 describe('From, with aliases', () => {
   let to: { email: string; name: null }[]
-  let accounts: object[]
+  /** Null: they can't be read. */
+  let accounts: object[] | null
   let kept: Record<string, unknown>[]
   beforeEach(() => {
     vi.resetModules()
@@ -23,7 +24,7 @@ describe('From, with aliases', () => {
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
-      if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
+      if (url === '/api/accounts' && accounts) return Response.json({ accounts, canSignIn: true, signIn: null })
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `gmail:${ADA}:m:1`, text: 'Hi', html: null, remoteImages: false, fetched: true }] })
       if (url.startsWith('/api/threads')) {
         const tess = { email: 'tess@example.com', name: 'Tess' }
@@ -77,6 +78,25 @@ describe('From, with aliases', () => {
     expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP, to: 'tess@example.com' })
   })
 
+  it('a new reply isn’t sent before the accounts are known, as it would go from another address than its message was sent to', async () => {
+    let answer = () => {}
+    const asked = globalThis.fetch
+    const held = new Promise<void>(r => (answer = r))
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/accounts') await held
+      return asked(input, init)
+    }))
+    const { outbox, from } = await compose(`reply:${THREAD}`)
+    await send()
+    await waitFor(() => expect(document.body.textContent).toContain('Not sent yet. Mail is still getting your accounts. Try again in a moment.'))
+    expect(outbox.items).toHaveLength(0)
+    await act(async () => answer())
+    await waitFor(() => expect(from().textContent).toContain(SHOP))
+    fireEvent.click(document.querySelector<HTMLElement>('form.compose')!.querySelector('button[type=submit]')!)
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.fromAddress).toBe(SHOP)
+  })
+
   it('a reply to mail sent to someone else’s address starts from the account’s own, which goes as no other', async () => {
     to = [{ email: BOSS, name: null }]
     const { outbox, from } = await compose(`reply:${THREAD}`)
@@ -113,13 +133,38 @@ describe('From, with aliases', () => {
     }
   })
 
+  it('while the accounts aren’t known, or its own can’t send now, a draft from an alias stays from it, saved and sent', async () => {
+    const good = accounts!
+    for (const now of [null, [{ ...good[0], state: 'refused' }]]) {
+      vi.resetModules()
+      accounts = now
+      kept = [{ id: 'd-alias', rev: 1, account: ADA, fromAddress: SHOP, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      const { outbox } = await import('./outbox')
+      const app = await import('./app')
+      render(<app.App />)
+      await act(async () => void (await drafts.load()))
+      act(() => {
+        const w = app.desk.openInstance('compose', { route: draftRoute('d-alias') })
+        app.desk.setRoute(w, draftRoute('d-alias'))
+      })
+      await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
+      fireEvent.change(within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject'), { target: { value: 'Orders' } })
+      await waitFor(() => expect(drafts.items.map(d => [d.subject, d.fromAddress])).toEqual([['Orders', SHOP]]), { timeout: 3000 })
+      await send()
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP })
+      cleanup()
+    }
+  })
+
   it('with one account and no other address there is no From, as before; a reply in one of two accounts shows it fixed', async () => {
     accounts = [{ id: `gmail:${ADA}`, email: ADA, name: 'Ada', state: 'signed-in' }]
     const { form } = await compose(`reply:${THREAD}`)
     expect(form.queryByText('From')).toBeNull()
     cleanup()
     vi.resetModules()
-    accounts = [...accounts, { id: 'gmail:bob@example.org', email: 'bob@example.org', name: null, state: 'signed-in' }]
+    accounts = [...accounts!, { id: 'gmail:bob@example.org', email: 'bob@example.org', name: null, state: 'signed-in' }]
     const two = await compose(`reply:${THREAD}`)
     expect((await two.form.findByRole('group', { name: 'From' })).textContent).toContain(`Ada <${ADA}>`)
   })
