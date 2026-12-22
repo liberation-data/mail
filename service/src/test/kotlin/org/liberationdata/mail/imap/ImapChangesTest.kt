@@ -160,10 +160,11 @@ class ImapChangesTest {
         // And the other way about: read and flagged by Mail, then neither by the other app.
         changes().apply(t.id, ThreadChange(unread = false, flagged = true))
         elsewhere(Flags.Flag.SEEN, false)
-        elsewhere(Flags.Flag.FLAGGED, false)
         changes().apply(t.id, ThreadChange(unread = false))
         assertTrue(onServer(Flags.Flag.SEEN))
-        assertEquals(setOf(Gmail.INBOX), labels())
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels())
+        // Only now: the change above would have told the store.
+        elsewhere(Flags.Flag.FLAGGED, false)
         changes().apply(t.id, ThreadChange(flagged = true))
         assertTrue(onServer(Flags.Flag.FLAGGED))
         assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels())
