@@ -438,7 +438,8 @@ class OnceOutbox(
                 unkept.remove(node.id)
             } catch (e: Exception) {
                 if (!node.went) throw e
-                unkept[node.id] = node to message
+                // Not when what it said isn't known: its draft may say something else, and would go with it ([MailStore.saveSend]).
+                if (digest != null || node.draft == null) unkept[node.id] = node to message
             }
             // Not only in the store: that keeps nothing for an account signed out of meanwhile.
             memory[node.id] = node

@@ -856,6 +856,24 @@ class SendOnceTest {
         assertEquals(1, taken.size)
     }
 
+    @Test
+    fun `found in Sent with nothing kept of what it said, and the disk full, the words in its draft stay once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        val changed = "<p>Saturday works.</p>"
+        mail.compose(html = changed)
+        // Sent by a Mail that kept nothing of it.
+        val went = "Message-ID: ${Outgoing.messageIdFor(sendId, email)}\r\nFrom: $email\r\nTo: tess@example.com\r\nSubject: Lunch\r\n\r\nFriday works.\r\n"
+        sentFolder.appendMessage(MimeMessage(Session.getInstance(Properties()), went.byteInputStream()), Flags(Flags.Flag.SEEN), Date())
+        diskFull(mail.home, true)
+        assertEquals(500, mail.sendAgain("html" to changed).first)
+        diskFull(mail.home, false)
+        assertEquals(changed, mail.drafts.single()["html"])
+        val kept = mail.sendAgain("html" to changed).second["draft"] as Map<*, *>
+        assertEquals(changed, kept["html"])
+        assertEquals(listOf(kept), mail.drafts)
+        assertTrue(taken.isEmpty())
+    }
+
     /** The files kept once the day has passed in which one nothing names still is. */
     private fun Service.filesLeft(of: List<String>): List<String> {
         store.sweepOutgoing(Long.MAX_VALUE, 0)
