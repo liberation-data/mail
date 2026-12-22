@@ -19,6 +19,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
+import '../test/thisComputerOnly.cjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')

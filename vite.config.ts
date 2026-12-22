@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       rolldownOptions: { input: { main: 'index.html', start: 'start.html' } },
     },
     // No test connects to another computer (#323).
-    test: { setupFiles: ['./test/thisComputerOnly.mjs'] },
+    test: { setupFiles: ['./test/thisComputerOnly.cjs'] },
     server: {
       port: 5199,
       strictPort: true,
