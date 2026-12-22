@@ -1195,6 +1195,25 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a file of a draft made elsewhere let go of, and fetched again, while the server is asked keeps it from being taken over until it has come (#157)`() {
+        limit = 10_000
+        file("plan.pdf", 100)
+        val m = withFiles("plan.pdf")
+        openedWith(m, 1, "plan.pdf")
+        meanwhile = { openedWith(m, 2, "received:${m.id}:plan.pdf") }
+        filing.round()
+        meanwhile = {}
+        filing.round(all = true)
+        assertEquals(listOf("adopt"), calls)
+        assertNull(copy(), "not settled: it is still to be taken over")
+        assertEquals(1, store.messages(listOf(m.id)).size)
+        openedWith(m, 3, "plan.pdf")
+        filing.round()
+        assertEquals(listOf("adopt", "adopt", "replace"), calls)
+        assertEquals(DraftNode.TAKEN, store.draft(id)!!.adopted)
+    }
+
+    @Test
     fun `a draft made elsewhere, discarded before it was taken over and undone after a restart, is still taken over with its files (#157)`() {
         limit = 10_000
         file("plan.pdf", 100)
