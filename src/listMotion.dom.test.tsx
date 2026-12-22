@@ -92,12 +92,12 @@ describe('the list', () => {
     slides = []
     const on = (name: string, get: (this: HTMLElement) => number) =>
       Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get })
-    on('clientHeight', function () { return this.className === 'list' ? VIEW : ROW })
+    on('clientHeight', function () { return this.classList.contains('list') ? VIEW : ROW })
     on('offsetHeight', () => ROW)
     on('offsetTop', function () { return place(this) })
-    Object.defineProperty(HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return this.className === 'list' ? scroll : 0 }, set(v: number) { scroll = v } })
+    Object.defineProperty(HTMLElement.prototype, 'scrollTop', { configurable: true, get() { return this.classList.contains('list') ? scroll : 0 }, set(v: number) { scroll = v } })
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      const top = this.className === 'list' ? 0 : place(this) - scroll + (going(this)?.from ?? 0) * at
+      const top = this.classList.contains('list') ? 0 : place(this) - scroll + (going(this)?.from ?? 0) * at
       return { top, bottom: top + ROW, height: ROW, width: 380, left: 0, right: 380, x: 0, y: top, toJSON: () => ({}) }
     })
     HTMLElement.prototype.scrollIntoView = () => {}

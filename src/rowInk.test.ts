@@ -1,26 +1,25 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { contrast, deskCap, holdLightness, mailAccent, mailCss } from './contrastTesting'
 
 /* #303: the selected row's text is ink, never muted, and holds 4.5:1 on the focused fill (HIG §2 Colour). */
 
-const css = readFileSync(new URL('./mail.css', import.meta.url), 'utf8')
-
-/** White's contrast on a colour, from its sRGB bytes. */
-const onWhite = (rgb: readonly number[]) => {
-  const [r, g, b] = rgb.map(v => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
-  return 1.05 / (0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05)
-}
+const css = mailCss
+const list = readFileSync(new URL('./list.tsx', import.meta.url), 'utf8')
 
 describe('the selected row', () => {
-  it('has a focused fill dark enough for white words', () => {
-    const accent = /--desk-accent: #([0-9a-f]{6});/.exec(css)![1]!
-    const share = Number(/--mail-selected-focus: color-mix\(in srgb, var\(--desk-accent\) (\d+)%, black\);/.exec(css)![1]) / 100
-    expect(onWhite([0, 2, 4].map(i => parseInt(accent.slice(i, i + 2), 16) * share))).toBeGreaterThanOrEqual(4.5)
+  it('has a focused fill, Desk’s accent fill, dark enough for white words', () => {
+    // Desk's rule for the fill: the accent with its OKLCH lightness held at most this (desk#391).
+    expect(contrast(holdLightness(mailAccent(), deskCap('desk-accent-filled')), [255, 255, 255])).toBeGreaterThanOrEqual(4.5)
+    expect(css).toMatch(/\n\.list:focus-visible \.row\[aria-selected="true"\] \.swipe-content \{[^}]*background: var\(--desk-accent-filled\);/)
+    // The variable is defined only inside .desk-accent-filled, which the list carries.
+    expect(list).toMatch(/className="list desk-accent-filled"/)
   })
 
   it('shares that fill with the other blues that carry white words, so none sits beside it a shade off', () => {
-    expect(css).toMatch(/\.swipe-actions\[data-tone="neutral"\] \{\s*background: var\(--mail-selected-focus\);/)
-    expect(css).toMatch(/\.people-list \.desk-popup-option\[data-active\] \{\s*background: var\(--mail-selected-focus\);/)
+    expect(css).toMatch(/\.swipe-actions\[data-tone="neutral"\] \{\s*background: var\(--desk-accent-filled\);/)
+    // A chosen person is Desk's own popup option, on the same fill already: Mail paints none over it.
+    expect(css).not.toMatch(/\.people-list \.desk-popup-option\[data-active\] \{[^}]*background/)
   })
 
   it('rings a focused link in its ink, as the link is, not in the accent the fill swallows', () => {

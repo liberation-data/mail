@@ -242,7 +242,8 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   return (
     <div
       ref={list}
-      className="list"
+      // Desk's accent fill for the white words on the focused selection and a swipe's neutral button (mail.css).
+      className="list desk-accent-filled"
       role="listbox"
       aria-label={label}
       tabIndex={0}
