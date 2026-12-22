@@ -227,10 +227,10 @@ class GuestRepliesTest {
         val tries = Collections.synchronizedList(mutableListOf<Long>())
         val triedIn = AtomicInteger()
         lateinit var replies: GuestReplies
-        replies = GuestReplies(store, Organised(store, { null }), open = { tries += now.get(); triedIn.set(replies.passes); null },
+        replies = GuestReplies(store, Organised(store, { null }), open = { triedIn.set(replies.passes); tries += now.get(); null },
             retryMillis = r, clock = now::get, log = {}).also(closing::add)
         replies.soon(acct)
-        /** The pass that tried last is over, its wait written down, so the clock may move. */
+        /** The pass that tried last (noted before its try is) is over, its wait written down, so the clock may move. */
         fun settled(n: Int) { waitFor { tries.size == n }; waitFor { replies.passes > triedIn.get() } }
         settled(1)
         // Twice as long each time (r, 2r, 4r, 8r, 16r), then no longer than the longest, and on and on.
@@ -293,8 +293,9 @@ class GuestRepliesTest {
         val triedIn = AtomicInteger()
         lateinit var replies: GuestReplies
         replies = GuestReplies(store, Organised(store, { null }), open = { a ->
-            tries += a.messageId
+            // Before the try is seen: whoever sees it reads this one's pass, not the last's.
             triedIn.set(replies.passes)
+            tries += a.messageId
             onDisk(a) ?: if (gives.get()) files.file(files.saveFile(a.id, reply(attendee("sushila.rao@example.com", "ACCEPTED")).toByteArray())) else null
         }, retryMillis = r, clock = now::get, log = {}).also(closing::add)
         fun pass(at: Long, tried: Boolean) {
