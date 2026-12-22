@@ -644,17 +644,26 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
 export type NoText = 'unreachable' | 'gone' | 'refused'
 
 /**
- * The text of the message a forward forwards ([which] of the conversation [threadId], as [account]'s own mailbox shows
- * it). Resolves null when the text is here, else why not. Never throws. Its files are asked for after (`loadForwardedFiles`).
+ * The message [which] finds in the conversation of one of [threadIds], the first that holds it, as [account]'s own mailbox
+ * shows it. A forward's draft names the thread its message is in and the one it was begun from, and either may be the
+ * only one here, without it (#371).
  */
-export async function loadForwarded(threadId: string, account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<NoText | null> {
-  const held = () => {
-    const t = conversationById(threadId, account)
-    return t && which(t)
+function heldIn(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined): Message | undefined {
+  for (const id of threadIds) {
+    const t = conversationById(id, account)
+    const m = t && which(t)
+    if (m) return m
   }
-  const again = (id: string) => refreshThreads([id], fetcher).then(() => true, () => false)
+  return undefined
+}
+
+/**
+ * The text of the message a forward forwards ([which] of the conversation of one of [threadIds], as [heldIn] looks). Resolves null when the text is here, else why not. Never throws. Its files are asked for after (`loadForwardedFiles`).
+ */
+export async function loadForwarded(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<NoText | null> {
+  const held = () => heldIn(threadIds, account, which)
   // Not here yet (a window opened again as Mail starts), or no more.
-  if (!held() && !(await again(threadId))) return 'unreachable'
+  if (!held() && !(await refreshThreads(threadIds, fetcher).then(() => true, () => false))) return 'unreachable'
   const asked = held()
   const thread = asked && messageHolding(asked.id)?.thread.id
   if (!thread) return 'gone'
@@ -670,17 +679,14 @@ export async function loadForwarded(threadId: string, account: string | null, wh
  * The files on the message a forward forwards, its text here ([which] as above): the service only knows them once it
  * has read it, so a message that shows none is asked for again. Null when they can't be known now. Never throws.
  */
-export async function loadForwardedFiles(threadId: string, account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<readonly Attachment[] | null> {
-  const held = () => {
-    const t = conversationById(threadId, account)
-    return t && which(t)
-  }
+export async function loadForwardedFiles(threadIds: readonly string[], account: string | null, which: (t: Thread) => Message | undefined, fetcher: typeof fetch = fetch): Promise<readonly Attachment[] | null> {
+  const held = () => heldIn(threadIds, account, which)
   let m = held()
   if (SOURCE !== 'service') return m?.attachments ?? []
   try {
     // Not here yet: a draft opened again as Mail starts, of a message older than the first pages.
     if (!m) {
-      await refreshThreads([threadId], fetcher)
+      await refreshThreads(threadIds, fetcher)
       m = held()
     }
     if (m?.attachments) return m.attachments

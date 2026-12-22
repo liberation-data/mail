@@ -350,8 +350,11 @@ export function Compose() {
   // Re-rendered as the store changes, so the original's body is quoted once it has loaded.
   useThreads()
   // The thread a forward's draft names may have gone, its message filed on another device: the conversation it was begun
-  // in may hold it still, under another id.
-  const threadId = forwards && kept?.threadId && !conversationById(named, startFrom) && conversationById(kept.threadId, startFrom) ? kept.threadId : named
+  // in may hold it still, under another id. The one holding it, when only one does, as [loadForwarded] looks in both.
+  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
+  const begunIn = forwards && kept?.threadId ? conversationById(kept.threadId, startFrom) : undefined
+  const namedIn = begunIn && conversationById(named, startFrom)
+  const threadId = begunIn && (!namedIn || (!namedIn.messages.some(isForwarded) && begunIn.messages.some(isForwarded))) ? kept!.threadId : named
   // The conversation as the reader showed it: a reply answers its newest message, whichever thread holds it.
   const whole = conversationById(threadId ?? null, mode === 'new' ? null : startFrom)
   const thread = whole && withoutDrafts(whole)
@@ -433,7 +436,6 @@ export function Compose() {
   const body = useRef<EditorHandle>(null)
 
   const replying = mode === 'reply' || mode === 'replyAll'
-  const isForwarded = (m: Message) => m.id === forwards || m.messageId === forwards
   // A draft opened again: the message it names, or (a reply, or one saved before they did) the newest as it was last written.
   const newestThen = (t: Thread) => (forwards ? t.messages.find(isForwarded) : kept ? t.messages.findLast(m => Date.parse(m.at) <= kept.modifiedAt) : t.messages.at(-1))
   // A reply's own thread is the one holding the message it answers: a conversation's newest may be another account's.
@@ -444,6 +446,11 @@ export function Compose() {
     const answering = replying ? answeredMessage(thread) : undefined
     const last = newestThen(thread)
     opened.current = { answers: answering?.id, answered: answering, account: (answering && accountHolding(answering.id)) ?? thread.account, last, lastIn: last && messageHolding(last.id)?.thread.id }
+  }
+  // A forward's message may come after another thread of its conversation (#371): its draft then names it, with its text in it.
+  if (thread && mode === 'forward' && opened.current && !opened.current.last) {
+    const last = newestThen(thread)
+    if (last) opened.current = { ...opened.current, last, lastIn: messageHolding(last.id)?.thread.id }
   }
   // Quoted: the conversation up to the message that was its newest then (or that one's copy in another account).
   const isLast = (m: Message) => {
@@ -533,11 +540,13 @@ export function Compose() {
    * for it; when it can't be had, the person sends without it or tries again. A draft kept before the text came says it
    * isn't there, and asks. One from the Outbox went, or was to go, as the person chose.
    */
+  // Where that message may be: the thread the draft names, and the one it was begun from, though only one is here (#371).
+  const forwardedIn = [...new Set(forwards ? [named, kept?.threadId] : [threadId])].filter(id => id != null)
   const load = () => {
     quoted.current = false
     setNoText(null)
     setFetching(true)
-    void (threadId ? loadForwarded(threadId, startFrom, forwarded) : Promise.resolve('gone' as const)).then(why => {
+    void (forwardedIn.length ? loadForwarded(forwardedIn, startFrom, forwarded) : Promise.resolve('gone' as const)).then(why => {
       setFetching(false)
       // Come meanwhile another way (the service said it had it): it is in the message.
       if (!quoted.current) setNoText(why)
@@ -568,7 +577,7 @@ export function Compose() {
     if (theirs || SOURCE !== 'service') return addTheirs(theirs ?? [])
     setUnknown(false)
     setLooking(true)
-    void (threadId ? loadForwardedFiles(threadId, startFrom, forwarded) : Promise.resolve(null)).then(found => {
+    void (forwardedIn.length ? loadForwardedFiles(forwardedIn, startFrom, forwarded) : Promise.resolve(null)).then(found => {
       setLooking(false)
       // Sent, discarded or closed meanwhile (its draft looks again when it is opened), or left out.
       if (finished.current || !files.forwards) return
