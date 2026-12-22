@@ -188,7 +188,8 @@ class DraftUploader(
             if (d.adopt != null && d.adopted != DraftNode.APART && store.draftCopy(d.id, account) == null) {
                 // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none
                 // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
-                if (!d.bccFrom.isNullOrEmpty() && store.messages(listOf(d.adopt)).isNotEmpty()) continue
+                // Nor while a file of it is still to come from there (#157): taken over, its message goes from here, and its files.
+                if ((awaits(d) || !d.bccFrom.isNullOrEmpty()) && store.messages(listOf(d.adopt)).isNotEmpty()) continue
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).at)
                     continue
@@ -200,6 +201,8 @@ class DraftUploader(
                     continue
                 }
             }
+            // Copied once its files are all here: without one, the copy would look whole.
+            if (d.awaitsFiles) continue
             val kept = copied(d.id)
             if (kept == null) {
                 // Its files came after the copy it took was made: that one goes at once.
@@ -288,6 +291,12 @@ class DraftUploader(
     /** Whether the account's Drafts can hold [d], its files too. */
     private fun fits(d: DraftNode): Boolean = d.attachments.isEmpty() ||
         (server.filesLimit?.let { it > 0 && filesSize(d) <= it } != false && refusedFor[d.id] != d.attachments)
+
+    /**
+     * Whether a file of [d] isn't here: still to come ([DraftNode.awaitsFiles]), or let go of since, nothing having named it
+     * for a day (its window left as it opened). Compose fetches it from the one made elsewhere, so that one isn't taken over yet.
+     */
+    private fun awaits(d: DraftNode): Boolean = d.awaitsFiles || (d.tookFiles == true && store.outgoing(d.attachments).size < d.attachments.distinct().size)
 
     private fun large(d: DraftNode) = d.attachments.isNotEmpty() && filesSize(d) >= LARGE
 
@@ -499,13 +508,13 @@ class DraftUploader(
      * it isn't asked again and is copied as any other.
      */
     private fun adopt(id: String): Unit = lock.withLock {
-        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null } ?: return
+        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!awaits(it) || store.messages(listOf(it.adopt)).isEmpty()) } ?: return
         val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         // Its Bcc, read from the server as it isn't stored (#254): each of them must still be one this draft goes to.
         val h = m?.takeIf { bccHeld(it, d) }?.let { server.adopt(it) }
         val adopted = store.transaction {
             // As it is now: gone, or its From or an address changed, while the server was asked.
-            val now = mine(id)?.takeIf { store.draftCopy(id, account) == null } ?: return@transaction false
+            val now = mine(id)?.takeIf { store.draftCopy(id, account) == null && (m == null || !awaits(it)) } ?: return@transaction false
             val none = DraftCopyNode(DraftCopyNode.idOf(id, account), id, account)
             val ours = m != null && h != null && copyHoldsAll(m, now)
             store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message) else none)
@@ -519,31 +528,43 @@ class DraftUploader(
     }
 
     /**
-     * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds only text
-     * and HTML (no files, no inline pictures), is a reply to the same message as draft [d] if it is one ([answersSame]), and
+     * Whether Mail's copy can stand in for draft [m] made elsewhere without dropping anything: its copy holds text, HTML
+     * and files (no inline pictures; [m]'s files only when Compose put them on [d], and they fit: [filesHeld]), is a reply to the same message as draft [d] if it is one ([answersSame]), and
      * every address [m] goes to is still one draft [d] goes to. Else it isn't adopted: the server's draft stays as it is, and this one is a copy of its own. Its Bcc
      * isn't stored, so it is read from the server ([bccHeld]).
      *
      * Its body must have been read, and whole ([ContentFetcher.MAX_TEXT]): else Compose had only the start of it, and
-     * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). One part of text holds nothing else. A multipart/alternative may
+     * the copy would put that in place of the rest. Plain text that is markup is kept as its words only (`plain` false). Nor may it have words Compose didn't show ([org.liberationdata.mail.store.BodyNode.textApart]). One part of text holds nothing else. A multipart/alternative may
      * hold a picture in a multipart/related inside it (Apple Mail writes them so), which its type doesn't show: adopted
-     * only when no part of it was kept as a file or an inline picture. Any other type isn't.
+     * only when no part of it was kept as an inline picture, or a file [d] hasn't. So a multipart/mixed with files. Any other type isn't.
      */
     private fun copyHoldsAll(m: MessageNode, d: DraftNode): Boolean {
-        if (!answersSame(m, d) || m.hasAttachments == true) return false
+        if (!answersSame(m, d)) return false
         // Written from another address of the account's (an alias) than [d] goes from: the copy would go from that one.
         if (m.fromEmail != null && mailbox(m.fromEmail) !in listOfNotNull(email, d.fromAddress).map(::mailbox)) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
-        if (store.bodies(listOf(m.id))[m.id]?.let { it.htmlFile == null && (it.plain == false || it.text.orEmpty().length >= ContentFetcher.MAX_TEXT) } == true) return false
+        val body = store.bodies(listOf(m.id))[m.id]
+        if (body != null && body.htmlFile == null && (body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT)) return false
+        if (body?.htmlFile != null && body.textApart == true) return false
         val type = m.mimeType?.lowercase()
         return when {
-            type == null || type.startsWith("text/") -> true
-            type == "multipart/alternative" -> store.attachmentsOf(listOf(m.id))[m.id].isNullOrEmpty()
+            type == null || type.startsWith("text/") -> m.hasAttachments != true
+            type == "multipart/alternative" -> m.hasAttachments != true && store.attachmentsOf(listOf(m.id))[m.id].isNullOrEmpty() || filesHeld(m, d)
+            type == "multipart/mixed" -> filesHeld(m, d)
             else -> false
         }
     }
+
+    /**
+     * Whether [m] has files, all of them ones Compose lists, and [d] took them ([DraftNode.tookFiles]) and can be copied with those it has now. Never where copies hold no files (Microsoft): replaced there, the copy would keep one the person took off.
+     * Nor one read before words Compose doesn't show were noted ([org.liberationdata.mail.store.BodyNode.textApart] null): it may have some, which would go with it.
+     */
+    private fun filesHeld(m: MessageNode, d: DraftNode): Boolean =
+        m.hasAttachments == true && d.tookFiles == true && server.filesLimit != 0L && fits(d) &&
+            store.bodies(listOf(m.id))[m.id].let { it?.htmlFile == null || it.textApart == false } &&
+            store.attachmentsOf(listOf(m.id))[m.id].orEmpty().all { it.listed == true && it.inline != true }
 
     /** [address], to compare: googlemail.com is gmail.com's other name, and Google may give either for one mailbox. */
     private fun mailbox(address: String) = address.lowercase().let { if (it.endsWith("@googlemail.com")) it.substringBeforeLast('@') + "@gmail.com" else it }
@@ -600,8 +621,7 @@ class DraftUploader(
         // Changed or opened here meanwhile: kept, and copied anew once it changes.
         val same = d != null && !d.open && (!due(d, c) || c.says == d.says())
         // A recipient half typed is only here, the copy without it: both are kept, this one copied anew at once (#341).
-        // So is one with files: the other's open here without theirs (#157).
-        val more = same && !sent && (d!!.attachments.isNotEmpty() || listOf(d.to, d.cc, d.bcc).any(Addresses::halfTyped))
+        val more = same && !sent && listOf(d!!.to, d.cc, d.bcc).any(Addresses::halfTyped)
         val goes = same && !more
         if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@transaction
         keepTheirs(theirs)

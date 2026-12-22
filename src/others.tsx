@@ -25,7 +25,7 @@ import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
-import { droppedFiles, limitWords, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import { droppedFiles, limitWords, MOST_FILES, pastedFiles, pastedName, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 import { playSound } from './sounds'
@@ -324,6 +324,9 @@ const versionWords = (latest: boolean, noBcc: boolean) =>
     ...(noBcc ? ['Mail couldn’t read who was in Bcc, so they aren’t included.'] : []),
   ].join(' ')
 
+/** How long files no draft names are surely still kept: the service lets them go after a day (its OutgoingFiles). */
+const UNNAMED_MS = 12 * 3600_000
+
 export function Compose() {
   const [route] = useWindowRoute()
   const id = useWindowId()
@@ -473,7 +476,7 @@ export function Compose() {
   const changed = useRef(Boolean(restored || kept))
   // Its files (sendFiles.ts): those it was kept with, or went to the Outbox with. A new forward's are the message's, below.
   const [files] = useState(() => {
-    const list = sendFiles.open(draftId.current, restored?.message.attachments ?? kept?.attachments ?? [])
+    const list = sendFiles.open(draftId.current, restored?.message.attachments ?? kept?.attachments ?? elsewhere?.attachments ?? [])
     // One kept without its text has none of them yet, though it doesn't say so: once sent (below), or by an older Mail.
     if (mode === 'forward' && !restored && (!kept || without)) list.forwards = true
     return list
@@ -734,14 +737,21 @@ export function Compose() {
     open: true,
     modifiedAt: 0,
     server: kept?.server ?? elsewhere?.server ?? null,
+    ...(kept?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
     ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
   // and the send id once Send is pressed (Send saves before Compose renders again).
   const now = liveDraft(fields, () => ({ html: written() ?? html.current ?? '', attachments: files.ids(), sendId: pressedSend.current ? sendId.current : null }))
+  /** The files of a draft made elsewhere, left as it opened for hours: named by no draft here, the service may have let them go. */
+  const [openedAt] = useState(() => Date.now())
+  const lookForUnnamed = () => {
+    if (elsewhere && !changed.current && Date.now() - openedAt > UNNAMED_MS) files.lookAgain()
+  }
   /** The person changed something: saved a second after the last change, as it is then (`now`, read when saved). */
   const save = () => {
+    lookForUnnamed()
     changed.current = true
     drafts.change(draftId.current, now)
   }
@@ -767,7 +777,8 @@ export function Compose() {
         finished.current = true
         // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
         if (!changed.current) {
-          if (asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+          // A draft made elsewhere is in Drafts still; a forward left so isn't, so nothing is said of it.
+          if (asksVersion.current || (elsewhere && waits.current)) toast.show({ message: 'Not sent. The message is in Drafts.' })
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
@@ -825,7 +836,8 @@ export function Compose() {
       if (row && row.state !== 'kept') setSaid(`${row.name}: ${row.error}`)
       if (what === 'looked') return
       if (row?.state === 'kept') {
-        nameFiles()
+        // One made elsewhere and left as it opened is no draft of this computer's: kept, it would be taken over, and closed, deleted there.
+        if (!elsewhere || changed.current) nameFiles()
         came.current.push(row.name)
       } else if (changed.current) save()
       if (files.coming || !came.current.length) return
@@ -1011,6 +1023,7 @@ export function Compose() {
     }
     goWithout.current = coming
     // Every file listed goes, or nothing does.
+    if (!waiting) lookForUnnamed()
     if (filesComing()) return wait()
     if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
     const not = files.rows.filter(r => r.state !== 'kept')
@@ -1039,7 +1052,7 @@ export function Compose() {
         const now = answer && 'same' in answer ? answer : null
         // The newer version opens in this window's place, when nothing was changed in this one.
         const latest = now && !now.same && now.latest ? now.latest : null
-        if (latest) await loadDraft(latest.thread)
+        const filesKnown = !latest || (await loadDraft(latest.thread))
         asksVersion.current = false
         if (finished.current) return
         setChecking(false)
@@ -1053,7 +1066,10 @@ export function Compose() {
           return
         }
         setWaiting(false)
-        const here = latest && messageHolding(latest.id)?.message.loaded !== false && messageHolding(latest.id) ? latest.id : null
+        if (!filesKnown) return refuse('Not sent. This draft was changed on another device, and Mail couldn’t find out what files are on it now. Try again in a moment.')
+        const newest = latest && messageHolding(latest.id)?.message
+        // One with more files than a message can have can't be opened here (mailWindow.tsx).
+        const here = newest && newest.loaded !== false && (newest.attachments?.length ?? 0) <= MOST_FILES ? latest.id : null
         if (here && !changed.current) {
           openLatest(here)
           return refuse('Not sent. This draft was changed on another device. Check who it goes to, then send.')

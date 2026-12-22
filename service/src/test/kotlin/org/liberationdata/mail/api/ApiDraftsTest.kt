@@ -124,6 +124,16 @@ class ApiDraftsTest {
             assertNull(named["adopt"])
         }
         assertEquals("apart", store.draft(apart)!!.adopted)
+        // That Compose put its files on this one is kept from the save that names it (#157), and means nothing for one only named.
+        val withFiles = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c94"
+        for ((rev, more) in listOf(""","server":"$web","serverFiles":true""", "").withIndex()) {
+            val (_, took) = call(port, "PUT", "/api/drafts/$withFiles", draft(id = withFiles, rev = rev + 1L).dropLast(1) + "$more}")
+            assertNull(took["serverFiles"])
+            assertEquals(true, store.draft(withFiles)!!.tookFiles)
+        }
+        store.removeDraft(withFiles, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
+        call(port, "PUT", "/api/drafts/$apart", draft(id = apart, rev = 3).dropLast(1) + ""","openedFrom":"$web","serverFiles":true}""")
+        assertNull(store.draft(apart)!!.tookFiles)
         // One it is to adopt, saved again as the service gave it back (no `server`), is still to be adopted.
         call(port, "PUT", "/api/drafts/$draftId", draft(rev = 2).dropLast(1) + ""","openedFrom":"$web"}""")
         assertNull(store.draft(draftId)!!.adopted)

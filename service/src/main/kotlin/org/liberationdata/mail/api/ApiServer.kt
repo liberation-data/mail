@@ -285,6 +285,9 @@ data class DraftJson(
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val server: String? = null,
+    /** A save only: [server] has files, and Compose put them on this one ([DraftNode.tookFiles], #157). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val serverFiles: Boolean? = null,
     /**
      * The draft made elsewhere whose Bcc Compose hasn't read into this one yet ([DraftNode.bccFrom], #254): "" for none.
      * Given back so Compose reads it as the draft opens again: a draft kept before #254 gives its [DraftNode.adopt] (#257).
@@ -902,6 +905,7 @@ class ApiServer(
                     attachments = given.attachments, sendId = given.sendId, open = given.open, modifiedAt = System.currentTimeMillis(), adopt = adopt,
                     adopted = if (given.server == null && adopt != null) DraftNode.APART else null,
                     bccFrom = given.bccFrom?.take(2048), fromAddress = account?.let { otherFrom(it, given.fromAddress?.take(320)) },
+                    tookFiles = given.serverFiles?.takeIf { it && given.server != null && adopt != null },
                 )
                 // An Undo: sent on another device meanwhile, it must not come back to be sent again.
                 if (account != null && store.draftTombstone(rest)?.let { it.reason == DraftTombstoneNode.DISCARDED && given.rev > it.rev } == true) accounts?.lookForSentDraft(account, rest)

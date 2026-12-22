@@ -26,18 +26,23 @@ object MimeParts {
         val htmls = mutableListOf<String>()
         val files = mutableListOf<MimeAttachment>()
 
-        fun visit(part: Part, id: String) {
+        var apart = false
+
+        fun visit(part: Part, id: String, besideHtml: Boolean) {
             val mime = baseType(part)
             if (mime.startsWith("multipart/")) {
                 val mp = part.content as? Multipart ?: return
-                for (i in 0 until mp.count) visit(mp.getBodyPart(i), if (id.isEmpty()) "$i" else "$id.$i")
+                val alternatives = mime == "multipart/alternative" && hasHtml(part)
+                for (i in 0 until mp.count) visit(mp.getBodyPart(i), if (id.isEmpty()) "$i" else "$id.$i", alternatives)
                 return
             }
             val disposition = runCatching { part.disposition }.getOrNull()?.lowercase(Locale.ROOT)
             val name = runCatching { part.fileName }.getOrNull()?.let { Mime.fileName(it, null, null) }
             val isText = mime == "text/plain" || mime == "text/html"
             if (isText && disposition != Part.ATTACHMENT && name == null) {
-                (if (mime == "text/html") htmls else texts) += Mime.bodyText(bytes(part), mime == "text/html", runCatching { part.contentType }.getOrNull())
+                val data = bytes(part)
+                if (Mime.isApart(mime, besideHtml, data)) apart = true
+                (if (mime == "text/html") htmls else texts) += Mime.bodyText(data, mime == "text/html", runCatching { part.contentType }.getOrNull())
                 return
             }
             val contentId = (part as? MimePart)?.let { runCatching { it.contentID }.getOrNull() }
@@ -53,13 +58,20 @@ object MimeParts {
                 inline = false,
             )
         }
-        visit(root, "")
+        visit(root, "", false)
         val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
         return MessageContent(
             text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             html = html,
             attachments = Mime.markInline(files, html),
+            textApart = apart && html != null,
         )
+    }
+
+    private fun hasHtml(part: Part): Boolean {
+        val mime = baseType(part)
+        val mp = (if (mime.startsWith("multipart/")) part.content as? Multipart else null) ?: return mime == "text/html"
+        return (0 until mp.count).any { hasHtml(mp.getBodyPart(it)) }
     }
 
     /** The part [partId] names in [root]'s tree (as [walk] numbers them), or null. */
