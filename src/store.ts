@@ -145,8 +145,8 @@ const nextStep = (): string => `${stepIds}-${++steps}`
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
  * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
- * the Trash back to Sent or Drafts (Undo) is sent as Archive: out of the Trash with no Inbox, so Gmail shows it in
- * Sent or Drafts again.
+ * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
+ * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
@@ -213,7 +213,7 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
               ...t,
               ...('unread' in change && t.unread === change.unread ? { unread: b.unread } : {}),
               ...('flagged' in change && t.flagged === change.flagged ? { flagged: b.flagged } : {}),
-              // Where the step put it: Undo of Trash to Sent is sent as Archive but shows as Sent.
+              // Where the step put it: Undo of Trash to Sent counts as Archive ([diff]) but shows as Sent.
               ...('mailbox' in change && t.mailbox === to.get(t.id)!.mailbox ? { mailbox: b.mailbox, also: b.also, quiet: b.quiet } : {}),
               ...('quiet' in change && (t.quiet ?? 'none') === change.quiet ? { quiet: b.quiet } : {}),
             }
@@ -347,7 +347,10 @@ export const undo = (): string | null => {
   // nothing here differs: sent mail marked unread is never shown so on an IMAP or Outlook account (#333). Not a thread
   // that was so already (one flagged, of several flagged): the step never sent it, so the service doesn't know it.
   const sent = new Set(last.before.filter(b => Object.keys(diff(b, last.after?.get(b.id) ?? b)).length > 0).map(b => b.id))
-  for (const id of sent) touched.add(id)
+  // Gone from here since (on IMAP one moved in another app comes back as another): the service can't take it back either.
+  const gone = sent.size - now.filter(t => sent.has(t.id)).length
+  if (sink && gone > 0) tellFailed(`Can’t undo this for ${gone === 1 ? 'a conversation' : `${gone} conversations`} moved or deleted since.`)
+  for (const t of now) if (sent.has(t.id)) touched.add(t.id)
   save(
     now.filter(t => sent.has(t.id)).map(t => ({ from: t, to: restore(t) })),
     { id: last.id, undo: true },

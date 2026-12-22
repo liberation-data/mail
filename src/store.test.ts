@@ -607,6 +607,21 @@ describe('saving changes to Gmail', () => {
     expect([get('t-falls').flagged, get('t-ride').flagged]).toEqual([true, false])
   })
 
+  // On an IMAP account one moved in another app comes back as another conversation.
+  it('Undo of a step on a conversation gone since says so, and takes back the rest', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    const sent = sink()
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    store.mergeThreads([], ['t-falls'])
+    store.undo()
+    await settle()
+    expect(said).toEqual(['Can’t undo this for a conversation moved or deleted since.'])
+    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox' }, undo: true }])
+    off()
+  })
+
   it('Undo of a step that never reached the service says nothing more', async () => {
     const said: string[] = []
     const off = store.onChangeFailed(m => said.push(m))

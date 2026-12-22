@@ -842,4 +842,68 @@ class ImapChangesTest {
         assertFailsWith<ChangeFailedException> { changes().undo(did) }
         assertEquals(1, syncAsked)
     }
+
+    /** What a move from the Inbox to the Archive notes of each of [subjects], its answer lost. */
+    private fun lost(vararg subjects: String) = subjects.map { s ->
+        val m = store.messagesOf(listOf(thread(s).id)).single()
+        Did(m.id, m.providerId, from = FolderRole.INBOX, to = FolderRole.ARCHIVE)
+    }
+
+    private fun expunge(name: String, uid: Long) = folder(name).run { setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false); expunge() }
+
+    @Test
+    fun `Undo of a move whose answer was lost takes no message but its own, and moves none when it can't tell`() {
+        folder("Archive")
+        val lunch = append("INBOX", message("Lunch"))
+        // An empty Message-ID, as some senders write, names nothing.
+        val nameless = append("INBOX", message("Nameless", id = ""))
+        sync()
+        val did = lost("Lunch")
+        val none = lost("Nameless")
+        expunge("INBOX", lunch)
+        expunge("INBOX", nameless)
+        // In the Archive, none of them known here: one whose Message-ID only holds this one's, and another with an empty one.
+        append("Archive", message("Another", id = "Old-Lunch@example.com"))
+        append("Archive", message("Another nameless", id = ""))
+        for (d in listOf(did, none)) assertFailsWith<ChangeFailedException> { changes().undo(d) }
+        assertEquals(setOf("Another", "Another nameless") to emptySet(), subjects("Archive") to subjects("INBOX"))
+        // Two copies, either of which may be it.
+        repeat(2) { append("Archive", message("Lunch")) }
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(4 to 0, folder("Archive").messages.size to folder("INBOX").messages.size)
+        assertEquals(3, syncAsked)
+    }
+
+    @Test
+    fun `Undo of a move whose answer was lost puts back those it finds, says one is missing, and the next sync agrees`() {
+        folder("Archive")
+        val uids = listOf("Lunch", "Dinner", "Supper").map { append("INBOX", message(it)) }
+        sync()
+        val did = lost("Lunch", "Dinner", "Supper")
+        val threads = listOf("Lunch", "Supper").map { thread(it).id }
+        uids.forEach { expunge("INBOX", it) }
+        append("Archive", message("Lunch"))
+        append("Archive", message("Supper"))
+        assertFailsWith<ChangeFailedException> { changes().undo(did) }
+        assertEquals(setOf("Lunch", "Supper") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        sync()
+        assertEquals(threads, listOf("Lunch", "Supper").map { thread(it).id })
+        assertEquals(2, store.held(acct).size)
+    }
+
+    @Test
+    fun `Undo of a move whose new UID wasn't found says so before the sync, and moves nothing`() {
+        folder("Archive")
+        append("INBOX", message("Plain", id = null))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val bare = setOf("MOVE", "UIDPLUS")
+        val did = mutableListOf<Did>()
+        // As above: another message lands mid-move, neither with a Message-ID, and the Inbox copy stays marked \Deleted.
+        ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = bare)
+            .apply(thread("Plain").id, ThreadChange(mailbox = "archive")) { did += it }
+        assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
+        assertEquals(setOf("Plain", "Arrived") to emptySet(), subjects("Archive") to subjects("INBOX"))
+        assertEquals(2, syncAsked)
+    }
 }

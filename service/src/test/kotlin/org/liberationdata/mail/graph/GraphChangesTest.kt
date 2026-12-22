@@ -802,4 +802,22 @@ class GraphChangesTest {
         // Mail still has it in the Archive: the sync is asked to put that right.
         assertEquals(1, syncs)
     }
+
+    @Test
+    fun `Undo of a move whose answer was lost leaves the message where another device moved it since, and says so when it is gone`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        ms.move("m1", "F-TRASH")
+        changes.undo(did)
+        assertEquals("F-TRASH", ms.messages.getValue("m1").folder)
+        ms.delete("m1")
+        assertFailsWith<ChangeFailedException> { changes.undo(did) }
+    }
 }
