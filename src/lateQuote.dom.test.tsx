@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { StrictMode } from 'react'
-import { act, cleanup, render, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
 
 /*
@@ -48,8 +48,11 @@ beforeEach(() => {
     const url = decodeURIComponent(input)
     asked.push(url)
     if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
-    if (url.startsWith('/api/threads?ids=')) await until[url.slice('/api/threads?ids='.length)]
-    if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [thread, other].filter(t => t && url.endsWith(`=${t.id}`)), next: null })
+    if (url.startsWith('/api/threads?ids=')) {
+      const ids = url.slice('/api/threads?ids='.length).split(',')
+      await Promise.all(ids.map(id => until[id]))
+      return Response.json({ me: ADA, mine: [ADA], threads: [thread, other].filter(t => t && ids.includes(t.id)), next: null })
+    }
     if (url.startsWith('/api/threads?place=inbox') && other && listed) return Response.json({ me: ADA, mine: [ADA], threads: [other], next: null, total: 1, totals: {} })
     if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: [], next: null, total: 0, totals: {} })
     const read = [thread, other].find(t => t && url === `/api/threads/${t.id}/bodies`)
@@ -164,4 +167,70 @@ it.each([['with its quote in it', { route: `reply:${THREAD}` }], ['once Send was
   const form = await start()
   expect(body(form).textContent).toBe('Yes, Friday')
   expect(asked).not.toContain(`/api/threads?ids=${THREAD}`)
+})
+
+describe('a forward’s draft kept without its text (#371)', () => {
+  /** Its message in [THREAD], older than the first pages; begun from [FIRST], another thread of the conversation. */
+  const forwarding = () => {
+    const before = { ...thread!.latest, id: `gmail:${ADA}:m:before`, at: '2026-01-18T08:00:00Z' }
+    other = { ...thread!, id: FIRST, mailbox: 'inbox', conversation: FIRST, latest: before, messages: [{ ...thread!.messages[0]!, ...before }] }
+    thread = { ...thread!, conversation: FIRST }
+    draft = { ...draft, kind: 'forward', route: `forward=${encodeURIComponent(LEASE)}+:${THREAD}`, threadId: FIRST, inReplyTo: null, to: 'sam@example.org', subject: 'Fwd: Lease', html: '<p>See below</p>' }
+  }
+  const include = async (form: HTMLElement) => {
+    fireEvent.click(within(form).getByRole('button', { name: 'Include it' }))
+    await settle()
+    await settle()
+  }
+  const holdsIt = (form: HTMLElement) => {
+    expect(body(form).textContent).toMatch(/^See below.*Begin forwarded message:/)
+    expect(body(form).textContent).toContain(words)
+    expect(body(form).textContent).not.toContain('Not this')
+    expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
+  }
+
+  it('gets it though only the thread it was begun from is here: the one it names is asked for', async () => {
+    forwarding()
+    listed = true
+    const form = await start()
+    await include(form)
+    holdsIt(form)
+    const { drafts } = await import('./drafts')
+    await act(() => drafts.flushAll())
+    expect(draft).toMatchObject({ route: `forward=${encodeURIComponent(LEASE)}:${THREAD}`, threadId: FIRST, to: 'sam@example.org' })
+    expect(draft.html).toContain(words)
+    // Opened again, its text is in it: not offered once more.
+    cleanup()
+    const again = await start()
+    holdsIt(again)
+    expect(within(again).queryByRole('button', { name: 'Include it' })).toBeNull()
+  })
+
+  it('gets it with neither here', async () => {
+    forwarding()
+    const form = await start()
+    await include(form)
+    holdsIt(form)
+  })
+
+  it('gets it from the one it was begun from, when the one it names has gone', async () => {
+    forwarding()
+    const id = '<lease@example.org>'
+    other = { ...thread!, id: FIRST, conversation: FIRST, messages: [{ ...thread!.messages[0]!, messageId: id }] }
+    thread = null
+    draft = { ...draft, route: `forward=${encodeURIComponent(id)}+:${THREAD}` }
+    const form = await start()
+    await include(form)
+    holdsIt(form)
+  })
+
+  it('says so when neither has it any more', async () => {
+    forwarding()
+    listed = true
+    thread = null
+    const form = await start()
+    await include(form)
+    expect(body(form).textContent).toBe('See below')
+    expect(within(form).getByRole('button', { name: 'Send without it' })).toBeTruthy()
+  })
 })

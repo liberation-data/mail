@@ -1268,7 +1268,7 @@ describe('A forward whose text is still on its way (#86)', () => {
       latest: { id: m, from: null, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' },
       messages: [{ id: m, from: { email: 'tess@harbourside.example', name: 'Tess Calder' }, to: [], at: '2026-12-19T01:00:00Z', snippet: 'The whole' }] })
     const held = [json('t-first', 'm-first'), json('t-fwd', 'm-fwd')]
-    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: held.filter(t => url.endsWith(`=${t.id}`)), next: null }))))
+    vi.stubGlobal('fetch', (url: string) => (String(url).endsWith('/bodies') ? bodies(url) : Promise.resolve(Response.json({ me: null, threads: held.filter(t => decodeURIComponent(url).split('=')[1]!.split(',').includes(t.id)), next: null }))))
     const again = open(`draft:${drafts.items[0]!.id}`)
     press(again.form(), 'Include it')
     await settle()
