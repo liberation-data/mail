@@ -17,6 +17,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** Actions on a Microsoft account (#217) and their Undo, against a made-up Graph: nothing here reaches Microsoft. */
@@ -526,6 +528,39 @@ class GraphChangesTest {
         ms.refuseConversations = true
         apply(ThreadChange(unread = false))
         assertTrue(ms.messages.values.all { it.isRead })
+    }
+
+    @Test
+    fun `a conversation split here is listed by its id at Graph, and only the part marked is changed (#332)`() {
+        // An id as Graph's are, and with a quote, which the filter doubles.
+        val c = "AAQk+a/b'c=="
+        ms.deliver(msg("m1", read = true, conversation = c))
+        ms.deliver(msg("m2", read = true, conversation = c))
+        // A copy of m2, so the part split off holds two messages.
+        ms.deliver(msg("m3", read = true, conversation = c).copy(internetMessageId = "<m2@example.com>"))
+        sync()
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(acct, "m2")))
+        val part = thread("m2")
+        assertEquals(part, thread("m3"))
+        assertNotEquals(part, thread("m1"))
+        ms.messages.values.forEach { it.isRead = false }
+        apply(ThreadChange(unread = false), part)
+        assertEquals(1, listings())
+        assertEquals(listOf("m2", "m3"), patched())
+        assertFalse(ms.messages.getValue("m1").isRead)
+    }
+
+    @Test
+    fun `a conversation's listing told to wait longer than the window does is too slow, and nothing is changed (#332)`() {
+        two()
+        ms.retryAfter = "30"
+        ms.throttle.set(1)
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = false), within = 3_000) }
+        assertEquals(GraphChanges.TOO_SLOW, e.message)
+        assertEquals(1, listings())
+        assertEquals(emptyList(), patched())
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        assertEquals(1, syncs)
     }
 
     @Test
