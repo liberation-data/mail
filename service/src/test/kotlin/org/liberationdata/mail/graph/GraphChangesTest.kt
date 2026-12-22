@@ -742,6 +742,29 @@ class GraphChangesTest {
     }
 
     @Test
+    fun `Undo takes back a move whose answer was lost, before a sync has found it made`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val was = now()
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        ms.throttleLookups = true
+        val did = mutableListOf<Did>()
+        assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
+        ms.throttleLookups = false
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        // Mail still has it in the Inbox.
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        changes.undo(did)
+        assertEquals(was, now())
+        // Asked again, it is where it was: nothing is moved.
+        val moved = moves()
+        changes.undo(did)
+        assertEquals(was to moved, now() to moves())
+    }
+
+    @Test
     fun `Undo puts a draft back in Drafts, and unflags one stored since as another version`() {
         ms.deliver(msg("m1", read = true))
         ms.deliver(msg("m2", folder = "F-DRAFTS", read = true, from = email).copy(isDraft = true))
