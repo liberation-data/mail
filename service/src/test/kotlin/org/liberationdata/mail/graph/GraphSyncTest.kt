@@ -369,6 +369,30 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `mail deleted or moved in Outlook after a page of a listing brought it, and said to be gone by a later page, goes, in every folder (#348)`() {
+        val folders = listOf("F-INBOX", "F-SENT", "F-ARCHIVE", "F-TRASH", "F-JUNK")
+        for (folder in folders) for (i in 1..6) ms.deliver(msg("$folder-$i", folder, minute = i.toLong()))
+        fun elsewhere(folder: String) = if (folder == "F-ARCHIVE") "F-INBOX" else "F-ARCHIVE"
+        // An early page of each brings its newest two; a later one says they are gone.
+        val told = mutableSetOf<String>()
+        ms.onLaterPage = {
+            for (folder in folders) if (folder !in told && held().containsAll(listOf("$folder-6", "$folder-5"))) {
+                told += folder
+                ms.givenAgain += setOf("$folder-6", "$folder-5")
+                // Not said by the folder it goes to: only this one's listing tells.
+                ms.quietly {
+                    ms.delete("$folder-6")
+                    ms.move("$folder-5", elsewhere(folder))
+                }
+            }
+        }
+        sync()
+        assertEquals(folders.toSet(), told)
+        assertEquals(folders.flatMap { f -> (1..5).map { "$f-$it" } }.toSet(), held())
+        for (folder in folders) assertEquals(if (folder == "F-ARCHIVE") setOf(Gmail.INBOX, Gmail.UNREAD) else setOf(Gmail.UNREAD), labels("$folder-5"), folder)
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
