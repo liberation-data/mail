@@ -195,11 +195,11 @@ class GmailClient(
      */
     fun aliases(): List<String> = sendAs(BACKGROUND).filter { it.second }.map { it.first }
 
-    /** Each verified send-as address, lower case, and whether it is the person's own. */
+    /** Each verified send-as address, lower case, and whether it is the person's own: a `treatAsAlias` left out is false, as JSON from Google may leave a false out. */
     private fun sendAs(urgent: () -> Boolean): List<Pair<String, Boolean>> =
         get("/settings/sendAs", GmailCall.SEND_AS_LIST, urgent).path("sendAs").mapNotNull { n ->
             val email = n.path("sendAsEmail").asText("").trim().lowercase().takeIf { '@' in it && n.path("verificationStatus").asText("accepted") == "accepted" }
-            email?.let { it to (n.path("isPrimary").asBoolean(false) || n.path("treatAsAlias").asBoolean(true)) }
+            email?.let { it to (n.path("isPrimary").asBoolean(false) || n.path("treatAsAlias").asBoolean(false)) }
         }
 
     /**

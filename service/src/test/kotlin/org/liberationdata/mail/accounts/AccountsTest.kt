@@ -73,6 +73,8 @@ class AccountsTest {
             mapOf("sendAsEmail" to "Ada.L@Example.net", "treatAsAlias" to true, "verificationStatus" to "accepted"),
             mapOf("sendAsEmail" to "unproven@example.net", "treatAsAlias" to true, "verificationStatus" to "pending"),
             mapOf("sendAsEmail" to "manager@example.org", "treatAsAlias" to false, "verificationStatus" to "accepted"),
+            // Its false left out, as JSON from Google may have it.
+            mapOf("sendAsEmail" to "team@example.org", "verificationStatus" to "accepted"),
         )
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { ex ->
