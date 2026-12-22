@@ -416,6 +416,31 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `mail taken out of a folder in Outlook and put back, each said by a page of one listing, is here still (#348)`() {
+        for (i in 1..9) ms.deliver(msg("m$i"))
+        sync()
+        // Three pages of what changed: the second says m1 and m2 are gone (to a folder Mail doesn't sync, and Archive), the third that they are back.
+        for (i in 1..9) ms.flag("m$i")
+        ms.givenAgain += setOf("m1", "m2")
+        var back = false
+        ms.onLaterPage = { offset ->
+            // Not said by Archive: only the Inbox's listing tells.
+            if (offset == 3) ms.quietly {
+                ms.move("m1", "F-OWN")
+                ms.move("m2", "F-ARCHIVE")
+            } else if (offset == 6) {
+                assertNull(labels("m1"))
+                assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
+                back = true
+                ms.quietly { for (id in listOf("m1", "m2")) ms.move(id, "F-INBOX") }
+            }
+        }
+        sync()
+        assertTrue(back)
+        for (id in listOf("m1", "m2")) assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD, Gmail.STARRED), labels(id), id)
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
