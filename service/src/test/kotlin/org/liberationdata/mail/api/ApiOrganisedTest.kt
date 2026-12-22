@@ -11,6 +11,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
+import org.liberationdata.mail.invites.Organised
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
@@ -84,14 +85,14 @@ class ApiOrganisedTest {
     }
 
     /** A message with a calendar part, from [from], in [labels]. */
-    private fun message(id: String, at: Long, from: String, calendar: String, labels: List<String> = listOf("INBOX")): String {
+    private fun message(id: String, at: Long, from: String, calendar: String, labels: List<String> = listOf("INBOX"), tell: Boolean = true): String {
         val m = GmailMessage(id, "t-$id", labels, "", at, 100, "multipart/mixed", mapOf("from" to from, "to" to "ada.lovelace@example.org", "subject" to "Accepted: Planning"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
         val mid = Ids.message(acct, id)
         store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, "t-$id"), null, listOf(
             AttachmentNode("$mid:a:0", mid, acct, Ids.thread(acct, "t-$id"), at, "0", null, "invite.ics", "text/calendar", calendar.length.toLong(), inline = false, listed = true,
                 localPath = files.saveFile("$mid:a:0", calendar.toByteArray())),
-        ))))
+        ))), tell = tell)
         return mid
     }
 
@@ -131,14 +132,14 @@ class ApiOrganisedTest {
         assertEquals(eventId, mine["organised"])
         assertEquals(false, mine["answerable"])
         assertNull(mine["why"])
-        assertEquals(listOf(mapOf("email" to "sushila.rao@example.com", "name" to "Sushila Rao", "answer" to null), mapOf("email" to "bo@example.net", "name" to null, "answer" to null)), mine["guestAnswers"])
+        assertEquals(listOf(mapOf("email" to "sushila.rao@example.com", "name" to "Sushila Rao", "answer" to null, "passedTo" to null), mapOf("email" to "bo@example.net", "name" to null, "answer" to null, "passedTo" to null)), mine["guestAnswers"])
 
         // Sushila accepts: her reply's banner says so, and the event's shows it.
         val uid = invite.uid
         val yes = message("r1", 2_000_000_100_000, "Sushila Rao <Sushila.Rao@example.com>", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
         val said = banner(yes)!!
         assertEquals("reply", said["method"])
-        assertEquals(mapOf("email" to "sushila.rao@example.com", "name" to "Someone", "answer" to "accepted"), said["reply"])
+        assertEquals(mapOf("email" to "sushila.rao@example.com", "name" to "Someone", "answer" to "accepted", "passedTo" to null, "answeredFor" to null), said["reply"])
         assertEquals("Planning", said["summary"])
         // Bo's reply that answers for Sushila too counts only for Bo, whose line it doesn't have: nothing changes.
         message("r2", 2_000_000_200_000, "bo@example.net", reply(uid, "sushila.rao@example.com" to "DECLINED"))
@@ -166,6 +167,69 @@ class ApiOrganisedTest {
         assertTrue("DESCRIPTION:Bring the numbers.\\n\\nInvited: Sushila Rao\\, bo@example.net" in lines, publish)
         assertTrue(lines.any { it.startsWith("BEGIN:VTIMEZONE") } && "DTSTART;TZID=Australia/Sydney:20261222T080000" in lines)
         assertEquals(404, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/organised/${enc("$acct:o:nothing")}/calendar")).GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode())
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!what()) {
+            check(System.currentTimeMillis() < until) { "it never came" }
+            Thread.sleep(20)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun answers(copy: String) = (banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>).map { it["answer"] }
+
+    @Test
+    fun `a reply counts as it arrives, its own banner never opened, however many calendar parts come after it (#244)`() {
+        val sendId = "late-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        message("r1", 2_000_000_100_000, "Sushila Rao <sushila.rao@example.com>", reply(uid, "sushila.rao@example.com" to "DECLINED"))
+        // More invitations after it than a banner's look ever read (the latest 200).
+        for (i in 1..210) message("x$i", 2_000_000_200_000 + i * 1000L, "someone@example.com", reply("other-$i@example.com", "ada.lovelace@example.org" to "NEEDS-ACTION").replace("METHOD:REPLY", "METHOD:REQUEST"))
+        waitFor { answers(copy) == listOf("declined", null) }
+    }
+
+    @Test
+    fun `the pass at start waits for the window's first pages, so the accounts have started and the window goes first (#244)`() {
+        val sendId = "start-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // As an older Mail kept it: stored, no one told.
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"), tell = false)
+        fun answers() = Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.answer }
+        val firstPages = FirstPages(fallbackMillis = 60_000)
+        val restarted = ApiServer(store, null, ServerSocket(0).use { it.localPort }, files = files, secret = secret, firstPages = firstPages)
+        try {
+            restarted.start()
+            Thread.sleep(500)
+            assertEquals(listOf(null, null), answers())
+            firstPages.open()
+            waitFor { answers() == listOf("accepted", null) }
+        } finally {
+            restarted.stop()
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a guest who passes it on isn't counted, nor is the one they passed it to, and the banners say so (#244)`() {
+        val sendId = "passed-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val passed = message("r1", 2_000_000_100_000, "bo@example.net", reply(uid, "bo@example.net" to "DELEGATED").replace("PARTSTAT=DELEGATED;", "PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:kai@example.com\";"))
+        assertEquals(mapOf("email" to "bo@example.net", "name" to "Someone", "answer" to null, "passedTo" to mapOf("email" to "kai@example.com", "name" to null), "answeredFor" to null), banner(passed)!!["reply"])
+        val forBo = message("r2", 2_000_000_200_000, "kai@example.com", reply(uid, "kai@example.com" to "ACCEPTED").replace("PARTSTAT=ACCEPTED;", "PARTSTAT=ACCEPTED;DELEGATED-FROM=\"mailto:bo@example.net\";"))
+        val said = banner(forBo)!!
+        assertEquals("reply", said["method"])
+        assertEquals(mapOf("email" to "kai@example.com", "name" to "Someone", "answer" to "accepted", "passedTo" to null, "answeredFor" to mapOf("email" to "bo@example.net", "name" to null)), said["reply"])
+        val guests = banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>
+        assertEquals(listOf(null, null), guests.map { it["answer"] })
+        // As the delegate's own reply names them.
+        assertEquals(listOf(null, mapOf("email" to "kai@example.com", "name" to "Someone")), guests.map { it["passedTo"] })
     }
 
     @Test

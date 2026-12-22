@@ -7,6 +7,7 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.addressed
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.OrganisedEventNode
@@ -23,8 +24,8 @@ import java.util.Locale
 /*
  * Invitations sent from Mail (#238): GNOME Calendar can't send them, so Mail does. The page gives the meeting as the
  * person set it ([NewEvent]); the service writes the mail and its REQUEST ([InviteRequest]), sends it as any message
- * (the Outbox, Undo, OnceOutbox), keeps the event ([OrganisedEventNode]) once it has gone, follows the guests' replies,
- * and makes the organiser's own copy for their calendar app ([publish]).
+ * (the Outbox, Undo, OnceOutbox), keeps the event ([OrganisedEventNode]) once it has gone, counts the guests' replies
+ * as they arrive ([countReplies], [GuestReplies]), and makes the organiser's own copy for their calendar app ([publish]).
  */
 
 /** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name). */
@@ -44,14 +45,31 @@ data class NewEvent(
     val note: String? = null,
 )
 
-/** A guest of an event organised here, and their answer as their replies say it (accepted, tentative, declined; null: none yet). */
-data class Guest(val email: String, val name: String?, val answer: String? = null, val at: Long? = null, val message: String? = null)
+/**
+ * A guest of an event organised here, and their answer as their own replies say it (accepted, tentative, declined; null:
+ * none yet), [at] the time of the reply that said it, [message] its message. [delegate]: who they passed it on to, as
+ * their reply or the delegate's says (#244), which counts for nothing. Kept as JSON: one an older Mail wrote has no
+ * [delegate], read as none.
+ */
+data class Guest(
+    val email: String,
+    val name: String?,
+    val answer: String? = null,
+    val at: Long? = null,
+    val message: String? = null,
+    val delegate: Party? = null,
+    val delegatedAt: Long? = null,
+)
 
-/** A guest as the banner shows them. */
-data class GuestJson(val email: String, val name: String?, val answer: String?)
+/** A guest as the banner shows them: [passedTo], who they passed the invitation on to, if they did. */
+data class GuestJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null)
 
-/** A reply to an event organised here, as its banner shows it: who, and what they answered. */
-data class ReplyJson(val email: String, val name: String?, val answer: String)
+/**
+ * A reply to an event organised here, as its banner shows it: who, and what they answered. A guest passing it on:
+ * [passedTo], no answer. A delegate answering for a guest: their own address and answer, [answeredFor] the guest; it
+ * isn't counted.
+ */
+data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null)
 
 /** A METHOD:REPLY's event: what Mail reads of a guest's answer. */
 data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>) {
@@ -83,6 +101,8 @@ class Organised(
     private val fileOf: (AttachmentNode) -> Path?,
     private val here: () -> ZoneId = { ZoneId.systemDefault() },
     private val now: () -> Instant = { Instant.now() },
+    /** Only the files already on disk: what a banner reads replies from ([current]). */
+    private val onDisk: (AttachmentNode) -> Path? = fileOf,
 ) {
     /**
      * The send that invites [asked]'s To to [e], from the account it names ([organizerName] its name, if Mail has one),
@@ -159,67 +179,144 @@ class Organised(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SeenReply?>?) = size > SEEN_KEPT
     })
 
-    private fun replyIn(m: MessageNode, files: List<AttachmentNode>): SeenReply? {
-        synchronized(seen) { if (seen.containsKey(m.id)) return seen[m.id] }
+    /** [m]'s reply, if it has one, and whether its calendar files could all be read ([open]): one that couldn't is read again next time. */
+    private fun replyIn(m: MessageNode, files: List<AttachmentNode>, open: (AttachmentNode) -> Path?): Pair<SeenReply?, Boolean> {
+        synchronized(seen) { if (seen.containsKey(m.id)) return seen[m.id] to true }
         var all = true
         for (a in files.filter(Invites::calendarFile).take(4)) {
-            val bytes = runCatching { fileOf(a)?.let { p -> Files.newInputStream(p).use { it.readNBytes(ICalendar.MOST_BYTES + 1) } } }.getOrNull()
+            // One its provider won't give has nothing to read, ever.
+            if (a.failed == true && a.localPath == null) continue
+            val bytes = runCatching { open(a)?.let { p -> Files.newInputStream(p).use { it.readNBytes(ICalendar.MOST_BYTES + 1) } } }.getOrNull()
             if (bytes == null) { all = false; continue }
-            ReplyCalendar.read(bytes)?.let { r -> return SeenReply(r, m.fromEmail, m.at ?: 0).also { seen[m.id] = it } }
+            ReplyCalendar.read(bytes)?.let { r -> return SeenReply(r, m.fromEmail, m.at ?: 0).also { seen[m.id] = it } to true }
         }
-        // One whose file couldn't be read now is looked at again next time.
         if (all) seen[m.id] = null
-        return null
+        return null to all
     }
 
+    /** What a reply says of a guest: their own answer, which counts; or that it was passed on, which doesn't. */
+    internal enum class Said { ANSWER, PASSED_ON, FOR_GUEST }
+
     /**
-     * The guest whose answer [r] gives, as [e]'s guests: only the ATTENDEE line whose address is the one the reply came
-     * from, and only one of the guests'. A reply from anyone else for that guest (a delegate, a forward) changes nothing.
+     * What a reply says of guest [guest]: their [answer] ([Said.ANSWER], the one that counts), or that they passed the
+     * invitation on to [delegate] ([Said.PASSED_ON]), or the delegate's own answer for them ([Said.FOR_GUEST], shown, not
+     * counted). [line]: the reply's ATTENDEE line it goes by.
      */
-    private fun answerOf(e: OrganisedEventNode, guests: List<Guest>, r: SeenReply): Pair<Int, Answer>? {
+    internal data class Heard(val guest: Int, val said: Said, val line: Attendee, val answer: Answer?, val delegate: Party?)
+
+    /**
+     * What [r] says of [e]'s [guests], by the From rule: only the ATTENDEE line whose address is the one the reply came
+     * from is read. A guest's own line gives their answer; a guest's PARTSTAT=DELEGATED, and a delegate's own line
+     * naming a guest in DELEGATED-FROM, only who it went to. A reply from anyone else for a guest (a forward, a line for
+     * another guest) says nothing.
+     */
+    private fun heard(e: OrganisedEventNode, guests: List<Guest>, r: SeenReply): Heard? {
         if (r.reply.uid != e.uid || r.reply.sequence < e.sequence) return null
         val from = r.from?.let(Invites::normal) ?: return null
         val line = r.reply.attendees.firstOrNull { Invites.normal(it.party.email) == from } ?: return null
-        val answer = Answer.ofPartstat(line.partstat) ?: return null
-        val i = guests.indexOfFirst { Invites.normal(it.email) == from }
-        return if (i < 0) null else i to answer
+        fun guest(email: String) = guests.indexOfFirst { Invites.normal(it.email) == Invites.normal(email) }.takeIf { it >= 0 }
+        /** The first address of a DELEGATED-TO or DELEGATED-FROM, with the name the reply gives it, if any. */
+        fun named(param: String?): Party? {
+            val email = param?.split(',')?.firstNotNullOfOrNull { Invitation.address(it.trim().trim('"')) } ?: return null
+            return r.reply.attendees.firstOrNull { Invites.normal(it.party.email) == Invites.normal(email) }?.party ?: Party(email, null)
+        }
+        val own = guest(from)
+        if (own != null) {
+            if (line.partstat == "DELEGATED") return named(line.prop.param("DELEGATED-TO"))?.let { Heard(own, Said.PASSED_ON, line, null, it) }
+            return Answer.ofPartstat(line.partstat)?.let { Heard(own, Said.ANSWER, line, it, null) }
+        }
+        val forGuest = named(line.prop.param("DELEGATED-FROM"))?.let { guest(it.email) } ?: return null
+        return Heard(forGuest, Said.FOR_GUEST, line, Answer.ofPartstat(line.partstat), line.party)
+    }
+
+    /** What [count] found: [read] false when a calendar file couldn't be read now; else the event as kept after, and what it heard, if [m] answers one. */
+    internal class Count(val read: Boolean, val event: OrganisedEventNode? = null, val heard: Heard? = null)
+
+    /** Event writes, one at a time: each reads the guests as kept and writes them back. */
+    private val counting = Any()
+
+    /**
+     * Counts [m]'s reply, if it is one to an event [m]'s account organised here (its files opened by [open]): the
+     * guest's answer kept, the newest of theirs counting, and who it was passed on to, if it was.
+     */
+    internal fun count(m: MessageNode, files: List<AttachmentNode>, open: (AttachmentNode) -> Path? = fileOf): Count {
+        val (r, read) = replyIn(m, files, open)
+        if (r == null) return Count(read)
+        val id = OrganisedEventNode.idOf(m.account, r.reply.uid)
+        synchronized(counting) {
+            val e = store.organisedEvent(id) ?: return Count(true)
+            val guests = guests(e).toMutableList()
+            val h = heard(e, guests, r) ?: return Count(true, e)
+            val g = guests[h.guest]
+            val next = when (h.said) {
+                Said.ANSWER -> if ((g.at != null && g.at > r.at) || (g.answer == h.answer!!.json && g.message == m.id)) g else g.copy(answer = h.answer.json, at = r.at, message = m.id)
+                else -> if ((g.delegatedAt != null && g.delegatedAt > r.at) || g.delegate == h.delegate) g else g.copy(delegate = h.delegate, delegatedAt = r.at)
+            }
+            if (next == g) return Count(true, e, h)
+            guests[h.guest] = next
+            val kept = e.copy(guests = JSON.writeValueAsString(guests))
+            // The window told, so a banner on its Sent copy shows it without being opened again.
+            runCatching { store.saveOrganisedEvent(kept) }.onSuccess { store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id)) }
+            return Count(true, kept, h)
+        }
     }
 
     /**
-     * [e] with its guests' answers as the replies that came since it was sent say them (among the account's latest
-     * [REPLIES] calendar parts since then, fetched if need be), the newest reply of each guest counting; kept if changed.
+     * Counts the replies among [account]'s calendar parts not read for one yet (#244): those that came since it was last
+     * read, and, once, those an older Mail kept, which have no mark. Only from a little before its first event organised
+     * here went; newest first, [BATCH] at a time, each part marked once its message has been read, so a pass that is
+     * stopped ([stop]) or runs again goes on where it was. One whose file [open] can't give now is left for a later pass,
+     * [failed] told of it; one [wait] says to leave is not tried in this one. Reads [most] messages at most; gives how many.
      */
-    fun withAnswers(e: OrganisedEventNode): OrganisedEventNode {
-        val files = store.calendarFilesSince(e.account, e.sentAt - CLOCKS, REPLIES).groupBy { it.messageId }
-        if (files.isEmpty()) return e
-        val messages = store.messages(files.keys).associateBy { it.id }
-        val guests = guests(e).toMutableList()
-        var changed = false
-        for ((id, list) in files) {
-            val m = messages[id] ?: continue
-            val r = replyIn(m, list) ?: continue
-            val (i, answer) = answerOf(e, guests, r) ?: continue
-            val g = guests[i]
-            if (g.at != null && g.at > r.at) continue
-            if (g.answer == answer.json && g.message == id) continue
-            guests[i] = g.copy(answer = answer.json, at = r.at, message = id)
-            changed = true
+    fun countReplies(
+        account: String,
+        open: (AttachmentNode) -> Path? = onDisk,
+        most: Int = Int.MAX_VALUE,
+        wait: (message: String) -> Boolean = { false },
+        failed: (message: String) -> Unit = {},
+        stop: () -> Boolean = { false },
+    ): Int {
+        val since = (store.firstOrganised(account) ?: return 0) - CLOCKS
+        // Parts left unread in this pass: still unmarked, so passed over by count rather than by mark.
+        val left = HashSet<String>()
+        var done = 0
+        while (done < most && !stop()) {
+            val page = store.repliesUnread(account, since, BATCH + left.size).filter { it.id !in left }.groupBy { it.messageId }
+            if (page.isEmpty()) return done
+            val messages = store.messages(page.keys).associateBy { it.id }
+            val files = store.attachmentsOf(page.keys)
+            for ((id, parts) in page) {
+                if (done >= most || stop()) return done
+                val m = messages[id]
+                if (m != null && wait(id)) { left += parts.map { it.id }; continue }
+                val c = if (m == null) Count(true) else count(m, files[id].orEmpty(), open)
+                done++
+                if (c.read) store.markRepliesRead(parts.map { it.id }.toSet() + files[id].orEmpty().filter(Invites::calendarFile).map { it.id })
+                else { left += parts.map { it.id }; failed(id) }
+            }
         }
-        if (!changed) return e
-        val next = e.copy(guests = JSON.writeValueAsString(guests))
-        runCatching { store.saveOrganisedEvent(next) }
-        return next
+        return done
     }
 
-    /** The reply on [m], if it answers an event [m]'s account organised here: who, and their answer, that event kept up to date. */
+    /** [e] with its guests' answers as kept, the replies among the files on disk not read yet counted first. */
+    fun current(e: OrganisedEventNode): OrganisedEventNode {
+        // A banner only reads: if counting fails here (a store write), it shows the answers kept so far; the background pass counts again.
+        runCatching { countReplies(e.account, onDisk, most = BATCH) }
+        return store.organisedEvent(e.id) ?: e
+    }
+
+    /** The reply on [m], if it is about an event [m]'s account organised here: who, and what it says, that event kept up to date. */
     fun reply(m: MessageNode, files: List<AttachmentNode>): Pair<OrganisedEventNode, ReplyJson>? {
-        val r = replyIn(m, files) ?: return null
-        val e = store.organisedEvent(OrganisedEventNode.idOf(m.account, r.reply.uid)) ?: return null
-        val (i, answer) = answerOf(e, guests(e), r) ?: return null
-        val kept = withAnswers(e)
-        val g = guests(kept)[i]
-        val line = r.reply.attendees.first { Invites.normal(it.party.email) == Invites.normal(g.email) }
-        return kept to ReplyJson(g.email, line.party.name ?: m.fromName?.takeIf { it.isNotBlank() } ?: g.name, answer.json)
+        val c = count(m, files)
+        val e = c.event ?: return null
+        val h = c.heard ?: return null
+        val g = guests(e)[h.guest]
+        val name = h.line.party.name ?: m.fromName?.takeIf { it.isNotBlank() }
+        return e to when (h.said) {
+            Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json)
+            Said.PASSED_ON -> ReplyJson(g.email, name ?: g.name, null, passedTo = h.delegate!!.let { PartyJson(it.email, it.name) })
+            Said.FOR_GUEST -> ReplyJson(h.line.party.email, name, h.answer?.json, answeredFor = PartyJson(g.email, g.name))
+        }
     }
 
     /**
@@ -241,8 +338,8 @@ class Organised(
         const val MAX_TEXT = 2000
         const val MAX_NOTE = 20_000
         const val MAX_GUESTS = 100
-        /** The most calendar parts looked through for replies, newest first. */
-        const val REPLIES = 200
+        /** The calendar parts read for replies at a time ([countReplies]), and at most when a banner asks ([current]). */
+        const val BATCH = 50
         private const val SEEN_KEPT = 4000
         /** Replies are looked for from a little before the send: a server's clock can be behind this computer's. */
         private const val CLOCKS = 10 * 60_000L

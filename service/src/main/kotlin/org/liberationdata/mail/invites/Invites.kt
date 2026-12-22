@@ -82,7 +82,7 @@ class Invites(
     /** Whether [account]'s provider puts the invitations it gets in a calendar of its own ([ProviderCalendar]). */
     private val ownCalendar: (account: String) -> Boolean = { ProviderCalendar.adds(it) },
     /** Events organised from Mail (#238), and their replies. */
-    val organised: Organised = Organised(store, fileOf, here),
+    val organised: Organised = Organised(store, fileOf, here, onDisk = onDisk),
 ) {
     /** The invitation on message [id], with [account]'s part in it; null when it has none Mail can read. */
     fun of(id: String): Pair<Invitation, Attendee?>? = read(id)?.let { (_, invite, me) -> invite to me }
@@ -161,9 +161,9 @@ class Invites(
         val (m, invite, me) = read(id) ?: return replyJson(id)
         val account = Ids.accountOf(id) ?: return null
         val event = eventOf(account, invite)
-        // Sent from Mail: who has answered what, as their replies say.
+        // Sent from Mail: who has answered what, as their replies say (counted as they come, those on disk not yet read first).
         val ours = if (invite.method == "REQUEST" && invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
-            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))?.let(organised::withAnswers)
+            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))?.let(organised::current)
         } else null
         val answered = store.inviteAnswer(event)
         val kept = answered?.takeIf { it.sequence >= invite.sequence }
@@ -185,7 +185,7 @@ class Invites(
             answerable = !invite.cancelled && why == null && ours == null,
             why = why,
             organised = ours?.id,
-            guestAnswers = ours?.let { e -> organised.guests(e).map { GuestJson(it.email, it.name, it.answer) } },
+            guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) } },
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
     }

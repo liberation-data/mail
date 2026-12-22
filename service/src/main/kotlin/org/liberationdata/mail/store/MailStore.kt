@@ -178,6 +178,29 @@ class MailStore(private val file: Path) : AutoCloseable {
         QuerySpecification.withStatement("MATCH (e:OrganisedEvent {id: \$id}) RETURN properties(e)").bind(mapOf("id" to id)).transform(OrganisedEventNode::class.java),
     ).firstOrNull()
 
+    /** When [account]'s first event organised here went, epoch millis; null for none. */
+    fun firstOrganised(account: String): Long? = pm.query(
+        QuerySpecification.withStatement("MATCH (e:OrganisedEvent) WHERE e.account = \$a RETURN e.sentAt ORDER BY e.sentAt LIMIT 1")
+            .bind(mapOf("a" to account)).transform(Long::class.javaObjectType),
+    ).firstOrNull()
+
+    /**
+     * [account]'s calendar parts of messages from [since] (epoch millis) on not yet read for a guest's reply
+     * ([AttachmentNode.replyRead], #244), the latest [limit], newest first.
+     */
+    fun repliesUnread(account: String, since: Long, limit: Int): List<AttachmentNode> = pm.query(
+        QuerySpecification.withStatement(
+            "MATCH (a:Attachment) WHERE a.account = \$a AND a.at >= \$since AND a.mimeType IN \$types AND a.replyRead IS NULL RETURN properties(a) ORDER BY a.at DESC LIMIT \$n",
+        ).bind(mapOf("a" to account, "since" to since, "types" to CALENDAR_TYPES, "n" to limit)).transform(AttachmentNode::class.java),
+    )
+
+    /** These calendar parts' messages have been read for a guest's reply (#244). */
+    fun markRepliesRead(ids: Collection<String>) {
+        if (ids.isNotEmpty()) transaction {
+            exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.replyRead = true", mapOf("ids" to ids.toList()))
+        }
+    }
+
     /** Keeps [e] (a new one, or its guests' answers changed); not once its account has been signed out of. */
     fun saveOrganisedEvent(e: OrganisedEventNode): Unit = transaction {
         if (account(e.account) != null) gom.save(e, nullPolicy = NullPolicy.CLEAR)
@@ -1954,7 +1977,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     companion object {
         const val DB = "mail"
-        /** The types a calendar part is stored as ([calendarFilesSince]). */
+        /** The types a calendar part is stored as ([calendarFilesSince], [repliesUnread]). */
         private val CALENDAR_TYPES = listOf("text/calendar", "application/ics", "application/x-ics")
 
         private const val DEPARTED_KEPT = 5_000

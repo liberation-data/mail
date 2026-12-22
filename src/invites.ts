@@ -9,7 +9,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
-import { SOURCE } from './source'
+import { setAnswersTold, SOURCE } from './source'
 
 export type InviteAnswer = 'accepted' | 'tentative' | 'declined'
 
@@ -18,9 +18,21 @@ export interface InviteParty {
   readonly name: string | null
 }
 
-/** A guest of an event sent from Mail (#238), and their answer as their replies say; null for none yet. */
+/** A guest of an event sent from Mail (#238), and their answer as their own replies say; null for none yet. */
 export interface GuestAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
+  /** Who they passed the invitation on to, if they did (#244): that one's answer isn't counted. */
+  readonly passedTo?: InviteParty | null
+}
+
+/**
+ * A reply to an event sent from Mail: who answered, and what. A guest passing it on: `passedTo`, no answer. Someone
+ * answering for a guest who passed it to them: their own address and answer, `answeredFor` the guest; not counted (#244).
+ */
+export interface ReplyAnswer extends InviteParty {
+  readonly answer: InviteAnswer | null
+  readonly passedTo?: InviteParty | null
+  readonly answeredFor?: InviteParty | null
 }
 
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
@@ -57,7 +69,7 @@ export interface Invite {
   /** Its guests, in the order invited, and their answers. */
   readonly guestAnswers?: readonly GuestAnswer[] | null
   /** On a reply to it: who answered, and what. */
-  readonly reply?: (InviteParty & { readonly answer: InviteAnswer }) | null
+  readonly reply?: ReplyAnswer | null
   /**
    * This person's answer, yes or maybe, went from Mail and its event was for their calendar app (#289): on an
    * invitation, the answer it shows; on a cancellation, the one before it. Never where the account's provider keeps
@@ -83,20 +95,27 @@ export const calendarFile = (a: Attachment): boolean => {
 const asked = new Map<string, Promise<Invite | null>>()
 /** The event each message asked about is for, so an answer that goes asks again for every copy of it. */
 const eventOf = new Map<string, string>()
+/** The event organised here each Sent copy asked about is, so a guest's answer counted asks again for it (#244). */
+const organisedOf = new Map<string, string>()
+/** The invitation each message last had from the service: what a banner asked again keeps when the service fails, not none. */
+const lastOf = new Map<string, Invite>()
 
-/** The invitation on message [id], from the service; null for none (or none Mail can read). Asked once, until [forgetInvite]. */
+/** The invitation on message [id], from the service; null for none (or none Mail can read), or the one it had when asked again fails. Asked once, until [forgetInvite]. */
 export function loadInvite(id: string, fetcher: typeof fetch = fetch): Promise<Invite | null> {
   let p = asked.get(id)
   if (!p) {
     p = fetcher(`/api/invites/${encodeURIComponent(id)}`)
-      .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : null))
+      .then(async res => (res.ok ? (((await res.json()) as { invite?: Invite | null }).invite ?? null) : (lastOf.get(id) ?? null)))
       .then(invite => {
+        if (invite) lastOf.set(id, invite)
+        else lastOf.delete(id)
         if (invite) eventOf.set(id, invite.event)
+        if (invite?.organised) organisedOf.set(id, invite.organised)
         return invite
       })
       .catch(() => {
         asked.delete(id)
-        return null
+        return lastOf.get(id) ?? null
       })
     asked.set(id, p)
   }
@@ -130,6 +149,20 @@ export function watchAnswers(box: Outbox = outbox) {
   })
 }
 watchAnswers()
+
+/**
+ * Guests' answers counted by the service as they came (#244), for [events] (null: any, as after the stream dropped):
+ * the Sent copies of those asked for again, so a banner shown learns of it without being opened again.
+ */
+export function answersCounted(events: readonly string[] | null) {
+  let any = false
+  for (const [id, event] of organisedOf) if (!events || events.includes(event)) {
+    forgetInvite(id)
+    any = true
+  }
+  if (any) changed()
+}
+setAnswersTold(answersCounted)
 
 /** The invitation on [m] as the banner shows it, the answers sent in this run over it; null for none, or while asked. */
 export function useInvite(m: Message): Invite | null {
@@ -225,15 +258,36 @@ export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: 
 /** "accepted", "said maybe", "declined": a guest's answer, as a reply's banner says it. */
 export const answeredWords: Record<InviteAnswer, string> = { accepted: 'accepted', tentative: 'said maybe', declined: 'declined' }
 
-/** "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests). */
+const named = (p: InviteParty) => p.name ?? p.email
+
+/**
+ * "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests); "Bo passed it on to
+ * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244).
+ */
 export function replyWords(invite: Invite, timeZone?: string): string {
-  const who = invite.reply?.name ?? invite.reply?.email ?? 'A guest'
+  const reply = invite.reply
+  const who = reply ? named(reply) : 'A guest'
   const what = invite.summary ?? '(no title)'
   const start = invite.allDay ? dateOf(invite.start) : new Date(invite.start)
   const zone = invite.allDay ? 'UTC' : timeZone
   const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
   const when = invite.allDay ? dayOf(start, zone) : `${dayOf(start, zone)} ${Number(part('hour'))}:${part('minute')}`
-  return `${who} ${invite.reply ? answeredWords[invite.reply.answer] : 'answered'}: ${what}, ${when}`
+  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}`
+  return `${who} ${said}: ${what}, ${when}`
+}
+
+/** Beside a reply passed on (#244): that Mail counts only a guest's own answer. Null for any other reply. */
+export function replyNote(invite: Invite): string | null {
+  const reply = invite.reply
+  if (reply?.passedTo) return `Mail counts only a guest’s own answer, so an answer from ${named(reply.passedTo)} won’t be counted.`
+  if (reply?.answeredFor) return `${named(reply)} isn’t on the guest list, so this answer isn’t counted: Mail counts only a guest’s own.`
+  return null
+}
+
+/** A guest's answer in words, beside their name: "Accepted", "No answer yet", and who they passed it on to (#244). */
+export function guestSays(g: GuestAnswer): string {
+  const said = g.answer ? answerOf(g.answer).subject : 'No answer yet'
+  return g.passedTo ? `${said} · passed on to ${named(g.passedTo)}` : said
 }
 
 /** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */

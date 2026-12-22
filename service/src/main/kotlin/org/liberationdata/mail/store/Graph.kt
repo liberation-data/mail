@@ -268,6 +268,11 @@ data class AttachmentNode(
     val thumbPath: String? = null,
     /** A thumbnail was tried and none can be made (not a picture or PDF, or one that won't decode): not tried again. */
     val noThumb: Boolean? = null,
+    /**
+     * A calendar part whose message has been read for a guest's reply to an event organised here (#244): not read for
+     * that again. Null until then, and on every part an older Mail kept, so those are read once too.
+     */
+    val replyRead: Boolean? = null,
 )
 
 /**

@@ -354,6 +354,21 @@ describe('the service, live', () => {
     expect(es.close).toHaveBeenCalled()
   })
 
+  it('guests’ answers counted (#244) are told by event, and as any after the stream opens again', async () => {
+    const { f } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const told = vi.fn()
+    source.setAnswersTold(told)
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    listeners.answers!({ data: JSON.stringify({ ids: ['gmail:a@x.org:o:1'] }) })
+    expect(told).toHaveBeenLastCalledWith(['gmail:a@x.org:o:1'])
+    listeners.open!({})
+    expect(told).toHaveBeenLastCalledWith(null)
+    stop()
+  })
+
   it('mail the service says just arrived has the sound, and nothing else does: not mail changed, nor the pages again after a drop', async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),

@@ -9,12 +9,13 @@
  *
  * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
- * shows one line: who answered what, no buttons.
+ * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
+ * to someone else (a delegate) isn't counted, and its banner says so.
  */
 import { Button, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, inviteWhen, pendingAnswer, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, guestSays, inviteWhen, pendingAnswer, replyNote, replyWords, useInvite } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -42,18 +43,17 @@ export function answerWords(invite: Invite, pending: Queued | undefined): string
 export const answeredYes = (invite: Invite, pending: Queued | undefined, can: boolean = canAddToCalendar()): boolean =>
   can && !pending && Boolean(invite.handedOver) && (invite.answer === 'accepted' || invite.answer === 'tentative')
 
-/** A guest's answer in words, beside their name. */
-const guestSays = (g: GuestAnswer) => (g.answer ? answerOf(g.answer).subject : 'No answer yet')
-
 /** A guest's reply to an event sent from Mail: who answered what, in a line. */
 export function ReplyBanner({ m, invite }: { readonly m: Message; readonly invite: Invite }) {
   const titleId = `invite-${m.id}-title`
+  const note = replyNote(invite)
   return (
     <section className="invite reply" aria-labelledby={titleId}>
       <Icon name="calendar" size={20} className="invite-icon" />
       <div className="invite-main">
         <p className="invite-kind">Answer to your invitation</p>
         <p id={titleId} className="invite-reply">{replyWords(invite)}</p>
+        {note && <p className="invite-why">{note}</p>}
       </div>
     </section>
   )

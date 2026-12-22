@@ -487,6 +487,11 @@ let accountsTold: () => void = () => {}
 export const setAccountsTold = (told: () => void) => {
   accountsTold = told
 }
+/** Told when guests' answers to events sent from Mail were counted (#244), by event; null: any may have been. Set by invites.ts. */
+let answersTold: (events: readonly string[] | null) => void = () => {}
+export const setAnswersTold = (told: (events: readonly string[] | null) => void) => {
+  answersTold = told
+}
 
 /** How long after mail changes each place is counted again (ms), and how often at most: the service counts every thread. */
 export const RECOUNT_AFTER = 60_000
@@ -505,7 +510,7 @@ export const REOPEN_AFTER = 3000
  * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
  * An account's sign-in that stopped working, or works again (`accounts`), is [setAccountsTold]'s, as is each time the
- * stream opens, for what changed while it wasn't.
+ * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
@@ -577,6 +582,7 @@ export function connectEvents(
       changed(kind === 'mail' ? ids : ids.filter(id => threadById(id)))
     })
     es.addEventListener('accounts', () => accountsTold())
+    es.addEventListener('answers', e => answersTold((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
     es.addEventListener('error', () => {
       dropped = true
       // Closed (2): an answer that is no stream (the service away, 502 or 503), which a browser never asks again after.
@@ -584,6 +590,7 @@ export function connectEvents(
     })
     es.addEventListener('open', () => {
       accountsTold()
+      answersTold(null)
       missed = true
       if (dropped) void again()
       // The first time too, as something may have changed since the first pages were asked for, but without haste.
