@@ -615,7 +615,7 @@ data class OrganisedEventNode(
     val sentAt: Long,
     /**
      * The SEQUENCE everyone was last asked to answer at (#241): the first, or that of the last change of its time. An
-     * answer to an earlier one doesn't count. Null, as an older Mail kept it: [sequence].
+     * answer to an earlier one doesn't count. Null, one never changed since it was sent: [sequence].
      */
     val askedAt: Long? = null,
     /**

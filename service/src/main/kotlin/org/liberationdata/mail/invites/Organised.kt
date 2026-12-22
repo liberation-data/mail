@@ -180,7 +180,8 @@ class Organised(
         val planned = was.copy(sequence = version.sequence + 1, guests = guests)
         return Plan(
             message(asked, planned, InviteRequest.Kind.CANCELLED, asked.sendId!!),
-            e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId, untold = null),
+            // Nobody is asked anything by it: a reply to what they were last asked still says who answered what.
+            e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId, askedAt = e.askedAt ?: e.sequence, untold = null),
         )
     }
 

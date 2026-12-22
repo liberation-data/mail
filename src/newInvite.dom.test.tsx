@@ -11,6 +11,7 @@ import { changeInvite } from './invites'
 import type { Invite } from './invites'
 import { MessageInvite } from './inviteBanner'
 import { outbox, reopen, takenBack } from './outbox'
+import { OutboxToasts } from './outboxView'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
 
@@ -284,6 +285,15 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message.tried).toEqual([{ to: 'bo@example.net', event: maybe.message.event }])
     expect(outbox.items[0]!.maybe).toBeUndefined()
+    // Put back as the guests first had it: sent all the same, as they may have what that try said.
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Start', '08:00')
+    type(form(), 'Where', 'Room 4')
+    type(form(), 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ event: { start: '08:00', location: 'Room 4' }, tried: [{ to: 'bo@example.net' }] })
   })
 
   it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
@@ -487,12 +497,14 @@ it('Cancel event on the made-up invitation (#241): held while it waits, and once
   const m = THREADS.flatMap(t => t.messages).find(x => x.id === 'm-roadmap-invite')!
   vi.useFakeTimers()
   try {
-    render(<ToastProvider><MessageInvite m={m} /></ToastProvider>)
+    render(<ToastProvider><OutboxToasts /><MessageInvite m={m} /></ToastProvider>)
     fireEvent.click(screen.getByRole('button', { name: 'Cancel event' }))
     expect(screen.getByText('Sending your cancellation')).toBeTruthy()
+    expect(screen.getByText(/^Sending the cancellation to /)).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change…' }).disabled).toBe(true)
     await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
     expect(screen.getByText('Cancelled')).toBeTruthy()
+    expect(screen.getByText(/^Cancellation sent to /)).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Cancel event' })).toBeNull()
   } finally {
     vi.useRealTimers()

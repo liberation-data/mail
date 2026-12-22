@@ -370,6 +370,24 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `an answer that comes while a change of the place is going is kept (#241)`() {
+        val sendId = "during-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        refuse = {
+            message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+            waitFor { answersOf(eventId).first().second == "accepted" }
+            false
+        }
+        assertEquals(200, change("during-0000000-2", eventId, 0, "Sushila Rao <sushila.rao@example.com>, bo@example.net", meeting.replace("Room 4", "Room 5")).first)
+        // Planned before the answer came, and the event kept after it.
+        assertEquals("NEEDS-ACTION", guestsOf(sent.last().second).first().second)
+        assertEquals(1, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(listOf("accepted", null), answersOf(eventId).map { it.second })
+    }
+
+    @Test
     fun `those taken off can't be told now - Send again tells them, and sends the others nothing twice (#241)`() {
         val sendId = "untold-0000000-1"
         assertEquals(200, invite(sendId).first)
@@ -510,6 +528,8 @@ class ApiOrganisedTest {
         assertEquals(200, invite(sendId).first)
         val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
         val copy = message("s1", 2_000_000_000_000, "ada.lovelace@example.org", sent.single().second.calendar!!, listOf("SENT"))
+        val yes = message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"))
+        assertEquals("reply", banner(yes)!!["method"])
         assertEquals(400, cancel("cancel-0000000-2", eventId, 0, ""","cc":"x@example.com"""").first)
         assertEquals(400, cancel("cancel-0000000-2", "$acct:o:nothing", 0).first)
         assertEquals(200 to mapOf<String, Any?>("id" to "sent2"), cancel("cancel-0000000-2", eventId, 0))
@@ -522,6 +542,8 @@ class ApiOrganisedTest {
         assertTrue(read(gone).cancelled && read(gone).sequence == 1L)
         assertEquals(true to eventId, banner(copy)!!.let { it["cancelled"] to it["organised"] })
         assertNull(banner(copy)!!["planned"])
+        // A guest's answer from before still says who answered what.
+        assertEquals("accepted", (banner(yes)?.get("reply") as Map<*, *>?)?.get("answer"))
         // Nothing more can be made of it.
         assertEquals("This event was cancelled, so nothing was sent.", change("cancel-0000000-3", eventId, 1, "bo@example.net").second["error"])
         assertEquals("This event was cancelled, so nothing was sent.", cancel("cancel-0000000-4", eventId, 1).second["error"])
