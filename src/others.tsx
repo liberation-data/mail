@@ -381,31 +381,37 @@ export function Compose() {
   const bccAsk = useRef(0)
   // Read (a save reads this, made before the read's answer renders): the draft no longer names whose Bcc to read.
   const bccDone = useRef(!bccFrom)
-  const readBcc = () => {
-    if (!bccFrom) return
+  // Why it couldn't be read, when its account has to be signed in to again (#364).
+  const bccSignIn = useRef<string | null>(null)
+  const readBcc = async () => {
+    if (!bccFrom) return null
     const ask = ++bccAsk.current
     setBccRead('reading')
-    void draftBcc(bccFrom).then(got => {
-      if (ask !== bccAsk.current) return
-      if (got === null || got === 'gone') return setBccRead(got === null ? 'failed' : 'gone')
-      if (got) {
-        // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
-        setBcc(now => {
-          const there = readField(now).emails
-          const theirs = readField(got).emails.filter(e => !there.includes(e))
-          return [...theirs, ...(now.trim() ? [now] : [])].join(', ')
-        })
-        setBccShown(true)
-      }
-      bccDone.current = true
-      setBccRead('read')
-      // Kept with them, and as read: not read again, so one taken out of Bcc after stays out. Not once the window has
-      // closed, been sent or discarded: kept closed then, naming it still, it reads it as it opens again.
-      if (changed.current && !finished.current) save()
-    })
+    const got = await draftBcc(bccFrom)
+    if (ask !== bccAsk.current) return null
+    bccSignIn.current = got !== null && typeof got === 'object' ? got.signIn : null
+    if (got === null || got === 'gone' || typeof got === 'object') {
+      setBccRead(got === 'gone' ? 'gone' : 'failed')
+      return got
+    }
+    if (got) {
+      // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
+      setBcc(now => {
+        const there = readField(now).emails
+        const theirs = readField(got).emails.filter(e => !there.includes(e))
+        return [...theirs, ...(now.trim() ? [now] : [])].join(', ')
+      })
+      setBccShown(true)
+    }
+    bccDone.current = true
+    setBccRead('read')
+    // Kept with them, and as read: not read again, so one taken out of Bcc after stays out. Not once the window has
+    // closed, been sent or discarded: kept closed then, naming it still, it reads it as it opens again.
+    if (changed.current && !finished.current) save()
+    return got
   }
   useEffect(() => {
-    readBcc()
+    void readBcc()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   // The title bar says which message this is, beside New Message, Reply or Forward: with several open, or a draft opened
@@ -859,6 +865,7 @@ export function Compose() {
   // chooses: the newer version, or this one as this window shows it.
   const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
   const [checking, setChecking] = useState(false)
+  // Send waits for the draft's server: whether it was changed, or its Bcc once its account may be signed in to again (#364).
   const asksVersion = useRef(false)
   const versionKnown = useRef(false)
   const sendNow = useRef<(without?: boolean) => void>(() => {})
@@ -940,8 +947,21 @@ export function Compose() {
     // Gone from its server: what became of it is asked below.
     if (bccRead !== 'read' && bccRead !== 'gone') {
       if (bccRead === 'reading') return refuse('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')
-      readBcc()
-      return refuse('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')
+      const notRead = 'Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.'
+      const signIn = bccSignIn.current
+      const asking = readBcc()
+      if (!signIn) return refuse(notRead)
+      // Said once it is asked again, as the person may have signed in since.
+      asksVersion.current = true
+      setChecking(true)
+      void asking.then(got => {
+        asksVersion.current = false
+        if (finished.current) return
+        setChecking(false)
+        if (got === '') return refuse('Not sent yet. Mail has now checked this draft’s Bcc. You can send it now.')
+        refuse(bccDone.current ? 'Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.' : bccSignIn.current ? `Not sent. ${bccSignIn.current}` : notRead)
+      })
+      return
     }
     // Which address of yours its message was sent to isn't known yet: it would go from the account's own (#275).
     if (SOURCE === 'service' && replying && !wrote && !accounts) {
@@ -998,13 +1018,16 @@ export function Compose() {
       if (asksVersion.current) return
       asksVersion.current = true
       setChecking(true)
-      void draftAsOpened(draftId.current, madeElsewhere, madeAs).then(async now => {
+      void draftAsOpened(draftId.current, madeElsewhere, madeAs).then(async answer => {
+        const signIn = answer && 'signIn' in answer ? answer.signIn : null
+        const now = answer && 'same' in answer ? answer : null
         // The newer version opens in this window's place, when nothing was changed in this one.
         const latest = now && !now.same && now.latest ? now.latest : null
         if (latest) await loadDraft(latest.thread)
         asksVersion.current = false
         if (finished.current) return
         setChecking(false)
+        if (signIn) return refuse(`Not sent. ${signIn}`)
         if (!now) return refuse('Not sent. Mail couldn’t check whether this draft was changed on another device. Try again in a moment.')
         if (now.same) {
           versionKnown.current = true

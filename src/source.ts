@@ -705,16 +705,28 @@ export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch)
   await loadBodies(threadId, fetcher)
 }
 
+/** A draft's own account has to be signed in to again before its server can be asked: [signIn] says so, in words (#364). */
+export interface SignInNeeded {
+  readonly signIn: string
+}
+
+/** What a refusal to ask a draft's server says of its sign-in; null when that isn't why. */
+async function signInNeeded(res: Response): Promise<SignInNeeded | null> {
+  const { error, signIn } = (await res.json()) as { error?: string; signIn?: boolean }
+  return signIn && error ? { signIn: error } : null
+}
+
 /**
  * The Bcc of a draft made elsewhere (#254), [messageId] as the store holds it, read from its server as it opens in
  * Compose: the sync keeps no message's Bcc. Its addresses, as such a draft's To is given (empty: none); `gone` when its
- * server no longer has it (changed or deleted elsewhere), null when it couldn't be asked now. Never throws.
+ * server no longer has it (changed or deleted elsewhere), null when it couldn't be asked now, or why it won't be until
+ * the person signs in again. Never throws.
  */
-export async function draftBcc(messageId: string, fetcher: typeof fetch = fetch): Promise<string | 'gone' | null> {
+export async function draftBcc(messageId: string, fetcher: typeof fetch = fetch): Promise<string | 'gone' | SignInNeeded | null> {
   try {
     const res = await fetcher(`/api/messages/${encodeURIComponent(messageId)}/bcc`)
     if (res.status === 404) return 'gone'
-    if (!res.ok) return null
+    if (!res.ok) return await signInNeeded(res)
     const { bcc } = (await res.json()) as { bcc?: readonly PersonJson[] }
     return Array.isArray(bcc) ? addresses(bcc) : null
   } catch {
@@ -732,14 +744,14 @@ export interface AsOpened {
 /**
  * Asked before draft [draft] is sent, opened from the draft made elsewhere [from] (its message's id): whether that one is
  * still the version read (#347). [messageId], its Message-ID, finds its newer version. Null when its server couldn't be
- * asked now. Never throws.
+ * asked now, or why it won't be until the person signs in again. Never throws.
  */
-export async function draftAsOpened(draft: string, from: string, messageId?: string, fetcher: typeof fetch = fetch): Promise<AsOpened | null> {
+export async function draftAsOpened(draft: string, from: string, messageId?: string, fetcher: typeof fetch = fetch): Promise<AsOpened | SignInNeeded | null> {
   try {
     const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/opened?from=${encodeURIComponent(from)}${messageId ? `&messageId=${encodeURIComponent(messageId)}` : ''}`)
     // Its account signed out of, or it isn't one of its drafts now.
     if (res.status === 404) return { same: false, changed: false, latest: null }
-    if (!res.ok) return null
+    if (!res.ok) return await signInNeeded(res)
     const { same, changed, latest } = (await res.json()) as Partial<AsOpened>
     return typeof same === 'boolean' ? { same, changed: changed === true, latest: latest ?? null } : null
   } catch {

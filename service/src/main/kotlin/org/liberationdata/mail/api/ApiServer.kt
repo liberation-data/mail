@@ -11,6 +11,7 @@ import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
 import org.liberationdata.mail.gmail.Addresses
+import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -482,7 +483,7 @@ class ApiServer(
                     accounts?.draftBcc(m) ?: return send(ex, 404, mapOf("error" to "no such draft"))
                 } catch (e: Exception) {
                     log("Couldn't read a draft's Bcc (${e.javaClass.simpleName})")
-                    return send(ex, 502, mapOf("error" to "Mail couldn't ask ${accounts?.serviceOf(m.account) ?: "the mail server"} just now."))
+                    return notAsked(ex, m.account, e)
                 }
                 send(ex, 200, mapOf("bcc" to bcc.map { PersonJson(it.email, it.name) }))
             }
@@ -936,9 +937,22 @@ class ApiServer(
             accounts?.draftAsOpened(account, id, from, asked["messageId"]?.take(998)?.takeIf { it.isNotBlank() }) ?: return send(ex, 404, mapOf("error" to "no such draft"))
         } catch (e: Exception) {
             log("Couldn't ask whether a draft is as it was opened (${e.javaClass.simpleName})")
-            return send(ex, 502, mapOf("error" to "Mail couldn't ask ${accounts?.serviceOf(account) ?: "the mail server"} just now."))
+            return notAsked(ex, account, e)
         }
         send(ex, 200, mapOf("same" to now.same, "changed" to now.changed, "latest" to now.latest?.let { id -> store.messages(listOf(id)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
+    }
+
+    /** 502: [account]'s server couldn't be asked about a draft made elsewhere, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
+    private fun notAsked(ex: HttpExchange, account: String, e: Exception) {
+        val service = accounts?.serviceOf(account) ?: "the mail server"
+        // As Settings shows it: with no sign-in kept there may be no work to ask at all.
+        val state = accounts?.all()?.firstOrNull { it.id == account }?.state
+        val signIn = when {
+            state == "signed-out" -> "Mail isn't signed in to ${Ids.emailOf(account)}. Sign in to it again in Settings › Accounts."
+            state == "refused" || e is DraftSignInRefused || SyncProblem.of(e) == SyncProblem.SIGN_IN -> signInEnded(account, service)
+            else -> null
+        }
+        send(ex, 502, if (signIn != null) mapOf("error" to signIn, "signIn" to true) else mapOf("error" to "Mail couldn't ask $service just now."))
     }
 
     /** [given] as the address a message from [account] goes from, lower case; null when it is the account's own, or none is given. */
@@ -1211,7 +1225,7 @@ class ApiServer(
         }
     }
 
-    /** What to say when a send or a change finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
+    /** What to say when a send, a change or a question about a draft finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
     private fun signInEnded(account: String, service: String, so: String = ""): String {
         accounts?.run(account)?.syncSoon()
         return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."

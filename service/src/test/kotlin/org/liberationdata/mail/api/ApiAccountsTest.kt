@@ -2,6 +2,7 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
@@ -19,7 +20,9 @@ import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -100,6 +103,75 @@ class ApiAccountsTest {
         @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
         assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `a Gmail draft can't be asked about - to sign in again only when Google ended the sign-in, not when it is down (#364)`() {
+        var answer = 400 to "invalid_grant"
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/token") { ex ->
+                val bytes = """{"error":"${answer.second}"}""".toByteArray()
+                ex.sendResponseHeaders(answer.first, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        try {
+            val email = "cleo@example.org"
+            val cleo = Ids.account(email)
+            accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("token", "at").put("client_id", "c").put("token_uri", "http://127.0.0.1:${google.address.port}/token").put("expiry", "2020-01-01T00:00:00Z")))
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
+            val id = enc(Ids.message(cleo, "m9"))
+            fun both() = listOf(call("GET", "/api/messages/$id/bcc"), call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000364/opened?from=$id"))
+            // Not synced since: what is said comes of the asking itself.
+            assertEquals("signed-in", accounts.all().single { it.id == cleo }.state)
+            for (said in both()) assertEquals(502 to mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), said)
+            answer = 503 to "backend_error"
+            for (said in both()) assertEquals(502 to mapOf("error" to "Mail couldn't ask Gmail just now."), said)
+        } finally {
+            google.stop(0)
+        }
+    }
+
+    @Test
+    fun `a draft Mail can no longer copy, its sign-in turned down in the background, isn't asked about - it says to sign in again (#364)`() {
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/token") { ex ->
+                val bytes = """{"error":"invalid_grant"}""".toByteArray()
+                ex.sendResponseHeaders(400, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val email = "cleo@example.org"
+        val cleo = Ids.account(email)
+        // Syncing, as the app does, so its uploader stops at the refusal and asks its server nothing more.
+        val syncing = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("syncing.json")), files, null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        val itsPort = ServerSocket(0).use { it.localPort }
+        val its = ApiServer(store, null, itsPort, files = files, secret = secret, accounts = syncing).apply { start() }
+        try {
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
+            val from = Ids.message(cleo, "m9")
+            val id = "d0000000-0000-4000-8000-000000000365"
+            store.saveDraftIfNewer(DraftNode(id, rev = 1, account = cleo, kind = "new", route = "new", to = "tess@example.com", subject = "Plans", html = "<p>hi</p>", modifiedAt = 1L, adopt = from))
+            syncing.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("client_id", "c").put("token_uri", "http://127.0.0.1:${google.address.port}/token")))
+            val run = syncing.run(cleo)!!
+            val end = System.nanoTime() + 30_000_000_000
+            while (!(run.drafts!!.refused && run.state == "refused")) {
+                assertTrue(System.nanoTime() < end, "the sign-in wasn't found turned down")
+                Thread.sleep(20)
+            }
+            val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$itsPort/api/drafts/$id/opened?from=${enc(from)}")).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(502, res.statusCode())
+            assertEquals(mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), json.readValue<Map<String, Any?>>(res.body()))
+        } finally {
+            its.stop()
+            syncing.runs().forEach { it.stop() }
+            google.stop(0)
+        }
     }
 
     @Test
