@@ -520,6 +520,16 @@ class SendOnceTest {
     }
 
     @Test
+    fun `the drafts say which one is on this computer only, its files too large for the account's Drafts (#157)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        fun kept(size: Long) = java.util.UUID.randomUUID().toString().also { mail.store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = it, name = "film.mp4", type = "video/mp4", size = size, sha256 = "", at = 0)) }
+        assertEquals(200, mail.compose(attachments = listOf(kept(26L * 1024 * 1024))).first)
+        assertEquals("Kept on this computer only: too large for Gmail’s Drafts", mail.drafts.single()["keptHere"])
+        assertEquals(200, mail.compose(rev = 2, attachments = listOf(kept(1000))).first)
+        assertEquals(null, mail.drafts.single()["keptHere"])
+    }
+
+    @Test
     fun `with a file - stopped before it was handed over, it is sent with it`() {
         for ((entry, gmail) in listOf(imap(Presets.ICLOUD, smtp(files = false)) to null, AccountEntry("bob@example.org") to gmail())) {
             taken.clear()

@@ -3,14 +3,16 @@ package org.liberationdata.mail.imap
 import org.liberationdata.mail.store.FolderRole
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
+import jakarta.mail.MessagingException
 import jakarta.mail.Session
-import jakarta.mail.internet.MimeMessage
 import jakarta.mail.search.FlagTerm
 import jakarta.mail.search.HeaderTerm
+import org.eclipse.angus.mail.iap.CommandFailedException
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.liberationdata.mail.drafts.CopyHandle
 import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
+import org.liberationdata.mail.drafts.CopyTooLarge
 import org.liberationdata.mail.drafts.DraftServer
 import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.gmail.Address
@@ -21,7 +23,6 @@ import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.bareMessageId
-import java.io.ByteArrayInputStream
 import java.util.Properties
 import kotlin.concurrent.withLock
 
@@ -30,8 +31,8 @@ import kotlin.concurrent.withLock
  * with \Draft and \Seen, its UID from APPENDUID (UIDPLUS) or found by its Message-ID. It is replaced by APPENDing the
  * new version, then removing the old one by its UID only: STORE +FLAGS (\Deleted), then UID EXPUNGE of it where the
  * server offers UIDPLUS; without UIDPLUS, EXPUNGE only when nothing else in Drafts is marked \Deleted (another app's to
- * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes hold [ImapConnection.changing],
- * as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
+ * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes, but for the APPEND of one with
+ * files ([appendFiles]), hold [ImapConnection.changing], as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
  *
  * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted. Under the
  * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at another UID,
@@ -47,7 +48,13 @@ class ImapDrafts(
     /** Extensions Mail acts as if the server lacked (UIDPLUS): for tests of the paths taken without them. */
     private val lacking: Set<String> = emptySet(),
 ) : DraftServer {
-    private val service get() = Presets.label(connection.settings)
+    /** Signed in to for one upload at a time ([appendFiles]), then closed; kept, so a password turned down on it isn't tried again. */
+    private val uploads = ImapConnection(connection.settings, connection.password)
+
+    override val service get() = Presets.label(connection.settings)
+
+    /** Not said by most servers: one that turns a copy down for its size is told by its answer ([tooLarge]). */
+    override val filesLimit: Long? get() = null
 
     override fun state(h: CopyHandle): CopyState = call {
         val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return@call CopyState.MISSING
@@ -75,13 +82,19 @@ class ImapDrafts(
     }
 
     override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
-        changing { append(folder(), m, messageId) }
+        if (m.mail.hasFiles) appendFiles(folder(), m, messageId).also { changing {} }
+        else changing { append(folder(), m, messageId) }
     }
 
     override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
-        changing {
+        // The new version first: a failure between the two leaves both, never neither.
+        if (m.mail.hasFiles) {
             val name = folder()
-            // The new version first: a failure between the two leaves both, never neither.
+            val made = appendFiles(name, m, h.messageId)
+            changing { removeUid(name, h) }
+            made
+        } else changing {
+            val name = folder()
             val made = append(name, m, h.messageId)
             removeUid(name, h)
             made
@@ -129,8 +142,7 @@ class ImapDrafts(
 
     /** APPENDs [m] to [name], \Draft and \Seen: its handle, the UID from APPENDUID, else found by its Message-ID. */
     private fun append(name: String, m: CopyMessage, messageId: String): CopyHandle {
-        val mime = MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(m.rfc5322))
-        mime.setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true)
+        val mime = mime(m)
         val folder = connection.store().getFolder(name) as IMAPFolder
         val appended = if (offers("UIDPLUS")) folder.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 } else {
             folder.appendMessages(arrayOf(mime))
@@ -140,6 +152,38 @@ class ImapDrafts(
             ?: connection.folder(name) { f -> find(f, messageId)?.let { f.uidValidity to it } }
             ?: throw java.io.IOException("the copy wasn't found after APPEND")
         return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, validity, uid), null, messageId)
+    }
+
+    private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }
+
+    /**
+     * [append] of one with files, which can take minutes: not under the changes' lock, and signed in to for it alone, so
+     * the account's sync and changes never wait for it: [connection] made again after the server drops it waits for all on it. A sync that sees
+     * it first may store it as another app's; the uploader takes that away once the copy's id is kept.
+     */
+    private fun appendFiles(name: String, m: CopyMessage, messageId: String): CopyHandle {
+        val mime = mime(m)
+        val uidPlus = offers("UIDPLUS")
+        val made = try {
+            uploads.use { own -> own.folder(name) { f ->
+                if (uidPlus) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
+                else {
+                    f.appendMessages(arrayOf(mime))
+                    null
+                }
+            } }
+        } catch (e: MessagingException) {
+            m.mail.failure?.let { throw it }
+            if (tooLarge(e)) throw CopyTooLarge()
+            throw e
+        } ?: connection.folder(name) { f -> find(f, messageId)?.let { f.uidValidity to it } } ?: throw java.io.IOException("the copy wasn't found after APPEND")
+        return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, made.first, made.second), null, messageId)
+    }
+
+    /** Whether the server turned a message down for its size: RFC 7889's TOOBIG, or its own words for it. A full mailbox isn't that: it may have room later. */
+    private fun tooLarge(e: MessagingException): Boolean {
+        val said = generateSequence(e as Throwable) { it.cause }.firstOrNull { it is CommandFailedException }?.message ?: return false
+        return saysTooLarge(said)
     }
 
     /**
@@ -206,6 +250,12 @@ class ImapDrafts(
         block()
     } catch (e: ImapSignInException) {
         if (e.refused) throw DraftSignInRefused("$service turned down the sign-in")
-        throw java.io.IOException("couldn't connect", e)
+        throw java.net.ConnectException("couldn't connect").apply { initCause(e) }
+    }
+
+    internal companion object {
+        fun saysTooLarge(said: String) = "quota" !in said.lowercase() && TOO_LARGE.containsMatchIn(said)
+
+        private val TOO_LARGE = Regex("TOOBIG|APPENDLIMIT|too (big|large)|(message|maximum|max) size|size limit", RegexOption.IGNORE_CASE)
     }
 }
