@@ -453,6 +453,8 @@ class GraphChangesTest {
         assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m2"))
         // The message the sync didn't write meanwhile has Graph's answer.
         assertEquals(setOf(Gmail.INBOX), labels("m1"))
+        // And the sync is asked to run again, in case it listed the message before the change.
+        assertEquals(1, syncs)
     }
 
     @Test
@@ -466,6 +468,7 @@ class GraphChangesTest {
         assertEquals("F-ARCHIVE", ms.messages.getValue("m2").folder)
         assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
         assertEquals(setOf(Gmail.UNREAD), labels("m1"))
+        assertEquals(1, syncs)
     }
 
     @Test
@@ -479,6 +482,8 @@ class GraphChangesTest {
         apply(ThreadChange(mailbox = "archive"))
         assertEquals(setOf(Gmail.STARRED), labels("m1"))
         assertEquals(setOf(Gmail.STARRED), labels("m2"))
+        // No sync came between, so none is asked for.
+        assertEquals(0, syncs)
     }
 
     @Test
