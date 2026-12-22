@@ -369,6 +369,78 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `mail deleted or moved in Outlook after a page of a listing brought it, and said to be gone by a later page, goes, in every folder (#348)`() {
+        val folders = listOf("F-INBOX", "F-SENT", "F-ARCHIVE", "F-TRASH", "F-JUNK")
+        for (folder in folders) for (i in 1..6) ms.deliver(msg("$folder-$i", folder, minute = i.toLong()))
+        fun elsewhere(folder: String) = if (folder == "F-ARCHIVE") "F-INBOX" else "F-ARCHIVE"
+        // An early page of each brings its newest two; a later one says they are gone.
+        val told = mutableSetOf<String>()
+        ms.onLaterPage = {
+            for (folder in folders) if (folder !in told && held().containsAll(listOf("$folder-6", "$folder-5"))) {
+                told += folder
+                ms.givenAgain += setOf("$folder-6", "$folder-5")
+                // Not said by the folder it goes to: only this one's listing tells.
+                ms.quietly {
+                    ms.delete("$folder-6")
+                    ms.move("$folder-5", elsewhere(folder))
+                }
+            }
+        }
+        sync()
+        assertEquals(folders.toSet(), told)
+        assertEquals(folders.flatMap { f -> (1..5).map { "$f-$it" } }.toSet(), held())
+        for (folder in folders) assertEquals(if (folder == "F-ARCHIVE") setOf(Gmail.INBOX, Gmail.UNREAD) else setOf(Gmail.UNREAD), labels("$folder-5"), folder)
+    }
+
+    @Test
+    fun `a message changed in Outlook and changed back, each said by a page of one listing, is as the later page says (#348)`() {
+        for (i in 1..6) ms.deliver(msg("m$i"))
+        sync()
+        // The first page of what changed says m1 is flagged and m2 read; a later one, neither any more.
+        for (i in 1..6) if (i == 2) ms.read("m2") else ms.flag("m$i")
+        var changedBack = false
+        ms.onLaterPage = {
+            if (!changedBack) {
+                assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD, Gmail.STARRED), labels("m1"))
+                assertEquals(setOf(Gmail.INBOX), labels("m2"))
+                changedBack = true
+                ms.givenAgain += setOf("m1", "m2")
+                ms.flag("m1", false)
+                ms.read("m2", false)
+            }
+        }
+        sync()
+        assertTrue(changedBack)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+    }
+
+    @Test
+    fun `mail taken out of a folder in Outlook and put back, each said by a page of one listing, is here still (#348)`() {
+        for (i in 1..9) ms.deliver(msg("m$i"))
+        sync()
+        // Three pages of what changed: the second says m1 and m2 are gone (to a folder Mail doesn't sync, and Archive), the third that they are back.
+        for (i in 1..9) ms.flag("m$i")
+        ms.givenAgain += setOf("m1", "m2")
+        var back = false
+        ms.onLaterPage = { offset ->
+            // Not said by Archive: only the Inbox's listing tells.
+            if (offset == 3) ms.quietly {
+                ms.move("m1", "F-OWN")
+                ms.move("m2", "F-ARCHIVE")
+            } else if (offset == 6) {
+                assertNull(labels("m1"))
+                assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
+                back = true
+                ms.quietly { for (id in listOf("m1", "m2")) ms.move(id, "F-INBOX") }
+            }
+        }
+        sync()
+        assertTrue(back)
+        for (id in listOf("m1", "m2")) assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD, Gmail.STARRED), labels(id), id)
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
