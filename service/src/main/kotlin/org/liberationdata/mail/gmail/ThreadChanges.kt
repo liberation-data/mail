@@ -166,12 +166,15 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
             // One deleted since (a draft saved again is another message) has nothing to put back.
             val there = did.filter { it.providerId in now }
             if (there.isEmpty()) throw ChangeFailedException(GONE)
+            // Moved again since, by another app or a later step: it stays there.
+            val stay = there.groupBy { it.providerId }.filter { (id, its) -> placeOf(now.getValue(id)) != its.last().to }
             // The last done first.
             for (d in there.asReversed()) {
-                // Moved again since, by another app or a later step: it stays there.
-                val stays = placeOf(now.getValue(d.providerId)) != there.last { it.providerId == d.providerId }.to
+                val stays = d.providerId in stay
                 takeBack(d.providerId, if (stays) d.copy(added = d.added - PLACES, removed = d.removed - PLACES) else d, deadline)
             }
+            // Not one the step didn't move, nor one back already where the step had it from.
+            if (stay.any { (id, its) -> its.first().from != its.last().to && placeOf(now.getValue(id)) != its.first().from }) throw ChangeFailedException(Steps.MOVED_SINCE)
         }
     }
 

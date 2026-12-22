@@ -369,11 +369,11 @@ class ThreadChangesTest {
     }
 
     @Test
-    fun `Undo leaves a message where it was moved since, but takes back the rest`() {
+    fun `Undo leaves a message where it was moved since and says so, but takes back the rest (#353)`() {
         val did = done(ThreadChange(mailbox = "archive", unread = false))
         gmail.getValue("gm2").add("TRASH")
         store.setLabels(acct, mapOf(Ids.message(acct, "gm2") to gmail.getValue("gm2").toSet()))
-        changes().undo(did)
+        assertEquals(Steps.MOVED_SINCE, assertFailsWith<ChangeFailedException> { changes().undo(did) }.message)
         assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), gmail.getValue("gm1").toSet())
         assertEquals(setOf("TRASH", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
     }
@@ -456,12 +456,26 @@ class ThreadChangesTest {
     }
 
     @Test
-    fun `Undo leaves a message where another device moved it, though Mail hasn't heard of it yet`() {
+    fun `Undo leaves a message where another device moved it and says so, though Mail hasn't heard of it yet (#353)`() {
         val did = done(ThreadChange(mailbox = "archive"))
         gmail.getValue("gm2").add("TRASH")
-        changes().undo(did)
+        assertEquals(Steps.MOVED_SINCE, assertFailsWith<ChangeFailedException> { changes().undo(did) }.message)
         assertTrue("INBOX" in gmail.getValue("gm1"))
         assertEquals(setOf("TRASH", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
+        // The window shows it where it is.
+        assertEquals(gmail.getValue("gm2").toSet(), store.messages(listOf(Ids.message(acct, "gm2"))).single().labelIds!!.toSet())
+    }
+
+    @Test
+    fun `nothing is said of a message another device put back already, nor of one moved since a step that only marked it (#353)`() {
+        val archived = done(ThreadChange(mailbox = "archive"))
+        gmail.getValue("gm2").add("INBOX")
+        changes().undo(archived)
+        assertTrue(gmail.values.all { "INBOX" in it })
+        val read = done(ThreadChange(unread = false))
+        gmail.getValue("gm2").add("TRASH")
+        changes().undo(read)
+        assertEquals(setOf("TRASH", "UNREAD"), gmail.getValue("gm2").toSet() intersect setOf("TRASH", "UNREAD"))
     }
 
     @Test

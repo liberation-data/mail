@@ -592,6 +592,30 @@ describe('saving changes to Gmail', () => {
     off()
   })
 
+  it('Undo that left a message moved on another device says just that, not that nothing was changed, and apart from one not made (#353)', async () => {
+    const left = 'A message was moved since, so Undo left it where it is.'
+    for (const [failed, words] of [
+      [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: left, left: true }], [left]],
+      [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: 'No.' }], [left, 'A conversation couldn’t be changed, so it is back as it was: No.']],
+    ] as const) {
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      const loaded: string[] = []
+      store.setChangeSink((_, __, step) => Promise.resolve(step?.undo ? failed : []), ids => loaded.push(...ids))
+      store.moveTo(['t-falls', 't-ride'], 'archive')
+      await settle()
+      loaded.length = 0
+      store.undo()
+      await settle()
+      expect(said).toEqual(words)
+      // Shown as the provider holds them.
+      expect(loaded.sort()).toEqual(['t-falls', 't-ride'])
+      off()
+      store.moveTo(['t-falls', 't-ride'], 'inbox')
+      await settle()
+    }
+  })
+
   it('Undo names only the threads its step asked the service to change, not one that was so already', async () => {
     const sent = sink()
     store.setFlagged(['t-falls'], true)
