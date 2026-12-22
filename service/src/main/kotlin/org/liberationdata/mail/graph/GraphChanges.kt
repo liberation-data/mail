@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Did
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.Steps
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.store.FolderRole
@@ -192,20 +193,28 @@ class GraphChanges(
         gone += patch(those { Gmail.UNREAD in it.removed }, mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
         gone += patch(those { Gmail.STARRED in it.added }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline, { !it.flagged }) { it.flagged = false }
         gone += patch(those { Gmail.STARRED in it.removed }, mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline, { it.flagged }) { it.flagged = true }
+        var movedSince = false
         for (d in did) {
-            // Still where it was as far as Mail knows: the move's answer was lost, and it may have been made.
-            val a = at[d.providerId]?.takeIf { d.to != null && (it.role == d.to || it.role == d.from) } ?: continue
+            val a = at[d.providerId]?.takeIf { d.to != null } ?: continue
             val back = d.from!!
+            // Still where it was as far as Mail knows: the move's answer was lost, and it may have been made. Elsewhere, it
+            // was moved since, and stays there.
+            if (a.role != d.to && a.role != back) {
+                movedSince = true
+                continue
+            }
             // Moved again on another device, which Mail may not have heard of yet: it stays there. Where the step had it
             // from, Graph may only be behind.
             val place = graph.fields(d.providerId, "id,parentFolderId", deadline)?.path("parentFolderId")?.asText()
             if (place != null && place != folders[d.to] && (place != folders[back] || a.role == back)) {
+                if (place != folders[back]) movedSince = true
                 syncSoon()
                 continue
             }
             if (!move(a, back, folders[back] ?: throw ChangeFailedException(noFolder(back)), deadline)) gone++
         }
         if (gone > 0) notWhereItWas()
+        if (movedSince) throw ChangeFailedException(Steps.MOVED_SINCE)
     }
 
     /** The folder [a] goes to for [mailbox], or null where it stays. */
