@@ -125,6 +125,21 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a flag another app set since the last sync is kept when Mail marks the message read, and when it archives it (#300)`() {
+        folder("Archive")
+        val uid = append("INBOX", message("Picnic"))
+        sync()
+        val t = thread("Picnic")
+        // Flagged in another app; Mail hasn't synced since. The change reads the message's flags again as it makes it.
+        folder("INBOX").setFlags(Flags(Flags.Flag.FLAGGED), true, uid, null, false)
+        changes().apply(t.id, ThreadChange(unread = false))
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet())
+        folder("INBOX").setFlags(Flags(Flags.Flag.SEEN), false, uid, null, false)
+        changes().apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), store.messagesOf(listOf(t.id)).single().labelIds.orEmpty().toSet())
+    }
+
+    @Test
     fun `Archive moves the message to the Archive folder, and the thread keeps its id through the next sync`() {
         folder("Archive")
         append("INBOX", message("Receipt"))

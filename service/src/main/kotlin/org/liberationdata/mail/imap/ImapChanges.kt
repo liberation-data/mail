@@ -208,7 +208,8 @@ class ImapChanges(
     }
 
     /**
-     * [items] as messages in [f] (open): those still there, by UID, in the same UIDVALIDITY, and not marked \Deleted.
+     * [items] as messages in [f] (open): those still there, by UID, in the same UIDVALIDITY, and not marked \Deleted,
+     * each one's read and flagged taken as the server has them now, not as the store had them (#300).
      * One marked \Deleted is gone, as the sync holds: the copy left behind by a move whose new UID wasn't found (the
      * store still points at it until the sync), or mail another app deleted. Acting on it would COPY it again.
      */
@@ -220,6 +221,7 @@ class ImapChanges(
         // One FETCH (FLAGS) for just these, after the folder is opened for this change.
         f.fetch(msgs.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return msgs.filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) }.mapNotNull { m -> byUid[f.getUID(m)]?.let { it to m } }
+            .onEach { (a, m) -> a.seen = m.isSet(Flags.Flag.SEEN); a.flagged = m.isSet(Flags.Flag.FLAGGED) }
     }
 
     /**

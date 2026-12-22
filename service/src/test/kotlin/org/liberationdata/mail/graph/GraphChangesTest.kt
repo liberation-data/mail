@@ -429,4 +429,75 @@ class GraphChangesTest {
         assertTrue(store.held(acct).none { it.providerId == "m4" })
         assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m3"))
     }
+
+    /** Once, as the write to [path] has been made in Graph and before it is answered: [then]. */
+    private fun once(method: String, path: String, then: () -> Unit) {
+        ms.afterWrite = { m, p ->
+            if (m == method && p == path) {
+                ms.afterWrite = { _, _ -> }
+                then()
+            }
+        }
+    }
+
+    @Test
+    fun `flags a sync stores while a message is marked read are not written over with what was stored before (#300)`() {
+        two()
+        // Marked read in Graph, then before Graph answers: flagged in Outlook, and a sync stores it so.
+        once("PATCH", "/me/messages/m2") {
+            ms.flag("m2")
+            sync()
+        }
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.getValue("m2").isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m2"))
+        // The message the sync didn't write meanwhile has Graph's answer.
+        assertEquals(setOf(Gmail.INBOX), labels("m1"))
+        // And the sync is asked to run again, in case it listed the message before the change.
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `flags a sync stores while a message is archived are not written over with what was stored before (#300)`() {
+        two()
+        once("POST", "/me/messages/m2/move") {
+            ms.flag("m2")
+            sync()
+        }
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m2").folder)
+        assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
+        assertEquals(setOf(Gmail.UNREAD), labels("m1"))
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `a flag set in Outlook since the last sync is kept when Mail marks the message read, as Graph answers (#300)`() {
+        two()
+        ms.flag("m2")
+        apply(ThreadChange(unread = false))
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m2"))
+        // And when it is archived after.
+        ms.flag("m1")
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(setOf(Gmail.STARRED), labels("m1"))
+        assertEquals(setOf(Gmail.STARRED), labels("m2"))
+        // No sync came between, so none is asked for.
+        assertEquals(0, syncs)
+    }
+
+    @Test
+    fun `a flag set in Outlook since the last sync is kept when a move's answer was lost and it is looked for (#300)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.flag("m1")
+        // Made, its answer lost: what the look finds is what the store gets.
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(1, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m1"))
+    }
 }
