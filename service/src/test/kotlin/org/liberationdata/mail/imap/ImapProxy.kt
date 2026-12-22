@@ -1,0 +1,77 @@
+package org.liberationdata.mail.imap
+
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A TCP relay in front of GreenMail that the test can cut, as a network or a server dropping the connection would. */
+internal class ImapProxy(private val target: Int, private val refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
+    private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+    val port = server.localPort
+    val accepted = AtomicInteger()
+    private val sockets = Any()
+    /** Mail's end of each, and the server's. */
+    private val pairs = mutableListOf<Pair<Socket, Socket>>()
+
+    init {
+        Thread({
+            while (!server.isClosed) {
+                val client = runCatching { server.accept() }.getOrNull() ?: break
+                accepted.incrementAndGet()
+                if (refuse) { client.close(); continue }
+                val upstream = Socket("127.0.0.1", target)
+                synchronized(sockets) { pairs += client to upstream }
+                pipe(client, upstream)
+                pipe(upstream, client)
+                if (dropAfterMillis > 0) Thread({ Thread.sleep(dropAfterMillis); runCatching(client::close); runCatching(upstream::close) }, "proxy drop").apply { isDaemon = true }.start()
+            }
+        }, "proxy").apply { isDaemon = true }.start()
+    }
+
+    /** Set: bytes are read and dropped both ways, nothing closed, as a connection lost without a reset. */
+    @Volatile private var frozen = false
+
+    fun freeze() { frozen = true }
+
+    private fun pipe(from: Socket, to: Socket) = Thread({
+        runCatching {
+            val buf = ByteArray(8192)
+            val input = from.getInputStream()
+            val out = to.getOutputStream()
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) appending = from
+                if (!frozen) { out.write(buf, 0, n); out.flush() }
+            }
+        }
+        runCatching { from.close() }
+        runCatching { to.close() }
+    }, "proxy pipe").apply { isDaemon = true }.start()
+
+    /** Every connection dropped, but [spare]; [bye]: said first, as a server that ends them itself does. */
+    fun cut(bye: Boolean = false, spare: Socket? = null) = synchronized(sockets) {
+        val (kept, gone) = pairs.partition { it.first === spare }
+        for ((client, upstream) in gone) {
+            if (bye) runCatching { client.getOutputStream().run { write("* BYE going away\r\n".toByteArray()); flush() } }
+            // Its answers end; what it is still sent goes nowhere, so the BYE is read before any error.
+            if (bye) runCatching(client::shutdownOutput) else runCatching(client::close)
+            if (!bye) runCatching(upstream::close)
+        }
+        pairs.clear()
+        pairs += kept
+    }
+
+    /** How many connections are open now. */
+    val live: Int get() = synchronized(sockets) { pairs.count { !it.first.isClosed } }
+
+    /** The connection an APPEND came on last. */
+    @Volatile var appending: Socket? = null
+        private set
+
+    override fun close() {
+        server.close()
+        cut()
+    }
+}

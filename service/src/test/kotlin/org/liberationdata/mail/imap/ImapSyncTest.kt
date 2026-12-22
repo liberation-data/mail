@@ -561,6 +561,58 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `the server drops the account's connections while a long file is read, and the next round doesn't wait for it (#386)`() {
+        append("INBOX", message("In"))
+        for (bye in listOf(false, true)) ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val end = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { runCatching { c.withFolder("INBOX") { reading.countDown(); end.await() } } }
+            try {
+                assertTrue(reading.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                c.folder("INBOX") { it.messageCount }
+                c.store()
+                proxy.cut(bye)
+                val round = kotlin.concurrent.thread { ImapSync(c, store, email, batchSize = 2, log = {}).run() }
+                round.join(10_000)
+                assertFalse(round.isAlive, "the round waits for the file (bye: $bye)")
+                // The folder kept open went too, and is opened again for what is read next.
+                end.countDown()
+                file.join(10_000)
+                assertEquals(1, c.withFolder("INBOX") { it.messageCount })
+            } finally {
+                end.countDown()
+                c.close()
+            }
+        }
+        assertEquals(1, inbox().size)
+    }
+
+    @Test
+    fun `folders kept open take a connection each, given back as each makes way, is opened afresh, or all are closed (#386)`() {
+        for (name in listOf("INBOX", "Sent", "Archive", "Trash")) append(name, message("In $name"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            fun live(n: Int) {
+                val until = System.nanoTime() + 10_000_000_000
+                while (proxy.live != n && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(n, proxy.live)
+            }
+            for (name in listOf("INBOX", "Sent", "Archive", "Trash", "INBOX")) c.withFolder(name) { assertEquals(1, it.messageCount) }
+            live(2)
+            c.reopen("INBOX")
+            live(1)
+            // One that isn't there leaves nothing open.
+            assertTrue(runCatching { c.withFolder("Nowhere") { it.messageCount } }.isFailure)
+            live(1)
+            c.upload("Sent") { live(2) }
+            live(1)
+            c.close()
+            live(0)
+        }
+    }
+
+    @Test
     fun `a folder closed by another before what it was opened for is read in it is opened again (#376)`() {
         for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
         val reading = java.util.concurrent.CountDownLatch(1)
