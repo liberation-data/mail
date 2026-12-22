@@ -536,12 +536,15 @@ class SendSequencesTest {
             }
         }
 
-        /** Once each draft has been changed again (one whose copy went elsewhere is copied only then), each has its copy. */
+        /** Whether [d]'s files are still here: signing out took them with the account's drafts, and a window still open names them. No copy is made without them. */
+        fun filesHere(d: Map<String, Any?>) = (d["attachments"] as List<*>).map { it as String }.let { mail.accounts.outgoing.kept(it).size == it.size }
+
+        /** Once each draft has been changed again (one whose copy went elsewhere is copied only then), each with its files here has its copy. */
         fun allCopied() {
             for (d in drafts()) mail.call("PUT", "/api/drafts/${d["id"]}", d + ("rev" to (d["rev"] as Number).toLong() + 1)).let { if (it.first != 200) fail("${words(d)} isn't kept again: $it") }
             upload()
             for (e in signedIn) {
-                val kept = drafts().filter { it["account"] == e.email }.map(::words)
+                val kept = drafts().filter { it["account"] == e.email && filesHere(it) }.map(::words)
                 val copies = inDrafts(e).filter { it.first !in left }.map { it.second }
                 if (copies.sorted() != kept.sorted()) fail("${e.email}'s Drafts holds $copies, and its drafts here are $kept")
             }

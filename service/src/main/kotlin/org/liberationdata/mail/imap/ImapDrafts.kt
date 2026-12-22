@@ -31,8 +31,8 @@ import kotlin.concurrent.withLock
  * with \Draft and \Seen, its UID from APPENDUID (UIDPLUS) or found by its Message-ID. It is replaced by APPENDing the
  * new version, then removing the old one by its UID only: STORE +FLAGS (\Deleted), then UID EXPUNGE of it where the
  * server offers UIDPLUS; without UIDPLUS, EXPUNGE only when nothing else in Drafts is marked \Deleted (another app's to
- * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes hold [ImapConnection.changing],
- * as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
+ * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes, but for the APPEND of one with
+ * files ([appendFiles]), hold [ImapConnection.changing], as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
  *
  * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted. Under the
  * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at another UID,

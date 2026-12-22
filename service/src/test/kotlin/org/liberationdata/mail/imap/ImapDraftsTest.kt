@@ -648,6 +648,45 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
+        filing()
+        var appends = 0
+        java.net.ServerSocket(0).use { socket ->
+            Thread {
+                while (true) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: break
+                    Thread {
+                        runCatching {
+                            val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                            fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                            say("* OK fake")
+                            while (true) {
+                                val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                                if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1 UIDPLUS")
+                                if (command == "EXAMINE") { say("* 0 EXISTS"); say("* OK [UIDVALIDITY 1] UIDs valid") }
+                                // Turned down before its bytes are asked for.
+                                if (command == "APPEND") appends++
+                                say(if (command == "APPEND") "$tag NO [TOOBIG] Not this one" else "$tag OK")
+                            }
+                        }
+                    }.apply { isDaemon = true; start() }
+                }
+            }.apply { isDaemon = true; start() }
+            ImapConnection(settings.copy(imapPort = socket.localPort), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                saveWithFile(1)
+                repeat(3) { up.round(all = true) }
+                assertEquals(1, appends, "$logged")
+                assertTrue(up.keptHere(store.draft(id)!!)!!.startsWith("Kept on this computer only: too large for "))
+                assertNull(copy()!!.messageId)
+            }
+        }
+    }
+
+    @Test
     fun `only an answer about the message's size says it is too large`() {
         for (said in listOf("NO [TOOBIG] Message exceeds the limit", "A3 NO Message too large", "A3 NO [LIMIT] maximum message size exceeded", "NO APPENDLIMIT exceeded")) assertTrue(ImapDrafts.saysTooLarge(said), said)
         for (said in listOf("NO [OVERQUOTA] Mailbox is too large", "NO [TRYCREATE] No such mailbox", "NO Internal error")) assertTrue(!ImapDrafts.saysTooLarge(said), said)

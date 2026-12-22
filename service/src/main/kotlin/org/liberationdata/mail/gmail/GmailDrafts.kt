@@ -3,6 +3,7 @@ package org.liberationdata.mail.gmail
 import org.liberationdata.mail.drafts.CopyHandle
 import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
+import org.liberationdata.mail.drafts.CopyTooLarge
 import org.liberationdata.mail.drafts.DraftServer
 import org.liberationdata.mail.drafts.DraftSignInRefused
 import org.liberationdata.mail.gmail.Address
@@ -35,11 +36,11 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
     }
 
     override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
-        gmail.createDraft(m.mail, m.threadId).let { CopyHandle(it.id, it.message, messageId) }
+        sized(m) { gmail.createDraft(m.mail, m.threadId) }.let { CopyHandle(it.id, it.message, messageId) }
     }
 
     override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
-        gmail.updateDraft(h.id ?: throw java.io.IOException("no draft id"), m.mail, m.threadId).let { CopyHandle(it.id, it.message, h.messageId) }
+        sized(m) { gmail.updateDraft(h.id ?: throw java.io.IOException("no draft id"), m.mail, m.threadId) }.let { CopyHandle(it.id, it.message, h.messageId) }
     }
 
     override fun remove(h: CopyHandle) = call {
@@ -62,6 +63,13 @@ class GmailDrafts(private val gmail: GmailClient) : DraftServer {
 
     override fun bcc(message: MessageNode): List<Address>? = call {
         gmail.header(message.providerId, "Bcc")?.let { Headers.addresses(it) }
+    }
+
+    /** Its files fit, but not with a text as long as its own: Gmail's 413. */
+    private fun <T> sized(m: CopyMessage, block: () -> T): T = try {
+        block()
+    } catch (e: GmailException) {
+        throw if (e.status == 413 && m.mail.hasFiles) CopyTooLarge() else e
     }
 
     private fun <T> call(block: () -> T): T = try {

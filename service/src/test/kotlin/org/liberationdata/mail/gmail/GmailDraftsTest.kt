@@ -57,8 +57,11 @@ class GmailDraftsTest {
     private val inSent = MadeUpSent()
 
     /** The statuses drafts.send answers with, in turn (500: it went, but the answer was lost; 0: no answer, the connection closed); 200 once they run out. */
-    private val uploadedAbout = Collections.synchronizedList(mutableListOf<String>())
     private val sendAnswers = Collections.synchronizedList(mutableListOf<Int>())
+
+    /** The JSON that came with each upload, and whether Gmail turns them down as too large. */
+    private val uploadedAbout = Collections.synchronizedList(mutableListOf<String>())
+    @Volatile private var tooLarge = false
     private var n = 0
 
     /** Gmail's answer to every write of a draft instead, while set: its status and reason. */
@@ -79,6 +82,7 @@ class GmailDraftsTest {
         server.createContext("/upload/gmail") { ex ->
             ex.use {
                 val whole = String(ex.requestBody.readAllBytes(), StandardCharsets.ISO_8859_1)
+                if (tooLarge) return@use ex.sendResponseHeaders(413, -1)
                 val boundary = ex.requestHeaders.getFirst("Content-Type").substringAfter("boundary=\"").substringBefore('"')
                 val (about, message) = whole.split("--$boundary").drop(1).take(2).map { it.substringAfter("\r\n\r\n").removeSuffix("\r\n") }
                 val path = ex.requestURI.path.removePrefix("/upload/gmail")
@@ -902,5 +906,11 @@ class GmailDraftsTest {
         up.round()
         assertEquals("POST /upload/drafts", writes().last())
         assertEquals(null, up.keptHere(store.draft(id)!!))
+        // Gmail's own word for it, its text long besides.
+        tooLarge = true
+        save(5, "large.pdf")
+        repeat(2) { up.round(all = true) }
+        assertTrue(drafts.isEmpty())
+        assertEquals("Kept on this computer only: too large for Gmail’s Drafts", up.keptHere(store.draft(id)!!))
     }
 }

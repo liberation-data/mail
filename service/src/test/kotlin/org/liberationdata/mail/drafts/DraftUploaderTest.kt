@@ -767,7 +767,11 @@ class DraftUploaderTest {
         store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = name, name = name, type = "application/pdf", size = bytes.toLong(), sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = now))
     }
 
-    private val filing = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }, filesOf = { ids ->
+    /** Run as the files are read to be sent: what happens here meanwhile. */
+    private var asRead: () -> Unit = {}
+
+    private val filing = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }, lookWaitMillis = 50, filesOf = { ids ->
+        asRead()
         store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) }
     })
 
@@ -883,6 +887,115 @@ class DraftUploaderTest {
         now += 60_000
         filing.round()
         assertEquals(3, calls.size)
+    }
+
+    @Test
+    fun `a file taken off while the server turns the copy down isn't what was turned down`() {
+        limit = null
+        file("large.pdf", 100)
+        file("small.pdf", 10)
+        failWith = CopyTooLarge()
+        saveWith(1, "small.pdf", "large.pdf")
+        asRead = { asRead = {}; saveWith(2, "small.pdf") }
+        filing.round()
+        failWith = null
+        assertNull(filing.keptHere(store.draft(id)!!))
+        repeat(2) { filing.round() }
+        assertTrue("small.pdf" in copies.values.single())
+    }
+
+    @Test
+    fun `large files that couldn't be sent in a copy's place wait as long, whatever is checked meanwhile`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        saveWith(1, "film.mp4")
+        filing.round()
+        failWith = java.io.IOException("away")
+        saveWith(2, "film.mp4")
+        val from = now
+        val at = mutableListOf<Long>()
+        while (now - from <= 80 * 60_000) {
+            val before = calls.size
+            filing.round()
+            if (calls.size > before) at += (now - from) / 60_000
+            now += 60_000
+        }
+        assertEquals(listOf(0L, 10L, 30L, 70L), at)
+    }
+
+    @Test
+    fun `once the large files are taken off, the draft doesn't wait as long as they would`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        failWith = java.io.IOException("away")
+        saveWith(1, "film.mp4")
+        repeat(4) {
+            filing.round()
+            now += 24 * 60 * 60_000L
+        }
+        filing.round()
+        failWith = null
+        saveWith(2)
+        filing.round()
+        assertEquals(1, copies.size)
+    }
+
+    @Test
+    fun `failures before a large file is sent, offline say, are tried again as any draft's`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        saveWith(1, "film.mp4")
+        filing.round()
+        // Not reached at each check, an hour long.
+        whileAsked = { throw java.io.IOException("away") }
+        repeat(12) {
+            now += 5 * 60_000
+            filing.round()
+        }
+        saveWith(2, "film.mp4")
+        now += 10 * 60_000
+        filing.round()
+        whileAsked = {}
+        now += 10 * 60_000
+        filing.round()
+        assertEquals(listOf("create", "replace"), calls)
+    }
+
+    @Test
+    fun `a draft with large files goes after the others, so quitting has time for those`() {
+        limit = null
+        file("film.mp4", 1024 * 1024)
+        saveWith(1, "film.mp4", words = "film")
+        store.saveDraftIfNewer(DraftNode(id = "f0000000-0000-4000-8000-000000000002", rev = 1, account = acct, kind = "new", route = "new", html = "<p>words</p>", open = false, modifiedAt = now - 1))
+        store.saveDraftIfNewer(DraftNode(id = "a0000000-0000-4000-8000-000000000003", rev = 1, account = acct, kind = "new", route = "new", html = "<p>words</p>", open = false, modifiedAt = now + 1))
+        filing.round(all = true)
+        assertEquals(listOf(false, false, true), copies.values.map { "film.mp4" in it })
+    }
+
+    @Test
+    fun `while an upload holds the drafts for minutes, one made elsewhere still gives its Bcc, and is said to be as opened if it is`() {
+        val m = elsewheres()
+        val lock = ServerDraftLocks.of(acct)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val upload = Thread { lock.lock(); held.countDown(); done.await(); lock.unlock() }.apply { isDaemon = true; start() }
+        held.await()
+        try {
+            assertEquals(emptyList(), java.util.concurrent.CompletableFuture.supplyAsync { filing.bccOf(m) }.get(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(filing.asOpened(id, m.id).same)
+            // Anything else may be the upload's own doing.
+            adoptAs = null
+            assertFailsWith<IOException> { filing.asOpened(id, m.id) }
+            // Taken over: its copy says it.
+            store.saveDraftIfNewer(DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", html = "<p>v1</p>", modifiedAt = now, adopt = m.id, adopted = DraftNode.TAKEN))
+            store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(id, acct), id, acct, "<w1@example.com>", serverId = "w1"))
+            assertTrue(filing.asOpened(id, m.id).same)
+            copies.clear()
+            assertFailsWith<IOException> { filing.asOpened(id, m.id) }
+        } finally {
+            done.countDown()
+            upload.join()
+        }
     }
 
     @Test
