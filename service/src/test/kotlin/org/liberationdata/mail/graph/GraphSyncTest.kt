@@ -533,4 +533,19 @@ class GraphSyncTest {
         engine.run()
         assertEquals(listOf(listOf("Bobby"), listOf("Bobby"), listOf("")), names())
     }
+
+    @Test
+    fun `reading names again makes way for a round asked for, whoever waited for this one told first (#104)`() {
+        for (i in 1..21) ms.deliver(msg("m$i").apply { to = listOf("bo@example.com" to "Bobby") })
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val leftByThen = mutableListOf<Int>()
+        sync(object : Looks {
+            override fun due() = leftByThen.isNotEmpty()
+            override fun began() {}
+            override fun worked() { leftByThen += store.unnamed(acct, 100).size }
+        })
+        assertEquals(listOf(21), leftByThen)
+        assertEquals(1, store.unnamed(acct, 100).size, "one batch, then the round ends")
+    }
 }
