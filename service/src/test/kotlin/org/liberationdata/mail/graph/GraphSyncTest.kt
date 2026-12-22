@@ -393,6 +393,29 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a message changed in Outlook and changed back, each said by a page of one listing, is as the later page says (#348)`() {
+        for (i in 1..6) ms.deliver(msg("m$i"))
+        sync()
+        // The first page of what changed says m1 is flagged and m2 read; a later one, neither any more.
+        for (i in 1..6) if (i == 2) ms.read("m2") else ms.flag("m$i")
+        var changedBack = false
+        ms.onLaterPage = {
+            if (!changedBack) {
+                assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD, Gmail.STARRED), labels("m1"))
+                assertEquals(setOf(Gmail.INBOX), labels("m2"))
+                changedBack = true
+                ms.givenAgain += setOf("m1", "m2")
+                ms.flag("m1", false)
+                ms.read("m2", false)
+            }
+        }
+        sync()
+        assertTrue(changedBack)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m2"))
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
