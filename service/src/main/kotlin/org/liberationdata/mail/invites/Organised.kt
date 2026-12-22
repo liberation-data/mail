@@ -192,7 +192,7 @@ class Organised(
 
     /** The event a change or a cancellation names, as it is kept: refused when it has gone, was cancelled, or has changed since the page had it. */
     private fun changing(asked: SendRequest, version: EventVersion, cancelling: Boolean = false): OrganisedEventNode {
-        val e = store.organisedEvent(version.event) ?: throw SendRefusedException("This invitation is no longer in Mail, so nothing was sent.")
+        val e = store.organisedEvent(version.event) ?: throw SendRefusedException("This invitation is no longer in Mail, so nothing more was sent.")
         if (cancelled(e) && !(cancelling && e.sendId == asked.sendId)) throw SendRefusedException("This event was cancelled, so nothing was sent.")
         stillAsked(e, asked, version)
         return e

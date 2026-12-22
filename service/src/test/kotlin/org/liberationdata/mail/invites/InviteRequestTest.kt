@@ -124,6 +124,19 @@ class InviteRequestTest {
     }
 
     @Test
+    fun `read back at the time it was sent with, whatever zone the computer names - EST5EDT and CET have no slash (#241)`() {
+        for (id in listOf("Europe/London", "EST5EDT", "CET", "GMT", "Etc/GMT+5")) {
+            val p = planned(zone = ZoneId.of(id))
+            for (text in listOf(InviteRequest.request(p, now), InviteRequest.cancel(p, now))) {
+                val back = assertNotNull(Planned.of(text), id)
+                assertEquals(p.time, back.time, id)
+                assertEquals("08:00", back.event().start, id)
+            }
+        }
+        assertEquals("EST5EDT", Planned.of(InviteRequest.request(planned(zone = ZoneId.of("EST5EDT")), now))!!.event().zone)
+    }
+
+    @Test
     fun `read back by Mail's own reader - by the zone's name, as Google and Apple read it, and by its VTIMEZONE alone, as Outlook does`() {
         val text = InviteRequest.request(planned(), now)
         val invite = assertNotNull(Invitation.read(text.toByteArray(), ZoneOffset.UTC))

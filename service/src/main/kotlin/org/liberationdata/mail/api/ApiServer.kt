@@ -990,7 +990,7 @@ class ApiServer(
     /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. */
     private fun sendAsked(ex: HttpExchange, asked: SendRequest) {
         // From the account that sent the invitation, whatever the page says.
-        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(ex, 400, mapOf("error" to "This invitation is no longer in Mail, so nothing was sent.")) }
+        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(ex, 400, mapOf("error" to "This invitation is no longer in Mail, so nothing more was sent.")) }
         val cancelling = asked.cancel?.let { version ->
             try {
                 invites.organised.cancel(asked, version)

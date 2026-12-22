@@ -1,14 +1,15 @@
 // @vitest-environment happy-dom
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { setLookChoice } from '@liberation-data/desk/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
 import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
 import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
-import { setOwnAddresses } from './data'
+import { setOwnAddresses, THREADS } from './data'
 import { drafts } from './drafts'
 import { changeInvite } from './invites'
 import type { Invite } from './invites'
+import { MessageInvite } from './inviteBanner'
 import { outbox, reopen, takenBack } from './outbox'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
@@ -279,6 +280,15 @@ describe('New Invitation, in its window', () => {
     expect(outbox.items[0]!.maybe).toBeUndefined()
   })
 
+  it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'invite:change:gmail:ada.lovelace@example.org:o:lost' })
+      desk.setRoute(id, 'invite:change:gmail:ada.lovelace@example.org:o:lost')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    expect(outbox.items).toHaveLength(0)
+  })
+
   it('nothing to call it, no guests, an end before its start: said, and nothing sent', async () => {
     const form = open()
     type(form(), 'What', '')
@@ -458,5 +468,22 @@ describe('the New invitation button in each look', () => {
         expect(button.hasAttribute('data-icon-only')).toBe(false)
       }
     })
+  }
+})
+
+it('Cancel event on the made-up invitation (#241): held while it waits, and once it has gone the banner says Cancelled', async () => {
+  const m = THREADS.flatMap(t => t.messages).find(x => x.id === 'm-roadmap-invite')!
+  vi.useFakeTimers()
+  try {
+    render(<ToastProvider><MessageInvite m={m} /></ToastProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel event' }))
+    expect(screen.getByText('Sending your cancellation')).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change…' }).disabled).toBe(true)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+    expect(screen.getByText('Cancelled')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cancel event' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+    cleanup()
   }
 })

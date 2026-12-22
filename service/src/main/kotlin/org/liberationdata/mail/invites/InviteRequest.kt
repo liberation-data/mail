@@ -57,7 +57,8 @@ data class Planned(
         fun of(calendar: String): Planned? {
             val i = Invitation.read(calendar.toByteArray(), ZoneOffset.UTC) ?: return null
             val organizer = i.organizerParty ?: return null
-            val zone = i.start.zone ?: ZoneOffset.UTC
+            // Mail wrote the TZID, a zone Java knows; [Invitation] names none for one with no slash in it (EST5EDT, CET).
+            val zone = i.start.zone ?: i.start.tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
             fun wall(t: EventTime) = t.local ?: t.instant?.atZone(zone)?.toLocalDateTime()
             return Planned(
                 uid = i.uid,

@@ -6,6 +6,7 @@
  * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234). A guest that
  * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245); so
  * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
+ * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
