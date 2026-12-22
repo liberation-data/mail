@@ -17,6 +17,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** Actions on a Microsoft account (#217) and their Undo, against a made-up Graph: nothing here reaches Microsoft. */
@@ -61,6 +63,8 @@ class GraphChangesTest {
     private fun labels(id: String): Set<String> = store.held(acct).first { it.providerId == id }.labelIds
     private fun thread(id: String = "m1") = store.messages(listOf(Ids.message(acct, id))).single().threadId
     private fun apply(change: ThreadChange, t: String = thread(), within: Long = 20_000) = changes.apply(t, change, System.nanoTime() + within * 1_000_000)
+    private fun listings() = ms.requests.count { it == "GET /me/messages" }
+    private fun patched() = ms.requests.filter { it.startsWith("PATCH ") }.map { it.substringAfterLast('/') }
     private fun moves() = ms.requests.count { it.endsWith("/move") }
 
     /** A conversation of two unread messages in the Inbox, synced. */
@@ -469,6 +473,129 @@ class GraphChangesTest {
         assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m2"))
         assertEquals(setOf(Gmail.UNREAD), labels("m1"))
         assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `what another app did to a message since the last sync doesn't keep Mail from changing it (#332)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        val m = ms.messages.getValue("m1")
+        // The store has it unread and not flagged; the other app has read it.
+        m.isRead = true
+        apply(ThreadChange(unread = true))
+        assertFalse(m.isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        m.flagged = true
+        apply(ThreadChange(flagged = false))
+        assertFalse(m.flagged)
+
+        // And the other way about: read and flagged by Mail, then neither by the other app.
+        apply(ThreadChange(unread = false, flagged = true))
+        m.isRead = false
+        apply(ThreadChange(unread = false))
+        assertTrue(m.isRead)
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m1"))
+        // Only now: the change above would have told the store.
+        m.flagged = false
+        apply(ThreadChange(flagged = true))
+        assertTrue(m.flagged)
+        assertEquals(setOf(Gmail.INBOX, Gmail.STARRED), labels("m1"))
+        // One message, so nothing to list.
+        assertEquals(0, listings())
+    }
+
+    @Test
+    fun `of a conversation, only what the store or Graph has otherwise is changed, found with one listing (#332)`() {
+        for (i in 1..5) ms.deliver(msg("m$i", read = i != 5))
+        sync()
+        ms.conversationPage = 2
+        // Marked unread, and flagged, elsewhere since.
+        ms.messages.getValue("m2").isRead = false
+        ms.messages.getValue("m3").flagged = true
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.values.all { it.isRead })
+        assertEquals(listOf("m2", "m5"), patched())
+        assertEquals(3, listings()) // its three pages
+        apply(ThreadChange(flagged = false))
+        assertTrue(ms.messages.values.none { it.flagged })
+        assertEquals(listOf("m2", "m5", "m3"), patched())
+        assertEquals(setOf(Gmail.INBOX), labels("m2"))
+    }
+
+    @Test
+    fun `a draft Graph has unread is left alone by Mark read and unread, so it isn't taken for one edited elsewhere (#332)`() {
+        ms.deliver(msg("m1"))
+        for ((id, c) in listOf("d2" to "c-1", "d3" to "c-3")) ms.deliver(msg(id, folder = "F-DRAFTS", conversation = c, from = email).copy(isDraft = true))
+        sync()
+        apply(ThreadChange(unread = false))
+        // And one alone in its conversation.
+        apply(ThreadChange(unread = true), thread("d3"))
+        apply(ThreadChange(unread = false), thread("d3"))
+        assertEquals(listOf("m1"), patched())
+        // What GraphDrafts knows its copy by.
+        assertEquals("ck-0", ms.messages.getValue("d2").changeKey)
+        assertEquals("ck-0", ms.messages.getValue("d3").changeKey)
+    }
+
+    @Test
+    fun `a conversation Graph won't list is changed as the store has it (#332)`() {
+        two()
+        ms.refuseConversations = 400
+        apply(ThreadChange(unread = false))
+        assertTrue(ms.messages.values.all { it.isRead })
+    }
+
+    @Test
+    fun `a conversation's listing that fails otherwise fails the action, with nothing changed (#332)`() {
+        two()
+        ms.refuseConversations = 409
+        assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = false)) }
+        assertEquals(emptyList(), patched())
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `a conversation split here is listed by its id at Graph, and only the part marked is changed (#332)`() {
+        // An id as Graph's are, and with a quote, which the filter doubles.
+        val c = "AAQk+a/b'c=="
+        ms.deliver(msg("m1", read = true, conversation = c))
+        ms.deliver(msg("m2", read = true, conversation = c))
+        // A copy of m2, so the part split off holds two messages.
+        ms.deliver(msg("m3", read = true, conversation = c).copy(internetMessageId = "<m2@example.com>"))
+        sync()
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(acct, "m2")))
+        val part = thread("m2")
+        assertEquals(part, thread("m3"))
+        assertNotEquals(part, thread("m1"))
+        ms.messages.values.forEach { it.isRead = false }
+        apply(ThreadChange(unread = false), part)
+        assertEquals(1, listings())
+        assertEquals(listOf("m2", "m3"), patched())
+        assertFalse(ms.messages.getValue("m1").isRead)
+    }
+
+    @Test
+    fun `a conversation's listing told to wait longer than the window does is too slow, and nothing is changed (#332)`() {
+        two()
+        ms.retryAfter = "30"
+        ms.throttle.set(1)
+        val e = assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = false), within = 3_000) }
+        assertEquals(GraphChanges.TOO_SLOW, e.message)
+        assertEquals(1, listings())
+        assertEquals(emptyList(), patched())
+        assertEquals(setOf(Gmail.INBOX, Gmail.UNREAD), labels("m1"))
+        assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `a message gone from the mailbox that needed no change isn't said to be missing (#332)`() {
+        ms.deliver(msg("m1", read = true))
+        sync()
+        val t = thread()
+        ms.messages.remove("m1")
+        apply(ThreadChange(unread = false), t)
+        assertEquals(0, syncs)
+        assertFailsWith<ChangeFailedException> { apply(ThreadChange(unread = true), t) }
     }
 
     @Test

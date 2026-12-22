@@ -12,6 +12,7 @@ import org.liberationdata.mail.store.Folders
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Splits
 import org.liberationdata.mail.sync.SyncProblem
 import java.io.IOException
 
@@ -20,9 +21,11 @@ import java.io.IOException
  * Graph answers. A message's place is its folder, as on IMAP ([Folders]), and each message of the thread is changed
  * where it is, by the same rules as [org.liberationdata.mail.imap.ImapChanges]:
  *
- *  - read: `isRead` true on every unread one; unread: false on the latest (not a draft), as Gmail's Mark as Unread
- *    does. Flag: `flag.flagStatus` flagged on the latest; unflag: notFlagged on every flagged one. Each a PATCH, safe
- *    to repeat, so tried again after anything ([GraphClient.Write.SAFE]).
+ *  - read: `isRead` true on every unread one; unread: false on the latest, as Gmail's Mark as Unread does; neither
+ *    ever on a draft. Flag: `flag.flagStatus` flagged on the latest; unflag: notFlagged on every flagged one. Each a PATCH, safe
+ *    to repeat, so tried again after anything ([GraphClient.Write.SAFE]). Another app may have changed one since the
+ *    last sync (#332), so the latest is asked for whatever the store has, and which others need it is Graph's to say
+ *    too: one listing of the conversation, not a PATCH for each.
  *  - a mailbox: each message not there yet is moved (`POST /me/messages/{id}/move`, to the folder's well-known name).
  *    Inbox: to `inbox` (Sent Items and Drafts stay where they are, unless in Deleted Items or Junk Email). Archive: to
  *    `archive`; out of Deleted Items, a draft goes back to `drafts` and other mail the account sent to `sentitems`.
@@ -126,15 +129,22 @@ class GraphChanges(
         val live = at.filter { it.role != FolderRole.TRASH && it.role != FolderRole.JUNK }
         // Not a draft where there is mail, as for Gmail.
         val latest = (live.filter { it.role != FolderRole.DRAFTS }.ifEmpty { live }.ifEmpty { at }).last()
+        // The one message is asked for either way; of several, those the store or Graph has otherwise.
+        val listed = if (at.size > 1 && (change.unread == false || change.flagged == false)) listed(at, deadline) else emptyMap()
         var gone = 0
         when (change.unread) {
-            true -> if (latest.seen) gone += patch(listOf(latest), mapOf("isRead" to false), deadline) { it.seen = false }
-            false -> gone += patch(at.filter { !it.seen }, mapOf("isRead" to true), deadline) { it.seen = true }
+            // Never a draft, read or unread: Mail shows none unread, and any PATCH can give it a new changeKey, by which
+            // GraphDrafts takes it for one edited elsewhere.
+            true -> gone += patch(listOf(latest).filter { it.role != FolderRole.DRAFTS }, mapOf("isRead" to false), deadline, { !it.seen }) { it.seen = false }
+            false -> {
+                val unread = at.filter { it.role != FolderRole.DRAFTS && (at.size == 1 || !it.seen || listed[it.node.providerId]?.first == false) }
+                gone += patch(unread, mapOf("isRead" to true), deadline, { it.seen }) { it.seen = true }
+            }
             null -> {}
         }
         when (change.flagged) {
-            true -> if (!latest.flagged) gone += patch(listOf(latest), mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline) { it.flagged = true }
-            false -> gone += patch(at.filter { it.flagged }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline) { it.flagged = false }
+            true -> gone += patch(listOf(latest), mapOf("flag" to mapOf("flagStatus" to "flagged")), deadline, { it.flagged }) { it.flagged = true }
+            false -> gone += patch(at.filter { at.size == 1 || it.flagged || listed[it.node.providerId]?.second == true }, mapOf("flag" to mapOf("flagStatus" to "notFlagged")), deadline, { !it.flagged }) { it.flagged = false }
             null -> {}
         }
         for ((a, to) in moves) if (!move(a, to, folders.getValue(to), deadline)) gone++
@@ -168,10 +178,25 @@ class GraphChanges(
         trashed.filter { graph.fields(it.node.providerId, "id,isDraft", deadline)?.path("isDraft")?.asBoolean(false) == true }.toSet()
 
     /**
-     * PATCHes [fields] on each of [items]; the store gets their labels as [made] and Graph's answer leave them, unless a
-     * sync stored newer meanwhile. Gives how many were gone.
+     * Whether each message of [at]'s conversation is read, and flagged, as Graph has it now, by its id. Empty when Graph
+     * won't list by conversation (a 400: it turns down some filters): what is changed then goes by the store.
      */
-    private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, made: (At) -> Unit): Int {
+    private fun listed(at: List<At>, deadline: Long?): Map<String, Pair<Boolean, Boolean>> = try {
+        val stored = at.associateBy { it.node.providerId }
+        at.map { Splits.providerThread(it.node.threadId) }.distinct()
+            .flatMap { graph.conversation(it, "id,isRead,flag", deadline) }
+            .mapNotNull { n -> stored[n.path("id").asText()]?.let { it.node.providerId to GraphSync.readAndFlagged(n, it.seen, it.flagged) } }.toMap()
+    } catch (e: GraphException) {
+        if (e.status != 400) throw e
+        log("$SERVICE wouldn't list a conversation (${e.code}), so what is changed goes by the store")
+        emptyMap()
+    }
+
+    /**
+     * PATCHes [fields] on each of [items]; the store gets their labels as [made] and Graph's answer leave them, unless a
+     * sync stored newer meanwhile. Gives how many were gone that weren't [so] already, as far as the store knew.
+     */
+    private fun patch(items: List<At>, fields: Map<String, Any?>, deadline: Long?, so: (At) -> Boolean, made: (At) -> Unit): Int {
         var gone = 0
         var behind = false
         for (a in items) {
@@ -183,7 +208,7 @@ class GraphChanges(
                 if (a.node.id in changedHere) behind = true
                 else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
-            if (now == null) gone++
+            if (now == null && !so(a)) gone++
         }
         // A sync stored the message while Graph was asked, maybe from a listing before the change: it puts that right.
         if (behind) syncSoon()

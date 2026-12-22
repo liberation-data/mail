@@ -105,6 +105,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** Asking for one message by its id gets a 429 (with [retryAfter]), as long as this says so. */
     @Volatile var throttleLookups = false
 
+    /** A listing of a conversation gives this many messages a page, or is turned down with this status (400: a filter Graph won't take). */
+    @Volatile var conversationPage = 100
+    @Volatile var refuseConversations: Int? = null
+
     /** How many next requests get a 429, with [retryAfter] seconds (null: none said). */
     val throttle = AtomicInteger()
     @Volatile var retryAfter: String? = "1"
@@ -205,6 +209,20 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             parts.size == 3 && parts[1] == "mailFolders" -> {
                 val id = folders[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
                 send(ex, 200, mapOf("id" to id, "displayName" to parts[2], "totalItemCount" to messages.values.count { it.folder == id }))
+            }
+            // A conversation's messages, in every folder, a page at a time.
+            parts.size == 2 && parts[1] == "messages" -> {
+                val conversation = Regex("^conversationId eq '((?:[^']|'')*)'$").find(q["\$filter"].orEmpty())?.groupValues?.get(1)?.replace("''", "'")
+                refuseConversations?.let { return send(ex, it, error(if (it == 400) "InefficientFilter" else "ErrorIrresolvableConflict")) }
+                // A quote in it not doubled is no filter.
+                if (conversation == null) return send(ex, 400, error("ErrorInvalidUrlQueryFilter"))
+                val all = messages.values.filter { it.conversation == conversation }.sortedBy { it.id }
+                val from = q["\$skip"]?.toInt() ?: 0
+                val select = q["\$select"].orEmpty().split(',').toSet()
+                send(ex, 200, buildMap {
+                    put("value", all.drop(from).take(conversationPage).map { m -> fields(m).filterKeys { it in select } })
+                    if (all.size > from + conversationPage) put("@odata.nextLink", "$base/me/messages?${ex.requestURI.rawQuery.substringBefore("&\$skip")}&\$skip=${from + conversationPage}")
+                })
             }
             parts.size == 5 && parts[1] == "mailFolders" && parts[4] == "delta" -> delta(ex, parts[2], q)
             parts.size == 4 && parts[1] == "mailFolders" && parts[3] == "messages" -> {
