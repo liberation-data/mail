@@ -35,7 +35,7 @@ class GmailNames(private val gmail: GmailClient) : NamesSource {
  * Reads again what mail stored before Mail kept it calls those it went to (#104): the names in its To and Cc
  * ([org.liberationdata.mail.store.MessageNode.toNames]), newest first. On a thread of its own beside the sync, never in
  * its rounds, and only while the sync rests between two: new mail never comes later for it (#376). Once every message
- * has them it ends, at one look at the store a start. What can't be read is tried again after [retryMillis], and then
+ * has them it ends, at one look at the store a start. What can't be read, or stored, is tried again after [retryMillis], and then
  * passed over until the next start, so one message never keeps the rest waiting.
  */
 class NamesAgain(
@@ -57,28 +57,28 @@ class NamesAgain(
             if (unnamed.isEmpty()) return
             // Those that went to nobody have nothing to ask about.
             val (some, none) = unnamed.partition { it.to.isNotEmpty() || it.cc.isNotEmpty() }
-            save(none.map { Triple(it, emptyList(), emptyList()) }, stop)
+            if (none.isNotEmpty() && !tried(stop, rest) { save(none.map { Triple(it, emptyList(), emptyList()) }, stop) }) none.mapTo(passed) { it.id }
             for (batch in some.chunked(source.atOnce)) {
-                val headers = ask(batch, stop, rest)
-                if (headers == null) {
-                    batch.mapTo(passed) { it.id }
-                    continue
+                val done = tried(stop, rest) {
+                    val headers = source.headers(batch)
+                    save(batch.map { m ->
+                        val h = headers[m.providerId].orEmpty()
+                        Triple(m, Mapping.names(m.to, h["to"]), Mapping.names(m.cc, h["cc"]))
+                    }, stop)
                 }
-                save(batch.map { m ->
-                    val h = headers[m.providerId].orEmpty()
-                    Triple(m, Mapping.names(m.to, h["to"]), Mapping.names(m.cc, h["cc"]))
-                }, stop)
+                if (!done) batch.mapTo(passed) { it.id }
             }
         }
     }
 
-    /** [batch]'s headers; null when they couldn't be read twice. */
-    private fun ask(batch: List<MailStore.Unnamed>, stop: () -> Boolean, rest: () -> Unit): Map<String, Map<String, String>>? {
+    /** [work], some messages' names read and stored, tried twice; whether it was done. */
+    private fun tried(stop: () -> Boolean, rest: () -> Unit, work: () -> Unit): Boolean {
         for (attempt in 0..1) {
             if (attempt > 0) Thread.sleep(retryMillis)
             rest()
             try {
-                return source.headers(batch)
+                work()
+                return true
             } catch (e: InterruptedException) {
                 throw e
             } catch (e: Exception) {
@@ -87,7 +87,7 @@ class NamesAgain(
                 log("Couldn't read the names in older mail's To and Cc (${(e.cause ?: e).javaClass.simpleName}): ${if (attempt == 0) "trying again later" else "passed over until Mail next starts"}")
             }
         }
-        return null
+        return false
     }
 
     private fun save(named: List<Triple<MailStore.Unnamed, List<String>, List<String>>>, stop: () -> Boolean) = store.alone {

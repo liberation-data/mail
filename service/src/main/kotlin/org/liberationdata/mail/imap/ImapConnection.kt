@@ -164,32 +164,40 @@ class ImapConnection(
      * Counts a use of a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
      * it, so one opened again now and then holds no more than that.
      */
-    @Synchronized
     private fun used(name: String, f: IMAPFolder) {
-        val n = (uses[f] ?: 0) + 1
-        if (n < REOPEN_AFTER) {
-            uses[f] = n
-            return
+        synchronized(this) {
+            val n = (uses[f] ?: 0) + 1
+            if (n < REOPEN_AFTER) {
+                uses[f] = n
+                return
+            }
+            uses.remove(f)
+            if (open[name] === f) open.remove(name)
         }
-        uses.remove(f)
-        if (open[name] === f) open.remove(name)
-        synchronized(f) { runCatching { f.close(false) } }
+        shut(f)
     }
 
     /**
-     * [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. Takes this
-     * connection's lock, then the folder's, in the order [used] does.
+     * Closes a folder kept open no longer, once what is being read in it is. Never under this connection's lock, which a
+     * sync round takes: new mail would wait for a long file (#376).
      */
-    @Synchronized
-    fun reopen(name: String) {
-        open.remove(name)?.let { f ->
-            uses.remove(f)
-            runCatching { synchronized(f) { f.close(false) } }
-        }
+    private fun shut(f: IMAPFolder) {
+        runCatching { synchronized(f) { f.close(false) } }
     }
 
-    @Synchronized
+    /** [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. */
+    fun reopen(name: String) {
+        synchronized(this) { open.remove(name)?.also { uses.remove(it) } }?.let(::shut)
+    }
+
     private fun openFolder(name: String): IMAPFolder {
+        val old = ArrayList<IMAPFolder>()
+        return openFolder(name, old).also { old.forEach(::shut) }
+    }
+
+    /** [name] open, and in [old] those it takes the place of, to be closed. */
+    @Synchronized
+    private fun openFolder(name: String, old: MutableList<IMAPFolder>): IMAPFolder {
         open[name]?.takeIf { it.isOpen }?.let { return it }
         open.remove(name)
         val f = store().getFolder(name) as IMAPFolder
@@ -200,7 +208,7 @@ class ImapConnection(
             val (oldest, folder) = open.entries.first()
             open.remove(oldest)
             uses.remove(folder)
-            runCatching { folder.close(false) }
+            old += folder
         }
         return f
     }

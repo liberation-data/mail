@@ -513,4 +513,25 @@ class SyncEngineTest {
             assertEquals(setOf("GET"), methods, "read-only")
         }
     }
+
+    @Test
+    fun `names that can't be stored (the disk is full) are tried again, then passed over until the next start (#376)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+            // As one that went to nobody: stored without asking.
+            store.execForTest("MATCH (m:Message {id: \$id}) SET m.toEmails = null, m.ccEmails = null", mapOf("id" to Ids.message(acct, "m1")))
+            val all = store.unnamed(acct, 1000).size
+            val logged = mutableListOf<String>()
+            fun read() = NamesAgain(store, acct, GmailNames(client()), log = { logged += it }, retryMillis = 1).run({ false }) {}
+            var failing = Int.MAX_VALUE
+            store.arriving = { if (failing-- > 0) throw IllegalStateException("the disk is full") }
+            read()
+            assertEquals(all, store.unnamed(acct, 1000).size)
+            assertEquals(2 * all, logged.size, "each tried twice")
+            failing = 1
+            read()
+            assertEquals(0, store.unnamed(acct, 1000).size)
+        }
+    }
 }
