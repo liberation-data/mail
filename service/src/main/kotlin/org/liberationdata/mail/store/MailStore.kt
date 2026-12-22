@@ -1695,7 +1695,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * place at a time, and what differs listed again. A Mail from before listings, run on this store meanwhile, changes
      * threads and leaves their listings and counts as they were, as it knows none (#359); a span counted wrong is
      * counted again. Read outside the writer lock, so a write meanwhile may look like a difference: each is put right
-     * in a transaction, from what it reads there. Gives how many threads were listed again.
+     * in a transaction, from what it reads there, and told on [changes] as mail changed. Gives how many threads were listed again.
      */
     private fun checkListings(batch: Int, stop: () -> Boolean): Int {
         var n = 0
@@ -1717,8 +1717,10 @@ class MailStore(private val file: Path) : AutoCloseable {
                 val off = HashSet<String>()
                 for (l in held) if (wanted[l.id] != l) off += l.thread
                 held.mapTo(HashSet()) { it.id }.let { ids -> wanted.values.filter { it.id !in ids }.mapTo(off) { it.thread } }
+                // Told as changed mail, which they are: the window's lists were read before the check, from listings that
+                // may leave them out, and read again on the news.
                 for (some in off.sorted().chunked(batch)) {
-                    relistStored(some)
+                    transaction { relistStored(some); changed(Changes.Kind.MAIL, some) }
                     n += some.size
                 }
                 val counted = held.groupingBy { it.span }.eachCount()

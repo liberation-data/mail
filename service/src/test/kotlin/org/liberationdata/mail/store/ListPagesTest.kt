@@ -128,11 +128,12 @@ class ListPagesTest {
     @Test
     fun `what a Mail from before listings changed in a store that keeps them is listed again at the next start, and a count gone wrong counted again`() {
         val file = dir.resolve("mail.db")
+        var inbox = emptyList<ThreadNode>()
         MailStore(file).use { store ->
             fill(store, Random(11), n = 200, threads = 60)
             assertEquals(0, store.keepListings(), "nothing to list again")
             // As an older Mail leaves it: threads changed, made and deleted, and their listings and counts left as they were.
-            val inbox = store.threadsScanned(a1, Place.INBOX, 10_000, null)
+            inbox = store.threadsScanned(a1, Place.INBOX, 10_000, null)
             assertTrue(inbox.size >= 4)
             store.execForTest("MATCH (t:Thread {id: \$id}) SET t.lastAt = t.lastAt + 1", mapOf("id" to inbox[0].id)) // a reply, the same span
             store.execForTest("MATCH (t:Thread {id: \$id}) SET t.lastAt = 1600000000000", mapOf("id" to inbox[1].id)) // another span
@@ -148,7 +149,11 @@ class ListPagesTest {
             store.execForTest("MATCH (s:ListingSpan {account: \$a, place: 'sent'}) WITH s LIMIT 1 DETACH DELETE s", mapOf("a" to a2))
         }
         MailStore(file).use { store ->
+            val told = HashSet<String>()
+            store.changes.listen { kind, ids -> if (kind == Changes.Kind.MAIL) told += ids }
             assertTrue(store.keepListings() >= 5, "listed again")
+            // The window's lists, read before the check, are told to read again: else a thread listed nowhere stays so in them.
+            assertTrue(told.containsAll(listOf(inbox[0].id, inbox[1].id, inbox[2].id, inbox[3].id, "$a1:t:new")), "told: $told")
             assertCounted(store, "after an older Mail")
             assertSame(store, "after an older Mail")
             assertEquals(0, store.keepListings(), "nothing more")
