@@ -585,6 +585,47 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft with a recipient half typed stays when its copy is changed elsewhere, with a new copy, and goes when that was sent (#341)`() {
+        val fields = listOf<(DraftNode) -> DraftNode>({ it.copy(to = "tess@example.com, Be") }, { it.copy(cc = "Be") }, { it.copy(bcc = "be@") })
+        for ((i, typed) in fields.withIndex()) {
+            save(10L * i + 1, open = false)
+            store.saveDraftIfNewer(typed(store.draft(id)!!.copy(rev = 10L * i + 2)))
+            uploader.round()
+            val before = copy()!!
+            copies.remove(before.serverId)
+            goneAs = CopyState.CHANGED
+            now += 10 * 60_000
+            uploader.round()
+            assertEquals(10L * i + 2, store.draft(id)?.rev)
+            // A copy of its own, not only once it changes again.
+            uploader.round()
+            assertTrue(copy()!!.serverId in copies)
+            assertTrue(copy()!!.messageId != before.messageId)
+            val made = calls.size
+            now += 10 * 60_000
+            uploader.round()
+            assertEquals(made, calls.size)
+        }
+        copies.clear()
+        goneAs = CopyState.SENT
+        now += 10 * 60_000
+        uploader.round()
+        assertNull(store.draft(id))
+    }
+
+    @Test
+    fun `a draft whose recipients are all whole goes when its copy is changed elsewhere`() {
+        save(1, open = false)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "Tess <tess@example.com>; ben@example.com, "))
+        uploader.round()
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        now += 10 * 60_000
+        uploader.round()
+        assertNull(store.draft(id))
+    }
+
+    @Test
     fun `a discarded draft found sent elsewhere as its copy is removed is noted, with what went, for an Undo`() {
         for ((gone, noted) in listOf(CopyState.SENT to true, CopyState.MISSING to false)) {
             val rev = (store.draftTombstone(id)?.rev ?: 0) + 1

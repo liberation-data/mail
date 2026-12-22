@@ -104,9 +104,9 @@ class ImapDraftsTest {
         assertEquals(1, kept.rev)
     }
 
-    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, adopt: String? = null) = store.saveDraftIfNewer(
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, adopt: String? = null, to: String = "Tess <tess@example.com>, half-typed") = store.saveDraftIfNewer(
         DraftNode(
-            id = "d0000000-0000-4000-8000-000000000001", rev = rev, account = acct, kind = "new", route = "new", to = "Tess <tess@example.com>, half-typed",
+            id = "d0000000-0000-4000-8000-000000000001", rev = rev, account = acct, kind = "new", route = "new", to = to,
             bcc = "boss@example.com", subject = subject, html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, adopt = adopt,
         ),
     )
@@ -320,7 +320,7 @@ class ImapDraftsTest {
 
     @Test
     fun `a copy changed elsewhere while this one is unchanged and closed leaves the server's as the draft`() {
-        save(1)
+        save(1, to = "tess@example.com")
         val up = uploader()
         up.round()
         val ours = copy()!!

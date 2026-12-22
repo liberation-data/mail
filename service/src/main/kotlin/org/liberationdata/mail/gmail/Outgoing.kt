@@ -101,6 +101,9 @@ object Addresses {
         }
         return seen.values.toList()
     }
+
+    /** Whether [field] holds something that isn't an address (yet), which [lenient] leaves out. */
+    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.isFailure
 }
 
 object Outgoing {
