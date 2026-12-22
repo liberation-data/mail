@@ -28,6 +28,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -585,5 +586,183 @@ class ImapDraftsTest {
         assertEquals(setOf("From the phone", "Plans, again"), drafts().map { it.mimeMessage.subject }.toSet())
         sync()
         assertEquals(listOf("From the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+
+    // ---- with files (#157) ------------------------------------------------------------------------------------------
+
+    private fun filing(lacking: Set<String> = emptySet()): DraftUploader {
+        val content = ByteArray(300_000) { (it % 251).toByte() }
+        java.nio.file.Files.write(dir.resolve("plan.pdf"), content)
+        store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = "plan.pdf", name = "plan.pdf", type = "application/pdf", size = content.size.toLong(), sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = 0))
+        return DraftUploader(
+            acct, store, ImapDrafts(connection, store, acct, log = { logged += it }, lacking = lacking), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 60_000,
+            filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+        )
+    }
+
+    private fun saveWithFile(rev: Long, words: String = "Draft $rev") = store.saveDraftIfNewer(
+        DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", subject = "Plans", html = "<p>$words</p>", attachments = listOf("plan.pdf"), open = false, modifiedAt = 0),
+    )
+
+    /** The bytes of the one file on the one draft on the server. */
+    private fun fileThere(): ByteArray {
+        val m = MimeMessage(session, java.io.ByteArrayInputStream(java.io.ByteArrayOutputStream().also { drafts().single().mimeMessage.writeTo(it) }.toByteArray()))
+        return (m.content as jakarta.mail.Multipart).let { mp -> (0 until mp.count).map(mp::getBodyPart).single { it.fileName == "plan.pdf" }.inputStream.readAllBytes() }
+    }
+
+    @Test
+    fun `a copy carries its draft's file whole, and is replaced with it, with UIDPLUS or without`() {
+        for (lacking in listOf(emptySet(), setOf("UIDPLUS"))) {
+            val up = filing(lacking)
+            saveWithFile(1)
+            up.round()
+            assertTrue(fileThere().contentEquals(java.nio.file.Files.readAllBytes(dir.resolve("plan.pdf"))))
+            saveWithFile(2)
+            up.round()
+            assertTrue(fileThere().contentEquals(java.nio.file.Files.readAllBytes(dir.resolve("plan.pdf"))))
+            assertEquals(2, copy()!!.rev)
+            // The sync takes it for Mail's own, not a draft made elsewhere.
+            sync()
+            assertEquals(emptyList(), store.threads(acct, org.liberationdata.mail.store.Place.DRAFTS, 10, null).map { it.id })
+            store.removeDraft(id, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED)
+            up.round()
+            assertEquals(0, drafts().size)
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+        }
+    }
+
+    @Test
+    fun `a copy with a file is put there while a change or the sync holds the account's lock, so new mail never waits for it`() {
+        val up = filing()
+        saveWithFile(1)
+        connection.changing.lock()
+        val round = Thread { up.round() }.apply { start() }
+        try {
+            val until = System.nanoTime() + 20_000_000_000
+            while (drafts().isEmpty() && System.nanoTime() < until) Thread.sleep(20)
+            assertEquals(1, drafts().size)
+        } finally {
+            connection.changing.unlock()
+        }
+        round.join(20_000)
+        assertEquals(1, copy()!!.rev)
+    }
+
+    @Test
+    fun `a password turned down as a copy's file goes up isn't tried again, while the account's own connection still works`() {
+        val drafts = ImapDrafts(connection, store, acct)
+        val mail = org.liberationdata.mail.gmail.Outgoing.written(
+            org.liberationdata.mail.gmail.OutgoingMessage(
+                from = Address(email, null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", messageId = "<d-1@example.org>", draft = true,
+                files = java.nio.file.Files.write(dir.resolve("a.txt"), "a".toByteArray()).let { listOf(org.liberationdata.mail.gmail.OutgoingFile("a.txt", "text/plain", null, 1, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb", it)) },
+            ),
+        )
+        fun create() = drafts.create(org.liberationdata.mail.drafts.CopyMessage(mail, null), "<d-1@example.org>")
+        user.password = "another"
+        assertFailsWith<org.liberationdata.mail.drafts.DraftSignInRefused> { create() }
+        // Taken by the server now, had it been asked: servers lock accounts that keep failing.
+        user.password = password
+        assertFailsWith<org.liberationdata.mail.drafts.DraftSignInRefused> { create() }
+        assertEquals(0, drafts().size)
+    }
+
+    @Test
+    fun `a copy with a file whose connection can't be made is told from one cut off`() {
+        // The account's own is connected; the upload's can't be.
+        fakeServer({ _, tag, say -> say("$tag NO") }) { port ->
+            var reached = true
+            ImapConnection(settings.copy(imapPort = port), { if (reached) password else throw ImapSignInException("away", refused = false) }).use { c ->
+                c.store()
+                reached = false
+                filing()
+                val mail = org.liberationdata.mail.gmail.Outgoing.written(org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans", text = "v1", html = "<p>v1</p>", draft = true, files = store.outgoing(listOf("plan.pdf")).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) }))
+                assertFailsWith<java.net.ConnectException> { ImapDrafts(c, store, acct).create(org.liberationdata.mail.drafts.CopyMessage(mail, null), "<d-1@example.org>") }
+            }
+        }
+    }
+
+    /** [block], given the port of a made-up server that answers OK to all but an APPEND, before its bytes are asked for: [append]'s, given its connection and tag. */
+    private fun fakeServer(append: (java.net.Socket, String, (String) -> Unit) -> Unit, block: (Int) -> Unit) = java.net.ServerSocket(0).use { socket ->
+        Thread {
+            while (true) {
+                val c = runCatching { socket.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        fun say(line: String) { c.getOutputStream().write("$line\r\n".toByteArray()); c.getOutputStream().flush() }
+                        say("* OK fake")
+                        while (true) {
+                            val (tag, command) = (input.readLine() ?: break).split(' ').let { it[0] to it.getOrElse(1) { "" }.uppercase() }
+                            if (command == "CAPABILITY") say("* CAPABILITY IMAP4rev1 UIDPLUS")
+                            if (command == "EXAMINE") { say("* 0 EXISTS"); say("* OK [UIDVALIDITY 1] UIDs valid") }
+                            if (command == "APPEND") append(c, tag, ::say) else { onCommand(c); say("$tag OK") }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+        block(socket.localPort)
+    }
+
+    /** Told of each other command [fakeServer] is given, and on which connection. */
+    private var onCommand: (java.net.Socket) -> Unit = {}
+
+    @Test
+    fun `the server drops the account's other connections while a copy's file goes up, and new mail doesn't wait for it`() {
+        filing()
+        val connections = java.util.concurrent.ConcurrentHashMap.newKeySet<java.net.Socket>()
+        onCommand = { connections += it }
+        val sending = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(1)
+        fakeServer({ c, _, say ->
+            say("+ go on")
+            for (other in connections) if (other !== c) other.close()
+            sending.countDown()
+            // The rest of it is minutes away.
+            done.await()
+            c.close()
+        }) { port ->
+            ImapConnection(settings.copy(imapPort = port), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                saveWithFile(1)
+                val round = Thread { up.round() }.apply { isDaemon = true; start() }
+                try {
+                    assertTrue(sending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    // As the sync's next round.
+                    java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(10, java.util.concurrent.TimeUnit.SECONDS)
+                } finally {
+                    done.countDown()
+                    round.join(20_000)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
+        filing()
+        var appends = 0
+        fakeServer({ _, tag, say -> appends++; say("$tag NO [TOOBIG] Not this one") }) { port ->
+            ImapConnection(settings.copy(imapPort = port), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                saveWithFile(1)
+                repeat(3) { up.round(all = true) }
+                assertEquals(1, appends, "$logged")
+                assertTrue(up.keptHere(store.draft(id)!!)!!.startsWith("Kept on this computer only: too large for "))
+                assertNull(copy()!!.messageId)
+            }
+        }
+    }
+
+    @Test
+    fun `only an answer about the message's size says it is too large`() {
+        for (said in listOf("NO [TOOBIG] Message exceeds the limit", "A3 NO Message too large", "A3 NO [LIMIT] maximum message size exceeded", "NO APPENDLIMIT exceeded")) assertTrue(ImapDrafts.saysTooLarge(said), said)
+        for (said in listOf("NO [OVERQUOTA] Mailbox is too large", "NO [TRYCREATE] No such mailbox", "NO Internal error")) assertTrue(!ImapDrafts.saysTooLarge(said), said)
     }
 }

@@ -61,6 +61,17 @@ describe('Drafts: those written here', () => {
     expect(text).not.toContain('No recipients')
   })
 
+  it('says why one is on this computer only, and describes its button by it (#157)', async () => {
+    const { text, html } = await place([
+      draft({ id: 'a-0000000000000001', subject: 'Plans', keptHere: 'Kept on this computer only: too large for Gmail’s Drafts' }),
+      draft({ id: 'b-0000000000000001', subject: 'Lunch' }),
+    ])
+    expect(text.match(/Kept on this computer only: too large for Gmail’s Drafts/g)).toHaveLength(1)
+    const described = [...html.matchAll(/aria-label="Open draft" aria-describedby="([^"]+)"/g)].map(m => m[1]!.split(' '))
+    expect(described.map(d => d.length).sort()).toEqual([2, 3])
+    for (const id of described.flat()) expect(html).toContain(`id="${id}"`)
+  })
+
   it('names a row’s button in the app’s words, never the draft’s, which describe it instead (HIG §6)', async () => {
     const { html } = await place([draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday' })])
     const open = html.match(/<button[^>]*class="draft-open"[^>]*>/)![0]
