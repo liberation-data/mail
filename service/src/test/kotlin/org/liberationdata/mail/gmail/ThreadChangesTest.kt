@@ -89,7 +89,7 @@ class ThreadChangesTest {
             // As Gmail's reference has it: trash and untrash take an empty body.
             (call == "POST /threads/gt1/trash" || call == "POST /threads/gt1/untrash") && ex.requestBody.readAllBytes().isNotEmpty() ->
                 answer(ex, 400, mapOf("error" to "body"))
-            call == "POST /threads/gt1/trash" -> gmail.values.forEach { it.add("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
+            call == "POST /threads/gt1/trash" -> gmail.values.forEach { it.add("TRASH"); it.removeAll(setOf("INBOX", "SPAM")) }.also { answer(ex, 200, mapOf<String, Any>()) }
             call == "POST /threads/gt1/untrash" -> gmail.values.forEach { it.remove("TRASH") }.also { answer(ex, 200, mapOf<String, Any>()) }
             call.startsWith("POST /messages/") && call.endsWith("/trash") -> gmail.getValue(path.split('/')[2]).add("TRASH").also { answer(ex, 200, mapOf<String, Any>()) }
             call.startsWith("POST /messages/") && call.endsWith("/untrash") -> gmail.getValue(path.split('/')[2]).remove("TRASH").also { answer(ex, 200, mapOf<String, Any>()) }
@@ -357,6 +357,18 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `two steps on a thread are taken back one at a time, the last first`() {
+        val was = gmail.mapValues { it.value.toSet() }
+        val first = done(ThreadChange(mailbox = "archive"))
+        val between = gmail.mapValues { it.value.toSet() }
+        val second = done(ThreadChange(mailbox = "trash"))
+        changes().undo(second)
+        assertEquals(between, gmail.mapValues { it.value.toSet() })
+        changes().undo(first)
+        assertEquals(was, gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
     fun `Undo leaves a message where it was moved since, but takes back the rest`() {
         val did = done(ThreadChange(mailbox = "archive", unread = false))
         gmail.getValue("gm2").add("TRASH")
@@ -392,15 +404,48 @@ class ThreadChangesTest {
     }
 
     @Test
-    fun `Undo of Move to Trash brings out a reply Gmail trashed with the thread before Mail had it, synced since or not`() {
-        for (synced in listOf(false, true)) {
+    fun `Undo of Move to Trash, or Junk, brings out a reply Gmail moved with the thread before Mail had it, synced since or not`() {
+        for ((synced, mailbox) in listOf(false to "trash", false to "spam", true to "trash", true to "spam")) {
+            store.deleteMessages(listOf(Ids.message(acct, "gm3")))
             gmail["gm3"] = mutableSetOf("INBOX", "UNREAD")
-            val did = done(ThreadChange(mailbox = "trash"))
-            assertTrue("TRASH" in gmail.getValue("gm3"))
+            val did = done(ThreadChange(mailbox = mailbox))
+            assertTrue(mailbox.uppercase() in gmail.getValue("gm3"))
             if (synced) arrives("gm3", *gmail.getValue("gm3").toTypedArray())
             changes().undo(did)
             assertEquals(emptySet(), gmail.filterValues { "TRASH" in it }.keys, "synced $synced")
+            // In the Inbox again, not archived unseen.
+            assertEquals(setOf("INBOX", "UNREAD"), gmail.getValue("gm3").toSet(), "synced $synced")
         }
+    }
+
+    @Test
+    fun `Undo of Move to Trash leaves there what the person had trashed in Gmail before Mail heard of it`() {
+        // gm0: not here yet (the first sync hasn't come to it). gm1: here, still in the Inbox as far as Mail knows.
+        gmail["gm0"] = mutableSetOf("TRASH")
+        gmail["gm1"] = mutableSetOf("TRASH")
+        val did = done(ThreadChange(mailbox = "trash"))
+        changes().undo(did)
+        assertEquals(setOf("gm0", "gm1"), gmail.filterValues { "TRASH" in it }.keys)
+        assertEquals(setOf("INBOX", "UNREAD", "CATEGORY_PROMOTIONS"), gmail.getValue("gm2").toSet())
+    }
+
+    @Test
+    fun `Undo of Move to Trash brings out a reply listed since but not fetched yet`() {
+        gmail["gm3"] = mutableSetOf("INBOX", "UNREAD")
+        val did = done(ThreadChange(mailbox = "trash"))
+        store.saveStubs(acct, listOf(org.liberationdata.mail.store.MessageNode(id = Ids.message(acct, "gm3"), account = acct, providerId = "gm3", threadId = thread)))
+        changes().undo(did)
+        assertEquals(setOf("INBOX", "UNREAD"), gmail.getValue("gm3").toSet())
+    }
+
+    @Test
+    fun `Undo of a step on a thread split since takes back each part`() {
+        val was = gmail.mapValues { it.value.toSet() }
+        val did = done(ThreadChange(mailbox = "trash"))
+        val split = (store.splitOff(Ids.message(acct, "gm2")) as MailStore.SplitResult.Done).split
+        changes().undo(did)
+        assertEquals(was, gmail.mapValues { it.value.toSet() })
+        assertEquals(listOf("inbox", "inbox"), listOf(thread, org.liberationdata.mail.store.Splits.part(thread, split)).map { store.thread(it)!!.mailbox })
     }
 
     @Test

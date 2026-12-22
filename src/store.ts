@@ -198,8 +198,9 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
       .then(() => sendAll(ids))
       .catch((): readonly Failed[] => ids.map(id => ({ id, error: 'Mail couldn’t reach its service.' })))
       .then(answered => {
-        // A step that never reached the service is unknown to it, and there is nothing to take back.
-        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`)))
+        // A step that never reached the service is unknown to it, and there is nothing to take back: said only where the
+        // window showed it made all the same (the service restarted as it made it).
+        const failed = answered.filter(f => !(f.forgotten && step && neverMade.has(`${step.id} ${f.id}`) && Object.keys(change).length === 0))
         if (failed.length > 0) {
           if (step && !step.undo) for (const f of failed) neverMade.add(`${step.id} ${f.id}`)
           const back = new Map(from.filter(t => failed.some(f => f.id === t.id)).map(t => [t.id, t]))

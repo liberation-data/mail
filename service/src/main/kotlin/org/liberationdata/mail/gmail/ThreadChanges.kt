@@ -77,7 +77,7 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         // reaches only the messages this conversation shows: Gmail's own thread stays as it is.
         val split = store.sharesProviderThread(thread)
         // As the store has them: what each message is given or loses, noted for Undo before it is asked for.
-        val labels = messages.associate { it.id to it.labelIds.orEmpty().toMutableSet() }
+        val labels = messages.associateTo(HashMap()) { it.id to it.labelIds.orEmpty().toMutableSet() }
         fun note(these: List<MessageNode>, add: List<String> = emptyList(), remove: List<String> = emptyList()) = these.forEach { m ->
             val now = labels.getValue(m.id)
             val from = placeOf(now)
@@ -97,21 +97,28 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         /** Gmail takes a message to the Trash out of the Inbox and Spam. */
         val outOf = listOf(Gmail.INBOX, Gmail.SPAM)
         /**
-         * A reply Gmail had before Mail did went to the Trash (or Spam) with the thread: seen once Gmail is asked what it
-         * holds, and noted so that Undo brings it out again. What else it lost isn't known.
+         * Before Gmail's whole thread goes to the Trash or Spam ([label]), Gmail is asked what it holds: a reply it had
+         * before Mail did goes too, and is noted for Undo to bring back; a message the person had put there already,
+         * which Mail hasn't heard of yet, isn't, so Undo leaves it there.
          */
-        fun unseen(now: Map<String, Set<String>>) {
-            val label = mapOf("trash" to Gmail.TRASH, "spam" to Gmail.SPAM)[change.mailbox]
-            if (label == null || split) return
-            for ((id, has) in now) if (label in has && Ids.message(thread.account, id) !in labels) did(Did(Ids.message(thread.account, id), id, added = setOf(label), to = placeOf(has)))
+        fun askFirst(label: String) {
+            for ((id, has) in gmail.threadLabels(t, deadline).orEmpty()) {
+                val m = Ids.message(thread.account, id)
+                if (m in labels) labels[m] = has.toMutableSet()
+                else if (label !in has) did(Did(m, id, added = setOf(label), removed = has intersect outOf.toSet() - label, to = placeOf(has + label)))
+            }
         }
-        making(t, thread.account, messages, deadline, ::unseen) {
+        making(t, thread.account, messages, deadline) {
             when (change.mailbox) {
                 "trash" -> if (split) messages.forEach { note(listOf(it), listOf(Gmail.TRASH), outOf); gmail.trashMessage(it.providerId, deadline) } else {
+                    askFirst(Gmail.TRASH)
                     note(messages, listOf(Gmail.TRASH), outOf)
                     gmail.trashThread(t, deadline)
                 }
-                "spam" -> modify(add = listOf(Gmail.SPAM), remove = listOf(Gmail.INBOX))
+                "spam" -> {
+                    if (!split) askFirst(Gmail.SPAM)
+                    modify(add = listOf(Gmail.SPAM), remove = listOf(Gmail.INBOX))
+                }
                 "inbox", "archive" -> {
                     if (thread.mailbox == "trash") {
                         if (split) messages.filter { Gmail.TRASH in it.labelIds.orEmpty() }.forEach { note(listOf(it), remove = listOf(Gmail.TRASH)); gmail.untrashMessage(it.providerId, deadline) }
@@ -144,7 +151,8 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
 
     override fun undo(did: List<Did>, deadline: Long?) {
         if (did.isEmpty()) return
-        val stored = store.messages(did.map { it.message }.distinct()).associateBy { it.id }
+        // One listed but not fetched yet isn't here: where it is isn't known.
+        val stored = store.messages(did.map { it.message }.distinct()).filter { it.fetched == true }.associateBy { it.id }
         // One deleted since has nothing to put back.
         if (stored.isEmpty()) throw ChangeFailedException(GONE)
         var here = false
@@ -170,7 +178,7 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
                     val back = if (placeOf(m.labelIds.orEmpty()) in setOf(its.last().to, its.first().from)) d else d.copy(added = d.added - PLACES, removed = d.removed - PLACES)
                     unlessGone { takeBack(m.providerId, back, deadline) }
                 }
-                // Not here yet, as when it was noted ([apply]'s unseen).
+                // Not here yet, as when it was noted ([apply]'s askFirst).
                 for (d in did) if (d.from == null && d.message !in stored) unlessGone { takeBack(d.providerId, d, deadline) }
             }
         }
@@ -186,8 +194,8 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         if (Gmail.TRASH in did.removed) gmail.trashMessage(id, deadline)
     }
 
-    /** [block], its calls to Gmail for thread [t] ([messages] of it): a refusal said in words, and what Gmail holds then stored, and told to [held]. */
-    private fun making(t: String, account: String, messages: List<MessageNode>, deadline: Long?, held: (Map<String, Set<String>>) -> Unit = {}, block: () -> Unit) {
+    /** [block], its calls to Gmail for thread [t] ([messages] of it): a refusal said in words, and what Gmail holds then stored. */
+    private fun making(t: String, account: String, messages: List<MessageNode>, deadline: Long?, block: () -> Unit) {
         try {
             block()
         } catch (e: GmailException) {
@@ -200,7 +208,6 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
             // What Gmail holds now, whatever went through: a change half made shows as half made. Not over labels a sync
             // wrote while they were read: those may be newer, and are left for the sync to set right.
             store.askThenWrite({ runCatching { gmail.threadLabels(t, deadline?.let { it + READ_BACK.toNanos() }) }.getOrNull() }) { now, changedHere ->
-                now?.let(held)
                 if (now != null) store.setLabels(account, now.mapKeys { (id, _) -> Ids.message(account, id) }.filterKeys { id -> id !in changedHere && messages.any { it.id == id } })
             }
         }

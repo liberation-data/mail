@@ -618,6 +618,14 @@ describe('saving changes to Gmail', () => {
     await settle()
     expect(said.length).toBe(1)
     expect(get('t-falls').mailbox).toBe('inbox')
+    // The service restarted as it made one: shown made since, so that Undo can't take it back is said.
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    store.mergeThreads([{ ...get('t-falls'), mailbox: 'archive' }])
+    store.undo()
+    await settle()
+    expect(said.slice(2)).toEqual(['no'])
+    expect(get('t-falls').mailbox).toBe('archive')
     off()
   })
 

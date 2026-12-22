@@ -34,7 +34,7 @@ import java.util.concurrent.TimeUnit
  *    or flagged is asked of the server: another app may have changed one since the last sync (#324).
  *  - a mailbox: each message that isn't there yet is moved. Inbox: to INBOX (Sent and Drafts stay where they are,
  *    unless in the Trash). Archive: to the server's Archive folder; out of the Trash, a draft (\Draft) goes back to
- *    Drafts and other mail the account sent to Sent (that is where Undo of Trash on them asks for "archive").
+ *    Drafts and other mail the account sent to Sent.
  *    Trash: to the Trash folder. Spam (junk): to the Junk folder; not junk is Inbox or Archive from there. A server with no Archive (or Trash) folder is said so in words; Mail never makes one up.
  *  - a move is MOVE (RFC 6851) where the server offers it; otherwise COPY, STORE +FLAGS (\Deleted), then UID EXPUNGE
  *    of just those messages where the server offers UIDPLUS. Without UIDPLUS, EXPUNGE would also remove whatever else
