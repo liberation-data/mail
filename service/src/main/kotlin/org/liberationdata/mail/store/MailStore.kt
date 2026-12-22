@@ -1478,7 +1478,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Asks a server something with [ask] (never inside [alone]), then gives its answer to [write] inside [alone], with
-     * the messages whose labels another write (a sync's) set while it was asked: what the server said then isn't to be
+     * the messages whose labels another write (a sync's, or a change made here) set while it was asked: what the server said then isn't to be
      * written over those, which may be newer. Gives [ask]'s answer; nothing is written when it throws.
      */
     fun <T> askThenWrite(ask: () -> T, write: (answer: T, changedMeanwhile: Set<String>) -> Unit): T =
