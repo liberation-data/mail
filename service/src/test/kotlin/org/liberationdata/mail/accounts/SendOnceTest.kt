@@ -15,8 +15,10 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.MadeUpSent
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.RateLimiter
+import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
@@ -24,6 +26,7 @@ import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SendNode
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -841,6 +844,39 @@ class SendOnceTest {
         assertTrue(mail.drafts.isEmpty())
         assertEquals(200 to true, Service(mail.stoppedNow(), mail.entry, gmail).sendAgain("draft" to null).let { it.first to it.second["already"] })
         assertEquals(1, taken.size)
+    }
+
+    @Test
+    fun `that it went couldn't be written as the disk was full, the next message sent has it written (#145)`() {
+        val mail = sentWithDiskFullAndNoCopy(withDraft = false)
+        assertEquals(SendNode.LEFT, mail.store.sends(sendId).single().state)
+        mail.accounts.startAll()
+        assertEquals(200, mail.send("draft" to null, "sendId" to "5d0c7c0e-91c4-4a53-8f0b-6a1f4c2e7b90").first)
+        assertEquals(SendNode.SENT, mail.store.sends(sendId).single().state)
+        assertEquals(2, taken.size)
+    }
+
+    @Test
+    fun `its copy made just as what couldn't be written of it is, it isn't taken for unmade again (#145)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = email))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday works.", html = "<p>Friday works.</p>", sendId = sendId)
+            diskFull(home, true)
+            outcomes.taken("a", request, filed = false)
+            diskFull(home, false)
+            val writing = Thread { outcomes.toFile("a") }
+            store.alone {
+                writing.start()
+                val until = System.nanoTime() + 10_000_000_000
+                while (writing.state != Thread.State.WAITING && System.nanoTime() < until) Thread.sleep(5)
+                assertEquals(Thread.State.WAITING, writing.state, "it waits to write that it went")
+                outcomes.taken("a", request, "in-sent")
+            }
+            writing.join()
+            assertEquals(SendNode.FILED to "in-sent", store.sends(sendId).single().let { it.state to it.providerId })
+        }
     }
 
     @Test
