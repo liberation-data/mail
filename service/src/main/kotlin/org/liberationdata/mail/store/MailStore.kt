@@ -430,12 +430,22 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveDraftIfNewer(d: DraftNode): DraftNode = transaction {
         val kept = draft(d.id)
         val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
+        val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: draftTombstone(d.id)?.adopt, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
         }
+    }
+
+    /**
+     * Notes what became of the draft made elsewhere that draft [id] took over ([DraftNode.adopted], [DraftNode.changedTo]):
+     * on its tombstone once it is discarded, for an Undo. What was noted as changed or gone stays so.
+     */
+    fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
+        draft(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** [account]'s copy of draft [id] (#43), if there is one. */
@@ -510,6 +520,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             DraftTombstoneNode(
                 id = id, rev = maxOf(rev, kept?.rev ?: 0, before?.rev ?: 0), reason = if (sent) DraftTombstoneNode.SENT else DraftTombstoneNode.DISCARDED,
                 at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
+                adopted = if (kept != null) kept.adopted else before?.adopted, changedTo = if (kept != null) kept.changedTo else before?.changedTo,
             ),
         )
         kept != null
@@ -644,24 +655,31 @@ class MailStore(private val file: Path) : AutoCloseable {
     data class Held(val id: String, val providerId: String, val labelIds: Set<String>, val answersUnread: Boolean = false, /** Its headers are here. */ val fetched: Boolean = true)
 
     /** Every message of [account] stored, as [Held]. */
-    @Suppress("UNCHECKED_CAST")
     fun held(account: String): List<Held> = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN {id: m.id, p: m.providerId, l: m.labelIds, r: m.inReplyTo, a: m.answersId, f: m.fetched}")
+        QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$a RETURN $HELD")
             .bind(mapOf("a" to account)).transform(Map::class.java),
-    ).map { r ->
+    ).map(::heldOf)
+
+    private fun heldOf(r: Map<*, *>): Held {
         val labels = (r["l"] as? Collection<*>).orEmpty().map { it.toString() }.toSet()
-        Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels, fetched = r["f"] == true)
+        return Held(r["id"] as String, r["p"] as String, labels, answersUnread = r["r"] != null && r["a"] == null && Gmail.DRAFT in labels, fetched = r["f"] == true)
     }
 
     /**
-     * The ids of [account]'s messages stored under [providerIds]: another than the provider id makes for a version of a
-     * Microsoft draft. The account is looked at here: asked for in the query too, SQLite goes by its index, not the
-     * provider id's, and reads every message of the account for each.
+     * Those of [account]'s messages stored under [providerIds], as [Held], found without reading the rest. The
+     * account is looked at here: asked for in the query too, SQLite goes by its index, not the provider id's, and reads
+     * every message of the account for each.
      */
-    fun heldAs(account: String, providerIds: Collection<String>): List<String> = if (providerIds.isEmpty()) emptyList() else pm.query(
+    fun held(account: String, providerIds: Collection<String>): List<Held> = if (providerIds.isEmpty()) emptyList() else pm.query(
         QuerySpecification.withStatement(HELD_AS)
-            .bind(mapOf("ids" to providerIds.toList())).transform(String::class.java),
-    ).filter { Ids.accountOf(it) == account }
+            .bind(mapOf("ids" to providerIds.toList())).transform(Map::class.java),
+    ).map(::heldOf).filter { Ids.accountOf(it.id) == account }
+
+    /**
+     * The ids of [account]'s messages stored under [providerIds]: another than the provider id makes for a version of a
+     * Microsoft draft.
+     */
+    fun heldAs(account: String, providerIds: Collection<String>): List<String> = held(account, providerIds).map { it.id }
 
     fun saveLabels(labels: Collection<LabelNode>) {
         if (labels.isNotEmpty()) transaction { gom.saveAll(labels) }
@@ -2024,8 +2042,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** The fetched messages carrying each Message-ID in `$ids`, in any account ([answeredBy]). */
         internal const val BY_MESSAGE_ID = "UNWIND \$ids AS id MATCH (m:Message {messageId: id}) WHERE m.fetched = true RETURN properties(m)"
 
-        /** The messages stored under each provider id in `$ids`, in any account ([heldAs]). */
-        internal const val HELD_AS = "UNWIND \$ids AS id MATCH (m:Message {providerId: id}) RETURN m.id"
+        /** What a [Held] is made from, of message `m`. */
+        private const val HELD = "{id: m.id, p: m.providerId, l: m.labelIds, r: m.inReplyTo, a: m.answersId, f: m.fetched}"
+
+        /** The messages stored under each provider id in `$ids`, in any account ([held]). */
+        internal const val HELD_AS = "UNWIND \$ids AS id MATCH (m:Message {providerId: id}) RETURN $HELD"
 
         /**
          * Whether `m`'s threading headers haven't been read: stored before Mail kept them, or a draft that answers

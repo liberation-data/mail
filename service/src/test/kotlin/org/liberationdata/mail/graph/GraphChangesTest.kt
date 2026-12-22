@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Did
+import org.liberationdata.mail.gmail.Steps
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.store.Gmail
@@ -783,24 +784,43 @@ class GraphChangesTest {
     }
 
     @Test
-    fun `Undo leaves a message where it was moved since`() {
+    fun `Undo leaves a message where it was moved since, and says so (#353)`() {
         two()
         val did = done(ThreadChange(mailbox = "archive"))
         ms.move("m2", "F-TRASH")
         sync()
-        changes.undo(did)
+        assertEquals(Steps.MOVED_SINCE, assertFailsWith<ChangeFailedException> { changes.undo(did) }.message)
         assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
     }
 
     @Test
-    fun `Undo leaves a message where another device moved it, though Mail hasn't heard of it yet`() {
+    fun `Undo leaves a message where another device moved it and says so, though Mail hasn't heard of it yet (#353)`() {
         two()
         val did = done(ThreadChange(mailbox = "archive"))
         ms.move("m2", "F-TRASH")
-        changes.undo(did)
+        assertEquals(Steps.MOVED_SINCE, assertFailsWith<ChangeFailedException> { changes.undo(did) }.message)
         assertEquals(mapOf("m1" to "F-INBOX", "m2" to "F-TRASH"), ms.messages.mapValues { it.value.folder })
         // Mail still has it in the Archive: the sync is asked to put that right.
         assertEquals(1, syncs)
+    }
+
+    @Test
+    fun `nothing is said of a message another device put back already, heard of or not, nor of one moved since a step that only marked it (#353)`() {
+        for (heard in listOf(true, false)) {
+            ms.messages.clear()
+            two()
+            val archived = done(ThreadChange(mailbox = "archive"))
+            ms.move("m2", "F-INBOX")
+            if (heard) sync()
+            changes.undo(archived)
+            assertEquals(setOf("F-INBOX"), ms.messages.values.map { it.folder }.toSet())
+            sync()
+        }
+        val read = done(ThreadChange(unread = false))
+        ms.move("m2", "F-TRASH")
+        sync()
+        changes.undo(read)
+        assertEquals("F-TRASH", ms.messages.getValue("m2").folder)
     }
 
     @Test
@@ -815,7 +835,7 @@ class GraphChangesTest {
         assertFailsWith<ChangeFailedException> { changes.apply(thread(), ThreadChange(mailbox = "archive"), null) { did += it } }
         ms.throttleLookups = false
         ms.move("m1", "F-TRASH")
-        changes.undo(did)
+        assertEquals(Steps.MOVED_SINCE, assertFailsWith<ChangeFailedException> { changes.undo(did) }.message)
         assertEquals("F-TRASH", ms.messages.getValue("m1").folder)
         ms.delete("m1")
         assertFailsWith<ChangeFailedException> { changes.undo(did) }

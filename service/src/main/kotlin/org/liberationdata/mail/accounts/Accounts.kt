@@ -903,6 +903,13 @@ class Accounts(
     fun draftBcc(message: org.liberationdata.mail.store.MessageNode): List<org.liberationdata.mail.gmail.Address>? =
         (runs[message.account]?.drafts ?: throw java.io.IOException("not connected")).bccOf(message)
 
+    /**
+     * Whether the draft made elsewhere that draft [id] was opened from, in [account], is still as Compose read it
+     * ([DraftUploader.asOpened], #347). Throws an IOException when its account isn't connected, or its server can't be asked.
+     */
+    fun draftAsOpened(account: String, id: String, opened: String?, messageId: String?): DraftUploader.Opened =
+        (runs[account]?.drafts ?: throw java.io.IOException("not connected")).asOpened(id, opened, messageId)
+
     /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
     fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)
 

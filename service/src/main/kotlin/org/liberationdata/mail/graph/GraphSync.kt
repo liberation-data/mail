@@ -151,7 +151,7 @@ class GraphSync(
     private fun syncFolder(f: GraphFolder, before: FolderNode, synced: Map<String, FolderRole>, looks: Looks, inbox: GraphFolder?): FolderNode {
         val role = f.role
         progress.phase = role.id
-        var heldHere = held()[role].orEmpty().associateBy { it.providerId }
+        val heldHere = held()[role].orEmpty().associateBy { it.providerId }
         var state = before
         // Listed from the start with mail already stored here (new to Mail, or Graph's id for it changed): what is
         // stored is confirmed at the end. Looked at now, not when the folder was first known: a change may have put
@@ -176,9 +176,6 @@ class GraphSync(
                 seen.clear()
                 continue
             }
-            // Drafts as stored by now: an earlier page may have put a version in another's place, or the uploader stored a
-            // copy it let go, and this page may say it is gone.
-            if (role == FolderRole.DRAFTS && page.items.isNotEmpty()) heldHere = held()[role].orEmpty().associateBy { it.providerId }
             val items = page.items.associateBy { it.path("id").asText() }.filterKeys { it.isNotEmpty() }
             val removed = items.filterValues { it.has("@removed") }.keys
             val present = items.filterValues { !it.has("@removed") }
@@ -187,15 +184,19 @@ class GraphSync(
 
             val fresh = ArrayList<ParsedMessage>()
             val relabel = HashMap<String, Set<String>>()
-            // Those Mail changed lately, as stored now (heldHere is as the listing began, but for Drafts). A page saying otherwise may be
-            // behind Mail's change, asked for before it or lagging after it (#266), or say a later change made elsewhere
-            // (moved back in Outlook): only the message asked for by itself can tell, so it is.
+            // This page's messages as stored by now, not as the listing began: an earlier page, a look, or a change here
+            // may have stored one since, or changed it (#348).
+            val stored = store.held(account, items.keys).associateBy { it.providerId }
+            val here = stored.filterValues { Folders.roleOf(it.labelIds) == role }
+            // Those Mail changed lately, looked at after the store: a change is noted before it is stored, so none read
+            // above is missed. A page saying otherwise may be behind Mail's change, asked for before it or lagging after
+            // it (#266), or say a later change made elsewhere (moved back in Outlook): only the message asked for by
+            // itself can tell, so it is.
             val lately = present.keys.filter(graph::changedLately).toSet()
-            val mine = if (lately.isEmpty()) emptyMap() else store.held(account).filter { it.providerId in lately }.associateBy { it.providerId }
             val ask = ArrayList<MailStore.Held>()
             for ((id, n) in present) {
                 if (id in lately) {
-                    val now = mine[id]
+                    val now = stored[id]
                     // A draft Mail flagged is another version too, by its id: stored as the message itself says it is now.
                     if (now != null && !(role == FolderRole.DRAFTS && now.id != draftId(account, n))) {
                         if (labels(n, role, now.labelIds).toSet() != now.labelIds) ask += now
@@ -206,7 +207,7 @@ class GraphSync(
                     if (whole != null) fresh += parse(account, whole, role) else if (now != null) ask += now
                     continue
                 }
-                val h = heldHere[id]
+                val h = here[id]
                 if (h == null || (role == FolderRole.DRAFTS && h.id != draftId(account, n))) {
                     // A change Graph gives without the message's fields: it is asked for whole.
                     val whole = if (n.hasNonNull("receivedDateTime")) n else graph.message(id) ?: continue
@@ -223,7 +224,7 @@ class GraphSync(
             }
             if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
             // Removed from this folder, and still in it here, or changed lately and said otherwise: asked for by itself.
-            confirm(removed.mapNotNull { heldHere[it] } + ask, synced)
+            confirm(removed.mapNotNull { here[it] } + ask, synced)
 
             val ended = page.next == null
             state = state.copy(
@@ -233,16 +234,12 @@ class GraphSync(
             )
             if (!ended) {
                 write { store.saveFolder(state) }
-                if (inbox != null && looks.due()) {
-                    look(looks, inbox)
-                    heldHere = held()[role].orEmpty().associateBy { it.providerId }
-                }
+                if (inbox != null && looks.due()) look(looks, inbox)
                 continue
             }
             if (state.relisting == true) {
                 // Listed again: what is stored here but wasn't listed is asked for by itself before anything goes.
-                heldHere = held()[role].orEmpty().associateBy { it.providerId }
-                confirm(heldHere.values.filter { it.providerId !in seen }, synced)
+                confirm(held()[role].orEmpty().filter { it.providerId !in seen }, synced)
             }
             state = state.copy(complete = true, relisting = null)
             write { store.saveFolder(state) }
@@ -253,20 +250,31 @@ class GraphSync(
     /**
      * [these], stored in a folder whose listing says they left it (or didn't list them), each asked for by itself:
      * gone from the mailbox, deleted; in a folder Mail syncs, moved there; in another, taken off this computer.
+     * A draft is stored whole as it is now, in place of the version here: it may have been edited before it was sent (#355).
      */
     private fun confirm(these: List<MailStore.Held>, synced: Map<String, FolderRole>) {
         if (these.isEmpty()) return
         val gone = ArrayList<String>()
         val moved = HashMap<String, Set<String>>()
+        val whole = ArrayList<ParsedMessage>()
         for (h in these) {
             check()
             val n = graph.message(h.providerId)
             val role = n?.path("parentFolderId")?.asText()?.let(synced::get)
-            if (role == null) gone += h.id
+            if (role == null) {
+                gone += h.id
+                continue
+            }
+            val draft = if (role == FolderRole.DRAFTS || Folders.roleOf(h.labelIds) == FolderRole.DRAFTS) parse(account, n, role) else null
+            if (draft != null && draft.node.id != h.id) whole += draft
             else labels(n, role, h.labelIds).toSet().takeIf { it != h.labelIds }?.let { moved[h.id] = it }
         }
         if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
         if (moved.isNotEmpty()) write { store.setLabels(account, moved) }
+        if (whole.isNotEmpty()) {
+            write { store.saveInPlace(account, whole, forget) }
+            arrived(whole)
+        }
     }
 
     /** A look for new mail during a long first listing: the Inbox's newest messages, those not stored yet stored. */

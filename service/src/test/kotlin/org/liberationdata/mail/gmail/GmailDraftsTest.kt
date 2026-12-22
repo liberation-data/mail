@@ -701,6 +701,23 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a Gmail draft taken here, changed or deleted elsewhere as it was going, isn't as opened once that send was refused (#347)`() {
+        for (deleted in listOf(false, true)) {
+            bccElsewhere("boss@example.com")
+            val up = uploader()
+            up.round(all = true)
+            assertTrue(up.asOpened(id, null).same)
+            if (deleted) drafts.remove("r-web") else drafts["r-web"] = "m-phone" to "Message-ID: <web-2@mail.gmail.com>\r\nSubject: Edited on the phone\r\n"
+            turnAway = 400 to "invalidArgument"
+            assertFailsWith<GmailException> { send() }
+            turnAway = null
+            assertEquals(false to !deleted, up.asOpened(id, null).let { it.same to it.changed })
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+            drafts.clear()
+        }
+    }
+
+    @Test
     fun `a Gmail draft made elsewhere Bcc'd to someone this one no longer is isn't replaced, both are kept (#254)`() {
         bccElsewhere("ana@example.com")
         uploader().round(all = true)

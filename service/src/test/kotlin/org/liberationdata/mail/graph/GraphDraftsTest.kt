@@ -68,9 +68,9 @@ class GraphDraftsTest {
     /** Checks every round (rule 3), not every 5 minutes. */
     private fun uploader() = DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { "Ada Lovelace" }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0)
 
-    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null) = store.saveDraftIfNewer(
+    private fun save(rev: Long, subject: String = "Plans", open: Boolean = false, inReplyTo: String? = null, adopt: String? = null, to: String = "Tess <tess@example.com>, half-typed") = store.saveDraftIfNewer(
         DraftNode(
-            id = id, rev = rev, account = acct, kind = if (inReplyTo != null) "reply" else "new", route = "new", to = "Tess <tess@example.com>, half-typed",
+            id = id, rev = rev, account = acct, kind = if (inReplyTo != null) "reply" else "new", route = "new", to = to,
             bcc = "boss@example.com", subject = subject, html = "<p>Draft $rev</p>", open = open, modifiedAt = 0, inReplyTo = inReplyTo, adopt = adopt,
         ),
     )
@@ -191,7 +191,7 @@ class GraphDraftsTest {
     @Test
     fun `an unchanged draft whose copy was edited in Outlook is listed as Outlook's, whether the sync or the check came first (#340)`() {
         for (syncFirst in listOf(true, false)) {
-            save(if (syncFirst) 1 else 2)
+            save(if (syncFirst) 1 else 2, to = "tess@example.com")
             val up = uploader()
             up.round()
             val copy = copy()!!.serverId!!
@@ -380,6 +380,42 @@ class GraphDraftsTest {
     private fun stored(id: String) = store.messages(store.heldAs(acct, listOf(id))).single()
 
     @Test
+    fun `asked before a send, a draft edited in Outlook since it was opened isn't as opened, and its newer version is found once the sync has it (#347)`() {
+        val first = outlooks("p1")
+        val up = uploader()
+        assertTrue(up.asOpened(id, first.id, first.messageId).same)
+        ms.edit("p1", "Second words")
+        assertEquals(DraftUploader.Opened(false, true, null), up.asOpened(id, first.id, first.messageId))
+        sync()
+        assertEquals(DraftUploader.Opened(false, true, stored("p1").id), up.asOpened(id, first.id, first.messageId))
+        ms.delete("p1")
+        assertEquals(DraftUploader.Opened(false), up.asOpened(id, first.id, first.messageId))
+    }
+
+    @Test
+    fun `asked before a send, a draft made in Outlook, taken here and edited there since, is given as it is there now, and left there (#347)`() {
+        val first = outlooks("p1")
+        val up = uploader()
+        save(1, adopt = first.id, open = true)
+        up.round()
+        assertEquals("p1", copy()!!.serverId)
+        assertTrue(up.asOpened(id, first.id).same)
+        ms.edit("p1", "Second words")
+        // The sync passes it over as Mail's copy.
+        sync()
+        val now = up.asOpened(id, first.id)
+        assertEquals(listOf("Second words"), listed())
+        repeat(2) { assertEquals(DraftUploader.Opened(false, true, stored("p1").id), if (it == 0) now else up.asOpened(id, first.id)) }
+        // Still open here: neither takes the other's place.
+        up.round()
+        assertNotNull(store.draft(id))
+        store.removeDraft(id, DraftTombstoneNode.SENT)
+        up.round()
+        assertEquals("Second words", ms.messages.getValue("p1").subjectNow)
+        assertEquals(listOf("Second words"), listed())
+    }
+
+    @Test
     fun `a draft edited again in Outlook is listed as it is now, its text read again (#343)`() {
         val first = outlooks("p1")
         sync()
@@ -409,6 +445,69 @@ class GraphDraftsTest {
         // Its new version stored from the first page; the next page says it is gone.
         GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = { ms.delete("p1") }).run()
         assertEquals(listOf("Second words too"), listed())
+    }
+
+    @Test
+    fun `a draft edited in Outlook, then sent or put in the Trash there before the listing that gives the edit ends, has its last words (#355)`() {
+        for ((n, folder) in listOf("F-SENT", "F-TRASH").withIndex()) {
+            val (one, two) = "p$n" to "q$n"
+            outlooks(one)
+            outlooks(two)
+            ms.edit(one, "Second words")
+            ms.edit(two, "Second words too")
+            ms.givenAgain += one
+            // Its new version stored from the first page, its text read; the next page says it has left Drafts, after Sent was listed (the Trash is later).
+            var left = false
+            GraphSync(GraphClient(token, base = ms.base, pageSize = 1), store, email, arrived = {
+                if (!left) {
+                    left = true
+                    assertEquals("Second words", stored(one).subject)
+                    store.readForTest(stored(one), acct)
+                    ms.edit(one, "Last words")
+                    ms.messages.getValue(one).isDraft = folder != "F-SENT"
+                    ms.move(one, folder)
+                }
+            }).run()
+            assertTrue(left)
+            assertEquals("Last words", stored(one).subject, folder)
+            assertNull(stored(one).bodyFetched, folder)
+            assertEquals(listOf("Second words too"), listed())
+            ms.givenAgain.clear()
+            sync()
+            assertEquals("Last words", stored(one).subject, folder)
+            ms.delete(two)
+            sync()
+        }
+    }
+
+    @Test
+    fun `a draft edited and put in the Trash in Outlook between two rounds has its last words there, and those it is given as it is put back (#355)`() {
+        outlooks("p1")
+        ms.edit("p1", "Second words")
+        ms.move("p1", "F-TRASH")
+        sync()
+        assertEquals(emptyList(), listed())
+        assertEquals(listOf("Second words"), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
+        assertNull(stored("p1").bodyFetched)
+        store.readForTest(stored("p1"), acct)
+        // Put back and edited once Drafts has been listed, as Archive is: the Trash's listing says it left.
+        ms.deliver(FakeMicrosoft.Msg("a1", "F-ARCHIVE", "Archived", Instant.parse("2026-12-02T00:00:00Z")))
+        var back = false
+        GraphSync(graph, store, email, arrived = {
+            if (!back) {
+                back = true
+                ms.move("p1", "F-DRAFTS")
+                ms.edit("p1", "Last words")
+            }
+        }).run()
+        assertTrue(back)
+        assertEquals(listOf("Last words"), listed())
+        assertNull(stored("p1").bodyFetched)
+        assertEquals(GraphSync.draftId(acct, json.valueToTree(ms.fields(ms.messages.getValue("p1")))), stored("p1").id)
+        val whole = stored("p1").id
+        sync()
+        assertEquals(whole, stored("p1").id)
+        assertEquals(emptyList(), store.threads(acct, Place.TRASH, 10, null).map { it.subject })
     }
 
     @Test
@@ -574,8 +673,26 @@ class GraphDraftsTest {
     }
 
     @Test
-    fun `a draft stays until what its copy is now has been read (#340)`() {
+    fun `an unchanged draft with a recipient half typed stays, with a copy of its own, as its copy is edited in Outlook (#341)`() {
         save(1)
+        val up = uploader()
+        up.round()
+        val first = copy()!!.serverId!!
+        ms.edit(first, "Edited in Outlook")
+        sync()
+        up.round()
+        up.round()
+        assertEquals("Tess <tess@example.com>, half-typed", store.draft(id)!!.to)
+        assertNotEquals(first, copy()!!.serverId)
+        assertEquals(setOf("Plans", "Edited in Outlook"), drafts().map { it.subjectNow }.toSet())
+        assertEquals(listOf("Edited in Outlook"), listed())
+        sync()
+        assertEquals(listOf("Edited in Outlook"), listed())
+    }
+
+    @Test
+    fun `a draft stays until what its copy is now has been read (#340)`() {
+        save(1, to = "tess@example.com")
         val up = uploader()
         up.round()
         ms.edit(copy()!!.serverId!!, "Edited in Outlook")

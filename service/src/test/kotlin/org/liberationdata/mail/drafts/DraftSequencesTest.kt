@@ -29,6 +29,10 @@ class DraftSequencesTest {
     private val dir = Files.createTempDirectory("draft-sequences-test")
     private val store = MailStore(dir.resolve("mail.db"))
 
+    /** How often a draft opened from one made elsewhere was said to be as opened as Send was pressed, and not (#347). */
+    private var same = 0
+    private var stopped = 0
+
     @AfterTest
     fun stop() = store.close()
 
@@ -49,21 +53,33 @@ class DraftSequencesTest {
         }
         // Not vacuous.
         assertTrue(copies > SEEDS * 3, "$copies copies made")
+        assertTrue(same > 0 && stopped > 0, "$same said to be as opened, $stopped not")
     }
 
     /** A draft on a server: [message] changes with each version, as Gmail's does; [foreign]: it is the server's own, not Mail's to change (another app's, or left by a sign-out). */
     private class Held(val id: String, var message: String, var messageId: String, var text: String, var foreign: Boolean) {
         /** Replaced, the answer lost: its new message isn't known, so it is taken for another app's and kept (ARCHITECTURE). */
         var unsure = false
+
+        /** What it said before each edit elsewhere. */
+        val said = mutableSetOf<String>()
     }
 
     /** A draft as the person left it. */
     private class Written(val id: String, var account: Account, var rev: Long, var open: Boolean, var live: Boolean = true, var sent: Boolean = false) {
+        /** Opened from this one, made elsewhere, in this account, by its message's store id then; and whether another device has changed, sent or deleted it since. */
+        var from: Pair<Account, Held>? = null
+        var opened: String? = null
+        var changedThere = false
+
         /** Its account was signed out with its window open: a change there keeps it again, once signed in. */
         var away = false
 
         /** The revision its words were last changed at: an Undo may keep it again as it was. */
         var words = rev
+
+        /** It has a recipient half typed, which its copy leaves out: only a send elsewhere finishes it (#341). */
+        val half = id.last().digitToInt() % 2 == 0
     }
 
     private inner class Account(val world: World, val name: String) : DraftServer {
@@ -187,6 +203,7 @@ class DraftSequencesTest {
             now += listOf(0L, 5_000L, 20_000L, 70_000L).random(random)
             if (random.nextInt(2) == 0) on().randomOrNull(random)?.let(::round) else act(elsewhere = true)
             noneWent()
+            if (random.nextInt(4) == 0) asked()
         }
 
         /** In the middle of a call: something else happens, sometimes. */
@@ -209,7 +226,7 @@ class DraftSequencesTest {
             if (!undo || w.rev % 2 == 0L) w.words = w.rev
             told += "keep ${w.id} rev ${w.rev} in ${w.account.name} open=${w.open}"
             store.saveDraftIfNewer(
-                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", subject = "${w.id} ${w.words}", html = "<p>${w.words}</p>", open = w.open, modifiedAt = now, adopt = adopt),
+                DraftNode(id = w.id, rev = w.rev, account = w.account.id, kind = "new", route = "new", to = if (w.half) "tess@example.com, Be" else "", subject = "${w.id} ${w.words}", html = "<p>${w.words}</p>", open = w.open, modifiedAt = now, adopt = adopt),
             )
         }
 
@@ -252,21 +269,41 @@ class DraftSequencesTest {
             val known = a.drafts.values.filter { h -> store.draftCopiesIn(a.id).none { it.messageId == h.messageId && it.serverId == null } }
             when (random.nextInt(5)) {
                 0 -> a.drafts["r${++n}"] = Held("r$n", "m$n", "<web-$n@example.com>", "web $n", foreign = true)
-                1 -> known.randomOrNull(random)?.let { finished += it.text; it.message = "m${++n}"; it.text = "web $n"; it.foreign = true; told += "edit ${it.id} elsewhere" }
-                2 -> known.randomOrNull(random)?.let { finished += it.text; a.drafts.remove(it.id); a.sentIds += it.messageId; told += "send ${it.id} elsewhere" }
-                3 -> known.randomOrNull(random)?.let { a.drafts.remove(it.id); told += "delete ${it.id} elsewhere" }
+                1 -> known.randomOrNull(random)?.let { finished += it.text; it.said += it.text; it.message = "m${++n}"; it.text = "web $n"; it.foreign = true; changedThere(it); told += "edit ${it.id} elsewhere" }
+                2 -> known.randomOrNull(random)?.let { finished += it.text; sentThere += it.said + it.text; a.drafts.remove(it.id); a.sentIds += it.messageId; changedThere(it); told += "send ${it.id} elsewhere" }
+                3 -> known.randomOrNull(random)?.let { a.drafts.remove(it.id); changedThere(it); told += "delete ${it.id} elsewhere" }
                 // One made there is opened here, and changed.
                 else -> if (a.signedIn) a.sync().also {
                     a.drafts.values.filter { it.foreign && it.message in a.listed() }.randomOrNull(random)?.let { h ->
                         val w = Written("s$seed-d${++n}", a, 1, true)
                         written += w
                         told += "open ${h.id} here"
+                        w.from = a to h
+                        w.opened = Ids.message(a.id, h.message)
                         // Compose opens it once its body is read.
                         store.readForTest(store.messages(listOf(Ids.message(a.id, h.message))).single(), a.id)
                         keep(w, adopt = Ids.message(a.id, h.message))
                     }
                 }
             }
+        }
+
+        private fun changedThere(h: Held) = written.filter { it.from?.second === h }.forEach { it.changedThere = true }
+
+        /** Send pressed on each draft opened from one made elsewhere (#347): never told it is as opened once another device changed it. */
+        private fun asked() {
+            val was = failing
+            failing = false
+            for (w in live()) {
+                val a = w.from?.first?.takeIf { it.signedIn } ?: continue
+                val now = a.uploader.asOpened(w.id, w.opened)
+                told += "asked ${w.id}: $now"
+                assertTrue(!now.same || !w.changedThere, "${w.id} said to be as opened, though changed elsewhere")
+                // Nor that it isn't, unless what Mail made of it isn't known: a replacement's answer lost, or its account signed out of.
+                assertTrue(now.same || w.changedThere || w.from!!.second.unsure || a.epoch > 0, "${w.id} said not to be as opened, though nothing changed it")
+                if (now.same) same++ else stopped++
+            }
+            failing = was
         }
 
         /** Every draft the person hasn't finished is here, as last written; one that went was closed, copied, and finished elsewhere. */
@@ -280,12 +317,16 @@ class DraftSequencesTest {
                 }
                 assertTrue(!w.open, "${w.id} went while open")
                 assertTrue("${w.id} ${w.words}" in finished, "${w.id} went, its last words not changed or sent elsewhere")
+                assertTrue(!w.half || "${w.id} ${w.words}" in sentThere, "${w.id} went with a recipient half typed, not sent elsewhere")
                 w.live = false
             }
         }
 
         /** What each copy said as it was changed or sent elsewhere. */
         private val finished = mutableSetOf<String>()
+
+        /** What each copy sent elsewhere said, there or before it was changed there. */
+        private val sentThere = mutableSetOf<String>()
 
         fun settle() {
             failing = false

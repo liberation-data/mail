@@ -9,10 +9,10 @@ import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText } from './compose'
-import { draftBcc, loadBodies, loadForwarded, loadForwardedFiles, SOURCE } from './source'
+import { draftAsOpened, draftBcc, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText } from './source'
-import { originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, triesBefore } from './drafts'
+import { openComposer, originalRoute, outbox, takenBack } from './outbox'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, refreshAccounts, useAccounts } from './accounts'
@@ -317,6 +317,13 @@ export const blankWords = (blank: Blank): string =>
     : blank === 'nothing' ? 'Send this message with nothing written?'
       : 'This message has no subject. Send it anyway?'
 
+/** What is said of a draft changed (or deleted) on another device as it is sent: [latest], its newer version can be opened; [noBcc], its Bcc was never read. */
+const versionWords = (latest: boolean, noBcc: boolean) =>
+  [
+    latest ? 'Open the latest version to check who it goes to, or send this version as it is here.' : 'You can send this version as it is here. Check who it goes to first.',
+    ...(noBcc ? ['Mail couldn’t read who was in Bcc, so they aren’t included.'] : []),
+  ].join(' ')
+
 export function Compose() {
   const [route] = useWindowRoute()
   const id = useWindowId()
@@ -366,8 +373,7 @@ export function Compose() {
    * A draft made elsewhere's Bcc isn't kept by the sync: read from its server as it opens (draftBcc). Until it has been,
    * the message isn't sent, as it could go without them; `gone`: its server no longer has it, so whom it was Bcc'd to
    * can't be known. A kept draft opened from one, closed before that read was answered (or kept before #254: #257),
-   * names it still (`bccFrom`), and reads it as it opens again; gone then, it was adopted (this draft is it now) or
-   * deleted elsewhere, and this one is sent as it is.
+   * names it still (`bccFrom`), and reads it as it opens again; gone then, Send asks what became of it (`versionAsked`).
    */
   const bccFrom = SOURCE !== 'service' ? null : elsewhere ? serverDraftOf(route) : kept?.bccFrom || null
   const [bccRead, setBccRead] = useState<'reading' | 'read' | 'failed' | 'gone'>(bccFrom ? 'reading' : 'read')
@@ -381,8 +387,8 @@ export function Compose() {
     setBccRead('reading')
     void draftBcc(bccFrom).then(got => {
       if (ask !== bccAsk.current) return
-      if (got === null || (got === 'gone' && !kept)) return setBccRead(got === null ? 'failed' : 'gone')
-      if (got && got !== 'gone') {
+      if (got === null || got === 'gone') return setBccRead(got === null ? 'failed' : 'gone')
+      if (got) {
         // Anyone typed in meanwhile stays, after them; one there already isn't put in twice.
         setBcc(now => {
           const there = readField(now).emails
@@ -670,6 +676,18 @@ export function Compose() {
   }
   // Send pressed (now, or before it was kept): the draft carries its send id, so sending it after a restart is a retry.
   const pressedSend = useRef(Boolean(restored || kept?.sendId))
+  /*
+   * Opened from a draft another app made (#347): Send asks its server whether that is still the version read here, as
+   * whom it goes to may have changed. Mail's own changes to it are none. Each save names it, so a draft opened again, or
+   * taken back from the Outbox, does before the service has answered for it.
+   */
+  const [madeElsewhere] = useState(() => {
+    if (SOURCE !== 'service') return null
+    const before = kept ?? drafts.get(draftId.current)
+    return (elsewhere ? serverDraftOf(route) : (before?.openedFrom ?? before?.server)) ?? bccFrom
+  })
+  // Its Message-ID as it was read: the sync puts its newer version in its place, found by this.
+  const [madeAs] = useState(() => (elsewhere && madeElsewhere ? messageHolding(madeElsewhere)?.message.messageId : undefined))
   const fields = useRef<Omit<DraftInput, 'html' | 'attachments' | 'sendId'>>(null as unknown as Omit<DraftInput, 'html' | 'attachments' | 'sendId'>)
   fields.current = {
     id: draftId.current,
@@ -686,6 +704,7 @@ export function Compose() {
     open: true,
     modifiedAt: 0,
     server: kept?.server ?? elsewhere?.server ?? null,
+    ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
@@ -718,10 +737,11 @@ export function Compose() {
         finished.current = true
         // Left as it opened: no draft, so a forwarded file on its way isn't wanted.
         if (!changed.current) {
+          if (asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
           if (drafts.get(draftId.current)) void drafts.remove(draftId.current)
           return sendFiles.drop(draftId.current)
         }
-        if (waits.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
+        if (waits.current || asksVersion.current) toast.show({ message: 'Not sent. The message is in Drafts.' })
         const last = now()
         if (isBlank(last)) void drafts.remove(last.id)
         else {
@@ -827,6 +847,27 @@ export function Compose() {
   const speaks = (about: string, doc: Parameters<typeof ownWords>[0]) => speaksOfFiles(`${mode === 'new' ? about : ''}\n${ownWords(doc)}`)
   const [before] = useState(() => Boolean(restored && !restored.message.attachments && speaks(restored.message.subject, fromHTML(restored.message.html))))
   const answered = useRef(before)
+  // Opened from a draft another app made (`madeElsewhere`): changed or gone there, and changed here too, the person
+  // chooses: the newer version, or this one as this window shows it.
+  const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
+  const [checking, setChecking] = useState(false)
+  const asksVersion = useRef(false)
+  const versionKnown = useRef(false)
+  const sendNow = useRef<(without?: boolean) => void>(() => {})
+  /** The newer version to open once this window has gone. */
+  const replacedBy = useRef<string>(undefined)
+  useEffect(() => () => {
+    const latest = replacedBy.current
+    if (latest) setTimeout(() => openComposer(serverDraftRoute(latest)))
+  }, [])
+  const openLatest = (latest: string) => {
+    setVersionAsked(null)
+    // Changed, this window stays, beside the newer version. Left as it opened, it goes first: opened before it has gone,
+    // the newer version could be given this very window, still showing whom the old one went to.
+    if (changed.current || !id) return openComposer(serverDraftRoute(latest))
+    replacedBy.current = latest
+    desk.close(id)
+  }
   /*
    * A message with no subject, or nothing written, is asked about before it goes (#230), Cancel the default: one press
    * can't send an empty message. What a reply quotes was written by someone else; a forward's message is what it sends.
@@ -888,8 +929,8 @@ export function Compose() {
     const refuse = (message: string) => toast.show({ message, tone: 'bad' })
     // Before any question: what is asked of the message comes once it can go to everyone in it.
     // A draft made elsewhere whose Bcc isn't known yet: it could go without them.
-    if (bccRead !== 'read') {
-      if (bccRead === 'gone') return refuse('Not sent. This draft was changed or deleted elsewhere since it opened, so Mail can’t tell who it goes to in Bcc. Open it again from Drafts.')
+    // Gone from its server: what became of it is asked below.
+    if (bccRead !== 'read' && bccRead !== 'gone') {
       if (bccRead === 'reading') return refuse('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')
       readBcc()
       return refuse('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')
@@ -944,6 +985,36 @@ export function Compose() {
       setAsking(true)
       return
     }
+    // Opened from a draft made elsewhere: sent only if that one is still as it was read, or the person says so (#347).
+    if (madeElsewhere && !versionKnown.current) {
+      if (asksVersion.current) return
+      asksVersion.current = true
+      setChecking(true)
+      void draftAsOpened(draftId.current, madeElsewhere, madeAs).then(async now => {
+        // The newer version opens in this window's place, when nothing was changed in this one.
+        const latest = now && !now.same && now.latest ? now.latest : null
+        if (latest) await loadDraft(latest.thread)
+        asksVersion.current = false
+        if (finished.current) return
+        setChecking(false)
+        if (!now) return refuse('Not sent. Mail couldn’t check whether this draft was changed on another device. Try again in a moment.')
+        if (now.same) {
+          versionKnown.current = true
+          sendNow.current(without)
+          // Asked again at the next press, if this one asked something else first.
+          versionKnown.current = false
+          return
+        }
+        setWaiting(false)
+        const here = latest && messageHolding(latest.id)?.message.loaded !== false && messageHolding(latest.id) ? latest.id : null
+        if (here && !changed.current) {
+          openLatest(here)
+          return refuse('Not sent. This draft was changed on another device. Check who it goes to, then send.')
+        }
+        setVersionAsked({ changed: now.changed || here !== null, latest: here })
+      })
+      return
+    }
     if (!waiting) playSound('sent')
     if (waiting && leftOut && leftOut !== told.current) toast.show({ message: leftOut })
     const editor = body.current
@@ -981,8 +1052,10 @@ export function Compose() {
     if (id) desk.close(id)
   }
 
+  sendNow.current = send
+
   // Message › Send and its key (#234): what pressing Send does, the same questions and all.
-  useCommand(Commands.send, () => send(), { enabled: !waiting })
+  useCommand(Commands.send, () => send(), { enabled: !waiting && !checking })
 
   /** Shows the Bcc field, the keyboard in it; or hides it, when it holds no one (a comma left is no one). */
   const showBcc = (on: boolean) => {
@@ -1216,7 +1289,7 @@ export function Compose() {
           * Not the default button, in the accent: Return doesn't press it (#230), and the accent says it does (HIG §6,
           * "Return performs it"). Its key is said where it is pressed, and in Message › Send.
           */}
-        <Button type="submit" icon={<Icon name="sent" />} disabled={waiting} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()}>Send</Button>
+        <Button type="submit" icon={<Icon name="sent" />} disabled={waiting || checking} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()}>Send</Button>
       </div>
       {over && <DropSign />}
       <Sheet
@@ -1236,6 +1309,32 @@ export function Compose() {
             >
               Send anyway
             </Button>
+          </>
+        }
+      />
+      <Sheet
+        open={versionAsked !== null}
+        onDismiss={() => setVersionAsked(null)}
+        title={versionAsked?.changed ? 'This draft was changed on another device' : 'This draft was changed or deleted on another device'}
+        description={versionWords(versionAsked?.latest != null, bccRead === 'gone')}
+        actions={
+          <>
+            {/* First, so focus starts on it: Return never sends this version. */}
+            <Button intent={versionAsked?.latest ? undefined : 'default'} onClick={() => setVersionAsked(null)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setVersionAsked(null)
+                // Its Bcc can't be read any more, and the person knows: not asked for again.
+                bccDone.current = true
+                setBccRead('read')
+                versionKnown.current = true
+                send(goWithout.current)
+                versionKnown.current = false
+              }}
+            >
+              Send this version
+            </Button>
+            {versionAsked?.latest && <Button intent="default" onClick={() => openLatest(versionAsked.latest!)}>Open latest version</Button>}
           </>
         }
       />
