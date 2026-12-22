@@ -154,6 +154,21 @@ it.each([
   expect(draft.html).toContain(words)
 })
 
+it('the thread it names here without the message, filed in the one the reply was begun from, now another conversation: quoted from there', async () => {
+  const lease = { ...thread!.messages[0]!, messageId: '<lease@example.org>' }
+  const before = { ...thread!.latest, id: `gmail:${ADA}:m:before`, at: '2026-01-18T08:00:00Z' }
+  // The one it names is in the first page, and the other comes once asked for.
+  other = { ...thread!, mailbox: 'inbox', latest: before, messages: [{ ...thread!.messages[0]!, ...before }] }
+  listed = true
+  thread = { ...thread!, id: FIRST, conversation: FIRST, messages: [lease] }
+  draft = { ...draft, threadId: FIRST, route: `reply=${encodeURIComponent('<lease@example.org>')}+:${THREAD}` }
+  const form = await start()
+  expect(body(form).textContent).toContain(words)
+  expect(body(form).textContent).not.toContain('Not this')
+  expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
+  expect(draft).toMatchObject({ route: `reply:${THREAD}`, threadId: FIRST, inReplyTo: LEASE, account: ADA, to: 'tess@example.org' })
+})
+
 it('its conversation gone: it opens as it was kept, still to quote it', async () => {
   thread = null
   const form = await start()
@@ -250,6 +265,42 @@ describe('a forward’s draft kept without its text (#371)', () => {
     const form = await start()
     await include(form)
     holdsIt(form)
+  })
+
+  it.each([['once its text is in', true], ['before it is asked for', false]])('its message filed in the other thread and back while it is open, %s: it holds its text and file once, and is kept as it was', async (_, first) => {
+    forwarding()
+    listed = true
+    const id = '<lease@example.org>'
+    const file = { id: 'a-1', name: 'lease.pdf', mimeType: 'application/pdf', size: 12, image: false, inline: false, local: false }
+    const lease = { ...thread!.messages[0]!, messageId: id, hasAttachments: true, attachments: [file] } as ThreadJson['messages'][number]
+    // Two conversations, each here: the one it names holds it, then the other does.
+    const holding = { named: { ...thread!, conversation: THREAD, messages: [lease] }, begunIn: { ...other!, account: 'bea@example.org' } }
+    const filed = { named: { ...holding.named, latest: other!.latest, messages: other!.messages }, begunIn: { ...holding.begunIn, latest: lease, messages: [lease] } }
+    const now = async (at: { named: ThreadJson; begunIn: ThreadJson }) => {
+      thread = at.named
+      other = at.begunIn
+      const { refreshThreads } = await import('./source')
+      await act(() => refreshThreads([THREAD, FIRST]))
+      await settle()
+    }
+    thread = holding.named
+    other = holding.begunIn
+    draft = { ...draft, route: `forward=${encodeURIComponent(id)}+:${THREAD}` }
+    const form = await start()
+    if (first) await include(form)
+    else await now(holding)
+    await now(filed)
+    if (!first) await include(form)
+    for (const at of [filed, holding]) {
+      await now(at)
+      holdsIt(form)
+      expect(within(form).getAllByRole('button', { name: 'Remove lease.pdf' })).toHaveLength(1)
+      fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: at === filed ? 'Fwd: Lease, filed' : 'Fwd: Lease, back' } })
+      const { drafts } = await import('./drafts')
+      await act(() => drafts.flushAll())
+      expect(draft).toMatchObject({ account: ADA, threadId: FIRST, to: 'sam@example.org', route: `forward=${encodeURIComponent(id)}:${THREAD}` })
+      expect(draft.html).toContain(words)
+    }
   })
 
   it('says so when neither has it any more', async () => {
