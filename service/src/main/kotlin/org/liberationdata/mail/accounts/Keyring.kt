@@ -45,7 +45,8 @@ class KeyringNotOpenException(val state: KeyringState) : IllegalStateException(
  *
  * While it isn't OPEN it is looked at every [every], which asks nobody ([SecretService.state] says why it isn't waited
  * for). Locked again later, then, it stays OPEN until a sign-in is wanted: the work goes on with what it holds. Work that
- * was refused one waits in [await]; only presses ask. Each change is told to [changed].
+ * was refused one waits in [await]; only presses ask. Each change is told to [changed]. A sign-in it didn't give though it
+ * is OPEN (it was slow to answer, or was starting again) changes nothing here: who wanted it asks to be called [later].
  *
  * Nothing is read, written or deleted before the store is chosen ([choose]), and it is chosen once.
  */
@@ -64,6 +65,9 @@ class Keyring(
     private val choosing = Any()
     private var looking = false
     private var asking = false
+    /** What [later] is to do, and how often in a row it has been wanted again. */
+    private var again: (() -> Unit)? = null
+    private var tries = 0
     /** Whether anything waits for it to open ([openSoon]). */
     @Volatile private var watched: () -> Boolean = { true }
     /** The start is over: its question is put, or there is none to put. */
@@ -74,6 +78,9 @@ class Keyring(
 
     /** Chosen for want of a keyring: a file. */
     internal val isFile get() = chosen is FileSecrets
+
+    /** Whether [later] does anything. */
+    internal val rereads get() = chosen?.asksToRead == false
 
     override fun state(): KeyringState = state
 
@@ -112,14 +119,39 @@ class Keyring(
     private fun startLooking(first: () -> Unit = {}) {
         if (looking) return
         looking = true
+        // Whatever fails in one turn, the next comes: nothing else sees that it was unlocked.
         Thread.ofPlatform().daemon().name("keyring").start {
-            first()
+            runCatching(first)
+            started.countDown()
             while (true) {
-                lock.withLock { while (state == KeyringState.OPEN) moved.await() }
-                pause()
-                if (watched()) look()
+                lock.withLock { while (state == KeyringState.OPEN && again == null) moved.await() }
+                runCatching { if (state == KeyringState.OPEN) tryAgain() else { pause(); if (watched()) look() } }
             }
         }
+    }
+
+    /**
+     * [work] is done in a while, on the thread that looks, if it is OPEN still: a sign-in wasn't given though it is. Asked for
+     * again by [work] itself, it comes later each time, up to [LONGEST] times [every], as an entry may be damaged for good.
+     * Not OPEN by then, it is dropped: opening does it ([changed]). Never where reading may ask the person ([Secrets.asksToRead]).
+     */
+    fun later(work: () -> Unit) = lock.withLock {
+        if (!rereads) return@withLock
+        again = work
+        startLooking()
+        moved.signalAll()
+    }
+
+    private fun tryAgain() {
+        val work = lock.withLock {
+            var left = every.toNanos() * minOf(1L shl minOf(tries, 10), LONGEST)
+            while (state == KeyringState.OPEN && left > 0) left = moved.awaitNanos(left)
+            val work = again.takeIf { state == KeyringState.OPEN }
+            again = null
+            work
+        }
+        work?.invoke()
+        lock.withLock { tries = if (work != null && again != null) tries + 1 else 0 }
     }
 
     /** Each look at one that isn't there has the bus try to start it: not as often. */
@@ -207,6 +239,9 @@ class Keyring(
     }
 
     companion object {
+        /** A minute, looked at every 2 s. */
+        private const val LONGEST = 30L
+
         /** [secrets], chosen and opened. */
         fun of(secrets: Secrets): Keyring = secrets as? Keyring ?: Keyring({ secrets }).also { it.open() }
     }

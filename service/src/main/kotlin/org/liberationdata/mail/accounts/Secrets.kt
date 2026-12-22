@@ -24,6 +24,9 @@ interface Secrets {
     /** Whether it can be read and written now: looked at, never asked for. */
     fun state(): KeyringState = KeyringState.OPEN
 
+    /** Whether a [get] may put a question to the person by itself: not read again and again, then. */
+    val asksToRead: Boolean get() = false
+
     /** Asks the person to unlock it, if it is locked, and waits for them. Nothing else here asks for that. */
     fun unlock() {}
 
@@ -88,6 +91,9 @@ class KeyringSecrets internal constructor(
     }
 
     override fun state(): KeyringState = entries?.state() ?: KeyringState.OPEN
+
+    /** The Keychain may, of an app it doesn't know, and KWallet by its own name. Credential Manager doesn't, but what it fails to give is taken for no entry ([get]): nothing to read again. */
+    override val asksToRead get() = entries == null
 
     override fun unlock() {
         entries?.unlock()
