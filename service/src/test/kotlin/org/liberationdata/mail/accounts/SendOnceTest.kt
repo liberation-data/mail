@@ -882,6 +882,22 @@ class SendOnceTest {
     }
 
     @Test
+    fun `signed out of before that it went could be written, its draft of no account goes too once there is room (#145)`() {
+        val mail = Service(home(), imap(Presets.ICLOUD, smtp(files = false)), null)
+        // Signing out leaves such a draft: listed again, it would be sent a second time.
+        assertEquals(200, mail.compose(account = "").first)
+        assertNull(mail.store.draft(draftId)?.account)
+        at[Moment.HANDED_OVER] = { diskFull(mail.home, true) }
+        assertEquals(200, mail.send().first)
+        diskFull(mail.home, false)
+        mail.accounts.remove(mail.entry.id)
+        assertTrue(mail.drafts.isEmpty())
+        assertEquals(DraftTombstoneNode.SENT, mail.store.draftTombstone(draftId)?.reason)
+        assertTrue(mail.store.sendsOf(mail.entry.id).isEmpty())
+        assertEquals(1, taken.size)
+    }
+
+    @Test
     fun `iCloud - its copy in Sent not made as the disk was full, and Mail stopped once there was room but before a round, the next one makes it (#145)`() {
         val mail = sentWithDiskFullAndNoCopy(withFile = true)
         assertTrue(mail.drafts.isEmpty())
