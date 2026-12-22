@@ -35,8 +35,6 @@ export const changedBy = (route: string): string | null => {
   const from = route.startsWith('outbox:') ? takenBack.get(route.slice(7))?.route : route
   return from?.startsWith(CHANGE_ROUTE) ? from.slice(CHANGE_ROUTE.length) : null
 }
-/** The most earlier tries the service takes ([Outgoing.tried]). */
-const MAX_TRIED = 20
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
@@ -256,7 +254,7 @@ export function NewInvitation() {
   useEffect(() => void (lost && close()), [lost])
 
   // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
-  const fromFixed = Boolean(restored?.maybe || restored?.message.tried?.length)
+  const fromFixed = Boolean(restored?.maybe)
   const zone = change?.event.zone
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
@@ -270,14 +268,9 @@ export function NewInvitation() {
     if (Object.keys(problems).length) return
     const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
     // Once a try of it may have gone, it is sent all the same: the guests may have what that said.
-    if (change && !fromFixed && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
+    if (change && !fromFixed && !change.unsure && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
     playSound('sent')
     takenBack.delete(sendId.current)
-    // What a try that may have gone said, if it has been changed since: those only it invited are then told (#241).
-    const was = restored?.message
-    const maybe = restored?.maybe && was?.event ? { to: was.to, event: was.event } : null
-    const same = maybe && sameMeeting(event, form.guests, maybe.event, maybe.to)
-    const tried = [...(was?.tried ?? []), ...(maybe && !same ? [maybe] : [])].slice(-MAX_TRIED)
     outbox.add({
       message: {
         to: form.guests,
@@ -287,13 +280,12 @@ export function NewInvitation() {
         sendId: sendId.current,
         event,
         ...(change ? { change: change.version } : {}),
-        ...(tried.length ? { tried } : {}),
         ...(fromNow ? { account: fromNow } : {}),
       },
       route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
       tries: restored?.tries ?? 0,
-      ...(same ? { maybe: true } : {}),
+      ...(restored?.maybe ? { maybe: true } : {}),
     })
     close()
   }

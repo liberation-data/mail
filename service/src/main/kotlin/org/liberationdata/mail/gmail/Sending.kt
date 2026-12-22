@@ -54,8 +54,6 @@ data class SendRequest(
     val change: org.liberationdata.mail.invites.EventVersion? = null,
     /** Cancels this event sent from Mail (#241): the service writes the message, to its guests. */
     val cancel: org.liberationdata.mail.invites.EventVersion? = null,
-    /** What earlier tries of this [event] said that may have gone, oldest first, the person having changed it since (#241). */
-    val tried: List<org.liberationdata.mail.invites.TriedEvent> = emptyList(),
     /** The calendar part's METHOD, as its Content-Type says it: REPLY, REQUEST or CANCEL. Made by the service, never the page's. */
     val calendarMethod: String? = null,
     /** The calendar part goes as invite.ics too, as Google's invitations carry it. Made by the service, never the page's. */

@@ -969,7 +969,7 @@ class ApiServer(
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
         // A change of one sent, or its cancellation (#241): the event it names, and nothing else of a message.
-        if ((asked.change != null && asked.event == null) || asked.tried.size > MAX_TRIED || (asked.tried.isNotEmpty() && asked.event == null) ||
+        if ((asked.change != null && asked.event == null) ||
             (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
@@ -1033,7 +1033,17 @@ class ApiServer(
         if (accounts?.waitsForKeyring(account) == true) return locked(KeyringNotOpenException(accounts.keyringState))
         val outbox = outboxOf(account) ?: return notNow(503, "Mail isn't connected to $service for ${Ids.emailOf(account)}. Sign in again in Settings.")
         try {
-            val sent = outbox.deliver(account, request)
+            inviting?.let(invites.organised::begin)
+            val sent = try {
+                outbox.deliver(account, request)
+            } catch (e: Exception) {
+                if (inviting == null || e is SendUncertainException) throw e
+                invites.organised.notSent(inviting)
+                if (!inviting.edited || e is KeyringNotOpenException) throw e
+                // Never told as nothing sent: the guests have, or may have, what an earlier try said (#241).
+                log("What was changed since a try of an invitation couldn't be sent (${e.javaClass.simpleName})")
+                return send(ex, 502, mapOf("error" to "Your changes couldn't be sent. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", "uncertain" to true))
+            }
             // An invitation answered: the answer is kept, by the event, now that it has gone; an earlier try's going counts.
             // Yes or maybe: the event the desktop hands to the calendar app now (#289), as `calendar`, once it is kept.
             answering?.let { (_, kept) ->
@@ -1041,31 +1051,11 @@ class ApiServer(
                 return send(ex, 200, mapOf("id" to sent.id) + (if (sent.already) mapOf("already" to true) else emptyMap()) +
                     if (saved && invites.handsOver(kept)) mapOf("calendar" to kept.id) else emptyMap())
             }
-            // An invitation sent, changed or cancelled: the event is kept, its guests' answers followed from here. Changed
-            // since a try that went: the guests have that try's, so what it says now follows as a later version (#241).
+            // An invitation sent, changed or cancelled: the event is kept, its guests' answers followed from here. Its send id
+            // is its version's own (#301), so what went is what it says, whatever a kept hash of it makes of that.
             inviting?.let { plan ->
-                val name = accounts?.nameOf(Ids.emailOf(account))
-                val follows = cancelling == null && (sent.edited || (sent.already && invites.organised.overtaken(asked, asked.event!!, account, name, invites.own(account))))
-                val gone = if (!follows) plan else invites.organised.follow(asked, asked.event!!, account, name, invites.own(account))
-                val went = if (!follows) sent else try {
-                    outbox.deliver(account, gone.send)
-                } catch (e: KeyringNotOpenException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Never told as nothing sent: the guests have the earlier try's.
-                    log("An invitation went as an earlier try had it; what was changed since couldn't follow (${e.javaClass.simpleName})")
-                    val looked = e is SendUncertainException && e.looked
-                    val why = when {
-                        looked -> "Mail can't tell whether your changes went too. Look in Sent; Send again sends them now, a second time if they did."
-                        e is SendUncertainException -> "Mail can't tell yet whether your changes went too. Send again won't send them twice."
-                        else -> "Your changes couldn't be sent. Send again sends them."
-                    }
-                    return send(ex, 502, mapOf("error" to "An earlier try sent this invitation as it was before you changed it. $why", "uncertain" to true) + if (looked) mapOf("looked" to true) else emptyMap())
-                }
-                // One that only found this send's going keeps the event as it was kept then: sent anyway now, [plan] numbers it higher than what went.
-                val asWent = if (sent.already && !follows) store.organisedEvent(gone.event.id)?.takeIf { it.sendId == gone.event.sendId } else null
-                val kept = asWent ?: runCatching { invites.organised.keep(gone.event) }
-                    .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(gone.event)
+                val kept = runCatching { invites.organised.keep(plan) }
+                    .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(plan.event)
                 // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
                 invites.organised.owed(kept, asked)?.let { owed ->
                     try {
@@ -1078,7 +1068,7 @@ class ApiServer(
                     }
                     runCatching { invites.organised.told(kept) }
                 }
-                return send(ex, 200, mapOf("id" to went.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (went.already) mapOf("already" to true) else emptyMap())
+                return send(ex, 200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
             if (sent.edited) {
@@ -1482,8 +1472,6 @@ class ApiServer(
         const val MAX_FILES = 100
         /** The most read and dropped of a file turned down. */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
-        /** The most earlier tries a changed invitation names ([SendRequest.tried]). */
-        private const val MAX_TRIED = 20
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
         private val DRAFT_ID = SEND_ID

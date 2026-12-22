@@ -81,6 +81,8 @@ export interface Invite {
   /** Sent from Mail and still on: the SEQUENCE it has, and the meeting as New invitation sets it, to change or cancel it (#241). */
   readonly sequence?: number | null
   readonly planned?: NewEvent | null
+  /** A later version of it may have gone (#301): its guests may have that one. */
+  readonly unsure?: boolean
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -330,6 +332,8 @@ export interface ChangeStart {
   readonly event: NewEvent
   readonly guests: string
   readonly account: string | undefined
+  /** Its guests may have a later version (#301), so it is sent even if nothing here is changed. */
+  readonly unsure: boolean
 }
 /** By event, for the window opened to change it (`invite:change:<event>`). */
 export const changing = new Map<string, ChangeStart>()
@@ -349,7 +353,7 @@ const guestsText = (invite: Invite) => (invite.guestAnswers ?? []).map(g => addr
 export function changeInvite(invite: Invite) {
   if (!changeable(invite)) return
   const event = invite.organised!
-  changing.set(event, { version: { event, sequence: invite.sequence! }, event: invite.planned!, guests: guestsText(invite), account: invite.organizer?.email })
+  changing.set(event, { version: { event, sequence: invite.sequence! }, event: invite.planned!, guests: guestsText(invite), account: invite.organizer?.email, unsure: Boolean(invite.unsure) })
   openChange(event)
 }
 

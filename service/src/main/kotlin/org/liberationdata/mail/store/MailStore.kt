@@ -33,7 +33,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -131,7 +131,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer", "OrganisedEvent")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer", "OrganisedEvent", "EventTry")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -204,6 +204,24 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Keeps [e] (a new one, or its guests' answers changed); not once its account has been signed out of. */
     fun saveOrganisedEvent(e: OrganisedEventNode): Unit = transaction {
         if (account(e.account) != null) gom.save(e, nullPolicy = NullPolicy.CLEAR)
+    }
+
+    /** The versions of [event] handed over to be sent (#301), the earliest first. */
+    fun eventTries(event: String): List<EventTryNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (t:EventTry {event: \$e}) RETURN properties(t) ORDER BY t.sequence").bind(mapOf("e" to event)).transform(EventTryNode::class.java),
+    )
+
+    /** Keeps [t]; not once its account has been signed out of. */
+    fun saveEventTry(t: EventTryNode): Unit = transaction {
+        if (account(t.account) != null) gom.save(t, nullPolicy = NullPolicy.CLEAR)
+    }
+
+    /** Forgets the version [id], which surely didn't go. */
+    fun dropEventTry(id: String): Unit = transaction { exec("MATCH (t:EventTry {id: \$id}) DETACH DELETE t", mapOf("id" to id)) }
+
+    /** Forgets [event]'s versions before [sequence], which has gone and says all they did. */
+    fun dropEventTriesBefore(event: String, sequence: Long): Unit = transaction {
+        exec("MATCH (t:EventTry {event: \$e}) WHERE t.sequence < \$s DETACH DELETE t", mapOf("e" to event, "s" to sequence))
     }
 
     /** How far the message [sendId] got from each account it was sent from: more than one when From was changed between tries. */
