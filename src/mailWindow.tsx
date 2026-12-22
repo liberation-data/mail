@@ -124,10 +124,10 @@ function Passage({ text, from, topic }: { readonly text: string; readonly from: 
 }
 const FirstName = ({ id }: { readonly id: string }) => <strong>{usePerson(id).name.split(' ')[0]}: </strong>
 
-/** Why a message is in Quiet, and the way out. */
+/** Why a message is in Quiet, and the way out: a line of its own under the subject, so a long subject can't hide it. */
 function QuietReason({ thread, row, onInbox }: { readonly thread: Thread; readonly row: string; readonly onInbox: (t: Thread, row: string) => void }) {
   return (
-    <span className="reason">
+    <div className="reason">
       {thread.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
       <button
         type="button"
@@ -139,7 +139,7 @@ function QuietReason({ thread, row, onInbox }: { readonly thread: Thread; readon
       >
         Move to Inbox
       </button>
-    </span>
+    </div>
   )
 }
 
@@ -640,6 +640,8 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
+    // Quiet's Move to Inbox, which the row also shows, from the menu and so from the keyboard too (HIG §6 Lists).
+    ...(t.quiet && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => toInbox(t, row))] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
     t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]

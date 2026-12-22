@@ -245,4 +245,21 @@ describe('the Mail window draws', () => {
     fireEvent.click(within(option('q')).getByRole('button', { name: 'Move to Inbox' }))
     expect(allThreads().find(t => t.id === 'q')!.quiet).toBeUndefined()
   })
+
+  it('in Quiet, the reason and Move to Inbox are a line of their own, not in the subject’s that a long one clips (#339); the row’s menu has it too', () => {
+    const long = 'A subject far too long for any list to show whole: it runs on and on past the row’s end and out of sight'
+    open([thread('q', { quiet: 'notification', subject: long }), thread('r', { quiet: 'newsletter' })])
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Mailboxes' })).getByRole('button', { name: /^Quiet/ }))
+    const subject = option('q').querySelector('.row-subject')!
+    expect(subject.textContent).toBe(long)
+    const reason = option('q').querySelector('.reason')!
+    expect(reason.textContent).toBe('NotificationMove to Inbox')
+    // Under the subject, before the snippet: in the same place on every row.
+    expect(subject.nextElementSibling).toBe(reason)
+    expect(reason.nextElementSibling!.classList.contains('row-snippet')).toBe(true)
+    fireEvent.contextMenu(option('r'))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Move to Inbox/ }))
+    expect(allThreads().find(t => t.id === 'r')!.quiet).toBeUndefined()
+    expect(allThreads().find(t => t.id === 'q')!.quiet).toBe('notification')
+  })
 })

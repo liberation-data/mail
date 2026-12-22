@@ -23,6 +23,10 @@ describe('the selected row', () => {
     expect(css).toMatch(/\.people-list \.desk-popup-option\[data-active\] \{\s*background: var\(--mail-selected-focus\);/)
   })
 
+  it('rings a focused link in its ink, as the link is, not in the accent the fill swallows', () => {
+    expect(css).toMatch(/\n\.row\[aria-selected="true"\] \.link:focus-visible \{\s*outline-color: currentColor;/)
+  })
+
   it('reads ink for muted, focused or not', () => {
     expect(css).toMatch(/\n\.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-ink\);/)
     expect(css).toMatch(/\n\.list:focus-visible \.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-on-accent\);/)
