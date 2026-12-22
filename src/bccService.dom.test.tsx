@@ -12,14 +12,16 @@ import type { ThreadJson } from './source'
 const ADA = 'ada@example.org'
 const THREAD = `gmail:${ADA}:t:9`
 const DRAFT = `gmail:${ADA}:m:web`
+/** What the service says when the draft's account has to be signed in to again (#364). */
+const ENDED = `Gmail no longer accepts Mail's sign-in. Sign in to ${ADA} again in Settings › Accounts.`
 /** Its newer version, made on another device, to someone else. */
 const LATEST = `gmail:${ADA}:m:web2`
 
 describe('a draft made elsewhere with Bcc, with the service', () => {
   /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
-  let opened: { same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
+  let opened: { signIn?: boolean; same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
   /** What GET …/bcc answers: the people, a status, or a wait. */
-  let bcc: { people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
+  let bcc: { signIn?: boolean; people?: { email: string; name: string | null }[]; status?: number; held?: Promise<void> }
   let asked: string[]
   /** The draft's HTML, if it has any. */
   let draftHtml: string | null
@@ -67,12 +69,12 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
-        if (bcc.status) return Response.json({ error: 'no' }, { status: bcc.status })
+        if (bcc.status) return Response.json(bcc.signIn ? { error: ENDED, signIn: true } : { error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
       }
       if (url.startsWith('/api/drafts/') && url.includes('/opened?')) {
         await opened.held
-        return Response.json(opened, { status: opened.status ?? 200 })
+        return Response.json(opened.signIn ? { error: ENDED, signIn: true } : opened, { status: opened.status ?? 200 })
       }
       if (draftsDown && url.startsWith('/api/drafts')) return Response.json({}, { status: 503 })
       if (url === '/api/drafts') return Response.json({ drafts: Object.values(kept) })
@@ -340,6 +342,79 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { same: true }
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('its account to be signed in to again: not sent, and said so, whichever is asked; checked once it is (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    fireEvent.submit(form())
+    expect(await screen.findByText(`Not sent. ${ENDED}`)).toBeTruthy()
+    // Send can be pressed again, as after each answer below (a submit here goes through a disabled one too).
+    const canSend = () => !within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled
+    expect(canSend()).toBe(true)
+    // Signed in to since: what it says is as it is now, and whom it goes to is seen before it goes.
+    bcc = { people: [{ email: 'boss@example.com', name: null }] }
+    fireEvent.submit(form())
+    expect(await screen.findByText('Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.')).toBeTruthy()
+    expect(bccField(form())?.value).toBe('boss@example.com')
+    expect(canSend()).toBe(true)
+    expect(outbox.items).toHaveLength(0)
+    opened = { status: 502, signIn: true }
+    fireEvent.submit(form())
+    expect(canSend()).toBe(false)
+    await waitFor(() => expect(canSend()).toBe(true))
+    expect(screen.getAllByText(`Not sent. ${ENDED}`).length).toBeGreaterThan(0)
+    expect(outbox.items).toHaveLength(0)
+    opened = { same: true }
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('signed in to again but its server not reached then: said as that, not to sign in (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    bcc = { status: 502 }
+    fireEvent.submit(form())
+    expect(await screen.findByText('Not sent. Mail couldn’t read who this draft goes to in Bcc just now. Try again in a moment.')).toBeTruthy()
+    expect(screen.queryByText(`Not sent. ${ENDED}`)).toBeNull()
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('Send pressed again while its server is asked once more: asked once, nothing sent, and with no one in Bcc none are said to be there (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox } = await openDraft()
+    let answer = () => {}
+    bcc = { people: [], held: new Promise(r => (answer = r)) }
+    const before = asked.filter(a => a.endsWith('/bcc')).length
+    fireEvent.submit(form())
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(true)
+    fireEvent.submit(form())
+    await settle()
+    answer()
+    expect(await screen.findByText('Not sent yet. Mail has now checked this draft’s Bcc. You can send it now.')).toBeTruthy()
+    expect(asked.filter(a => a.endsWith('/bcc'))).toHaveLength(before + 1)
+    expect(outbox.items).toHaveLength(0)
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('closed while its server is asked once more: nothing is sent, and it is said (#364)', async () => {
+    bcc = { status: 502, signIn: true }
+    const { form, outbox, close } = await openDraft()
+    bcc = { people: [], held: new Promise(() => {}) }
+    fireEvent.submit(form())
+    await settle()
+    close()
+    expect(await screen.findByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('a 502 that isn’t the service’s own (no JSON) is its server not answering, not a sign-in (#364)', async () => {
+    const { draftAsOpened, draftBcc } = await import('./source')
+    const page = async () => new Response('<h1>Bad gateway</h1>', { status: 502 })
+    expect(await draftBcc(DRAFT, page)).toBeNull()
+    expect(await draftAsOpened('d-1', DRAFT, undefined, page)).toBeNull()
   })
 
   it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
