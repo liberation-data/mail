@@ -77,6 +77,8 @@ class ScaleIndexesTest {
             // Several senders: newest first across them, within the times.
             assertEquals(listOf("m3", "m2", "m1").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("bo@example.org", "ada@example.org"), null, null, 10).map { it.first })
             assertEquals(listOf("m2", "m1").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("bo@example.org", "ada@example.org"), null, 2500, 10).map { it.first })
+            // The limit is over all senders together, not each sender's.
+            assertEquals(listOf("m3", "m2").map { Ids.message(acct, it) }, store.newestMessageIds(listOf(acct), listOf("ada@example.org", "bo@example.org"), null, null, 2).map { it.first })
         }
     }
 

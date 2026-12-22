@@ -73,7 +73,7 @@ import kotlin.test.Test
  *
  * MAIL_SCALE_BENCH_KEEP=<dir> builds the store there, or measures the one built there before, as the service finds it
  * (`MAIL_DB=<dir>/mail.db mail-service serve --no-sync` shows it). Measuring changes it (a sync round, the passes): copy
- * it first to measure the same again. MAIL_SCALE_BENCH_MEASURE=0 only builds. The build gives the test JVM the
+ * it first to measure the same again; a store the bench didn't build (Mail's own) is refused. MAIL_SCALE_BENCH_MEASURE=0 only builds. The build gives the test JVM the
  * service's own memory flags (build.gradle.kts), so its memory is the service's.
  */
 class ScaleBench {
@@ -91,7 +91,7 @@ class ScaleBench {
         val asked = System.getenv("MAIL_SCALE_BENCH")?.toIntOrNull()
         val keep = System.getenv("MAIL_SCALE_BENCH_KEEP")?.let(Path::of)
         assumeTrue(asked != null || keep?.resolve("mail.db")?.exists() == true, "MAIL_SCALE_BENCH not set")
-        val dir = keep?.also { Files.createDirectories(it) } ?: Files.createTempDirectory("scale-bench")
+        val dir = keep?.also { Files.createDirectories(it); keptStore(it) } ?: Files.createTempDirectory("scale-bench")
         try {
             if (!dir.resolve("mail.db").exists()) Build(dir, asked!!).run()
             if (System.getenv("MAIL_SCALE_BENCH_MEASURE") != "0") Measure(dir).run()
@@ -131,6 +131,7 @@ class ScaleBench {
 
         fun run() {
             say("building about $total messages in $dir")
+            Files.writeString(dir.resolve(BUILT), "")
             MailStore(dir.resolve("mail.db")).use { store ->
                 SearchIndex(dir.resolve("search.db")).use { index ->
                     for (a in accounts) account(store, index, a, (total * a.share).toInt())
@@ -728,6 +729,13 @@ class ScaleBench {
     }
 
     companion object {
+        /** Written where the bench builds a store: only such a store is measured, so never a real one. */
+        internal const val BUILT = "scale-bench-built"
+
+        /** Refuses a kept [dir] whose store the bench didn't build (MAIL_SCALE_BENCH_KEEP set to Mail's own directory). */
+        internal fun keptStore(dir: Path) =
+            check(!dir.resolve("mail.db").exists() || dir.resolve(BUILT).exists()) { "$dir holds a store ScaleBench didn't build: it measures only its own" }
+
         /** The changes a sync round brings, each account. */
         private const val CHANGES = 300
         private val first = listOf("Ada", "Ben", "Chen", "Dana", "Emeka", "Fatima", "Goran", "Hana", "Ines", "Jun", "Kofi", "Lena", "Mateo", "Nia", "Omar", "Priya", "Quinn", "Rosa", "Sven", "Tara")
