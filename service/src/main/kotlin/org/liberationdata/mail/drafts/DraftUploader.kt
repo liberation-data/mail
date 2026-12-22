@@ -69,6 +69,9 @@ class DraftUploader(
     private val failures = HashMap<String, Pair<Int, Long>>()
     private var lastCheck = 0L
 
+    /** The last check kept a draft without its copy ([finishedElsewhere]): a new one is made at once. */
+    private var copyAgain = false
+
     @Volatile private var stopped = false
 
     /** The account's sign-in was refused, or its keyring is locked: nothing more is uploaded until it works again ([signInWorks]). */
@@ -198,7 +201,9 @@ class DraftUploader(
         // Not on a flush: quitting only pushes what is left, and never removes a draft here (rule 3).
         if (!all && now - lastCheck >= checkEveryMillis) {
             lastCheck = now
+            copyAgain = false
             check()
+            if (copyAgain) later(now)
         }
         return next
     }
@@ -453,6 +458,7 @@ class DraftUploader(
         val goes = same && !more
         if (!store.updateDraftCopy(c) { if (goes) null else if (more) it.unlinked(DraftCopyNode.NONE) else it.unlinked() }) return@transaction
         keepTheirs(theirs)
+        if (more) copyAgain = true
         if (goes) {
             store.removeDraft(c.draftId, DraftTombstoneNode.DISCARDED)
             if (sent) c.says?.let { store.noteSentElsewhere(c.draftId, it) }

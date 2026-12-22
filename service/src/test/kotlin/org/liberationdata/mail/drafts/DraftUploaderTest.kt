@@ -614,6 +614,19 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft kept for a recipient half typed is copied again at once, not at the next check (#341)`() {
+        save(1, open = false)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "Be"))
+        uploader.round()
+        copies.clear()
+        goneAs = CopyState.CHANGED
+        now += 10 * 60_000
+        assertEquals(now, uploader.round())
+        assertTrue(uploader.round() > now)
+        assertEquals(listOf("create", "create"), calls)
+    }
+
+    @Test
     fun `a draft whose recipients are all whole goes when its copy is changed elsewhere`() {
         save(1, open = false)
         store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "Tess <tess@example.com>; ben@example.com, "))
