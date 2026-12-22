@@ -196,6 +196,34 @@ class GuestRepliesTest {
     }
 
     @Test
+    fun `a file that never comes is tried again less and less often, never given up`() {
+        val acct = account()
+        event(acct)
+        stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val tries = Collections.synchronizedList(mutableListOf<Long>())
+        GuestReplies(store, Organised(store, { null }), open = { tries += System.currentTimeMillis(); null }, retryMillis = 40, log = {}).also(closing::add).soon(acct)
+        Thread.sleep(1_500)
+        // Every 40 ms that would be over 30; twice as long each time (40, 80, 160, 320, 640 ms), a handful.
+        assertTrue(tries.size in 3..8, "tried ${tries.size} times")
+        val gaps = tries.zipWithNext { a, b -> b - a }
+        assertTrue(gaps.zipWithNext().all { (a, b) -> b >= a }, "waits grow: $gaps")
+        assertEquals(1, unread(acct).size)
+    }
+
+    @Test
+    fun `a pass whose files keep failing (no connection, the provider down) stops after a few, not one try for every part`() {
+        val acct = account()
+        event(acct)
+        for (i in 1..12) stored(acct, "r$i", sentAt + 60_000 + i * 1000L, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        val tries = Collections.synchronizedList(mutableListOf<String>())
+        GuestReplies(store, Organised(store, { null }), open = { a -> tries += a.id; null }, log = {}).also(closing::add).soon(acct)
+        waitFor { tries.size >= GuestReplies.DOWN }
+        Thread.sleep(300)
+        assertEquals(GuestReplies.DOWN, tries.size)
+        assertEquals(12, unread(acct).size)
+    }
+
+    @Test
     fun `a delegate isn't counted - a guest passing it on, or the one they passed it to answering - and who it went to is kept`() {
         val acct = account()
         event(acct)

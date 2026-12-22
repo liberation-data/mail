@@ -381,8 +381,12 @@ class ApiServer(
             }
         }
         server.start()
-        // Once each start: what came since the last, and the replies an older Mail kept unread.
-        shown().forEach(guestReplies::soon)
+        // Once each start: what came since the last, and the replies an older Mail kept unread. Once the window's first
+        // pages are out: the accounts' work has started by then (a file can be fetched), and the window goes first.
+        Thread.ofPlatform().daemon().name("guest-replies-start").priority(Thread.MIN_PRIORITY).start {
+            firstPages?.await()
+            runCatching { shown().forEach(guestReplies::soon) }
+        }
     }
 
     fun stop() {

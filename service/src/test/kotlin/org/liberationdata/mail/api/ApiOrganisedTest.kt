@@ -11,6 +11,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
+import org.liberationdata.mail.invites.Organised
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
@@ -84,14 +85,14 @@ class ApiOrganisedTest {
     }
 
     /** A message with a calendar part, from [from], in [labels]. */
-    private fun message(id: String, at: Long, from: String, calendar: String, labels: List<String> = listOf("INBOX")): String {
+    private fun message(id: String, at: Long, from: String, calendar: String, labels: List<String> = listOf("INBOX"), tell: Boolean = true): String {
         val m = GmailMessage(id, "t-$id", labels, "", at, 100, "multipart/mixed", mapOf("from" to from, "to" to "ada.lovelace@example.org", "subject" to "Accepted: Planning"))
         store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
         val mid = Ids.message(acct, id)
         store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, "t-$id"), null, listOf(
             AttachmentNode("$mid:a:0", mid, acct, Ids.thread(acct, "t-$id"), at, "0", null, "invite.ics", "text/calendar", calendar.length.toLong(), inline = false, listed = true,
                 localPath = files.saveFile("$mid:a:0", calendar.toByteArray())),
-        ))))
+        ))), tell = tell)
         return mid
     }
 
@@ -189,6 +190,27 @@ class ApiOrganisedTest {
         // More invitations after it than a banner's look ever read (the latest 200).
         for (i in 1..210) message("x$i", 2_000_000_200_000 + i * 1000L, "someone@example.com", reply("other-$i@example.com", "ada.lovelace@example.org" to "NEEDS-ACTION").replace("METHOD:REPLY", "METHOD:REQUEST"))
         waitFor { answers(copy) == listOf("declined", null) }
+    }
+
+    @Test
+    fun `the pass at start waits for the window's first pages, so the accounts have started and the window goes first (#244)`() {
+        val sendId = "start-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // As an older Mail kept it: stored, no one told.
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"), tell = false)
+        fun answers() = Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.answer }
+        val firstPages = FirstPages(fallbackMillis = 60_000)
+        val restarted = ApiServer(store, null, ServerSocket(0).use { it.localPort }, files = files, secret = secret, firstPages = firstPages)
+        try {
+            restarted.start()
+            Thread.sleep(500)
+            assertEquals(listOf(null, null), answers())
+            firstPages.open()
+            waitFor { answers() == listOf("accepted", null) }
+        } finally {
+            restarted.stop()
+        }
     }
 
     @Suppress("UNCHECKED_CAST")

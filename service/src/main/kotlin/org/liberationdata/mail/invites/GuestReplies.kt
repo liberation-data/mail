@@ -17,7 +17,9 @@ import java.util.concurrent.TimeUnit
  * listeners ([Changes.Kind.CONTENT]); the new parts of those threads' accounts are read then ([Organised.countReplies]),
  * on a thread of its own at low priority, [open] fetching a file that isn't on disk. [soon] at the start, for each
  * account: the pass over the parts an older Mail kept unread. A message whose file couldn't be had is tried again
- * [retryMillis] later, not sooner.
+ * [retryMillis] later, not sooner, then twice as long each time it fails again, [MOST_DOUBLINGS] doublings at most (160
+ * minutes), never given up (in memory: a restart tries each again). [DOWN] failing in a row, nothing opened between (no
+ * connection, the provider down), end the pass: the rest wait for the next, not a try each.
  */
 class GuestReplies(
     store: MailStore,
@@ -30,8 +32,11 @@ class GuestReplies(
     @Volatile private var closed = false
     /** Accounts with a pass to come: one each, however many changes ask meanwhile. */
     private val due: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    /** Messages whose files couldn't be had, and when each may be tried again. */
-    private val waits = ConcurrentHashMap<String, Long>()
+    /** A message whose files couldn't be had: when it may be tried again, and how many times it has failed. */
+    private class Wait(val until: Long, val times: Int)
+    /** Messages whose files couldn't be had. */
+    private val waits = ConcurrentHashMap<String, Wait>()
+    private val mostWait = retryMillis shl MOST_DOUBLINGS
     private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "guest-replies").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
@@ -53,21 +58,31 @@ class GuestReplies(
     private fun pass(account: String) {
         // Taken off first: a change while it runs asks for another.
         due -= account
-        var failed = false
+        var retry = Long.MAX_VALUE
+        var inARow = 0
         try {
             organised.countReplies(
                 account,
-                open = open,
-                wait = { id -> waits[id]?.let { it > clock() } == true },
-                failed = { id -> waits[id] = clock() + retryMillis; failed = true },
-                stop = { closed },
+                open = { a -> open(a).also { if (it != null) inARow = 0 } },
+                wait = { id -> waits[id]?.let { it.until > clock() } == true },
+                failed = { id ->
+                    val times = (waits[id]?.times ?: 0) + 1
+                    val after = retryMillis shl minOf(times - 1, MOST_DOUBLINGS)
+                    waits[id] = Wait(clock() + after, times)
+                    retry = minOf(retry, after)
+                    inARow++
+                },
+                stop = { closed || inARow >= DOWN },
             )
         } catch (e: Exception) {
             if (!closed) log("Guests' replies couldn't be read (${e.javaClass.simpleName}): read again with the next mail")
         }
-        if (failed && !closed) runCatching { worker.schedule({ soon(account) }, retryMillis, TimeUnit.MILLISECONDS) }
+        // Ended for failing in a row: those not tried yet go in the next pass, not after the longest wait.
+        if (inARow >= DOWN) retry = retryMillis
+        if (retry != Long.MAX_VALUE && !closed) runCatching { worker.schedule({ soon(account) }, retry, TimeUnit.MILLISECONDS) }
+        // Forgotten once a whole longest wait has gone by since it was due, with no failure since: read, or gone.
         val now = clock()
-        waits.values.removeIf { it <= now }
+        waits.values.removeIf { it.until + mostWait <= now }
     }
 
     override fun close() {
@@ -79,5 +94,9 @@ class GuestReplies(
     companion object {
         /** How long a message whose calendar file couldn't be fetched waits before it is tried again. */
         const val RETRY_MILLIS = 10 * 60_000L
+        /** How often the wait doubles for one that fails again: 10, 20, 40, 80, then 160 minutes. */
+        const val MOST_DOUBLINGS = 4
+        /** Failures in a row, nothing opened between, that end a pass. */
+        const val DOWN = 4
     }
 }
