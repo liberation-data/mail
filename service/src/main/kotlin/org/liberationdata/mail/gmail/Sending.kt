@@ -50,7 +50,13 @@ data class SendRequest(
     val calendar: String? = null,
     /** A new meeting to invite To to (#238): the service writes the message and its REQUEST ([org.liberationdata.mail.invites.Organised.plan]). */
     val event: org.liberationdata.mail.invites.NewEvent? = null,
-    /** The calendar part's METHOD, as its Content-Type says it: REPLY or REQUEST. Made by the service, never the page's. */
+    /** [event] changes this event sent from Mail (#241), as the page had it: the guests it had and To, now, are told. */
+    val change: org.liberationdata.mail.invites.EventVersion? = null,
+    /** Cancels this event sent from Mail (#241): the service writes the message, to its guests. */
+    val cancel: org.liberationdata.mail.invites.EventVersion? = null,
+    /** What earlier tries of this [event] said that may have gone, oldest first, the person having changed it since (#241). */
+    val tried: List<org.liberationdata.mail.invites.TriedEvent> = emptyList(),
+    /** The calendar part's METHOD, as its Content-Type says it: REPLY, REQUEST or CANCEL. Made by the service, never the page's. */
     val calendarMethod: String? = null,
     /** The calendar part goes as invite.ics too, as Google's invitations carry it. Made by the service, never the page's. */
     val calendarFile: Boolean = false,

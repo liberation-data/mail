@@ -35,6 +35,7 @@ it('says that messages are open again after the window died, and that sending th
 it('offers Add to calendar once an invitation sent from Mail has gone, in the desktop app only (#238)', () => {
   const sent: Queued = { ...waiting(0), toShown: 'Sushila Rao', message: { ...waiting(0).message, event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' } } }
   expect(invitationSentWords(sent, 'a:o:0123', true)).toBe('Invitation sent to Sushila Rao. Add to calendar opens it in your calendar app to add it.')
+  expect(invitationSentWords({ ...sent, message: { ...sent.message, change: { event: 'a:o:0123', sequence: 0 } } }, 'a:o:0123', true)).toMatch(/^Change sent to Sushila Rao\. /)
   expect(invitationSentWords(sent, 'a:o:0123', false)).toBeNull()
   expect(invitationSentWords(sent, undefined, true)).toBeNull()
   expect(invitationSentWords(waiting(0), 'a:o:0123', true)).toBeNull()

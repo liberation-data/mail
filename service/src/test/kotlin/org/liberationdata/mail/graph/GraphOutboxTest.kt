@@ -309,7 +309,8 @@ class GraphOutboxTest {
         val organised = Organised(store, fileOf = { null }, here = { ZoneId.of("UTC") })
         val asked = SendRequest(to = "Tess <tess@example.com>", subject = "", text = "", html = "", sendId = "send-id-invite-new", account = email,
             event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"))
-        val (request, kept) = organised.plan(asked, asked.event!!, acct, "Ada Lovelace", setOf(email))
+        val plan = organised.plan(asked, asked.event!!, acct, "Ada Lovelace", setOf(email))
+        val (request, kept) = plan.send to plan.event
         val sent = outbox().deliver(acct, request)
         // Asked again (the answer lost): found, not sent twice.
         assertTrue(outbox().deliver(acct, request.copy(retry = true)).already)

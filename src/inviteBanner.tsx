@@ -10,12 +10,14 @@
  * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
- * to someone else (a delegate) isn't counted, and its banner says so.
+ * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
+ * is, and Cancel event puts its cancellation in the Outbox, where it waits for Undo (#241); while either is in the Outbox
+ * both are held. Once cancelled, every copy of it says so.
  */
 import { Button, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, guestSays, inviteWhen, pendingAnswer, replyNote, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, guestSays, inviteWhen, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -97,6 +99,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
   const { here, there } = inviteWhen(invite)
   const title = invite.summary ?? '(no title)'
   const said = answerWords(invite, pending)
+  const change = invite.organised ? pendingChange(items, invite.organised) : undefined
   const titleId = `invite-${m.id}-title`
   const where = invite.location && invite.location !== invite.link ? invite.location.split('\n').join(', ') : null
   return (
@@ -124,13 +127,25 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           </p>
         )}
       </div>
-      {invite.organised && !invite.cancelled && canAddToCalendar() && (
+      {invite.organised && !invite.cancelled && (changeable(invite) || canAddToCalendar()) && (
         <div className="invite-answer">
-          <AddToCalendar event={invite.organised} describedBy={`${titleId}-add`} />
-          <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
+          {changeable(invite) && (
+            <div className="invite-buttons" role="group" aria-label={`Your invitation to ${title}`}>
+              {/* One at a time: what is in the Outbox goes, or is undone, first. */}
+              <Button size="small" disabled={Boolean(change)} onClick={() => changeInvite(invite)}>Change…</Button>
+              <Button size="small" disabled={Boolean(change)} onClick={() => cancelEvent(invite)}>Cancel event</Button>
+            </div>
+          )}
+          {change && <p className="invite-said" role="status">{changeWords(change)}</p>}
+          {canAddToCalendar() && (
+            <div className={changeable(invite) ? 'invite-add' : 'invite-answer'}>
+              <AddToCalendar event={invite.organised} describedBy={`${titleId}-add`} />
+              <p id={`${titleId}-add`} className="invite-said">{ADD_TO_CALENDAR_HELP}</p>
+            </div>
+          )}
         </div>
       )}
-      {invite.cancelled && invite.handedOver && canAddToCalendar() && (
+      {invite.cancelled && (invite.handedOver || invite.organised) && canAddToCalendar() && (
         <div className="invite-answer">
           <p className="invite-why">{CANCELLED_IN_CALENDAR}</p>
         </div>

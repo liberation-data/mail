@@ -936,6 +936,18 @@ export interface Outgoing {
   readonly invite?: { readonly message: string; readonly answer: 'accepted' | 'tentative' | 'declined' }
   /** A new invitation (newInvite.tsx): the service writes the message and its calendar from it; To is the guests. */
   readonly event?: NewEvent
+  /** `event` changes this event sent from Mail (#241): everyone invited gets it, and those taken off it are told. */
+  readonly change?: EventVersion
+  /** Cancels this event sent from Mail (#241): the service writes the message to its guests; To and Subject are only shown. */
+  readonly cancel?: EventVersion
+  /** What earlier tries of this `event` said that may have gone, oldest first, it having been changed since (#241). */
+  readonly tried?: readonly { readonly to: string; readonly event: NewEvent }[]
+}
+
+/** An event sent from Mail as the page had it (#241): its id, and the SEQUENCE it had. */
+export interface EventVersion {
+  readonly event: string
+  readonly sequence: number
 }
 
 /**

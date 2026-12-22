@@ -53,7 +53,7 @@ data class OutgoingMessage(
     val files: List<OutgoingFile> = emptyList(),
     /** An iTIP message's iCalendar (#227, #238): a third part of the alternative, `text/calendar; method=<calendarMethod>` (RFC 6047). */
     val calendar: String? = null,
-    /** REPLY or REQUEST: the calendar part's METHOD, which its Content-Type repeats. */
+    /** REPLY, REQUEST or CANCEL: the calendar part's METHOD, which its Content-Type repeats. */
     val calendarMethod: String = "REPLY",
     /** The calendar part attached as invite.ics too (`application/ics`), as Google's invitations carry it. */
     val calendarFile: Boolean = false,
@@ -239,7 +239,7 @@ object Outgoing {
     }
 
     /** A calendar part's METHOD for its Content-Type: one of iTIP's that Mail sends, nothing else. */
-    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST") } ?: throw IllegalArgumentException("not a method Mail sends")
+    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST", "CANCEL") } ?: throw IllegalArgumentException("not a method Mail sends")
 
     /** The whole message, base64url, as Gmail's `raw` takes it: one without files. */
     fun raw(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now()): String =

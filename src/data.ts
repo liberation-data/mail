@@ -791,6 +791,16 @@ export const THREADS: readonly Thread[] = [
           why: null,
           event: 'roadmap-2026',
           organised: 'roadmap-2026',
+          sequence: 0,
+          planned: {
+            summary: 'Q1 roadmap',
+            date: '2026-12-22',
+            start: '08:00',
+            end: '09:00',
+            zone: 'Australia/Sydney',
+            location: 'https://meet.example.com/q1-roadmap',
+            note: 'A first pass at what we ship in Q1. Bring one thing you would cut.',
+          },
           guestAnswers: [
             { email: 'noah@northwind.example', name: 'Noah Okafor', answer: 'accepted' },
             { email: 'priya@northwind.example', name: 'Priya Raman', answer: 'tentative' },

@@ -32,7 +32,53 @@ data class Planned(
     val note: String?,
     val organizer: Party,
     val guests: List<Party>,
-)
+    /** The guests' answers so far, by address: what an update says of each (#241). None: not answered. */
+    val answers: Map<String, Answer> = emptyMap(),
+) {
+    /** When it is, whatever zone it was set in: what everyone is asked again for when it changes (#241). */
+    val time: Pair<Any, Any> get() =
+        if (allDay) startDate!! to endDate!! else start!!.atZone(zone).toInstant() to end!!.atZone(zone).toInstant()
+
+    /** As New invitation sets it, so it can be changed there. All day it has no zone: given times, it is in the person's own. */
+    fun event(): NewEvent = NewEvent(
+        summary = summary,
+        date = (startDate ?: start!!.toLocalDate()).toString(),
+        start = start?.toLocalTime()?.toString(),
+        end = end?.toLocalTime()?.toString(),
+        endDate = (endDate?.minusDays(1) ?: end!!.toLocalDate()).takeIf { it != (startDate ?: start!!.toLocalDate()) }?.toString(),
+        allDay = allDay,
+        zone = zone.id.takeIf { !allDay },
+        location = location,
+        note = note,
+    )
+
+    companion object {
+        /** The meeting an [InviteRequest] of Mail's own says, read back; its guests, everyone on it but the organiser. */
+        fun of(calendar: String): Planned? {
+            val i = Invitation.read(calendar.toByteArray(), ZoneOffset.UTC) ?: return null
+            val organizer = i.organizerParty ?: return null
+            // Mail wrote the TZID, a zone Java knows; [Invitation] names none for one with no slash in it (EST5EDT, CET).
+            val zone = i.start.zone ?: i.start.tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
+            fun wall(t: EventTime) = t.local ?: t.instant?.atZone(zone)?.toLocalDateTime()
+            return Planned(
+                uid = i.uid,
+                sequence = i.sequence,
+                summary = i.summary ?: "(no title)",
+                allDay = i.allDay,
+                startDate = i.start.date,
+                endDate = i.end.date,
+                start = wall(i.start),
+                end = wall(i.end),
+                // ZoneOffset.UTC's own id is "Z", which no page names a zone by.
+                zone = if (zone == ZoneOffset.UTC) ZoneId.of("UTC") else zone,
+                location = i.location,
+                note = i.event.first("DESCRIPTION")?.value?.let(ICalendar::text)?.trim()?.ifEmpty { null },
+                organizer = organizer,
+                guests = i.attendees.map { it.party }.filter { !it.email.equals(organizer.email, ignoreCase = true) },
+            )
+        }
+    }
+}
 
 /**
  * The invitation (iTIP REQUEST, RFC 5546 §3.2.2, by mail as RFC 6047). Google Calendar's own shape: times at a TZID that is an IANA name with its VTIMEZONE (Outlook
@@ -46,14 +92,20 @@ object InviteRequest {
     private val DATE = DateTimeFormatter.ofPattern("uuuuMMdd")
 
     /** The REQUEST's calendar part: CRLF line ends, folded. The organiser's own copy is made from it ([Organised.publish]). */
-    fun request(p: Planned, now: Instant = Instant.now()): String = ICalendar.write(lines(p, now))
+    fun request(p: Planned, now: Instant = Instant.now()): String = ICalendar.write(lines(p, now, cancel = false))
 
-    private fun lines(p: Planned, now: Instant): List<String> = buildList {
+    /**
+     * The CANCEL's calendar part (RFC 5546 §3.2.5, #241): the same event with its higher SEQUENCE, STATUS:CANCELLED, and
+     * the guests it is cancelled for: all of them, or only those taken off it.
+     */
+    fun cancel(p: Planned, now: Instant = Instant.now()): String = ICalendar.write(lines(p, now, cancel = true))
+
+    private fun lines(p: Planned, now: Instant, cancel: Boolean): List<String> = buildList {
         add("BEGIN:VCALENDAR")
         add("PRODID:${InviteReply.PRODID}")
         add("VERSION:2.0")
         add("CALSCALE:GREGORIAN")
-        add("METHOD:REQUEST")
+        add(if (cancel) "METHOD:CANCEL" else "METHOD:REQUEST")
         val utc = p.zone.normalized() == ZoneOffset.UTC
         if (!p.allDay && !utc) addAll(Zones.vtimezone(p.zone, p.start!!.atZone(p.zone).toInstant()))
         add("BEGIN:VEVENT")
@@ -80,8 +132,12 @@ object InviteRequest {
         p.note?.let { add("DESCRIPTION:${ICalendar.escape(it)}") }
         add("ORGANIZER${cn(p.organizer)}:mailto:${p.organizer.email}")
         add("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED${cn(p.organizer)}:mailto:${p.organizer.email}")
-        for (g in p.guests) add("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE${cn(g)}:mailto:${g.email}")
-        add("STATUS:CONFIRMED")
+        for (g in p.guests) {
+            val partstat = p.answers[g.email]?.partstat ?: "NEEDS-ACTION"
+            // Nothing is asked of anyone by a cancellation.
+            add("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=$partstat${if (cancel) "" else ";RSVP=TRUE"}${cn(g)}:mailto:${g.email}")
+        }
+        add(if (cancel) "STATUS:CANCELLED" else "STATUS:CONFIRMED")
         add("TRANSP:OPAQUE")
         add("END:VEVENT")
         add("END:VCALENDAR")
@@ -114,21 +170,31 @@ object InviteRequest {
         return "${DAY.format(start)} ${TIME.format(start)} - $ends ($name)"
     }
 
+    /** What a message about the event is: a new invitation, a change of one, or its cancellation (#241). */
+    enum class Kind(val subject: String, val says: String) {
+        NEW("Invitation", "has invited you to"),
+        CHANGED("Updated invitation", "has changed"),
+        CANCELLED("Cancelled", "has cancelled"),
+        /** To those taken off it: the event goes on without them. */
+        REMOVED("Cancelled", "has taken you off the guest list for"),
+    }
+
     /** "Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", as Google's own begin. */
-    fun subject(p: Planned): String = "Invitation: ${p.summary} @ ${whenWords(p)}"
+    fun subject(p: Planned, kind: Kind = Kind.NEW): String = "${kind.subject}: ${p.summary} @ ${whenWords(p)}"
 
     /** The invitation in words, for a person and for a mail app that shows no calendar part. */
-    fun words(p: Planned): List<String> = buildList {
-        add("${p.organizer.name ?: p.organizer.email} has invited you to: ${p.summary}")
+    fun words(p: Planned, kind: Kind = Kind.NEW): List<String> = buildList {
+        add("${p.organizer.name ?: p.organizer.email} ${kind.says}: ${p.summary}")
         add("When: ${whenWords(p)}")
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
+        if (kind == Kind.CANCELLED || kind == Kind.REMOVED) return@buildList
         add("Guests: " + (listOf(p.organizer) + p.guests).joinToString(", ") { it.name ?: it.email })
         p.note?.let { add(it) }
     }
 
-    fun text(p: Planned): String = words(p).joinToString("\n\n")
+    fun text(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("\n\n")
 
-    fun html(p: Planned): String = words(p).joinToString("") { para ->
+    fun html(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("") { para ->
         "<p>" + para.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("\n", "<br>") + "</p>"
     }
 }
