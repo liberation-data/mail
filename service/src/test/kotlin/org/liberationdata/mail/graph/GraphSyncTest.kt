@@ -554,4 +554,11 @@ class GraphSyncTest {
         read()
         assertEquals(listOf("Bobby"), names()[2])
     }
+
+    @Test
+    fun `Graph failing is asked three times for a message's names, not on into the next round (#376)`() {
+        ms.refused["m1"] = 503
+        assertEquals(503, assertFailsWith<GraphException> { graph.recipients("m1") }.status)
+        assertEquals(3, ms.requests.count { it.substringAfterLast('/') == "m1" })
+    }
 }

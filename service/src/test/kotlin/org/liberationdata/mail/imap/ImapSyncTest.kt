@@ -535,4 +535,50 @@ class ImapSyncTest {
         afresh.join(10_000)
         assertFalse(afresh.isAlive)
     }
+
+    @Test
+    fun `names wanted from the folder a long file is read in don't keep a round waiting (#376)`() {
+        append("INBOX", message("In"))
+        sync()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        val names = kotlin.concurrent.thread { connection.withFolder("INBOX") { it.uidValidity } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive, "one at a time in a folder")
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertFalse(names.isAlive)
+    }
+
+    @Test
+    fun `a folder closed by another before what it was opened for is read in it is opened again (#376)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        connection.withFolder("Sent") { it.uidValidity }
+        // The Archive takes the Inbox's place, and is open while its reader waits for the file in the Inbox.
+        var got: Result<Int>? = null
+        val names = kotlin.concurrent.thread { got = runCatching { connection.withFolder("Archive") { it.messages.size } } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive)
+            connection.reopen("Archive")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertEquals(1, got?.getOrThrow())
+    }
 }

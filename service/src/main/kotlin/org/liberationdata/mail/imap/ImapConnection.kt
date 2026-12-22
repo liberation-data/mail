@@ -145,16 +145,26 @@ class ImapConnection(
 
     /**
      * [block] on [name] kept open between calls (one at a time on it); a folder dropped by the server is opened
-     * again and [block] tried once more.
+     * again and [block] tried once more. So is one another thread closed ([shut]) before [block] had its turn on it.
      */
     fun <T> withFolder(name: String, block: (IMAPFolder) -> T): T {
-        for (attempt in 0..1) {
+        var tries = 0
+        for (attempt in 0..3) {
             val f = openFolder(name)
             try {
-                return synchronized(f) { block(f) }.also { used(name, f) }
+                return synchronized(f) {
+                    // Looked at only here: isOpen waits for what is being read in the folder, which nothing may do under
+                    // this connection's lock ([shut]).
+                    if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
+                    tries++
+                    block(f)
+                }.also { used(name, f) }
             } catch (e: MessagingException) {
-                if (attempt == 1 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
-                synchronized(this) { if (open[name] === f) open.remove(name) }
+                if (attempt == 3 || tries == 2 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
+                synchronized(this) {
+                    uses.remove(f)
+                    if (open[name] === f) open.remove(name)
+                }
             }
         }
         error("unreachable")
@@ -166,13 +176,15 @@ class ImapConnection(
      */
     private fun used(name: String, f: IMAPFolder) {
         synchronized(this) {
+            // Kept no longer: who took it out closes it.
+            if (open[name] !== f) return
             val n = (uses[f] ?: 0) + 1
             if (n < REOPEN_AFTER) {
                 uses[f] = n
                 return
             }
             uses.remove(f)
-            if (open[name] === f) open.remove(name)
+            open.remove(name)
         }
         shut(f)
     }
@@ -195,11 +207,10 @@ class ImapConnection(
         return openFolder(name, old).also { old.forEach(::shut) }
     }
 
-    /** [name] open, and in [old] those it takes the place of, to be closed. */
+    /** [name], opened unless it is kept (the server may have dropped it since), and in [old] those it takes the place of, to be closed. */
     @Synchronized
     private fun openFolder(name: String, old: MutableList<IMAPFolder>): IMAPFolder {
-        open[name]?.takeIf { it.isOpen }?.let { return it }
-        open.remove(name)
+        open[name]?.let { return it }
         val f = store().getFolder(name) as IMAPFolder
         f.open(Folder.READ_ONLY)
         open[name] = f

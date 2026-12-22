@@ -8,6 +8,7 @@ import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.SignedIn
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.ParsedMessage
@@ -48,6 +49,7 @@ class SyncEngineTest {
     private var historyId = 500L
     private var history: List<Map<String, Any>> = emptyList()
     private var failOn: String? = null
+    private var busy = false
     /** Gmail keeps history from here on; an older startHistoryId is answered 404. */
     private var historyFloor = 0L
     /** A message's own From, and its Authentication-Results headers topmost first, where a test gives them. */
@@ -87,6 +89,7 @@ class SyncEngineTest {
             path.startsWith("/messages/") -> {
                 val id = path.removePrefix("/messages/")
                 gets.getOrPut(id) { AtomicInteger() }.incrementAndGet()
+                if (busy) return reply(ex, 503, mapOf("error" to mapOf("code" to 503)))
                 if (id == failOn) return reply(ex, 403, mapOf("error" to mapOf("code" to 403, "errors" to listOf(mapOf("reason" to "forbidden")))))
                 if (id == "m7") return reply(ex, 400, mapOf("error" to mapOf("code" to 400, "errors" to listOf(mapOf("reason" to "failedPrecondition")))))
                 val (thread, labels, at) = mailbox[id] ?: return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
@@ -512,6 +515,13 @@ class SyncEngineTest {
             assertTrue(gets.values.all { it.get() == 1 }, "each asked for once")
             assertEquals(setOf("GET"), methods, "read-only")
         }
+    }
+
+    @Test
+    fun `Gmail failing is asked three times for a message's names, not on into the next round (#376)`() {
+        busy = true
+        assertEquals(503, assertFailsWith<GmailException> { client().recipientHeaders("m1") }.status)
+        assertEquals(3, gets["m1"]?.get())
     }
 
     @Test
