@@ -560,6 +560,17 @@ describe('saving changes to Gmail', () => {
     expect(sent.slice(1)).toEqual([{ ids: ['t-falls', 't-ride'], change: { flagged: false } }])
   })
 
+  it('Undo of Move to Trash for sent mail doesn’t archive a reply come to the Inbox since', async () => {
+    const sent = sink()
+    const t = THREADS.find(x => x.mailbox === 'sent')!
+    store.moveTo([t.id], 'trash')
+    await settle()
+    store.mergeThreads([{ ...t, mailbox: 'inbox' }])
+    store.undo()
+    await settle()
+    expect(sent).toEqual([{ ids: [t.id], change: { mailbox: 'trash' } }])
+  })
+
   it('Undo of a step that couldn’t be saved sends nothing, for the threads it failed on', async () => {
     const sent = sink(({ ids }) => (sent.length > 1 ? [] : ids.filter(id => id === 't-falls').map(id => ({ id, error: 'no' }))))
     store.moveTo(['t-falls', 't-ride'], 'archive')

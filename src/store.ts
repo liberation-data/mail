@@ -326,7 +326,11 @@ export const undo = (): string | null => {
       if (!t) return []
       const to = restore(t)
       const made = last.after?.get(b.id)
-      return [{ from: t, to, change: { ...diff(t, to), ...(made && !unsaved.has(made) ? diff(made, b) : {}) } }]
+      const { mailbox, ...back }: Change = made && !unsaved.has(made) ? diff(made, b) : {}
+      // Out of the Trash to Sent or Drafts goes as Archive ([diff]): not once a reply has come to the Inbox since, which
+      // that would archive.
+      const archivesReply = t.mailbox === 'inbox' && mailbox === 'archive' && b.mailbox !== 'archive'
+      return [{ from: t, to, change: { ...diff(t, to), ...back, ...(mailbox && !archivesReply ? { mailbox } : {}) } }]
     }),
   )
   return last.label
