@@ -84,6 +84,8 @@ data class AccountEntry(
     val provider: String = "gmail",
     /** An IMAP account's servers and username; null for Gmail. */
     val imap: ImapSettings? = null,
+    /** Its other addresses, the person's own too (#275), lower case: as its provider last gave them ([Accounts.learnAliases]). */
+    val aliases: List<String> = emptyList(),
 )
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
@@ -156,10 +158,12 @@ class AccountRun(
     internal val idle: ImapIdle? = null,
     /**
      * Run on the sync's thread after each round that worked. Gmail's: senders' pictures looked up
-     * ([SenderPictures.refresh]); an IMAP account's mail never has a DMARC domain to look one up for
+     * ([SenderPictures.refresh]), after its aliases, as a Microsoft account's ([Accounts.learnAliases]); an IMAP account's mail never has a DMARC domain to look one up for
      * ([org.liberationdata.mail.store.MessageNode.dmarcDomain]). An IMAP account's: copies in Sent left unmade ([ImapOutbox.fileWaiting]).
      */
     internal val afterSync: ((stop: () -> Boolean) -> Unit)? = null,
+    /** Run on it too after each look for new mail in a first sync, which may go on for long: its aliases learned ([Accounts.learnAliases]). */
+    private val afterLook: ((stop: () -> Boolean) -> Unit)? = null,
     /**
      * Waited on by its sync and content fetch before their first round: at start, until the window's first pages are
      * out ([FirstPages.await]), so they don't compete with them. Returns at once when the stop check says so.
@@ -235,7 +239,10 @@ class AccountRun(
             roundBegins()
         }
 
-        override fun worked() = roundWorked()
+        override fun worked() {
+            roundWorked()
+            afterLook?.invoke { stopped || syncNow.isNotEmpty() }
+        }
     }
 
     /** Starts its sync and content fetch; with [sync] false, neither (the API alone: its outbox still sends). */
@@ -386,7 +393,7 @@ data class SignInState(val state: String, val email: String? = null, val error: 
  * signed in to again).
  * `provider`: gmail, imap or microsoft; `service`, for IMAP: zoho, icloud or other; `region`, for Zoho: its data centre;
  * `server`, for another server: its names, ports, security and username, so signing in again needn't ask for them;
- * `contacts`: its address books, null where Mail reads none.
+ * `contacts`: its address books, null where Mail reads none; `aliases`: its other addresses ([AccountEntry.aliases]).
  */
 data class AccountView(
     val id: String,
@@ -398,6 +405,7 @@ data class AccountView(
     val region: String? = null,
     val server: ImapSettings? = null,
     val contacts: ContactsView? = null,
+    val aliases: List<String> = emptyList(),
 )
 
 /**
@@ -488,15 +496,44 @@ class Accounts(
      * The account's pictures looked up after a sync round, on the sync's own thread. Whatever a lookup throws (an Error
      * from a library included) is logged and the sync carries on; only the JVM's own failing (out of memory) goes on up.
      */
-    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop ->
+    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop -> afterSync("Sender pictures", id) { pictures?.refresh(id, stop) } }
+
+    private fun afterSync(what: String, id: String, work: () -> Unit) {
         try {
-            pictures?.refresh(id, stop)
+            work()
         } catch (e: VirtualMachineError) {
             throw e
         } catch (e: Throwable) {
-            log("Sender pictures failed for $id: ${e.javaClass.simpleName}")
+            log("$what failed for $id: ${e.javaClass.simpleName}")
         }
     }
+
+    /**
+     * [id]'s other addresses learned after a sync round, or a first sync's look for new mail (#275), from [read], its
+     * provider: at the first since the service started, then every hour. Kept with the account, so they are known before the next start's first round, and with no
+     * network; a read that fails leaves them as they were, and is made again after an hour. The window is told of a change.
+     */
+    private fun learnAliases(id: String, read: () -> List<String>): (() -> Boolean) -> Unit {
+        var asked: Long? = null
+        return learn@{ stop ->
+            if (stop() || asked?.let { System.nanoTime() - it < ALIASES_EVERY_NANOS } == true) return@learn
+            asked = System.nanoTime()
+            afterSync("The account's other addresses", id) {
+                val found = read()
+                var changed = false
+                list.update { now ->
+                    now.map { e ->
+                        val aliases = found.map { it.trim().lowercase() }.filter { it != e.email.trim().lowercase() }.distinct().sorted()
+                        if (e.id != id || e.aliases == aliases) e else e.copy(aliases = aliases).also { changed = true }
+                    }
+                }
+                if (changed) tellAccount(id)()
+            }
+        }
+    }
+
+    /** [id]'s other addresses, the person's own too (#275). */
+    fun aliasesOf(id: String): List<String> = list.all().firstOrNull { it.id == id }?.aliases.orEmpty()
 
     /**
      * The addresses whose access at Google a sign-out is withdrawing. Google's revoke ends the whole grant, so a
@@ -521,6 +558,7 @@ class Accounts(
     private var moving: (() -> Unit)? = null
 
     init {
+        store.aliases = { list.all().flatMapTo(HashSet()) { it.aliases } }
         keyring.changed = { now ->
             if (now == KeyringState.OPEN) opened()
             synchronized(telling) { keyringState = keyring.state }
@@ -629,8 +667,10 @@ class Accounts(
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, ::nameOf)
+        val aliases = learnAliases(id, gmail::aliases)
+        val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = picturesAfterSync(id), startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -645,11 +685,11 @@ class Accounts(
         startContacts(entry)
     }
 
-    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state] changed. */
+    /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state], contacts or aliases changed. */
     private fun tellAccount(id: String): () -> Unit = { store.changes.publish(Changes.Kind.ACCOUNTS, setOf(id)) }
 
-    /** Every address of Mail's accounts, signed in or out (still the user's own), lowercased. */
-    private fun ownAddresses(): Set<String> = list.all().map { it.email.trim().lowercase() }.toSet()
+    /** Every address of Mail's accounts, their aliases among them, signed in or out (still the user's own), lowercased. */
+    private fun ownAddresses(): Set<String> = list.all().flatMap { listOf(it.email.trim().lowercase()) + it.aliases }.toSet()
 
     /** An IMAP account's run: its connection (the password read from the keyring as it connects), sync and bodies. */
     private fun startImap(entry: AccountEntry) {
@@ -694,9 +734,10 @@ class Accounts(
         val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = ::nameOf, log = log, syncSoon = { syncNow.offer(Unit) }, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, service = MICROSOFT, outcomes = outcomes)
+        val aliases = learnAliases(id, graph::aliases)
         val changes = GraphChanges(graph, store, id, log, syncSoon = { syncNow.offer(Unit) })
         val drafts = DraftUploader(id, store, GraphDrafts(graph, store, id), nameFor = ::nameOf, forget = ::forgetMessages, log = log)
-        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
+        run = AccountRun(id, entry.email, engine, content, outbox, changes, syncNow, everyMillis, log, afterSync = aliases, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await)
         replaceWork(entry, run)
     }
 
@@ -792,7 +833,7 @@ class Accounts(
             val asked = peek(it)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn))
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases)
         }
         if (views.none { it.state == "signed-out" }) return views
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
@@ -1323,6 +1364,9 @@ class Accounts(
         const val KEYRING_NOT_ANSWERING = "Mail keeps your sign-ins in your keyring, which isn't answering. If you use KeePassXC, open it and unlock its database, then try again."
         /** A Microsoft account's service, in words (Outlook.com, Hotmail and Microsoft 365 alike). */
         const val MICROSOFT = "Outlook"
+
+        /** How long an account's aliases are taken as they are before its provider is asked again ([learnAliases]). */
+        private const val ALIASES_EVERY_NANOS = 3_600_000_000_000L
 
         private val SIGNED_OUT = Regex("[a-z]+/[0-9a-zA-Z./-]+")
     }

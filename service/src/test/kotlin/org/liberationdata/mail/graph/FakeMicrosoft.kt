@@ -177,6 +177,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         send(ex, 200, mapOf("access_token" to access, "refresh_token" to refresh, "expires_in" to 3599, "scope" to grantedScope, "token_type" to "Bearer"))
     }
 
+    /** What `/me` gives as the account's addresses, each with its kind (SMTP:, its main one; smtp:; SIP:). */
+    @Volatile var proxyAddresses: List<String> = emptyList()
+
     /** Every access token handed out stops working: the next call gets a 401 and renews it. */
     fun expireAccess() = accessTokens.clear()
 
@@ -188,6 +191,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         requests += "${ex.requestMethod} $path"
         val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
         if (bearer !in accessTokens) return send(ex, 401, error("InvalidAuthenticationToken"))
+        if (path == "/me" && q["\$select"] == "proxyAddresses") return send(ex, 200, mapOf("proxyAddresses" to proxyAddresses))
         if (path == "/me") return send(ex, 200, mapOf("displayName" to name, "mail" to email, "userPrincipalName" to email))
         if (throttle.get() > 0 && throttle.getAndDecrement() > 0) {
             retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }

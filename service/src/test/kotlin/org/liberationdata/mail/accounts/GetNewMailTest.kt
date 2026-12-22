@@ -90,10 +90,10 @@ class GetNewMailTest {
         return GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = base)
     }
 
-    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
+    private fun run(engine: MailSync, everyMillis: Long = 600_000, sendRefused: () -> Boolean = { false }, stateChanged: () -> Unit = {}, drafts: DraftUploader? = null, afterLook: ((() -> Boolean) -> Unit)? = null, afterSync: ((() -> Boolean) -> Unit)? = null): AccountRun {
         val gmail = gmail()
         val content = ContentFetcher(GmailContent(gmail), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
-        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, drafts = drafts, stateChanged = stateChanged)
+        return AccountRun(acct, "me@example.com", engine, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail), LinkedBlockingQueue(), everyMillis, {}, sendRefused = sendRefused, afterSync = afterSync, afterLook = afterLook, drafts = drafts, stateChanged = stateChanged)
             .also { runs += it; it.start(sync = true) }
     }
 
@@ -412,6 +412,30 @@ class GetNewMailTest {
         until("a look at once") { run.checked(round) }
         assertEquals(2, looked.get())
         assertNull(run.problemOf(round))
+    }
+
+    @Test
+    fun `a first sync's look learns what a round's end would, long before it (#275)`() {
+        val go = Semaphore(0)
+        val engine = object : MailSync {
+            override val progress = Progress()
+            override val account = acct
+            override var silentSince: Long? = null
+            override fun retryNow() {}
+            override fun run() = error("asked with its looks")
+            override fun run(looks: Looks) {
+                looks.began()
+                looks.worked()
+                go.acquire()
+            }
+        }
+        val learned = AtomicInteger()
+        val ended = AtomicInteger()
+        run(engine, afterLook = { learned.incrementAndGet() }, afterSync = { ended.incrementAndGet() })
+        until("learned") { learned.get() == 1 }
+        assertEquals(0, ended.get())
+        go.release()
+        until("the first sync's end") { ended.get() == 1 }
     }
 
     @Test

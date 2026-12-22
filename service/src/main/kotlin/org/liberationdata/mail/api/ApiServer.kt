@@ -119,7 +119,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
- *                                       or its address books can't be read, or can again, or the keyring is another: GET /api/accounts says which
+ *                                       or its address books can't be read, or can again, or its aliases changed (#275), or the keyring is another: GET /api/accounts says which
  *   GET /api/ready                      {service: "mail", ready: true}, at once: that the service answers (counts nothing)
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
@@ -335,9 +335,8 @@ class ApiServer(
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
     private fun accountByAddress(email: String): String =
         accounts?.idOf(email) ?: shown().firstOrNull { Ids.emailOf(it) == email.trim().lowercase() } ?: Ids.account(email)
-    /** The addresses of the accounts shown: each is "me". */
-    private fun mine(ids: Set<String>): List<String> = ids.map(Ids::emailOf)
-
+    /** The addresses of the accounts shown, then their aliases (#275): each is "me". */
+    private fun mine(ids: Set<String>): List<String> = (ids.map(Ids::emailOf) + ids.flatMap { accounts?.aliasesOf(it).orEmpty() }).distinct()
 
     private val json = jacksonObjectMapper()
     /** Invitations on messages (#227): their files from disk, or fetched now; "me" by the account's addresses, its aliases among them. */
@@ -346,7 +345,7 @@ class ApiServer(
         fileOf = { a ->
             a.localPath?.let { files?.file(it) } ?: runCatching { contentOf(a.account ?: Ids.accountOf(a.id))?.fileNow(a.id)?.second }.getOrNull()
         },
-        addresses = { account -> runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account)) },
+        addresses = { account -> (runCatching { outboxOf(account)?.addresses(account) }.getOrNull() ?: setOf(Ids.emailOf(account))) + accounts?.aliasesOf(account).orEmpty() },
         onDisk = { a -> a.localPath?.let { files?.file(it) } },
         ownCalendar = { account -> ProviderCalendar.adds(account, accounts?.imapHostOf(account)) },
     )
@@ -1004,7 +1003,9 @@ class ApiServer(
                 ?: return send(ex, 503, mapOf("error" to "Mail isn't signed in to any account."))
             if (from !in shown()) return send(ex, 400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
             try {
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), invites.own(from))
+                // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
+                val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
             } catch (e: SendRefusedException) {
                 return send(ex, 400, mapOf("error" to e.message))
             }

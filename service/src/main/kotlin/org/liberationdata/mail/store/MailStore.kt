@@ -41,6 +41,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     override fun close() = drivine.close()
 
     val changes = Changes()
+
+    /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
+    @Volatile var aliases: () -> Set<String> = { emptySet() }
     private val lock = ReentrantLock()
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 
@@ -881,7 +884,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val fresh = keyed.associateBy { it.id }
         // The stored copy where there is one: [nodes] may have been read before a relabel (into the Trash, say).
         for (m in keyed) pool.putIfAbsent(m.id, m)
-        val own = accounts().map { it.email.lowercase(Locale.ROOT) }.toSet()
+        val own = accounts().map { it.email.lowercase(Locale.ROOT) }.toSet() + aliases()
         val groups = ArrayList<Set<String>>()
         for (same in pool.values.filter { it.at != null && !Subjects.binned(it) }.groupBy { it.subjectKey }.values) {
             if (same.size < 2) continue
