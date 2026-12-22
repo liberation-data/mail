@@ -155,6 +155,18 @@ class FileSweepTest {
         assertEquals("held", lockFromAnotherProcess(db), "the service lost its locks on the store")
     }
 
+    /** Nor either's `-shm` under a name of its own, nor the search index, open beside the store as in the service. */
+    @Test
+    fun `the look for another database never opens the store's nor the index's files under other names`() {
+        org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).use {
+            val held = listOf("mail.db-shm", "search.db", "search.db-shm").map(dir::resolve)
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "${f.fileName} is held once open")
+            held.forEachIndexed { i, f -> Files.createLink(dir.resolve("also$i.db"), f) }
+            FileSweep(store, files).run()
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "the service lost its locks on ${f.fileName}")
+        }
+    }
+
     private fun lockFromAnotherProcess(file: Path): String {
         val source = dir.resolve("TryLock.java")
         Files.writeString(source, """
