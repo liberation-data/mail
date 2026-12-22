@@ -58,9 +58,9 @@ class OwnRepliesTest {
         Mapping.parse(work, GmailMessage(id, thread, labels, "s", at, 100, "text/plain", listOfNotNull("from" to from, "to" to to, cc?.let { "cc" to it }, answers?.let { "in-reply-to" to it }).toMap() + ("subject" to "Saturday")))
 
     /** Stores [earlier] as already there, then [arriving] as the sync would, and tells the rule. */
-    private fun arrive(earlier: List<ParsedMessage>, arriving: List<ParsedMessage>) {
+    private fun arrive(earlier: List<ParsedMessage>, arriving: List<ParsedMessage>, stored: Boolean = false) {
         if (earlier.isNotEmpty()) store.saveFetched(work, earlier)
-        store.saveFetched(work, arriving)
+        if (!stored) store.saveFetched(work, arriving)
         val token = dir.resolve("token.json")
         Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
         val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail")
@@ -171,5 +171,28 @@ class OwnRepliesTest {
         ownAddresses = { throw IllegalStateException("accounts.json damaged") }
         arrive(emptyList(), listOf(msg("g4", "t1", 4000, "me@home.example", rosemary)))
         assertTrue(logged.last().startsWith("Couldn't look for own replies"), logged.last())
+    }
+
+    @Test
+    fun `labels another write sets while the reply is marked read are kept, not written over with what was read before`() {
+        val earlier = listOf(msg("g1", "t1", 1000, rosemary, "me@work.example", labels = listOf("INBOX")))
+        val reply = listOf(msg("g2", "t1", 2000, "Me <me@home.example>", rosemary, cc = "me@work.example"))
+        store.saveFetched(work, earlier)
+        store.saveFetched(work, reply)
+        val g2 = Ids.message(work, "g2")
+        // The store held by another write (the user starring the reply) as the rule comes to it, till the rule waits on it.
+        var rule: Thread? = null
+        store.alone {
+            rule = Thread { arrive(emptyList(), reply, stored = true) }.apply { start() }
+            val waiting = System.nanoTime() + 10_000_000_000
+            while (!(rule!!.state == Thread.State.WAITING && rule!!.stackTrace.any { it.className.startsWith(MailStore::class.java.name) })) {
+                check(System.nanoTime() < waiting) { "the rule never came to the store's lock" }
+                Thread.sleep(5)
+            }
+            store.setLabels(work, mapOf(g2 to setOf("INBOX", "UNREAD", "STARRED")))
+        }
+        rule!!.join(10_000)
+        assertEquals(listOf("g2: UNREAD"), marked)
+        assertEquals(setOf("INBOX", "STARRED"), store.labelsOf(listOf(g2)).values.single())
     }
 }
