@@ -219,9 +219,10 @@ class GraphChanges(
             graph.move(id, to.graph, deadline)
         } catch (e: GraphUncertainException) {
             // Where is it now? There already: it moved. Gone: said so. Still elsewhere: moved again.
-            // Not answered either, it says nothing: the move may still have been made.
+            // Not answered either, it says nothing: the move may still have been made. Read and flagged too: the
+            // look stands in for the answer, and what the store gets is taken from it.
             val now = try {
-                graph.fields(id, "id,parentFolderId", deadline)
+                graph.fields(id, "id,parentFolderId,isRead,flag", deadline)
             } catch (look: IOException) {
                 throw e.apply { addSuppressed(look) }
             } ?: return Moved.Gone

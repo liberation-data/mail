@@ -227,7 +227,11 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
                 send(ex, 429, error("ApplicationThrottled"))
             }
-            parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { send(ex, 200, fields(it)) } ?: send(ex, 404, error("ErrorItemNotFound"))
+            // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
+            parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
+                val select = q["\$select"]?.split(',')?.toSet()
+                send(ex, 200, fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } })
+            } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
                 val bytes = m.mime ?: "Subject: ${m.subject}\r\nFrom: ${m.from}\r\nContent-Type: text/plain\r\n\r\nHello from ${m.subject}\r\n".toByteArray()

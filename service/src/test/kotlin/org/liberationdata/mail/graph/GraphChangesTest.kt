@@ -480,4 +480,19 @@ class GraphChangesTest {
         assertEquals(setOf(Gmail.STARRED), labels("m1"))
         assertEquals(setOf(Gmail.STARRED), labels("m2"))
     }
+
+    @Test
+    fun `a flag set in Outlook since the last sync is kept when a move's answer was lost and it is looked for (#300)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        ms.flag("m1")
+        // Made, its answer lost: what the look finds is what the store gets.
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/move"
+        ms.failWrites.set(1)
+        apply(ThreadChange(mailbox = "archive"))
+        assertEquals(1, moves())
+        assertEquals("F-ARCHIVE", ms.messages.getValue("m1").folder)
+        assertEquals(setOf(Gmail.UNREAD, Gmail.STARRED), labels("m1"))
+    }
 }
