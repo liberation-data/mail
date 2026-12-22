@@ -65,7 +65,10 @@ class ContentFetcherTest {
         dir.deleteRecursively()
     }
 
-    private fun payload(id: String): Map<String, Any?> = Parts.part(
+    /** A message made otherwise than [payload] makes it. */
+    private val payloads = ConcurrentHashMap<String, Map<String, Any?>>()
+
+    private fun payload(id: String): Map<String, Any?> = payloads[id] ?: Parts.part(
         "", "multipart/mixed",
         parts = listOf(
             Parts.part("0", "multipart/alternative", parts = listOf(
@@ -134,6 +137,19 @@ class ContentFetcherTest {
         val full = json.valueToTree<com.fasterxml.jackson.databind.JsonNode>(mapOf("payload" to Parts.part("", "text/plain", attachmentId = "att-flow", size = 9_000_000, headers = mapOf("Content-Type" to "text/plain; format=flowed"))))
         val m = org.liberationdata.mail.store.MessageNode(id = "x", account = acct, providerId = "mflow", threadId = "t")
         assertEquals("One two.", GmailContent(gmail).content(m, full) { false }.text)
+    }
+
+    @Test
+    fun `words a message's HTML doesn't show are noted as it is stored, large ones fetched on their own too (#157)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            val html = Parts.part("0", "text/html", data = "<p>Hi</p>")
+            fun mixed(second: Map<String, Any?>) = Parts.part("", "multipart/mixed", parts = listOf(html, second))
+            payloads["m1"] = mixed(Parts.part("1", "text/plain", data = "A footer"))
+            payloads["m2"] = mixed(Parts.part("1", "text/plain", attachmentId = "att-text", size = 9_000_000))
+            fetcher(store).use { f -> f.bodiesNow(listOf("m1", "m2", "m4").map { Ids.message(acct, it) }) }
+            for ((id, apart) in mapOf("m1" to true, "m2" to true, "m4" to false)) assertEquals(apart, store.bodies(listOf(Ids.message(acct, id))).values.single().textApart, id)
+        }
     }
 
     @Test

@@ -47,6 +47,8 @@ data class MessageContent(
     val html: String?,
     val attachments: List<MimeAttachment>,
     val pending: List<PendingText> = emptyList(),
+    /** It has HTML, and besides, plain text that is no other form of it (not in a multipart/alternative with HTML): a footer, say. Only in [text]. */
+    val textApart: Boolean = false,
 )
 
 object Mime {
@@ -57,12 +59,14 @@ object Mime {
         val htmls = mutableListOf<String>()
         val files = mutableListOf<MimeAttachment>()
         val pending = mutableListOf<PendingText>()
+        var apart = false
 
-        fun visit(part: JsonNode) {
+        fun visit(part: JsonNode, besideHtml: Boolean) {
             val mime = part.path("mimeType").asText("").lowercase(Locale.ROOT)
             val children = part.path("parts")
             if (mime.startsWith("multipart/") || (children.isArray && children.size() > 0 && part.path("body").path("attachmentId").isMissingNode)) {
-                for (c in children) visit(c)
+                val alternatives = mime == "multipart/alternative" && children.any(::hasHtml)
+                for (c in children) visit(c, alternatives)
                 return
             }
             val headers = headersOf(part)
@@ -74,6 +78,7 @@ object Mime {
             val data = body.path("data").asText(null)?.let(::decodeBase64Url)
             val isText = mime == "text/plain" || mime == "text/html"
             if (isText && dispositionType != "attachment" && name == null) {
+                if ((data != null || attachmentId != null) && isApart(mime, besideHtml, data)) apart = true
                 val contentType = headers["content-type"]
                 when {
                     data != null -> (if (mime == "text/html") htmls else texts) += bodyText(data, mime == "text/html", contentType)
@@ -94,15 +99,25 @@ object Mime {
                 inline = false,
             )
         }
-        visit(payload)
+        visit(payload, false)
         val html = htmls.takeIf { it.isNotEmpty() }?.joinToString("\n")
         return MessageContent(
             text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             html = html,
             attachments = markInline(files, html),
             pending = pending,
+            textApart = apart && (html != null || pending.any { it.html }),
         )
     }
+
+    private fun hasHtml(part: JsonNode): Boolean = part.path("mimeType").asText("").equals("text/html", ignoreCase = true) || part.path("parts").any(::hasHtml)
+
+    /**
+     * Whether a text part of type [mime] is words of its own, were there HTML too ([MessageContent.textApart]). [besideHtml]:
+     * it is in a multipart/alternative that has HTML, so is another form of that; [data] null: not come yet.
+     */
+    fun isApart(mime: String, besideHtml: Boolean, data: ByteArray?): Boolean =
+        mime == "text/plain" && !besideHtml && data?.toString(Charsets.ISO_8859_1)?.isBlank() != true
 
     /** An attachment the HTML shows by `cid:` is inline: it is in the body, not a file to list. */
     fun markInline(files: List<MimeAttachment>, html: String?): List<MimeAttachment> {

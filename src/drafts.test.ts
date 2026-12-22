@@ -1259,6 +1259,7 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(isDraft({ ...d, server: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, server: null })).toBe(true)
     expect(isDraft({ ...d, server: 7 })).toBe(false)
+    expect([isDraft({ ...d, serverFiles: true }), isDraft({ ...d, serverFiles: 'yes' })]).toEqual([true, false])
     // A listed draft's `adopt`, copied with it into a save (#260): text or nothing, else the service refuses the save.
     expect(isDraft({ ...d, adopt: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, adopt: null })).toBe(true)
@@ -1273,7 +1274,7 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
 
   it('fills in from it, and names it to adopt', () => {
     expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
-      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'From the phone', html: '<p>Hi Tess</p>',
+      server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'From the phone', html: '<p>Hi Tess</p>', attachments: [],
       route: 'new:gmail:me@example.com', inReplyTo: null, fromAddress: null,
     })
     // From an alias there, it is from it here (#275).
@@ -1308,6 +1309,15 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
       expect(server(quoting('Saturday?')), quoting('')).toBe(message.id)
       for (const q of ['<img src="/api/attachments/1/content">', '<table><tbody><tr><td>10</td></tr></tbody></table>']) expect(server(quoting(q)), quoting(q)).toBeNull()
     }
+  })
+
+  it('opens with its files on it, each to be fetched, and says so to the service (#157)', () => {
+    const attachments = [{ id: 'gmail:me@example.com:a:1', name: 'plan.pdf', kind: 'pdf' as const, size: '2 KB', tags: [] }]
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, attachments } })).toMatchObject({ server: message.id, serverFiles: true, attachments: ['received:gmail:me@example.com:a:1'] })
+    // Not taken over, for its table: it has them all the same.
+    const table = draftFromElsewhere(message.id, { thread, message: { ...message, attachments, html: '<table><tbody><tr><td>1</td></tr></tbody></table>' } })
+    expect(table).toMatchObject({ server: null, attachments: ['received:gmail:me@example.com:a:1'] })
+    expect(table).not.toHaveProperty('serverFiles')
   })
 
   it("doesn't adopt one whose body hasn't come: the snippet would replace its text on the server", () => {

@@ -2139,14 +2139,43 @@ describe('a draft made elsewhere, opened', () => {
       return new Response(JSON.stringify(String(url).endsWith('/bodies') ? { messages: [{ id: 'm-reply', text: 'Yes', html: null, fetched: true, remoteImages: false }] } : page(now)), { status: 200 })
     }) as typeof fetch
     await loadDraft('t-reply', f)
-    expect(asked).toEqual(['/api/threads?ids=t-reply', '/api/threads/t-reply/bodies'])
+    // Asked again once read, as only then does the service know its files (below).
+    expect(asked).toEqual(['/api/threads?ids=t-reply', '/api/threads/t-reply/bodies', '/api/threads?ids=t-reply'])
     const held = () => threadById('t-reply')!.messages[0]!
     expect(held()).toMatchObject({ body: 'Yes', loaded: true, written: { answers: { id: 'new', thread: 't-new' } } })
     // The service away: opened as it is here.
     down = true
-    await loadDraft('t-reply', f)
+    expect(await loadDraft('t-reply', f)).toBe(true)
     expect(held()).toMatchObject({ body: 'Yes', loaded: true })
     mergeThreads([], ['t-reply'])
+  })
+
+  it('shows the files the service found as it read it just now; and says so when they can’t be known (#157)', async () => {
+    const { loadDraft } = await import('./source')
+    const { mergeThreads, threadById } = await import('./store')
+    const d = { ...thread({}).messages[0]!, id: 'm-files', draft: true }
+    const page = (read: boolean) => ({ me: 'me@example.com', threads: [thread({ id: 't-files', messages: [read ? { ...d, attachments: [{ id: 'a:1', name: 'plan.pdf', mimeType: 'application/pdf', size: 2048, inline: false, local: false }] } : d] })], next: null, missing: [] })
+    let read = false
+    let downOnceRead = true
+    const f = (async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/bodies')) {
+        read = true
+        return Response.json({ messages: [{ id: 'm-files', text: 'Yes', html: null, fetched: true, remoteImages: false }] })
+      }
+      if (read && downOnceRead) throw new TypeError('Failed to fetch')
+      return Response.json(page(read))
+    }) as typeof fetch
+    const held = () => threadById('t-files')!.messages[0]!
+    mergeThreads(toThreads([page(false)]).threads)
+    expect(await loadDraft('t-files', f)).toBe(false)
+    expect(held().attachments).toBeUndefined()
+    // Again, the service still away: read already, but its files still not known.
+    expect(await loadDraft('t-files', f)).toBe(false)
+    downOnceRead = false
+    // Tried again: told again by the service, which knows them now.
+    expect(await loadDraft('t-files', f)).toBe(true)
+    expect(held()).toMatchObject({ loaded: true, attachments: [{ id: 'a:1', name: 'plan.pdf' }] })
+    mergeThreads([], ['t-files'])
   })
 })
 

@@ -431,9 +431,11 @@ export async function refreshThreads(ids: readonly string[], fetcher: typeof fet
   for (let i = 0; i < ids.length; i += 100) {
     const asked = asking()
     const chunk = ids.slice(i, i + 100)
+    const read = chunk.filter(id => filesUntold.has(id))
     const page = await getJson<ThreadsJson>(fetcher, `/api/threads?ids=${chunk.map(encodeURIComponent).join(',')}`)
     const shown = new Set(toThreads([page]).threads.map(t => t.id))
     take([page], asked, chunk.filter(id => !shown.has(id)))
+    read.forEach(id => filesUntold.delete(id))
   }
 }
 
@@ -621,6 +623,8 @@ export function connectEvents(
 const bodiesLoading = new Map<string, Promise<void>>()
 /** Threads opened with a body the service couldn't fetch then: asked for again once it says content came (`connectEvents`). */
 const unfetched = new Set<string>()
+/** Threads with a body read here, not told again by the service since: it only knows a message's files once it has read it. */
+const filesUntold = new Set<string>()
 
 /** The bodies of a thread's messages, once: the service fetches any it hasn't yet, ahead of its background work. */
 export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
@@ -631,6 +635,7 @@ export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Pro
   const p = getJson<{ messages: readonly BodyJson[] }>(fetcher, `/api/threads/${encodeURIComponent(threadId)}/bodies`)
     .then(({ messages }) => {
       setBodies(threadId, bodyPatches(messages))
+      filesUntold.add(threadId)
       if (messages.some(b => !b.fetched)) unfetched.add(threadId)
       else unfetched.delete(threadId)
     })
@@ -704,11 +709,14 @@ export async function loadForwardedFiles(threadIds: readonly string[], account: 
  * A draft made elsewhere, about to open in Compose: told again by the service, then its body. Its own thread isn't told
  * as changed when the message it answers comes, or moves to another id (IMAP: filed on another device), and a reply
  * naming one that has gone couldn't be sent. As it is here when the service can't be asked. A reply's draft asks so for the
- * conversation it is still to quote, too (#368).
+ * conversation it is still to quote, too (#368). Its files are only known once the service has read it (#157), so one read
+ * here that shows none, and not told since, is asked for again: false when that couldn't be asked, as it may have some. Never throws.
  */
-export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
+export async function loadDraft(threadId: string, fetcher: typeof fetch = fetch): Promise<boolean> {
   await loadStarts([threadId], fetcher)
   await loadBodies(threadId, fetcher)
+  const unknown = filesUntold.has(threadId) && threadById(threadId)?.messages.some(m => m.draft && m.loaded !== false && !m.attachments)
+  return !unknown || refreshThreads([threadId], fetcher).then(() => true, () => false)
 }
 
 /** A draft's own account has to be signed in to again before its server can be asked: [signIn] says so, in words (#364). */

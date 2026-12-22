@@ -128,6 +128,7 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
             text = texts.takeIf { it.isNotEmpty() }?.joinToString("\n\n"),
             html = html,
             attachments = Mime.markInline(walked.attachments, html),
+            textApart = walked.textApart,
         )
     }
 
@@ -500,6 +501,7 @@ class ContentFetcher(
             plain = text != null && !textIsHtml,
             htmlFile = html?.let { staged.html(m.id, it) },
             fetchedAt = now,
+            textApart = walked.textApart,
         )
         // A message listed without a snippet (IMAP gives none, Gmail's may have been all markup) gets one from its body.
         val snippet = if (m.snippet == null && body != null) Snippets.ofBody(text, html) else null

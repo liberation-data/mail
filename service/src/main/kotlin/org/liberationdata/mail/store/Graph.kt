@@ -387,6 +387,8 @@ data class BodyNode(
     val plain: Boolean? = null,
     val htmlFile: String? = null,
     val fetchedAt: Long? = null,
+    /** It has words its HTML doesn't show ([org.liberationdata.mail.gmail.MessageContent.textApart]), so nor does Compose. Null: read before this was noted. */
+    val textApart: Boolean? = null,
 )
 
 /**
@@ -513,7 +515,15 @@ data class DraftNode(
     val pressedAt: Long? = null,
     /** The address it goes from when that isn't [account]'s own (#275): see [org.liberationdata.mail.gmail.SendRequest.fromAddress]. */
     val fromAddress: String? = null,
+    /**
+     * Compose put the files of [adopt] on this one as it opened (#157), so one not on it now was taken off by the person,
+     * and nothing is lost as this takes its place. Null when it has none, or on a draft kept before that.
+     */
+    val tookFiles: Boolean? = null,
 ) {
+    /** A file of it isn't kept here yet, or couldn't be: Compose names such a one by what it is to be made of (`received:<id>`). */
+    val awaitsFiles: Boolean get() = attachments.any { ':' in it }
+
     companion object {
         const val TAKEN = "taken"
         const val LEFT = "left"
@@ -604,10 +614,11 @@ data class DraftTombstoneNode(
      * if it says something else, or the message could be sent a second time.
      */
     val sentElsewhere: String? = null,
-    /** The draft's [DraftNode.adopt], and what became of it ([DraftNode.adopted], [DraftNode.changedTo]), for an Undo. */
+    /** The draft's [DraftNode.adopt], and what became of it ([DraftNode.adopted], [DraftNode.changedTo]), and [DraftNode.tookFiles], for an Undo. */
     val adopt: String? = null,
     val adopted: String? = null,
     val changedTo: String? = null,
+    val tookFiles: Boolean? = null,
 ) {
     companion object {
         const val SENT = "sent"

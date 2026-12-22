@@ -42,6 +42,7 @@ import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
+import { MOST_FILES } from './sendFiles'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
@@ -619,13 +620,16 @@ export function MailWindow({
     const m = madeElsewhere(t)
     if (!m || openingDraft === m.id) return
     setOpeningDraft(m.id)
-    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(() => {
+    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(filesKnown => {
       setOpeningDraft(now => (now === m.id ? null : now))
       // Not come: opened, it would show only its first words as if they were all of it. Gone meanwhile (sent, or a newer
       // version of it made, elsewhere): a blank message.
       const held = messageHolding(m.id)
       if (!held) toast.show({ id: 'open-draft', message: 'This draft was changed, sent or deleted on another device. If it’s still in Drafts, open it again from there.', tone: 'bad' })
       else if (held.message.loaded === false) toast.show({ id: 'open-draft', message: 'Mail couldn’t get this draft’s text. Try again in a moment.', tone: 'bad' })
+      else if (filesKnown === false) toast.show({ id: 'open-draft', message: 'Mail couldn’t find out what files are on this draft. Try again in a moment.', tone: 'bad' })
+      // The service keeps no draft with more: what was written in it would be lost.
+      else if ((held.message.attachments?.length ?? 0) > MOST_FILES) toast.show({ id: 'open-draft', message: `This draft has more than ${MOST_FILES} files, the most Mail can send. Open it in the app it was made in.`, tone: 'bad' })
       else onCompose(serverDraftRoute(m.id))
     })
   }
