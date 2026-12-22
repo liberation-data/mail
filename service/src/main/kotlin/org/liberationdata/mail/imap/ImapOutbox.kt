@@ -157,7 +157,7 @@ class ImapOutbox(
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
         }
         val message = request.message(
-            from = Address(email, nameFor(email)),
+            from = from(request),
             recipients = recipients,
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
@@ -345,7 +345,7 @@ class ImapOutbox(
             val draft = store.draft(sent.id)
             val request = SendRequest(
                 to = draft?.to.orEmpty(), cc = draft?.cc, bcc = draft?.bcc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
-                inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft,
+                inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft, fromAddress = draft?.fromAddress,
                 attachments = draft?.attachments.orEmpty(),
             )
             val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
@@ -362,10 +362,13 @@ class ImapOutbox(
         }
     }
 
+    /** Who [request] says it is from: the account, or an alias of its (#275). */
+    private fun from(request: SendRequest): Address = (request.fromAddress ?: email).let { Address(it, nameFor(it)) }
+
     /** [request], as kept in [draft], as the message [sent] was: the same Message-ID, answering the same message, dated when it went. */
     private fun copy(request: SendRequest, sent: SendNode, draft: DraftNode): MimeMessage {
         val reply = request.inReplyTo?.let { store.answered(account, it, draft) }
-        val message = request.message(Address(email, nameFor(email)), request.recipients(), reply?.messageId, reply?.references.orEmpty(), files = filesOf(request.attachments))
+        val message = request.message(from(request), request.recipients(), reply?.messageId, reply?.references.orEmpty(), Outgoing.messageIdFor(sent.sendId, email), filesOf(request.attachments))
         val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
         return mime(Session.getInstance(Properties()), Outgoing.written(message, date))
     }
@@ -441,7 +444,7 @@ class ImapOutbox(
         p["$k.host"] = host
         p["$k.port"] = port.toString()
         p["$k.auth"] = signIn.toString()
-        // The envelope's sender: the account's own address, as in From.
+        // The envelope's sender: the account's own address, which it signs in as, whichever of its addresses is in From.
         p["$k.from"] = email
         p["$k.connectiontimeout"] = connectTimeout.toMillis().toString()
         p["$k.timeout"] = step.toMillis().toString()

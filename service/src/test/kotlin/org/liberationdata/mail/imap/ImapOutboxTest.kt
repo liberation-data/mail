@@ -167,6 +167,17 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `from an alias, the message and its copy in Sent say so, and it is found by the account's own Message-ID (#275)`() {
+        val out = outbox()
+        val id = out.send(acct, reply(lunch()).copy(fromAddress = "shop@example.net"))
+        val got = received().single()
+        assertEquals(listOf("\"Ada Lovelace\" <shop@example.net>"), got.getHeader("From").toList())
+        assertEquals(Outgoing.messageIdFor("send-id-0123456789", email), got.getHeader("Message-ID").single())
+        assertEquals(listOf("\"Ada Lovelace\" <shop@example.net>"), sent().single().mimeMessage.getHeader("From").toList())
+        assertEquals(id, out.findSent(acct, "send-id-0123456789"))
+    }
+
+    @Test
     fun `signed out of as the copy in Sent is read back, the copy is there and nothing of the account is stored again`() {
         val answered = lunch()
         val c = connection()
@@ -548,6 +559,18 @@ class ImapOutboxTest {
     private fun eventually(what: String, done: () -> Boolean) {
         val until = System.currentTimeMillis() + 20_000
         while (!done()) if (System.currentTimeMillis() > until) kotlin.test.fail(what) else Thread.sleep(20)
+    }
+
+    @Test
+    fun `a copy left unmade of a message from an alias says so too, with the account's own Message-ID (#275)`() {
+        folder("Sent")
+        val request = hello().copy(fromAddress = "shop@example.net")
+        val outcomes = unfiled(request)
+        ImapOutbox(connection(), store, acct, nameFor = { "Ada Lovelace" }, log = { logged += it }, outcomes = outcomes).fileWaiting { false }
+        val copy = sent().single().mimeMessage
+        assertEquals(listOf("\"Ada Lovelace\" <shop@example.net>"), copy.getHeader("From").toList())
+        assertEquals(Outgoing.messageIdFor(request.sendId!!, email), copy.getHeader("Message-ID").single())
+        assertTrue(store.sendsToFile().isEmpty())
     }
 
     @Test

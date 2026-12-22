@@ -301,6 +301,7 @@ class Invites(
             html = InviteReply.html(words),
             inReplyTo = choice.message,
             account = Ids.emailOf(account),
+            fromAddress = null,
             draft = null,
             attachments = emptyList(),
             calendar = InviteReply.calendar(invite, me, answer),

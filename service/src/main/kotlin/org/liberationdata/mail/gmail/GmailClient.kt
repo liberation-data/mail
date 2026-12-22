@@ -79,6 +79,9 @@ data class Look(val id: String? = null, val whole: Boolean = true, val copyGone:
 /** What a reply to a message needs from it: its Message-ID and References, and Gmail's thread. */
 data class ReplyHeaders(val messageId: String?, val references: List<String>, val threadId: String?)
 
+/** An account's addresses besides its main one (#275): the person's [own], and someone else's they may send as ([sendsAs]). */
+data class OtherAddresses(val own: List<String>, val sendsAs: List<String> = emptyList())
+
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
  * messages.attachments.get, history.list, threads.get with format=minimal, drafts.get and drafts.list). The writes are
@@ -190,10 +193,10 @@ class GmailClient(
     fun sendAsEmails(): List<String> = sendAs(URGENT).map { it.first }
 
     /**
-     * The addresses that are the person's own (#275), as [sendAsEmails], for the sync's thread: without those Gmail is
-     * told not to treat as an alias (`treatAsAlias`), as someone else's that they may send as, who still gets replies.
+     * [sendAsEmails], for the sync's thread, as whose they are (#275): those Gmail is told not to treat as an alias
+     * (`treatAsAlias`) are someone else's that the person may send as, who still gets replies.
      */
-    fun aliases(): List<String> = sendAs(BACKGROUND).filter { it.second }.map { it.first }
+    fun otherAddresses(): OtherAddresses = sendAs(BACKGROUND).partition { it.second }.let { (own, theirs) -> OtherAddresses(own.map { it.first }, theirs.map { it.first }) }
 
     /** Each verified send-as address, lower case, and whether it is the person's own: a `treatAsAlias` left out is false, as JSON from Google may leave a false out. */
     private fun sendAs(urgent: () -> Boolean): List<Pair<String, Boolean>> =

@@ -219,6 +219,40 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `a draft from an alias has a copy that says so, and one whose From changes to an alias is copied again (#275)`() {
+        save(1, open = false)
+        uploader.round()
+        assertTrue("From: me@example.com\r\n" in copies.values.single(), copies.values.single())
+        val d = store.draft(id)!!
+        assertTrue(d.says() != d.copy(fromAddress = "alias@example.com").says())
+        assertTrue(d.sendDigest("s", acct) != d.copy(fromAddress = "alias@example.com").sendDigest("s", acct))
+        store.saveDraftIfNewer(d.copy(rev = 2, fromAddress = "alias@example.com"))
+        uploader.round()
+        assertEquals(listOf("create", "replace"), calls)
+        assertTrue("From: alias@example.com\r\n" in copies.values.single(), copies.values.single())
+    }
+
+    @Test
+    fun `a draft made elsewhere from an alias is adopted by one still from it, and not by one from the account's own (#275)`() {
+        val made = GmailMessage("m-web", "gt-web", listOf("DRAFT"), "s", 1000, 100, "text/plain", mapOf("from" to "Me <Alias@example.com>", "to" to "tess@example.org", "subject" to "From the web", "message-id" to "<web-1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, made)))
+        val message = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        adoptAs = CopyHandle("r-web", "m-web", "<web-1@mail.gmail.com>")
+        copies["r-web"] = "From the web"
+        val own = DraftNode(id = id, rev = 1, account = acct, kind = "new", route = "new", to = "tess@example.org", subject = "From the web", html = "<p>v1</p>", modifiedAt = now, adopt = message.id)
+        store.saveDraftIfNewer(own)
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("create"), calls)
+        calls.clear()
+        store.saveDraftIfNewer(own.copy(id = "d0000000-0000-4000-8000-000000000099", fromAddress = "alias@example.com"))
+        now += 20_000
+        uploader.round()
+        assertEquals(listOf("adopt", "replace"), calls)
+        assertTrue("From: alias@example.com\r\n" in copies.getValue("r-web"), copies.toString())
+    }
+
+    @Test
     fun `a draft whose From changes to another account has its copy removed from the old one's Drafts and made in the new one's`() {
         val other = Ids.account("other@example.com")
         store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))

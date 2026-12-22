@@ -411,15 +411,17 @@ data class DraftNode(
      * that isn't known, as [sendId] was there when the service first had it, or its [SendNode] went with an account signed out of.
      */
     val pressedAt: Long? = null,
+    /** The address it goes from when that isn't [account]'s own (#275): see [org.liberationdata.mail.gmail.SendRequest.fromAddress]. */
+    val fromAddress: String? = null,
 ) {
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
-    fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments, bcc)
+    fun sendDigest(sendId: String, from: String) = SendNode.digestOf(sendId, account ?: from, to, cc, subject, html, attachments, bcc, fromAddress)
 
     /** What was noted of the message it answers, once that one has gone. */
     fun answered(): Answered? = answersMessageId?.let { Answered(it, answersReferences.orEmpty(), answersThread) }
 
     /** A hash of what it says, as its copy in an account's Drafts holds it ([DraftCopyNode.says]): whatever its revision, window or send. */
-    fun says() = SendNode.digestOf("", account.orEmpty(), to, cc, subject, html, listOf(bcc.trim()) + attachments)
+    fun says() = SendNode.digestOf("", account.orEmpty(), to, cc, subject, html, listOf(bcc.trim()) + attachments, from = fromAddress)
 }
 
 /**
@@ -553,12 +555,14 @@ data class SendNode(
         fun isId(id: String) = ":s:" in id
 
         /** A hash of what the person can change in the message [sendId]: who it is from and goes to, its subject, body and files. */
-        fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList(), bcc: String = ""): String {
+        fun digestOf(sendId: String, account: String, to: String, cc: String, subject: String, html: String, files: List<String> = emptyList(), bcc: String = "", from: String? = null): String {
             val hash = java.security.MessageDigest.getInstance("SHA-256")
             // A Bcc, when there is one (#254), is a part of its own, marked so no file's id can stand for it: a message
             // without one hashes as before Mail sent Bcc, so a try kept then still matches.
             val bccPart = bcc.trim().takeIf { it.isNotEmpty() }?.let { listOf("\u0000bcc:$it") }.orEmpty()
-            for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files + bccPart) hash.update("${part.length}:$part".toByteArray())
+            // As Bcc: an address other than the account's own (#275).
+            val fromPart = listOfNotNull(from?.let { "\u0000from:$it" })
+            for (part in listOf(sendId, account, to.trim(), cc.trim(), subject, html) + files + bccPart + fromPart) hash.update("${part.length}:$part".toByteArray())
             return hash.digest().joinToString("") { "%02x".format(it) }
         }
     }

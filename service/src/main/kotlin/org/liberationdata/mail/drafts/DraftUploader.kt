@@ -379,8 +379,8 @@ class DraftUploader(
      */
     private fun copyHoldsAll(m: MessageNode, d: DraftNode): Boolean {
         if (!answersSame(m, d) || m.hasAttachments == true) return false
-        // Written from another address of the account's (an alias): the copy would go from its own.
-        if (m.fromEmail != null && mailbox(m.fromEmail) != mailbox(email)) return false
+        // Written from another address of the account's (an alias) than [d] goes from: the copy would go from that one.
+        if (m.fromEmail != null && mailbox(m.fromEmail) !in listOfNotNull(email, d.fromAddress).map(::mailbox)) return false
         val kept = listOf(d.to, d.cc, d.bcc).flatMap { Addresses.lenient(it) }.map { it.email.lowercase() }.toSet()
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
@@ -454,7 +454,7 @@ class DraftUploader(
     private fun copyOf(d: DraftNode, messageId: String): CopyMessage {
         val reply = answered(d)
         val message = OutgoingMessage(
-            from = Address(email, nameFor(email)),
+            from = (d.fromAddress ?: email).let { Address(it, nameFor(it)) },
             to = Addresses.lenient(d.to),
             cc = Addresses.lenient(d.cc),
             bcc = Addresses.lenient(d.bcc),

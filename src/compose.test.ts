@@ -4,9 +4,9 @@ import type { EditorState, Transaction } from 'prosemirror-state'
 import { undo, undoDepth } from 'prosemirror-history'
 import { Fragment } from 'prosemirror-model'
 import { editorState, fromPlainText, insertQuotation, toHTML, toPlainText } from '@liberation-data/desk/editor'
-import { answeredMessage, answerRoute, appendOriginal, forwardRoute, ownWords, quoteStart, speaksOfFiles, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText } from './compose'
+import { answeredMessage, answerRoute, appendOriginal, forwardRoute, ownWords, quoteStart, speaksOfFiles, streamDraft, replySubject, replyRecipients, composeRoute, fromAccount, newMessageRoute, quotedOriginal, startingBody, withoutText, answersFrom, fromChoices } from './compose'
 import { addPeople } from './data'
-import type { Thread } from './data'
+import type { Message, Thread } from './data'
 
 const date = () => 'Mon 15 Dec 2026, 9:00 am'
 const thread = {
@@ -308,6 +308,32 @@ describe('fromAccount', () => {
     expect(fromAccount({ ...base, startFrom: 'b@y.org', chosen: 'a@x.org' })).toBe('a@x.org')
     expect(fromAccount({ ...base, replying: true, threadAccount: 'a@x.org', chosen: 'b@y.org' })).toBe('a@x.org')
     expect(fromAccount({ ...base, threadAccount: 'a@x.org', startFrom: 'b@y.org' })).toBe('a@x.org')
+  })
+})
+
+describe('From’s addresses (#275)', () => {
+  const ada = { email: 'ada@x.org', provider: 'gmail' as const, aliases: ['ada.l@x.net', 'shop@x.net'], sendsAs: ['boss@x.org'] }
+  const bob = { email: 'bob@y.org', provider: 'imap' as const, aliases: ['b@y.org'] }
+  const mo = { email: 'mo@z.org', provider: 'microsoft' as const, aliases: ['m@z.org'] }
+  it('are each account’s own and its aliases, then someone else’s after them all; a Microsoft account’s aliases aren’t offered', () => {
+    expect(fromChoices([ada, bob, mo], null).map(c => `${c.account} ${c.address}${c.theirs ? ' theirs' : ''}`)).toEqual([
+      'ada@x.org ada@x.org', 'ada@x.org ada.l@x.net', 'ada@x.org shop@x.net', 'bob@y.org bob@y.org', 'bob@y.org b@y.org', 'mo@z.org mo@z.org', 'ada@x.org boss@x.org theirs',
+    ])
+    expect(fromChoices([ada, bob], 'bob@y.org').map(c => c.address)).toEqual(['bob@y.org', 'b@y.org'])
+    // Someone else's to Gmail, but another account of the person's, though it can't send now.
+    const boss = { email: 'boss@x.org', provider: 'gmail' as const }
+    expect(fromChoices([ada], null, [ada, boss]).at(-1)).toEqual({ account: 'ada@x.org', address: 'boss@x.org', theirs: false })
+    // A service from before gives neither.
+    expect(fromChoices([{ email: 'old@x.org' }], null)).toEqual([{ account: 'old@x.org', address: 'old@x.org', theirs: false }])
+  })
+  it('a reply starts from the first the message was sent to, To before Cc, and never from someone else’s', () => {
+    const choices = fromChoices([ada], 'ada@x.org')
+    const sentTo = (to: string[], cc: string[] = []) => ({ header: { to: to.map(email => ({ email })), cc: cc.map(email => ({ email })) } }) as unknown as Message
+    expect(answersFrom(sentTo(['tess@x.com', 'Shop@x.net', 'ada.l@x.net']), choices)).toBe('shop@x.net')
+    expect(answersFrom(sentTo(['ada@x.org'], ['shop@x.net']), choices)).toBe('ada@x.org')
+    expect(answersFrom(sentTo(['tess@x.com'], ['ada.l@x.net']), choices)).toBe('ada.l@x.net')
+    expect(answersFrom(sentTo(['boss@x.org']), choices)).toBeNull()
+    expect(answersFrom(undefined, choices)).toBeNull()
   })
 })
 

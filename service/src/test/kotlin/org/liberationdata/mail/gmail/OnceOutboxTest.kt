@@ -286,6 +286,8 @@ class OnceOutboxTest {
     fun `a changed Bcc is a change, and the same Bcc isn't, and no Bcc hashes as before Mail sent one (#254)`() {
         val withBcc = request.copy(bcc = "boss@example.com")
         assertTrue(withBcc.digest("a") != request.digest("a"))
+        // Nor is one from an alias the one from the account (#275), and the same as its Bcc is not.
+        assertTrue(request.copy(fromAddress = "x@example.com").digest("a") !in setOf(request.digest("a"), request.copy(bcc = "x@example.com").digest("a")))
         assertEquals(withBcc.digest("a"), withBcc.copy(bcc = " boss@example.com ").digest("a"))
         assertTrue(withBcc.digest("a") != withBcc.copy(bcc = "ana@example.com").digest("a"))
         assertEquals(request.digest("a"), request.copy(bcc = "  ").digest("a"))

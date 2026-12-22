@@ -124,6 +124,15 @@ class SendingTest {
     }
 
     @Test
+    fun `from an alias, the message says so with the alias's name at Gmail, and its Message-ID is the account's still, so it is found (#275)`() {
+        outbox().send(acct, reply().copy(sendId = ID, fromAddress = "alias@example.com"))
+        assertTrue(sentMessage().startsWith("From: \"Alias\" <alias@example.com>\r\n"), sentMessage())
+        assertTrue("\r\nMessage-ID: ${Outgoing.messageIdFor(ID, "me@example.com")}\r\n" in sentMessage())
+        assertEquals("gt1", sends.single()["threadId"])
+        assertEquals(Look("sent1"), look())
+    }
+
+    @Test
     fun `a message carries its send id, and a Message-ID from it, and is found though Gmail gave it another`() {
         outbox().send(acct, reply().copy(sendId = "0b5b1a52-6c6e-4c1f"))
         assertTrue("\r\nMessage-ID: <0b5b1a52-6c6e-4c1f.mail@example.com>\r\n" in sentMessage())

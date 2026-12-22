@@ -1263,6 +1263,7 @@ describe('drafts: made elsewhere (#43)', () => {
     expect(isDraft({ ...d, adopt: 'gmail:me@example.com:m:web1' })).toBe(true)
     expect(isDraft({ ...d, adopt: null })).toBe(true)
     expect(isDraft({ ...d, adopt: {} })).toBe(false)
+    expect([isDraft({ ...d, fromAddress: 'shop@example.net' }), isDraft({ ...d, fromAddress: null }), isDraft({ ...d, fromAddress: 1 })]).toEqual([true, true, false])
   })
 })
 
@@ -1273,8 +1274,11 @@ describe('drafts: opened from one made elsewhere (#43)', () => {
   it('fills in from it, and names it to adopt', () => {
     expect(draftFromElsewhere(message.id, { thread, message })).toEqual({
       server: message.id, account: 'gmail:me@example.com', to: 'tess@example.org', cc: 'sam@example.org', bcc: '', subject: 'From the phone', html: '<p>Hi Tess</p>',
-      route: 'new:gmail:me@example.com', inReplyTo: null,
+      route: 'new:gmail:me@example.com', inReplyTo: null, fromAddress: null,
     })
+    // From an alias there, it is from it here (#275).
+    const header = { from: { email: 'Shop@Example.net' }, to: [], cc: [] }
+    expect(draftFromElsewhere(message.id, { thread, message: { ...message, header } })?.fromAddress).toBe('shop@example.net')
   })
 
   it('keeps the Bcc the made-up mail gives it; real mail has none here, as Compose reads it from the server (#254)', () => {

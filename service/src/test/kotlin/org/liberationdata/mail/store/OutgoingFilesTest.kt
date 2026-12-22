@@ -254,4 +254,13 @@ class OutgoingFilesTest {
         store.removeDraft("e1", DraftTombstoneNode.DISCARDED)
         assertNotEquals(store.draft("d1")!!.sendDigest("s", acct), edited(a.id, b.id).sendDigest("s", acct))
     }
+
+    @Test
+    fun `a message whose From alone changed since it went is kept with the address it has now (#275)`() {
+        draft("d1")
+        val edited = store.draft("d1")!!.copy(id = "e1", rev = 1, fromAddress = "shop@example.net")
+        assertEquals("shop@example.net", store.keepEdited(edited, "d1")!!.fromAddress)
+        // The one it was written in goes from another address: it has changed yet again, and stays.
+        assertNotNull(store.draft("d1"))
+    }
 }
