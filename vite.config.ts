@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv } from 'vite'
+import { loadEnv } from 'vite'
+import { defineConfig } from 'vitest/config'
 import { colorSchemeScript } from '@liberation-data/desk'
 // The changes the page may ask of the service, the same as in the desktop app.
 import protocol from './electron/app-protocol.cjs'
@@ -23,6 +24,8 @@ export default defineConfig(({ mode }) => {
       // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).
       rolldownOptions: { input: { main: 'index.html', start: 'start.html' } },
     },
+    // No test connects to another computer (#323).
+    test: { setupFiles: ['./test/thisComputerOnly.mjs'] },
     server: {
       port: 5199,
       strictPort: true,
