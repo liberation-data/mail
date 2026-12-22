@@ -359,16 +359,21 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
     setError(await setAliases(account.id, emails))
   }
   return (
-    <TextField
-      label="Other addresses"
-      value={typed}
-      placeholder="name@example.com"
-      help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out.`}
-      error={error ?? undefined}
-      onChange={e => setTyped(e.target.value)}
-      onBlur={() => void save()}
-      onKeyDown={e => e.key === 'Enter' && void save()}
-    />
+    <>
+      <TextField
+        label="Other addresses"
+        spellCheck={false}
+        value={typed}
+        placeholder="name@example.com"
+        help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out.`}
+        error={error ?? undefined}
+        onChange={e => setTyped(e.target.value)}
+        onBlur={() => void save()}
+        onKeyDown={e => e.key === 'Enter' && void save()}
+      />
+      {/* Said as focus leaves the field, or stays in it: a screen reader hears that nothing was saved, and why. */}
+      <span className="visually-hidden" role="status">{error}</span>
+    </>
   )
 }
 

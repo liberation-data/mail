@@ -108,13 +108,25 @@ describe('an IMAP account’s other addresses', () => {
     const field = await open()
     fireEvent.change(field, { target: { value: 'shop@example.net, cy' } })
     fireEvent.blur(field)
-    await screen.findByText('“cy” isn’t an email address. Type whole addresses, with commas between.')
+    // Heard as well as seen: the field is left by then, and Desk's error under it is no live region.
+    const heard = () => screen.getAllByRole('status').map(s => s.textContent).join('')
+    await waitFor(() => expect(heard()).toBe('“cy” isn’t an email address. Type whole addresses, with commas between.'))
+    expect(field.getAttribute('aria-invalid')).toBe('true')
     expect(puts).toEqual([])
     expect(field.value).toBe('shop@example.net, cy')
+    fireEvent.change(field, { target: { value: 'cy, bo' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(heard()).toBe('“cy” and “bo” aren’t email addresses. Type whole addresses, with commas between.'))
+    // Put back as it was: nothing to save, and nothing wrong.
+    fireEvent.change(field, { target: { value: 'shop@example.net' } })
+    fireEvent.blur(field)
+    await waitFor(() => expect(heard()).toBe(''))
+    expect(field.getAttribute('aria-invalid')).toBeNull()
+    expect(puts).toEqual([])
     refuse = 'Mail keeps 50 other addresses at most for an account.'
     fireEvent.change(field, { target: { value: 'shop@example.net, cy@example.org' } })
     fireEvent.blur(field)
-    await screen.findByText(refuse)
+    await waitFor(() => expect(heard()).toBe(refuse))
     expect(field.value).toBe('shop@example.net, cy@example.org')
   })
 
