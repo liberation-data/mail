@@ -39,4 +39,19 @@ class RunTempFolderTest {
         // This run, still going, isn't old to it.
         assertEquals("${run.parent}\n$pattern\n$maxAge\nfalse", out)
     }
+
+    @Test
+    fun `the Node copy takes the same names for old runs' folders as the Kotlin copy`() {
+        // The same pattern's text can read differently in Java and JavaScript: the names' verdicts compared, not the text.
+        val node = runCatching { ProcessBuilder("node", "--version").start().waitFor() == 0 }.getOrDefault(false)
+        assumeTrue(node, "no node on PATH")
+        val kotlin = System.getProperty("mail.test.runFolderOld").split("/").map { it.substringBeforeLast("=") to it.substringAfterLast("=") }
+        val script = Path.of("../electron/test-temp.mjs").toAbsolutePath().normalize().toUri()
+        val read = ProcessBuilder(listOf("node", "--input-type=module", "-e",
+            "import { old } from '$script'; console.log(JSON.stringify(process.argv.slice(1).map(n => old(n))))") +
+            kotlin.map { it.first }).redirectErrorStream(true).start()
+        val out = read.inputStream.readAllBytes().toString(Charsets.UTF_8).trim()
+        assertEquals(0, read.waitFor(), out)
+        assertEquals(kotlin.map { it.second }.joinToString(",", "[", "]"), out, kotlin.toString())
+    }
 }

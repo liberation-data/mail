@@ -96,6 +96,18 @@ describe('a test run’s temp folder', () => {
     expect(existsSync(join(outside, 'keep.txt'))).toBe(true)
   })
 
+  it.runIf(process.platform !== 'win32')('takes away, not through, a link or a file named as a killed run’s', () => {
+    const parent = join(mkdtempSync(join(tmpdir(), 'named-link-')), 'parent')
+    mkdirSync(parent)
+    const outside = mkdtempSync(join(tmpdir(), 'outside-'))
+    writeFileSync(join(outside, 'keep.txt'), 'x')
+    symlinkSync(outside, join(parent, `gradle-${hours(25)}-abc123`))
+    writeFileSync(join(parent, `vitest-${hours(25)}-abc123`), 'x')
+    const mine = makeRunFolder('vitest', parent)
+    expect(readdirSync(parent)).toEqual([basename(mine)])
+    expect(existsSync(join(outside, 'keep.txt'))).toBe(true)
+  })
+
   it('takes a run for old only past a day', () => {
     const now = Date.now()
     const at = seconds => `gradle-${Math.floor(now / 1000) - seconds}-abc123`

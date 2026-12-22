@@ -151,7 +151,8 @@ object TestTemp {
 
     /** Whether folder [name] is a run's made more than [MAX_AGE] before now. */
     fun old(name: String): Boolean {
-        val made = run.find(name)?.groupValues?.get(1)?.toLong() ?: return false
+        // matchEntire: Java's $ also matches before a last line break, as JavaScript's doesn't (RunTempFolderTest).
+        val made = run.matchEntire(name)?.groupValues?.get(1)?.toLong() ?: return false
         return now() - made > MAX_AGE
     }
 
@@ -271,6 +272,12 @@ tasks.withType<Test> {
         environment("TMPDIR", dir)
         // For RunTempFolderTest, which checks test-temp.mjs reads run folders the same.
         systemProperty("mail.test.runFolder", "${TestTemp.run.pattern}\n${TestTemp.MAX_AGE}")
+        // And what this copy makes of some names, for it to ask the Node copy the same: a pattern's text alone reads
+        // differently in Java and JavaScript (a name ending in a line break). "/" between them: no name holds one.
+        val now = System.currentTimeMillis() / 1000
+        val names = listOf("gradle-${now - 25 * 3600}-abc123", "vitest-${now - 23 * 3600}-AbC123", "e2e-${now + 25 * 3600}-abc123",
+            "gradle-${now - 25 * 3600}-abc123\n", "e2e-${now - 25 * 3600}-abc", "E2E-${now - 25 * 3600}-abc123")
+        systemProperty("mail.test.runFolderOld", names.joinToString("/") { "$it=${TestTemp.old(it)}" })
     }
 }
 
