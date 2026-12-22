@@ -300,7 +300,8 @@ class Organised(
 
     /** [e] with its guests' answers as kept, the replies among the files on disk not read yet counted first. */
     fun current(e: OrganisedEventNode): OrganisedEventNode {
-        countReplies(e.account, onDisk, most = BATCH)
+        // A banner only reads: if counting fails here (a store write), it shows the answers kept so far; the background pass counts again.
+        runCatching { countReplies(e.account, onDisk, most = BATCH) }
         return store.organisedEvent(e.id) ?: e
     }
 

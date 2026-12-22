@@ -18,7 +18,8 @@ import java.util.concurrent.TimeUnit
  * on a thread of its own at low priority, [open] fetching a file that isn't on disk. [soon] at the start, for each
  * account: the pass over the parts an older Mail kept unread. A message whose file couldn't be had is tried again
  * [retryMillis] later, not sooner, then twice as long each time it fails again, [MOST_DOUBLINGS] doublings at most (160
- * minutes), never given up (in memory: a restart tries each again). [DOWN] failing in a row, nothing opened between (no
+ * minutes), never given up (in memory: a restart tries each again), a pass that passes it over asking for one when its
+ * wait is up. [DOWN] failing in a row, nothing opened between (no
  * connection, the provider down), end the pass: the rest wait for the next, not a try each.
  */
 class GuestReplies(
@@ -64,7 +65,8 @@ class GuestReplies(
             organised.countReplies(
                 account,
                 open = { a -> open(a).also { if (it != null) inARow = 0 } },
-                wait = { id -> waits[id]?.let { it.until > clock() } == true },
+                // Passed over: a pass when its wait is up, as the one that would have tried it may be this one.
+                wait = { id -> waits[id]?.until?.minus(clock())?.takeIf { it > 0 }?.also { retry = minOf(retry, it) } != null },
                 failed = { id ->
                     val times = (waits[id]?.times ?: 0) + 1
                     val after = retryMillis shl minOf(times - 1, MOST_DOUBLINGS)

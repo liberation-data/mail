@@ -228,6 +228,24 @@ class GuestRepliesTest {
     }
 
     @Test
+    fun `one passed over while it waits gets a pass of its own when its wait is up, though nothing else asks`() {
+        val acct = account()
+        event(acct)
+        stored(acct, "r1", sentAt + 60_000, "sushila.rao@example.com", reply(attendee("sushila.rao@example.com", "ACCEPTED")), onDisk = false)
+        // The wait goes by this clock; the passes asked again by the real one.
+        var now = 0L
+        val tries = Collections.synchronizedList(mutableListOf<Long>())
+        GuestReplies(store, Organised(store, { null }), open = { a -> tries += now; if (now == 0L) null else files.file(files.saveFile(a.id, reply(attendee("sushila.rao@example.com", "ACCEPTED")).toByteArray())) },
+            retryMillis = 40, clock = { now }, log = {}).also(closing::add).soon(acct)
+        waitFor { tries.size == 1 }
+        // Its retry comes while it still waits (another's, sooner, would do the same), and passes it over.
+        Thread.sleep(300)
+        assertEquals(1, tries.size)
+        now = 1_000
+        waitFor { answers(acct) == listOf("accepted", null) }
+    }
+
+    @Test
     fun `a pass whose files keep failing (no connection, the provider down) stops after a few, not one try for every part`() {
         val acct = account()
         event(acct)
