@@ -12,6 +12,7 @@ import { Icon } from './icons'
 import { drafts } from './drafts'
 import type { Draft } from './drafts'
 import { useKeptField } from './keptField'
+import { sendFiles } from './sendFiles'
 import { KeyringNotice } from './keyringView'
 import {
   addGnomeAccount,
@@ -409,6 +410,8 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
       const failed = (await drafts.flushAll()).map(id => drafts.get(id))
       return failed.some(d => !d || its(d)) || drafts.unread.some(its) ? null : drafts.items.filter(its).map(d => `${d.id} ${d.rev}`).sort().join()
     }
+    // A file on its way is given a moment, as when Mail quits: its draft isn't copied without it, so it would count as lost (#450).
+    if (sendFiles.coming) await sendFiles.settled(1500)
     setLost(draftsLost(await draftsNotCopied(account.id, saveAll)))
     setLooking(false)
     setAsking(true)

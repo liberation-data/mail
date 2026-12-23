@@ -602,6 +602,11 @@ class SendOnceTest {
         mail.store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = large, name = "film.mp4", type = "video/mp4", size = 26L * 1024 * 1024, sha256 = "", at = 0))
         mail.compose(rev = 4, attachments = listOf(large))
         assertEquals(1, left())
+        // Nor one whose file is still being added: no copy is made without it (#450).
+        mail.compose(rev = 5, attachments = emptyList())
+        assertEquals(0, left())
+        mail.compose(rev = 6, attachments = listOf("unfinished:plan.pdf"))
+        assertEquals(1, left())
     }
 
     @Test
