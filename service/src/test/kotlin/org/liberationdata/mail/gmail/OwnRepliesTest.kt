@@ -70,6 +70,18 @@ class OwnRepliesTest {
     private val rosemary = "Rosemary <rosemary@example.org>"
 
     @Test
+    fun `my reply arrives read when all that came before it in Gmail's thread was moved to a new conversation (#35)`() {
+        // The thread t2 is a reply Gmail split off t1: joined to it by its headers, so it can be moved.
+        store.saveFetched(work, listOf(
+            msg("g1", "t1", 1000, rosemary, "me@work.example").let { it.copy(node = it.node.copy(messageId = "g1@x")) },
+            msg("g2", "t2", 2000, rosemary, "me@work.example", answers = "<g1@x>").let { it.copy(node = it.node.copy(messageId = "g2@x")) },
+        ))
+        assertTrue(store.splitOff(Ids.message(work, "g2")) is MailStore.SplitResult.Done)
+        arrive(emptyList(), listOf(msg("g3", "t2", 3000, "Me <me@home.example>", rosemary, cc = "me@work.example")))
+        assertEquals(listOf("g3: UNREAD"), marked)
+    }
+
+    @Test
     fun `my reply from my other account, with someone else on it, arrives read, in Gmail and in Mail`() {
         arrive(
             listOf(msg("g1", "t1", 1000, rosemary, "me@work.example", labels = listOf("INBOX"))),

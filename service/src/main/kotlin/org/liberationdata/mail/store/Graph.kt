@@ -388,6 +388,8 @@ data class SplitNode(
     val messageId: String? = null,
     /** When it was made, epoch millis. */
     val at: Long,
+    /** IMAP: a whole round of the sync found neither the message nor a copy of it ([MailStore.settleSplits]). */
+    val missing: Boolean? = null,
 )
 
 /** Someone mail is from or to, by email address (lowercased). */

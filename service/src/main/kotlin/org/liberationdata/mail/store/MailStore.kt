@@ -1339,8 +1339,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (startsOf(mine).any { it.id == m.id }) {
             return@transaction SplitResult.Refused("The conversation starts with this message. Move a later message to a new conversation instead.")
         }
-        gom.saveAll(listOf(SplitNode(id = m.id, account = m.account, messageId = m.messageId, at = at)))
-        exec("MATCH (s:Split {id: ${'$'}id}) MATCH (m:Message {id: ${'$'}id}) MERGE (s)-[:${Rel.SPLITS}]->(m)", mapOf("id" to m.id))
+        saveSplit(SplitNode(id = m.id, account = m.account, messageId = m.messageId, at = at))
         SplitResult.Done(m.id, regroup(members))
     }
 
@@ -1378,20 +1377,63 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun rejoin(id: String): Set<String>? = transaction { forget(id) }
 
-    /** [rejoin]'s work, also for a split whose message is deleted ([deleteMessages]). Call in a transaction. */
-    private fun forget(id: String): Set<String>? {
+    /**
+     * The splits of an IMAP account whose message left the store ([deleteMessages]), at the end of a whole round of its
+     * sync. A message another app moved, or one in a folder read again (UIDVALIDITY), is in the store again by then
+     * under a new id, known by its Message-ID: the split names that one from now on. One whose message is nowhere is
+     * forgotten as [rejoin] would, but only once a second round finds it so: moved to a folder that round had read
+     * already, it is stored by the next.
+     */
+    fun settleSplits(account: String): Unit = transaction {
+        for (s in splitsOf(listOf(account))) {
+            if (messages(listOf(s.id)).isNotEmpty()) continue
+            val copy = s.messageId?.let { copiesOf(it) }.orEmpty().firstOrNull { Ids.accountOf(it) == account }
+            when {
+                copy != null -> forget(s.id, copy)
+                s.missing == true -> forget(s.id)
+                else -> gom.saveAll(listOf(s.copy(missing = true)))
+            }
+        }
+    }
+
+    /**
+     * [rejoin]'s work, also for a split whose message is deleted ([deleteMessages]). Given [now], the id its message has
+     * now ([settleSplits]), the split goes on under that id instead. Call in a transaction.
+     */
+    private fun forget(id: String, now: String? = null): Set<String>? {
         if (count("MATCH (s:Split {id: ${'$'}id}) RETURN count(s)", mapOf("id" to id)) == 0L) return null
         val parts = pm.query(
             QuerySpecification.withStatement("MATCH (t:Thread {split: ${'$'}id}) RETURN t.id").bind(mapOf("id" to id)).transform(String::class.java),
         )
         val members = parts.flatMap { conversationThreads(it) }.toSet() + parts
+        val was = splitsOf(listOf(Ids.accountOf(id)!!)).first { it.id == id }
         exec("MATCH (s:Split {id: ${'$'}id}) DETACH DELETE s", mapOf("id" to id))
+        if (now != null) saveSplit(was.copy(id = now, missing = null))
         return regroup(members)
+    }
+
+    private fun saveSplit(s: SplitNode) {
+        gom.saveAll(listOf(s))
+        exec("MATCH (s:Split {id: ${'$'}id}) MATCH (m:Message {id: ${'$'}id}) MERGE (s)-[:${Rel.SPLITS}]->(m)", mapOf("id" to s.id))
     }
 
     /** The splits of [accounts]: few, as each is a person's choice. */
     fun splitsOf(accounts: Collection<String>): List<SplitNode> = accounts.flatMap { a ->
         pm.query(QuerySpecification.withStatement("MATCH (s:Split {account: ${'$'}a}) RETURN properties(s)").bind(mapOf("a" to a)).transform(SplitNode::class.java))
+    }
+
+    /**
+     * Each of [threadIds] with every thread here that holds some of the same provider's thread: itself, and the parts
+     * split off it ([Splits]).
+     */
+    fun withParts(threadIds: Set<String>): Map<String, Set<String>> {
+        val parts = threadIds.toList().chunked(500).flatMap { batch ->
+            pairs(
+                "UNWIND ${'$'}ids AS p MATCH (t:Thread {providerId: p}) RETURN {a: t.account, b: t.id}",
+                batch.map(Splits::providerThread).distinct(),
+            )
+        }.groupBy({ (_, id) -> Splits.base(id) }, { it.second })
+        return threadIds.associateWith { parts[Splits.base(it)].orEmpty().toSet() + it }
     }
 
     /** Whether [thread]'s provider thread is held in more than one thread here (split: [Splits]): it is then changed a message at a time. */
@@ -1720,8 +1762,9 @@ class MailStore(private val file: Path) : AutoCloseable {
                 exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
             }
             dropUnheldMessageIds(linked)
-            // A split whose message is gone goes too: the rest of its part goes back where threading puts it.
-            val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }
+            // A split whose message is gone goes too: the rest of its part goes back where threading puts it. Not an IMAP
+            // account's yet: moved by another app, its message comes back under another id ([settleSplits]).
+            val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }.filter { Ids.providerOf(it) != "imap" }
             val regrouped = splits.flatMap { forget(it).orEmpty() }.toSet()
             refreshThreads(threads - regrouped)
             paths
