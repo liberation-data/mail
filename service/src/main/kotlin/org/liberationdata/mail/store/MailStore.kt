@@ -36,6 +36,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
+            ThreadReadsNode::class, AccountReadsNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -55,6 +56,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Whether every thread has its people kept ([ThreadPeopleNode]), so Compose's suggestions read the correspondents; until then, every message. */
     @Volatile private var peopleKept = false
 
+    /** Whether every message and thread has its reads kept ([keepReads]), so the sync's reads use them ([Reads]); until then, every message. */
+    @Volatile private var readsKept = false
+
     /** Whether every message and file has its span ([TimeSpans]), so a search reads the newest by them; until then, all of an account's. */
     @Volatile private var timeSpansKept = false
 
@@ -66,6 +70,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         // The same for who the mail is from and to ([keepPeople]).
         peopleKept = count("MATCH (k:PeopleKept {id: \$id}) RETURN count(k)", mapOf("id" to People.KEPT)) > 0 ||
             (fresh && transaction { gom.save(PeopleKeptNode(People.KEPT)); true })
+        // And what the sync's own reads find ([keepReads]).
+        readsKept = count("MATCH (k:ReadsKept {id: \$id}) RETURN count(k)", mapOf("id" to Reads.KEPT)) > 0 ||
+            (fresh && transaction { gom.save(ReadsKeptNode(Reads.KEPT)); true })
         // And for when each message and file is from ([keepTimeSpans]).
         timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
             (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
@@ -158,7 +165,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -647,8 +654,12 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- sender pictures (BIMI logos) -----------------------------------------------------------------------------
 
-    /** The domains an account's mail passed DMARC for ([MessageNode.dmarcDomain]), each once. */
-    fun dmarcDomains(account: String): List<String> = pm.query(
+    /** The domains an account's mail passed DMARC for ([MessageNode.dmarcDomain]), each once, in no order: as kept ([DmarcDomainNode]), a row a domain. */
+    fun dmarcDomains(account: String): List<String> =
+        if (readsKept) rows(DMARC_DOMAINS_OF_ACCOUNT, mapOf("a" to account)).map { it["d"] as String } else dmarcDomainsScanned(account)
+
+    /** [dmarcDomains] from every message of the account: before the reads are kept, and for tests to compare with. */
+    internal fun dmarcDomainsScanned(account: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {account: \$a}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.dmarcDomain")
             .bind(mapOf("a" to account)).transform(String::class.java),
     )
@@ -762,13 +773,16 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveStubs(account: String, given: List<MessageNode>) {
         if (given.isEmpty()) return
         transaction {
+            val held = storedThreads(given.map { it.id })
             // A message held in a part of its provider thread ([Splits]) stays there: listing knows only the provider's thread.
             val stubs = if (splitsOf(listOf(account)).isEmpty()) given else {
-                val held = storedThreads(given.map { it.id })
                 given.map { m -> held[m.id]?.takeIf { Splits.base(it) == m.threadId }?.let { m.copy(threadId = it) } ?: m }
             }
             val threads = stubs.map { it.threadId }.distinct()
             gom.saveAll(stubs)
+            // One held listed in another thread now: the reads of both ([Reads]) say so.
+            val moved = stubs.filter { m -> held[m.id].let { it != null && it != m.threadId } }
+            if (moved.isNotEmpty()) keepReadsOf(moved.flatMap { listOf(held.getValue(it.id), it.threadId) })
             gom.saveAll(threads.map(::threadNode))
             exec(
                 """
@@ -820,7 +834,10 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** Stubs Gmail refuses to give (fetched = false): not asked for again, and counted in the status. */
     fun markUnfetchable(stubs: List<MessageNode>) {
-        if (stubs.isNotEmpty()) transaction { gom.saveAll(stubs.map { it.copy(fetched = false) }) }
+        if (stubs.isNotEmpty()) transaction {
+            gom.saveAll(stubs.map { it.copy(fetched = false) })
+            keepReadsOf(threadsOfMessages(stubs.map { it.id }))
+        }
     }
 
     // ---- threads from headers ------------------------------------------------------------------------------------
@@ -928,7 +945,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val to = moves.toMap()
         val rows = moves.map { it.first }.chunked(500).flatMap { batch -> pairs(MEMBERS_BY_CONVERSATION, batch) + pairs(MEMBERS_BY_ID, batch) }
             .map { (from, t) -> mapOf("t" to t, "c" to to.getValue(from)) }
-        for (batch in rows.chunked(500)) exec("UNWIND \$rows AS r MATCH (t:Thread {id: r.t}) SET t.conversation = r.c", mapOf("rows" to batch))
+        for (batch in rows.chunked(500)) exec("UNWIND \$rows AS r MATCH (t:Thread {id: r.t}) SET t.conversation = r.c, t.inConversation = true", mapOf("rows" to batch))
         val moved = rows.map { it.getValue("t") as String }
         changed(Changes.Kind.CONTENT, moved)
     }
@@ -1046,9 +1063,32 @@ class MailStore(private val file: Path) : AutoCloseable {
      * threads from headers on real mail: of its Gmail threads, how many are joined with another of its threads
      * ([ThreadingComparison.joined]: a reply Gmail split off), and how many hold messages that no header links to the
      * rest ([ThreadingComparison.unlinked]: Gmail joined them by subject, or wrongly). Messages whose headers aren't
-     * read yet are left out.
+     * read yet are left out. The counts are kept ([AccountReadsNode]); the joined are counted from the account's threads
+     * in a conversation with others ([ThreadNode.inConversation]) and their reads ([ThreadReadsNode]).
      */
     fun threadingComparison(account: String): ThreadingComparison {
+        if (!readsKept) return threadingComparisonScanned(account)
+        val sums = accountReads(account)
+        // A Mail from before them forgets a conversation and leaves the flag, till the start's check ([checkReads]).
+        val conv = rows(IN_CONVERSATION, mapOf("a" to account)).mapNotNull { r -> (r["b"] as String?)?.let { r["a"] as String to it } }
+        // Those counted (with headers read) of the threads in conversations, and of the conversations' own.
+        val counted = readsOfThreads((conv.map { it.first } + conv.map { it.second }).distinct())
+            .filter { it.account == account && it.headersRead == true }.mapTo(HashSet()) { it.id }
+        return ThreadingComparison(threads = sums?.threads?.toInt() ?: 0, joined = joined(conv, counted), unlinked = sums?.unlinked?.toInt() ?: 0)
+    }
+
+    /**
+     * Of [conv] (thread to conversation, for the threads that name one), how many threads of [counted] are joined with
+     * another of them: a conversation's own thread names none, being the conversation's id. Only threads counted count
+     * (a thread deleted for good may still be a conversation's id; another account's never is one of these).
+     */
+    private fun joined(conv: List<Pair<String, String>>, counted: Set<String>): Int {
+        val members = conv.groupBy({ it.second }, { it.first }).mapValues { (c, ts) -> (ts + c).filter { it in counted } }
+        return members.values.filter { it.size > 1 }.sumOf { it.size }
+    }
+
+    /** [threadingComparison] from every message of the account: before the reads are kept, and for tests to compare with. */
+    internal fun threadingComparisonScanned(account: String): ThreadingComparison {
         @Suppress("UNCHECKED_CAST")
         val rows = pm.query(
             QuerySpecification.withStatement(
@@ -1077,11 +1117,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             QuerySpecification.withStatement("MATCH (t:Thread) WHERE t.account = \$a AND t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}")
                 .bind(mapOf("a" to account)).transform(Map::class.java),
         ).map { (it["a"] as String) to (it["b"] as String) }
-        // A conversation's own thread names none: it is the conversation's id. Only threads counted above count (a
-        // thread deleted for good may still be a conversation's id; another account's never is one of these).
-        val members = conv.groupBy({ it.second }, { it.first }).mapValues { (c, ts) -> (ts + c).filter { it in byThread } }
-        val joined = members.values.filter { it.size > 1 }.sumOf { it.size }
-        return ThreadingComparison(threads = byThread.size, joined = joined, unlinked = unlinked)
+        return ThreadingComparison(threads = byThread.size, joined = joined(conv, byThread.keys), unlinked = unlinked)
     }
 
     private fun pairs(cypher: String, ids: List<String>): List<Pair<String, String>> = pairs(cypher, mapOf("ids" to ids))
@@ -1141,7 +1177,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     internal fun execForTest(cypher: String, params: Map<String, Any?> = emptyMap()) = transaction { exec(cypher, params) }
 
     /** Forgets every conversation, for tests of [joinStoredConversations]. */
-    internal fun clearConversationsForTest() = transaction { exec("MATCH (t:Thread) WHERE t.conversation IS NOT NULL SET t.conversation = null", emptyMap()) }
+    internal fun clearConversationsForTest() = transaction { exec("MATCH (t:Thread) WHERE t.conversation IS NOT NULL SET t.conversation = null, t.inConversation = null", emptyMap()) }
 
     /** Every Message-ID node held, for tests: none should outlive the accounts whose messages named it. */
     internal fun messageIdNodes(): List<String> =
@@ -1177,8 +1213,14 @@ class MailStore(private val file: Path) : AutoCloseable {
         }.toMap()
     }
 
-    /** Fetched messages of [account] whose threading headers haven't been read ([THREADING_UNREAD]). */
-    fun threadingUnread(account: String, limit: Int): List<MessageNode> = pm.query(
+    /** Fetched messages of [account] whose threading headers haven't been read ([THREADING_UNREAD]), in list order: by their flag ([Reads.threadingUnread]). */
+    fun threadingUnread(account: String, limit: Int): List<MessageNode> =
+        if (readsKept) pm.query(
+            QuerySpecification.withStatement(THREADING_UNREAD_KEPT).bind(mapOf("a" to account, "limit" to limit)).transform(MessageNode::class.java),
+        ) else threadingUnreadScanned(account, limit)
+
+    /** [threadingUnread] from every message of the account: before the reads are kept, and for tests to compare with. */
+    internal fun threadingUnreadScanned(account: String, limit: Int): List<MessageNode> = pm.query(
         QuerySpecification.withStatement(
             """
             MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND $THREADING_UNREAD
@@ -1212,6 +1254,8 @@ class MailStore(private val file: Path) : AutoCloseable {
             linkThreading(linked)
             joinBySubject(linked)
             if (left.isNotEmpty()) refreshThreads(left + linked.map { it.threadId })
+            // Their flags and their threads' reads, which their headers change ([Reads]).
+            keepReadsOf(threadsOfMessages(read.map { it.id }))
         }
     }
 
@@ -1422,7 +1466,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val all = threads + left + placed.map { it.threadId }
         // Only [threads] forget their conversation: each of their messages is joined again below. A thread they move
         // to from outside (the rest, on Undo) keeps its own, which links of messages not placed here may hold.
-        for (batch in threads.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null", mapOf("ids" to batch))
+        for (batch in threads.chunked(500)) exec("UNWIND ${'$'}ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null, t.inConversation = null", mapOf("ids" to batch))
         joinConversations(placed.filter { it.messageId != null })
         joinBySubject(placed)
         refresh(all)
@@ -1430,8 +1474,12 @@ class MailStore(private val file: Path) : AutoCloseable {
         return all
     }
 
-    /** How many fetched messages of [account] still wait for their threading headers. */
-    fun threadingUnreadCount(account: String): Long = pm.query(
+    /** How many fetched messages of [account] still wait for their threading headers: by their flag ([Reads.threadingUnread]). */
+    fun threadingUnreadCount(account: String): Long =
+        if (readsKept) count(THREADING_UNREAD_COUNT, mapOf("a" to account)) else threadingUnreadCountScanned(account)
+
+    /** [threadingUnreadCount] from every message of the account: before the reads are kept, and for tests to compare with. */
+    internal fun threadingUnreadCountScanned(account: String): Long = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message) WHERE m.account = \$account AND m.fetched = true AND $THREADING_UNREAD RETURN count(m)")
             .bind(mapOf("account" to account)).transform(Long::class.java),
     ).firstOrNull() ?: 0L
@@ -1458,7 +1506,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         val nodes = fetched.map { it.node }
         val placed = place(nodes)
         val messages = if (placed === nodes) fetched else placed.associateBy { it.id }.let { byId -> fetched.map { it.copy(node = byId.getValue(it.node.id)) } }
-        val left = if (messages === fetched) emptySet() else rehome(placed)
+        // A held message the provider now puts in another thread (Microsoft's conversation of a draft whose subject
+        // changed) leaves its old one, worked out again below with its reads ([Reads]).
+        val left = rehome(placed)
         val people = LinkedHashMap<String, PersonNode>()
         for (a in messages.flatMap { it.people }) {
             // The display name last seen wins; one with a name beats one without.
@@ -1693,12 +1743,14 @@ class MailStore(private val file: Path) : AutoCloseable {
                 latestSnippet = s.latest.snippet,
                 conversation = conversations[tid],
                 split = Splits.sideOf(tid),
+                inConversation = true.takeIf { conversations[tid] != null },
             )
         }
         if (summaries.isNotEmpty()) gom.saveAll(summaries, nullPolicy = NullPolicy.CLEAR)
         if (empty.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) DETACH DELETE t", mapOf("ids" to empty))
         relist(summaries.associateBy { it.id } + empty.associateWith { null })
         keepPeopleOf(threadIds)
+        keepReadsOf(threadIds)
     }
 
     // ---- who the mail is from and to (#360) -------------------------------------------------------------------------
@@ -1860,6 +1912,212 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** Whether the correspondents are kept ([keepPeople]): for tests. */
     internal val peopleAreKept get() = peopleKept
+
+    // ---- the sync's own reads (#362) --------------------------------------------------------------------------------
+    //
+    // Each sync round and each start asked of an account's mail: what the content fetch takes next (fetched, no body,
+    // newest first), how many messages wait for their threading headers, the domains its mail passed DMARC for, and how
+    // its threads from headers differ from Gmail's. Each read every message of the account by the account index and
+    // filtered or sorted the rows (Drivine's SQL on SQLite looks rows up by an index for an equality only): 0.3 to 1.4 s
+    // each at 300,000 messages. So what they find is kept as the mail is stored ([Reads]): two flags on each message,
+    // and each thread's part of the account's sums, changed by the difference, all in the transaction that changes the
+    // mail. Each read is then an equality, and costs what it finds.
+
+    /** For tests: the store changed as a Mail from before kept reads changes it, its reads left as they were. */
+    @Volatile internal var readsUnkeptForTest = false
+
+    /** Whether the reads are kept ([keepReads]): for tests. */
+    internal val readsAreKept get() = readsKept
+
+    private fun readsMessage(r: Map<*, *>) = Reads.Message(
+        id = r["id"] as String, thread = r["t"] as String, account = r["a"] as String, fetched = r["f"] as Boolean?, bodyFetched = r["b"] as Boolean?,
+        at = (r["at"] as Number?)?.toLong(), labels = (r["l"] as List<*>?)?.map { it as String }, idsRead = r["r"] as Boolean?,
+        messageId = r["i"] as String?, inReplyTo = r["irt"] as String?, references = (r["refs"] as List<*>?)?.filterIsInstance<String>(),
+        answersId = r["ans"] as String?, dmarcDomain = r["d"] as String?, unbodiedSpan = (r["us"] as Number?)?.toLong(), threadingUnread = r["tu"] as Boolean?,
+    )
+
+    private fun readsOfThreads(ids: List<String>): List<ThreadReadsNode> = ids.chunked(500).flatMap { batch ->
+        pm.query(QuerySpecification.withStatement(THREAD_READS_BY_ID).bind(mapOf("ids" to batch)).transform(ThreadReadsNode::class.java))
+    }
+
+    /**
+     * Makes the reads of [threadIds] and of all their messages what the mail says ([Reads]): each message's flags, each
+     * thread's [ThreadReadsNode], and its account's sums by the difference. Call in a transaction, after the mail is written.
+     */
+    private fun keepReadsOf(threadIds: Collection<String>) {
+        if (threadIds.isEmpty() || readsUnkeptForTest) return
+        val ids = threadIds.distinct()
+        val messages = ids.chunked(500).flatMap { rows(MESSAGES_FOR_READS, mapOf("ids" to it)) }.map(::readsMessage)
+        keepFlags(messages)
+        val old = readsOfThreads(ids).associateBy { it.id }
+        val now = messages.groupBy { it.thread }.mapNotNull { (t, ms) -> Reads.of(t, ms.first().account, ms) }.associateBy { it.id }
+        val gone = old.keys.filter { it !in now }
+        for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (r:ThreadReads {id: id}) DETACH DELETE r", mapOf("ids" to batch))
+        val saved = now.values.filter { old[it.id] != it }
+        if (saved.isNotEmpty()) gom.saveAll(saved, nullPolicy = NullPolicy.CLEAR)
+        for ((account, d) in Reads.deltas(old, now)) addToSums(account, d)
+    }
+
+    /** Sets the flags of those of [messages] (as stored) that the mail doesn't say, and notes the spans they wait in. Call in a transaction. */
+    private fun keepFlags(messages: Collection<Reads.Message>) {
+        val off = messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan }
+        // Each a statement of its own, and a flag taken away by a null written in it: one set from a row's null reads every
+        // node of the label for each row, in Drivine's SQL on SQLite (half a minute for a round at 300,000 messages).
+        val (spanned, unspanned) = off.partition { Reads.unbodiedSpan(it) != null }
+        for (batch in spanned.chunked(500)) exec(
+            "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.unbodiedSpan = r.s",
+            mapOf("rows" to batch.map { mapOf("m" to it.id, "s" to Reads.unbodiedSpan(it)) }),
+        )
+        for (batch in unspanned.chunked(500)) exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.unbodiedSpan = null", mapOf("ids" to batch.map { it.id }))
+        val (unread, read) = messages.filter { Reads.threadingUnread(it) != it.threadingUnread }.partition { Reads.threadingUnread(it) == true }
+        for (batch in unread.chunked(500)) exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.threadingUnread = true", mapOf("ids" to batch.map { it.id }))
+        for (batch in read.chunked(500)) exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.threadingUnread = null", mapOf("ids" to batch.map { it.id }))
+        // A span is noted whenever a message is flagged in it, even if it was before: one dropped as empty by the start's
+        // check, read outside the writer lock, is made again. Saving one that is there writes the same.
+        val spans = off.mapNotNull { m -> Reads.unbodiedSpan(m)?.let { UnbodiedSpanNode(Reads.spanId(m.account, it), m.account, it) } }.distinct()
+        if (spans.isNotEmpty()) gom.saveAll(spans)
+    }
+
+    /** Adds [d] to [account]'s sums ([AccountReadsNode], [DmarcDomainNode]); a domain counted down to none goes. Call in a transaction. */
+    private fun addToSums(account: String, d: Reads.Delta) {
+        if (d.threads != 0L || d.unlinked != 0L) {
+            val was = accountReads(account)
+            // Sums change only here, with the threads' reads, so one below none never comes; were one to, it is counted again.
+            val threads = ((was?.threads ?: 0) + d.threads).takeIf { it >= 0 } ?: count(READ_THREADS_OF_ACCOUNT, mapOf("a" to account))
+            val unlinked = ((was?.unlinked ?: 0) + d.unlinked).takeIf { it >= 0 } ?: count(UNLINKED_THREADS_OF_ACCOUNT, mapOf("a" to account))
+            gom.save(AccountReadsNode(account, account, threads, unlinked), nullPolicy = NullPolicy.CLEAR)
+        }
+        val changed = d.domains.filterValues { it != 0L }
+        if (changed.isEmpty()) return
+        val was = changed.keys.map { Reads.domainId(account, it) }.chunked(500).flatMap { batch ->
+            pm.query(QuerySpecification.withStatement(DMARC_DOMAINS_BY_ID).bind(mapOf("ids" to batch)).transform(DmarcDomainNode::class.java))
+        }.associate { it.domain to it.n }
+        val saved = ArrayList<DmarcDomainNode>()
+        val gone = ArrayList<String>()
+        for ((domain, by) in changed) {
+            val n = ((was[domain] ?: 0) + by).takeIf { it >= 0 } ?: threadsPassing(account, domain).size.toLong()
+            if (n > 0) saved += DmarcDomainNode(Reads.domainId(account, domain), account, domain, n) else if (domain in was) gone += Reads.domainId(account, domain)
+        }
+        if (saved.isNotEmpty()) gom.saveAll(saved, nullPolicy = NullPolicy.CLEAR)
+        for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (d:DmarcDomain {id: id}) DETACH DELETE d", mapOf("ids" to batch))
+    }
+
+    private fun accountReads(account: String): AccountReadsNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (r:AccountReads {id: \$id}) RETURN properties(r)").bind(mapOf("id" to account)).transform(AccountReadsNode::class.java),
+    ).firstOrNull()
+
+    /** [keepReadsOf] [ids], and their threads' [ThreadNode.inConversation], as they are stored, in a transaction of their own. */
+    private fun keepReadsStored(ids: List<String>) = transaction {
+        keepReadsOf(ids)
+        markConversations(ids)
+    }
+
+    /** Sets [ThreadNode.inConversation] on those of [threadIds] whose [ThreadNode.conversation] says otherwise. Call in a transaction. */
+    private fun markConversations(threadIds: List<String>): List<String> {
+        val off = threadIds.chunked(500).flatMap { rows(CONVERSATIONS_OF_THREADS, mapOf("ids" to it)) }.filter { (it["c"] != null) != (it["k"] == true) }
+        // As in [keepFlags]: a null written in the statement, never from a row.
+        val (joined, alone) = off.partition { it["c"] != null }
+        for (batch in joined.chunked(500)) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) SET t.inConversation = true", mapOf("ids" to batch.map { it["id"] }))
+        for (batch in alone.chunked(500)) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) SET t.inConversation = null", mapOf("ids" to batch.map { it["id"] }))
+        return off.map { it["id"] as String }
+    }
+
+    /**
+     * Keeps every message's and thread's reads ([keepReadsOf]), [batch] threads at a time, each batch in its own
+     * transaction: once, for a store from before them (or from before the rules [Reads.KEPT] names), in the background
+     * at start. Threads summarised before a summary had `inSent` are summarised again on the way ([resummarise]). Until
+     * it has finished, the reads read every message, as before. Gives how many threads were looked at; ends between
+     * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
+     * Once they are kept, it checks them instead ([checkReads]), and gives how many threads it kept again.
+     */
+    fun keepReads(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+        if (readsKept) return checkReads(batch, stop)
+        val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (r:ThreadReads) RETURN r.id")).distinct().sorted()
+        val (n, all) = inBatches(ids, batch, stop) { some ->
+            keepReadsStored(some)
+            resummariseOld(threadsById(some))
+        }
+        if (all) {
+            transaction { gom.save(ReadsKeptNode(Reads.KEPT)) }
+            readsKept = true
+        }
+        return n
+    }
+
+    /** Those of [threads] summarised before a summary had `inSent` (milestone 1's), summarised again. */
+    private fun resummariseOld(threads: Collection<ThreadNode>): Int {
+        val old = threads.filter { it.mailbox != null && it.inSent == null }.map { it.id }
+        if (old.isNotEmpty()) refreshThreads(old.toSet())
+        return old.size
+    }
+
+    /**
+     * Once they are kept, at each start ([keepReads]): the reads checked against the mail, an account at a time. A Mail
+     * from before them, run on this store meanwhile, changes mail and leaves its reads as they were; a message or thread
+     * whose mail says otherwise is kept again, in a transaction, from what it reads there, and told on [changes] as mail
+     * changed (the content fetch is woken by that). Then the account's sums are made the sum of its threads' reads, the
+     * spans with nothing waiting dropped, and threads summarised before `inSent` summarised again ([resummarise]). Read
+     * outside the writer lock, so a write meanwhile may look like a difference. This reads every message, as each round
+     * did before, but in the background and once a start. Gives how many threads were kept again.
+     */
+    private fun checkReads(batch: Int, stop: () -> Boolean): Int {
+        var n = 0
+        for (a in accounts().map { it.id }) {
+            if (stop()) return n
+            val messages = rows(MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to a)).map(::readsMessage)
+            val off = HashSet<String>()
+            messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan || Reads.threadingUnread(it) != it.threadingUnread }.mapTo(off) { it.thread }
+            val wanted = messages.groupBy { it.thread }.mapNotNull { (t, ms) -> Reads.of(t, a, ms) }.associateBy { it.id }
+            val held = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to a)).map { r ->
+                ThreadReadsNode(r["id"] as String, a, r["h"] as Boolean?, r["u"] as Boolean?, (r["d"] as List<*>?)?.map { it as String })
+            }.associateBy { it.id }
+            (wanted.keys + held.keys).filterTo(off) { wanted[it] != held[it] }
+            for (some in off.sorted().chunked(batch)) {
+                if (stop()) return n
+                transaction { keepReadsOf(some); changed(Changes.Kind.MAIL, some) }
+                n += some.size
+            }
+            val threads = rows(THREADS_FOR_READS, mapOf("a" to a))
+            val unmarked = threads.filter { (it["c"] != null) != (it["k"] == true) }.map { it["id"] as String }
+            if (unmarked.isNotEmpty()) transaction { markConversations(unmarked) }
+            val old = threads.filter { it["m"] != null && it["s"] == null }.map { it["id"] as String }
+            if (old.isNotEmpty()) n += resummariseOld(threadsById(old))
+            if (stop()) return n
+            resum(a, messages.mapNotNullTo(HashSet()) { Reads.unbodiedSpan(it) })
+        }
+        return n
+    }
+
+    /**
+     * Makes [account]'s sums the sum of its threads' reads as they are stored, drops its spans that hold none, and notes
+     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted. In a transaction.
+     */
+    private fun resum(account: String, waiting: Set<Long>) = transaction {
+        val reads = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to account))
+        val threads = reads.count { it["h"] == true }.toLong()
+        val unlinked = reads.count { it["u"] == true }.toLong()
+        val was = accountReads(account)
+        if ((was?.threads ?: 0) != threads || (was?.unlinked ?: 0) != unlinked) {
+            if (threads == 0L && unlinked == 0L) exec("MATCH (r:AccountReads {id: \$id}) DETACH DELETE r", mapOf("id" to account))
+            else gom.save(AccountReadsNode(account, account, threads, unlinked), nullPolicy = NullPolicy.CLEAR)
+        }
+        val domains = reads.flatMap { (it["d"] as List<*>?).orEmpty().map { d -> d as String } }.groupingBy { it }.eachCount()
+        val heldDomains = rows(DMARC_DOMAINS_OF_ACCOUNT, mapOf("a" to account)).associate { it["d"] as String to (it["n"] as Number).toLong() }
+        val wrong = domains.filter { (d, c) -> heldDomains[d] != c.toLong() }.map { (d, c) -> DmarcDomainNode(Reads.domainId(account, d), account, d, c.toLong()) }
+        if (wrong.isNotEmpty()) gom.saveAll(wrong, nullPolicy = NullPolicy.CLEAR)
+        val goneDomains = heldDomains.keys.filter { it !in domains }.map { Reads.domainId(account, it) }
+        for (b in goneDomains.chunked(500)) exec("UNWIND \$ids AS id MATCH (d:DmarcDomain {id: id}) DETACH DELETE d", mapOf("ids" to b))
+        val spans = unbodiedSpans(account)
+        val empty = spans.filter { s -> count(UNBODIED_IN_SPAN, mapOf("a" to account, "s" to s)) == 0L }
+        for (b in empty.map { Reads.spanId(account, it) }.chunked(500)) exec("UNWIND \$ids AS id MATCH (s:UnbodiedSpan {id: id}) DETACH DELETE s", mapOf("ids" to b))
+        val missing = waiting.filter { it !in spans }.map { UnbodiedSpanNode(Reads.spanId(account, it), account, it) }
+        if (missing.isNotEmpty()) gom.saveAll(missing)
+    }
+
+    /** The spans [account]'s messages wait for their bodies in, newest first (some may hold none by now). */
+    private fun unbodiedSpans(account: String): List<Long> = pm.query(
+        QuerySpecification.withStatement(UNBODIED_SPANS).bind(mapOf("a" to account)).transform(Long::class.javaObjectType),
+    ).sortedDescending()
 
     // ---- list pages (#359) ------------------------------------------------------------------------------------------
     //
@@ -2148,9 +2406,13 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Threads summarised before a summary had `inSent` (milestone 1's) are summarised again, [batch] at a time:
-     * returns how many. Safe to run at every start: once done it finds none.
+     * returns how many. Safe to run at every start: once done it finds none. Once the reads are kept, it has nothing to
+     * do: their one-time pass summarised those threads again, and each start's check does ([keepReads]), in the background.
      */
-    fun resummarise(account: String, batch: Int = 500): Int {
+    fun resummarise(account: String, batch: Int = 500): Int = if (readsKept) 0 else resummariseScanned(account, batch)
+
+    /** [resummarise] from every thread of the account: before the reads are kept, and for tests. */
+    internal fun resummariseScanned(account: String, batch: Int = 500): Int {
         var n = 0
         while (true) {
             val ids = pm.query(
@@ -2176,8 +2438,26 @@ class MailStore(private val file: Path) : AutoCloseable {
         val snippet: String? = null,
     )
 
-    /** Fetched messages whose bodies are not, newest first: what the background fetch takes next. */
-    fun unbodied(account: String, limit: Int): List<MessageNode> = pm.query(
+    /**
+     * Fetched messages whose bodies are not, newest first: what the background fetch takes next. By their flag
+     * ([Reads.unbodiedSpan]), a few spans at a time, newest first, till they hold [limit]: an equality on account and
+     * span each, read and ordered as before (a message with no time first, then by time; of one time, as stored).
+     */
+    fun unbodied(account: String, limit: Int): List<MessageNode> {
+        if (!readsKept) return unbodiedScanned(account, limit)
+        val out = ArrayList<MessageNode>()
+        if (limit <= 0) return out
+        for (some in unbodiedSpans(account).chunked(UNBODIED_SPANS_A_READ)) {
+            out += pm.query(
+                QuerySpecification.withStatement(UNBODIED_IN).bind(mapOf("a" to account, "spans" to some, "limit" to limit - out.size)).transform(MessageNode::class.java),
+            )
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    /** [unbodied] from every message of the account: before the reads are kept, and for tests to compare with. */
+    internal fun unbodiedScanned(account: String, limit: Int): List<MessageNode> = pm.query(
         QuerySpecification.withStatement(
             """
             MATCH (m:Message) WHERE m.account = ${'$'}account AND m.fetched = true AND m.bodyFetched IS NULL
@@ -2247,13 +2527,18 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun retryBodyless(account: String): Long = transaction {
         val n = count("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false RETURN count(m)", mapOf("a" to account))
-        if (n > 0) exec("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false SET m.bodyFetched = null", mapOf("a" to account))
+        if (n > 0) {
+            val ids = passIds("MATCH (m:Message) WHERE m.account = \$a AND m.bodyFetched = false RETURN m.id", mapOf("a" to account))
+            for (batch in ids.chunked(500)) exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = null", mapOf("ids" to batch))
+            keepReadsOf(ids.chunked(500).flatMap { threadsOfMessages(it) })
+        }
         n
     }
 
     fun markBodyless(ids: Collection<String>) {
         if (ids.isNotEmpty()) transaction {
             exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = false", mapOf("ids" to ids.toList()))
+            keepReadsOf(threadsOfMessages(ids))
         }
     }
 
@@ -2279,6 +2564,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (ids.isNotEmpty()) transaction {
             exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) SET b.htmlFile = null", mapOf("ids" to ids.toList()))
             exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) SET m.bodyFetched = null", mapOf("ids" to ids.toList()))
+            keepReadsOf(threadsOfMessages(ids))
         }
     }
 
@@ -2500,6 +2786,9 @@ class MailStore(private val file: Path) : AutoCloseable {
 
         private const val DEPARTED_KEPT = 5_000
 
+        /** How many spans one read of [unbodied] asks for: a few, as most hold none once the bodies are in. */
+        private const val UNBODIED_SPANS_A_READ = 12
+
         /** The passes over an account's stored mail ([passIds]): messages with a Message-ID ([joinStoredConversations]). */
         internal const val STORED_WITH_MESSAGE_ID = "MATCH (m:Message) WHERE m.account = \$a AND m.messageId IS NOT NULL RETURN m.id"
         /** Messages with a subject, to key ([joinStoredSubjects]). */
@@ -2629,6 +2918,42 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val PERSON_NAMES = "UNWIND \$ids AS id MATCH (p:Person {id: id}) RETURN {e: p.id, n: p.name}"
         /** An account's threads' people, by the index on account ([checkPeople]). */
         internal const val PEOPLE_OF_ACCOUNT = "MATCH (p:ThreadPeople {account: \$a}) RETURN {id: p.id, h: p.heard, w: p.written}"
+        /** What a [Reads.Message] is made from, of message `m`. */
+        private const val READS_MESSAGE = "{id: m.id, t: m.threadId, a: m.account, f: m.fetched, b: m.bodyFetched, at: m.at, l: m.labelIds, r: m.idsRead, " +
+            "i: m.messageId, irt: m.inReplyTo, refs: m.references, ans: m.answersId, d: m.dmarcDomain, us: m.unbodiedSpan, tu: m.threadingUnread}"
+        /** Every message of each thread `$ids`, by the index on thread, for its reads ([keepReadsOf]). */
+        internal const val MESSAGES_FOR_READS = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN $READS_MESSAGE"
+        /** What [checkReads] reads of an account's messages, by the index on account: what [MESSAGES_FOR_READS] reads of a thread's. */
+        internal const val MESSAGES_OF_ACCOUNT_FOR_READS = "MATCH (m:Message {account: \$a}) RETURN $READS_MESSAGE"
+        internal const val THREAD_READS_BY_ID = "UNWIND \$ids AS id MATCH (r:ThreadReads {id: id}) RETURN properties(r)"
+        internal const val THREAD_READS_OF_ACCOUNT = "MATCH (r:ThreadReads {account: \$a}) RETURN {id: r.id, h: r.headersRead, u: r.unlinked, d: r.dmarcDomains}"
+        internal const val READ_THREADS_OF_ACCOUNT = "MATCH (r:ThreadReads {account: \$a}) WHERE r.headersRead = true RETURN count(r)"
+        internal const val UNLINKED_THREADS_OF_ACCOUNT = "MATCH (r:ThreadReads {account: \$a}) WHERE r.unlinked = true RETURN count(r)"
+        internal const val DMARC_DOMAINS_BY_ID = "UNWIND \$ids AS id MATCH (d:DmarcDomain {id: id}) RETURN properties(d)"
+        /** An account's DMARC domains ([dmarcDomains]), by the index on account. */
+        internal const val DMARC_DOMAINS_OF_ACCOUNT = "MATCH (d:DmarcDomain {account: \$a}) RETURN {d: d.domain, n: d.n}"
+        internal const val CONVERSATIONS_OF_THREADS = "UNWIND \$ids AS id MATCH (t:Thread {id: id}) RETURN {id: t.id, c: t.conversation, k: t.inConversation}"
+        /** What [checkReads] reads of an account's threads, by the index on account. */
+        internal const val THREADS_FOR_READS = "MATCH (t:Thread {account: \$a}) RETURN {id: t.id, c: t.conversation, k: t.inConversation, m: t.mailbox, s: t.inSent}"
+        /** An account's threads in a conversation with others ([threadingComparison]), by the index on account and [ThreadNode.inConversation]. */
+        internal const val IN_CONVERSATION = "MATCH (t:Thread {account: \$a, inConversation: true}) RETURN {a: t.id, b: t.conversation}"
+        internal const val UNBODIED_SPANS = "MATCH (s:UnbodiedSpan {account: \$a}) RETURN s.span"
+        internal const val UNBODIED_IN_SPAN = "MATCH (m:Message {account: \$a, unbodiedSpan: \$s}) RETURN count(m)"
+        /**
+         * The unbodied messages of an account in each span of `$spans`, newest first ([unbodied]): each span an equality on
+         * account and span. A flag a Mail from before them left on a message whose body is in is skipped, till the start's
+         * check: the content fetch, which skips it unstored, would be given it again and again.
+         */
+        internal const val UNBODIED_IN = "UNWIND \$spans AS s MATCH (m:Message {account: \$a, unbodiedSpan: s}) WHERE m.fetched = true AND m.bodyFetched IS NULL " +
+            "RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
+        /**
+         * An account's messages waiting for their threading headers ([threadingUnread]), by the index on account and flag. A
+         * flag a Mail from before them left on a message whose headers it read is skipped, till the start's check: read from
+         * the server again, and counted as left, it would keep the comparison of threads waiting ([Reads]).
+         */
+        internal const val THREADING_UNREAD_KEPT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD " +
+            "RETURN properties(m) ORDER BY m.listOrder LIMIT \$limit"
+        internal const val THREADING_UNREAD_COUNT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD RETURN count(m)"
         /** What [checkPeople] reads of an account's messages, by the index on account: what [MESSAGES_FOR_PEOPLE] reads of a thread's. */
         internal const val MESSAGES_OF_ACCOUNT =
             "MATCH (m:Message {account: \$a}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"

@@ -353,6 +353,11 @@ class ScaleBench {
             // The same for who the mail is from and to (#360), then checked as the next start checks them.
             timed("start: people kept (a store from before them, once) or checked (each start after)") { store.keepPeople() }
             timed("start: people checked (each start after)") { store.keepPeople() }
+            // And what the sync's own reads find (#362): resummarise above has nothing to do once they are kept.
+            // Its batches timed too: what a sync round may wait for, as each holds the writer lock.
+            batched("start: reads kept (a store from before them, once) or checked (each start after)") { stop -> store.keepReads(stop = stop) }
+            timed("start: reads checked (each start after)") { store.keepReads() }
+            timed("start: resummarise, every account, once the reads are kept") { ids.forEach { store.resummarise(it) } }
             timed("start: when each message and file is from kept (a store from before it, once) or checked (each start after)") { store.keepTimeSpans() }
             timed("start: when each is from checked (each start after)") { store.keepTimeSpans() }
             port = ServerSocket(0).use { it.localPort }
@@ -410,6 +415,7 @@ class ScaleBench {
             say("round: filesToPreload(14 days): ${ms { store.filesToPreload(first, now - 14 * 86_400_000L, 400) }} ms")
             say("round: dmarcDomains, the senders' pictures to look up: ${ms { store.dmarcDomains(first) }} ms")
             say("round: threadingUnreadCount: ${ms { store.threadingUnreadCount(first) }} ms")
+            say("round: threadingUnread(100), what the headers' reading takes next: ${ms { store.threadingUnread(first, 100) }} ms")
             say("round: threadingComparison (a new engine's first round): ${ms { store.threadingComparison(first) }} ms")
             say("round: counts for the status, every account: ${ms { ids.forEach { store.stored(it) } }} ms")
 
@@ -424,6 +430,8 @@ class ScaleBench {
             sync(store, ids.filter { it.startsWith("gmail:") }, imap)
             // Later, the mail changed by those rounds (#360).
             timed("after the sync rounds: sync status (full)") { get("/api/sync/status") }
+            // Their new mail waits for its bodies: what the content fetch takes next, with some to take.
+            say("after the sync rounds: unbodied(200), ${store.unbodied(big, 100_000).size} waiting: ${ms { store.unbodied(big, 200) }} ms")
             timed("after the sync rounds: people, a suggestion") { get("/api/people?q=da") }
             timed("after the sync rounds: people, the next") { get("/api/people?q=fa") }
             server.stop()
