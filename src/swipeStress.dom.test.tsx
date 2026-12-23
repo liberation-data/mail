@@ -11,7 +11,7 @@ import { KINDS, type Labelled, type Outcome, label } from './swipeStrokes'
  * speed changed (swipeStress.tsx). A row the person didn't swipe must never move or be removed (a carry-over); a stroke
  * the person committed should still commit (a dead swipe is less bad: they can swipe again).
  *
- * The recordings: src/fixtures/swipe-capture-1/-2.jsonl and src/fixtures/swipe-stress/*.jsonl (records only: times,
+ * The recordings: src/fixtures/swipe-capture-1/-2/-3.jsonl (3 as `reported-3`) and src/fixtures/swipe-stress/*.jsonl (records only: times,
  * sizes, row numbers and the log's fixed words). capture-6 was two sessions of the app, so 6a and 6b; capture-28 holds
  * capture-27, the carry-over reported onto "the row above". Those without commits (3, 8, 22, 23, 25b, 29, 30, 31) still must not carry over.
  * 29 to 32 came after the notch rule (#395) was tuned on the others, and were left out of it: scrolling with a few
@@ -25,6 +25,8 @@ const fixture = (path: string) => readFileSync(path, 'utf8')
 export const RECORDINGS: Record<string, string> = {
   'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
+  // The carry-over reported after those (a session of its own, not swipe-stress/capture-3.jsonl).
+  'reported-3': 'src/fixtures/swipe-capture-3.jsonl',
   ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '3', '8', '22', '23', '25b', '29', '30', '31', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
 
@@ -52,12 +54,13 @@ const run = (name: string, kind: string, seed: number): Outcome => {
 }
 
 describe('the labels, from the raw steps', () => {
-  it('known carry-overs: capture-2’s 7th commit (#220) and capture-27’s 3rd, “the row above”', () => {
+  it('known carry-overs: capture-2’s 7th commit (#220), capture-27’s 3rd, “the row above”, and the reported 3rd', () => {
+    expect(rec('reported-3').commits.map(c => c.carryOver)).toEqual([false, false, true])
     expect(rec('capture-2').commits.map(c => c.carryOver)).toEqual([false, false, false, false, false, false, true])
     expect(rec('capture-28').commits.map(c => c.carryOver)).toEqual([false, false, true])
   })
   it('every other recorded commit was meant', () => {
-    for (const name of Object.keys(RECORDINGS).filter(n => n !== 'capture-2' && n !== 'capture-28')) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
+    for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
   })
 })
 

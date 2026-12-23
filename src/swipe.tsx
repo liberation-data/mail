@@ -43,7 +43,7 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  *
  * Speed alone is read off timing, though, and page stalls corrupt timing. Shape doesn't change with it: through
  * mousetouch, fingers send whole notches (48 px and multiples, 11 or 22 ms apart) and the glide after them smooth steps
- * that only slow (102, 97, 95, 40, 38, 33), in all 17 sessions recorded (src/fixtures, swipeStress.dom.test.tsx;
+ * that only slow (102, 97, 95, 40, 38, 33), in all 18 sessions recorded (src/fixtures, swipeStress.dom.test.tsx;
  * 29-32 left out of the tuning). So once a gesture is known to come in notches (`notched`: its first three steps)
  * and the mouse's glide is known to be smooth (`smooth`: a notched gesture has sent a glide, GLIDE_STEPS + 1 steps in
  * a row that weren't notches, each a steady fraction of the last, as `isGlide` reads one; until then, as for the first
