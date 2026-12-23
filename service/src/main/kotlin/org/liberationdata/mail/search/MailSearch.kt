@@ -15,7 +15,7 @@ import java.time.Instant
  * matches alone (#135). What narrows means what it does in the app's own `search` (src/search.ts): unread and flagged
  * are the conversation's; the sender, the date and the kind are to be met by one message.
  *
- * With words, every match is found, by one score of the words and how recent ([SearchIndex.ranked]), and given a page
+ * With words, every match is found, by one score of the words and how recent ([SearchIndex.ranking]), and given a page
  * at a time (#285): a page from an [offset] in threads is the same threads that one long page would have there, so
  * pages one after another hold each thread once, none left out.
  */
@@ -74,7 +74,7 @@ data class Narrow(
 }
 
 /**
- * [candidates]: how many of the index's best matches a narrowed search looks through. [scan]: with no words, how many
+ * [candidates]: how many of the index's best matches, of the dates asked for, a narrowed search looks through. [scan]: with no words, how many
  * messages' or files' ids are read, newest first: in one or two reads, as each goes through all of the accounts' own.
  * [batch]: how many messages of those, or of the index's matches, are then read whole at a time, until the limit is filled.
  */
@@ -87,7 +87,7 @@ class MailSearch(
 ) {
     /**
      * A thread found, by its best message (with no words, its newest) of [messages], those that match. [files]: those
-     * found in it, when files were searched for by words.
+     * found in it, when files were searched for by words. [byName]: its best is a file by its name, which has no passage.
      */
     data class Found(
         val thread: ThreadNode,
@@ -96,6 +96,7 @@ class MailSearch(
         val passage: String? = null,
         val messages: Set<String> = setOf(messageId),
         val files: Set<String>? = null,
+        val byName: Boolean = false,
     )
 
     /**
@@ -113,15 +114,15 @@ class MailSearch(
         now: Long = System.currentTimeMillis(),
     ): List<Found> = when {
         words.isBlank() -> newest(accounts, narrow, offset + limit).drop(offset)
-        files || narrow.kind != null -> files(accounts, words, narrow, offset + limit).drop(offset)
-        else -> messages(accounts, words, narrow, limit, offset, now)
+        files || narrow.kind != null -> withPassages(words, files(accounts, words, narrow, offset + limit).drop(offset))
+        else -> withPassages(words, messages(accounts, words, narrow, limit, offset, now))
     }
 
     /**
      * A search with words as far as it has been read: the threads found, in order, each once, and how many of the
-     * index's matches were read for them.
+     * index's matches ([ranking]) were read for them.
      */
-    private class Reading {
+    private class Reading(val ranking: Lazy<Ranking>) {
         val found = ArrayList<Found>()
         val seen = HashSet<String>()
         var read = 0
@@ -135,7 +136,7 @@ class MailSearch(
 
     /**
      * Best first: each thread by its best message, with that message's passage. Every match, when nothing narrows: the
-     * index's are read [batch] at a time until the page is filled; narrowed, its best [candidates]. A page after the
+     * index's are read [batch] at a time until the page is filled; narrowed, its best [candidates] of the dates asked for. A page after the
      * first goes on from where the one before it stopped reading (kept for the [READINGS] last searches), so scrolling
      * on costs a page's reading, not all that came before; a search no longer kept is read again from its start, which
      * gives the same threads while the mail is the same.
@@ -145,15 +146,16 @@ class MailSearch(
         val most = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
         val key = listOf(accounts, words, narrow, now)
         // A first page is read afresh: the same search asked again (more mail since) isn't answered from before.
-        val r = synchronized(readings) { (if (offset > 0) readings[key] else null) ?: Reading().also { readings[key] = it } }
+        val r = synchronized(readings) { (if (offset > 0) readings[key] else null) ?: Reading(lazy { index.ranking(words, now, narrow.since, narrow.until) }).also { readings[key] = it } }
         synchronized(r) {
             while (!r.done && r.found.size < offset + limit) {
-                val some = if (r.read < most) index.ranked(words, now, minOf(batch, most - r.read), r.read) else emptyList()
-                if (some.isEmpty()) {
+                val n = minOf(batch, most - r.read)
+                val some = if (n > 0) r.ranking.value.next(n) else null
+                if (some == null) {
                     r.done = true
                     break
                 }
-                r.read += some.size
+                r.read += n
                 val threads = threadsOf(store.messages(some.map { it.messageId }), accounts, narrow)
                 for (h in some) {
                     val t = threads[h.messageId] ?: continue
@@ -164,18 +166,24 @@ class MailSearch(
         }
     }
 
+    /** [found], each with its best message's passage: made for these alone, not for every match looked through. */
+    private fun withPassages(words: String, found: List<Found>): List<Found> {
+        val passages = index?.passages(words, found.filterNot { it.byName }.map { it.messageId }).orEmpty()
+        return found.map { f -> if (f.byName) f else f.copy(passage = passages[f.messageId] ?: f.passage) }
+    }
+
     /**
      * Threads with files, best first. A file whose name holds the words counts fully; the files on a message whose text
      * holds them count half, so "invoices" finds Invoice_0412.pdf before a PDF on a message that mentions invoices.
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int): List<Found> {
         val most = if (narrow == Narrow.NOTHING) limit * 3 else candidates
-        val byName = index?.searchFiles(words, most).orEmpty()
-        val byText = index?.search(words, most).orEmpty()
+        val byName = index?.searchFiles(words, most, narrow.since, narrow.until).orEmpty()
+        val byText = index?.best(words, most, narrow.since, narrow.until).orEmpty()
         val threads = threadsOf(store.messages((byName.map { it.messageId } + byText.map { it.messageId }).distinct()), accounts, narrow)
         val files = store.attachmentsOf(threads.keys).mapValues { (_, all) -> all.filter((narrow.kind ?: HasFile.ATTACHMENT)::takes).map { it.id } }
         val found = byName.filter { it.attachmentId in files[it.messageId].orEmpty() }
-            .map { h -> Found(threads.getValue(h.messageId), h.score, h.messageId, files = setOf(h.attachmentId)) } +
+            .map { h -> Found(threads.getValue(h.messageId), h.score, h.messageId, files = setOf(h.attachmentId), byName = true) } +
             byText.filter { files[it.messageId].orEmpty().isNotEmpty() }
                 .map { h -> Found(threads.getValue(h.messageId), h.score * 0.5, h.messageId, h.passage, files = files.getValue(h.messageId).toSet()) }
         return found.groupBy { it.thread.id }.values
@@ -255,7 +263,7 @@ class MailSearch(
          * look up as the person types.
          */
         const val CANDIDATES = 4_000
-        /** A month, as the score counts a message's age ([SearchIndex.ranked]): 30 days. */
+        /** A month, as the score counts a message's age ([SearchIndex.ranking]): 30 days. */
         const val MONTH = 30L * 24 * 60 * 60 * 1000
         /** The matching messages of one thread that are named: as many as a thread is sent with (ApiServer.render). */
         private const val PER_THREAD = 30

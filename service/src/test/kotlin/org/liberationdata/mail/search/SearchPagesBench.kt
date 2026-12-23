@@ -43,8 +43,8 @@ class SearchPagesBench {
         val search = MailSearch(store, index)
         fun ms(f: () -> Unit): Long = System.nanoTime().let { s -> f(); (System.nanoTime() - s) / 1_000_000 }
         repeat(2) { search.find(setOf(acct), "quill", Narrow(), 61, now = now) } // warm
-        println("BENCH index.ranked, first 500 of $n: ${ms { index.ranked("quill", now, 500, 0) }} ms")
-        println("BENCH index.ranked, 500 at the end: ${ms { index.ranked("quill", now, 500, n - 500) }} ms")
+        println("BENCH index.ranking of $n, and its first 500: ${ms { index.ranking("quill", now).next(500) }} ms")
+        println("BENCH index.ranking of $n, all read: ${ms { index.ranking("quill", now).next(n) }} ms")
         println("BENCH index.search (BM25 alone), first 500: ${ms { index.search("quill", 500) }} ms")
         val threads = n / 2
         // Scrolled to the end, a page after a page, as the window asks: each page goes on from the one before.
