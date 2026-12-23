@@ -6,7 +6,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A TCP relay in front of GreenMail that the test can cut, as a network or a server dropping the connection would. */
-internal class ImapProxy(private val target: Int, private val refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
+internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val port = server.localPort
     val accepted = AtomicInteger()
@@ -34,6 +34,10 @@ internal class ImapProxy(private val target: Int, private val refuse: Boolean = 
 
     fun freeze() { frozen = true }
 
+    /** [freeze] for the connections there are now; new ones work. */
+    fun freezeThese() = synchronized(sockets) { pairs.forEach { (client, upstream) -> lost += client; lost += upstream } }
+    private val lost = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
     private fun pipe(from: Socket, to: Socket) = Thread({
         runCatching {
             val buf = ByteArray(8192)
@@ -43,7 +47,7 @@ internal class ImapProxy(private val target: Int, private val refuse: Boolean = 
                 val n = input.read(buf)
                 if (n < 0) break
                 if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) appending = from
-                if (!frozen) { out.write(buf, 0, n); out.flush() }
+                if (!frozen && from !in lost) { out.write(buf, 0, n); out.flush() }
             }
         }
         runCatching { from.close() }
@@ -62,6 +66,9 @@ internal class ImapProxy(private val target: Int, private val refuse: Boolean = 
         pairs.clear()
         pairs += kept
     }
+
+    /** The newest connection dropped. */
+    fun cutLast() = synchronized(sockets) { pairs.last().let { (client, upstream) -> runCatching(client::close); runCatching(upstream::close) } }
 
     /** How many connections are open now. */
     val live: Int get() = synchronized(sockets) { pairs.count { !it.first.isClosed } }

@@ -58,11 +58,27 @@ class ImapConnection(
      * one connection too many in the words of a wrong password: longer, and no mail could be opened meanwhile.
      */
     private val refusedMillis: Long = 300_000,
+    /** How long this computer has slept, in milliseconds, from some moment on ([SLEPT]). */
+    private val slept: () -> Long = SLEPT,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /**
+     * Counts what makes the connections made before it not to be trusted (#399): the computer slept, or the server dropped the
+     * account's own. Lost without a word, one is only found dead by asking it something and waiting out [readTimeoutMillis].
+     */
+    private var epoch = 0
+    /** [slept] when that was last looked at. */
+    private var sleptThen = slept()
+    /**
+     * The stores folders are open on ([onStore]), and how many; and those of them dropped meanwhile, closed once these are done:
+     * closed before, a change would be cut between its COPY and its \Deleted. Both under [inUse]'s own lock, never held for long.
+     */
+    private val inUse = java.util.IdentityHashMap<IMAPStore, Int>()
+    private val leaving = ArrayList<IMAPStore>()
+    /**
      * The password [store] was signed in to with, for as long as it is kept: folders kept open sign in with it too, so mail can
-     * still be opened once the keyring is locked again.
+     * still be opened once the keyring is locked again. Kept when the computer has slept, for the connection made after: many
+     * keyrings lock as it sleeps, and no mail would come in until they are unlocked.
      */
     private var held: String? = null
     private val signIn = SignIn()
@@ -77,6 +93,8 @@ class ImapConnection(
     val refused: Boolean get() = signIn.refusedPassword != null
     /** Folders kept open for bodies and files, each the one folder of its own store, least recently used first. */
     private val open = LinkedHashMap<String, IMAPFolder>(4, 0.75f, true)
+    /** The [epoch] each of [open] was opened in. */
+    private val openedIn = java.util.WeakHashMap<IMAPFolder, Int>()
     private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()
 
     private val protocol = if (settings.imapSecurity == Security.SSL) "imaps" else "imap"
@@ -141,13 +159,52 @@ class ImapConnection(
     /** The store, connected: made now if there is none or the server dropped it. Nothing long is ever done in a folder of it. */
     @Synchronized
     fun store(): IMAPStore {
-        store?.takeIf { !ended && it.isConnected }?.let { return it }
-        closeStore()
-        var asked: String? = null
-        return signIn.connect { password().also { asked = it } }.also {
-            store = it
-            held = asked
+        lookForSleep()
+        store?.let {
+            if (!ended && it.isConnected) return it
+            // Those of the folders kept open are most likely gone with it.
+            epoch++
+            closeStore()
         }
+        // Held still with no store: from before a sleep.
+        var asked = held
+        return try {
+            signIn.connect { asked ?: password().also { asked = it } }.also {
+                store = it
+                held = asked
+            }
+        } catch (e: ImapSignInException) {
+            if (e.refused) held = null
+            throw e
+        }
+    }
+
+    /** The computer slept since this was last asked: no connection from before is asked whether it still works, or waited for. */
+    @Synchronized
+    private fun lookForSleep() {
+        val now = slept()
+        if (now - sleptThen >= SLEPT_MILLIS) {
+            epoch++
+            store?.let { old -> if (!synchronized(inUse) { old in inUse && leaving.add(old) }) aside { old.close() } }
+            store = null
+        }
+        sleptThen = now
+    }
+
+    /** [block] on [store], which isn't closed for a sleep noticed meanwhile until [block] is done with it. */
+    private fun <T> onStore(block: (IMAPStore) -> T): T {
+        val on = synchronized(this) { store().also { synchronized(inUse) { inUse.merge(it, 1, Int::plus) } } }
+        try {
+            return block(on)
+        } finally {
+            val last = synchronized(inUse) { inUse.computeIfPresent(on) { _, n -> (n - 1).takeIf { it > 0 } } == null && leaving.remove(on) }
+            if (last) aside { on.close() }
+        }
+    }
+
+    /** [block], closing what may be dead or in use still, on a thread of its own: it can take [readTimeoutMillis], or as long as what is read there. */
+    private fun aside(block: () -> Unit) {
+        Thread.ofPlatform().daemon().name("imap close").start { runCatching(block) }
     }
 
     /**
@@ -160,13 +217,13 @@ class ImapConnection(
     val changesMade = AtomicLong()
 
     /** [name] opened read-only for [block], then closed. */
-    fun <T> folder(name: String, block: (IMAPFolder) -> T): T = opened(name, Folder.READ_ONLY, block)
+    fun <T> folder(name: String, block: (IMAPFolder) -> T): T = onStore { opened(name, Folder.READ_ONLY, block, it) }
 
     /**
      * [name] opened read-write (SELECT) for [block], then closed without expunging: only changes ([ImapChanges]) open
      * a folder this way.
      */
-    fun <T> writable(name: String, block: (IMAPFolder) -> T): T = opened(name, Folder.READ_WRITE, block)
+    fun <T> writable(name: String, block: (IMAPFolder) -> T): T = onStore { opened(name, Folder.READ_WRITE, block, it) }
 
     /**
      * [name] opened read-only for [block], an APPEND that can take minutes (one with files), on a connection signed in to for
@@ -181,7 +238,7 @@ class ImapConnection(
         }
     }
 
-    private fun <T> opened(name: String, mode: Int, block: (IMAPFolder) -> T, on: IMAPStore = store()): T {
+    private fun <T> opened(name: String, mode: Int, block: (IMAPFolder) -> T, on: IMAPStore): T {
         val f = on.getFolder(name) as IMAPFolder
         f.open(mode)
         try {
@@ -265,6 +322,17 @@ class ImapConnection(
     /** [name], opened unless it is kept (the server may have dropped it since), and in [old] those it takes the place of, to be closed. */
     @Synchronized
     private fun openFolder(name: String, old: MutableList<IMAPFolder>): IMAPFolder {
+        lookForSleep()
+        // Dropped, not closed: they aren't asked, and what is still read there finds out by itself. All of them, not [name]
+        // alone: one making way for it below would be closed, and waited for.
+        for ((stale, f) in open.filterValues { openedIn[it] != epoch }) {
+            open.remove(stale)
+            uses.remove(f)
+            aside {
+                f.forceClose()
+                f.store.close()
+            }
+        }
         open[name]?.let { return it }
         val own = readers.connect { held ?: password() }
         val f = try {
@@ -274,6 +342,7 @@ class ImapConnection(
             throw e
         }
         open[name] = f
+        openedIn[f] = epoch
         // At most two kept open: servers limit connections, and the sync needs one of its own.
         while (open.size > 2) {
             val (oldest, folder) = open.entries.first()
@@ -298,6 +367,7 @@ class ImapConnection(
             uses.clear()
             open.values.toList().also { open.clear() }
         }
+        synchronized(inUse) { leaving.toList() }.forEach { runCatching { it.close() } }
         kept.forEach(::shut)
     }
 
@@ -309,6 +379,13 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
+        /** Asleep for less, the connections most likely still work. */
+        const val SLEPT_MILLIS = 10_000L
+        /**
+         * The clock on the wall goes on while the computer sleeps, and [System.nanoTime] doesn't (Linux, macOS). On Windows both
+         * go on, so a sleep isn't noticed there. The clock set forward looks the same as a sleep, and costs a sign-in for each connection.
+         */
+        private val SLEPT = { System.currentTimeMillis() - System.nanoTime() / 1_000_000 }
         /** RFC 5530's codes for it, and what servers with no code say of too many connections (Gmail's IMAP: `[ALERT] Too many simultaneous connections`; Zoho Mail: `…exceed the maximum number of simultaneous IMAP connections allowed`). */
         private val PUT_OFF = Regex("""^\s*\[(UNAVAILABLE|LIMIT)\b|(too many|maximum number of) (\w+ ){0,2}connections""", RegexOption.IGNORE_CASE)
         const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again in Settings › Accounts with a new app password."
