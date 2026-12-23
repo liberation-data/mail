@@ -738,6 +738,90 @@ class ImapSyncTest {
         }
     }
 
+    /** Waits for what [ImapConnection] closes on threads of its own. */
+    private fun closed() = Thread.getAllStackTraces().keys.filter { it.name == "imap close" }.forEach { it.join(10_000) }
+
+    @Test
+    fun `once the computer has slept, a folder opened in the place of one from before doesn't wait for it, and both from before go (#399)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        var slept = 0L
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept }).use { c ->
+                for (name in listOf("INBOX", "Sent")) c.withFolder(name) { asked(it) }
+                proxy.freezeThese()
+                slept += 60 * 60_000
+                assertEquals(1, soon { c.withFolder("Archive") { asked(it) } })
+                closed()
+                val until = System.nanoTime() + 10_000_000_000
+                while (proxy.live != 1 && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(1, proxy.live)
+            }
+        }
+    }
+
+    @Test
+    fun `a change under way as a sleep is noticed isn't cut off, its connection closed after it, or as the account ends (#399)`() {
+        append("INBOX", message("In"))
+        for (ends in listOf(false, true)) {
+            var slept = 0L
+            ImapProxy(green.imap.port).use { proxy ->
+                val c = ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept })
+                try {
+                    c.writable("INBOX") { f ->
+                        slept += 60 * 60_000
+                        // Asked by another, as a message opened meanwhile would.
+                        val other = soon { c.store() }
+                        closed()
+                        assertNotSame(f.store, other)
+                        assertTrue(f.isOpen, "cut off")
+                        // Another folder on the new one, done first, takes nothing from it.
+                        c.folder("INBOX") { asked(it) }
+                        closed()
+                        assertTrue(f.isOpen, "cut off")
+                        if (ends) {
+                            soon { c.end() }
+                            assertFalse(f.isOpen)
+                        }
+                    }
+                    closed()
+                    val left = if (ends) 0 else 1
+                    val until = System.nanoTime() + 10_000_000_000
+                    while (proxy.live != left && System.nanoTime() < until) Thread.sleep(10)
+                    assertEquals(left, proxy.live)
+                } finally {
+                    c.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the keyring locked as the computer slept, mail still comes in and is opened, also when the network is back late (#399)`() {
+        append("INBOX", message("In"))
+        var slept = 0L
+        var locked = false
+        var kept = password
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { if (locked) throw KeyringNotOpenException(KeyringState.LOCKED) else kept }, slept = { slept }).use { c ->
+                c.store()
+                locked = true
+                slept += 60 * 60_000
+                proxy.refuse = true
+                assertFalse(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                proxy.refuse = false
+                assertEquals(1, c.withFolder("INBOX") { asked(it) })
+                assertEquals(1, c.folder("INBOX") { asked(it) })
+                // Turned down, it is held no longer: the keyring's is asked for.
+                user.password = "another"
+                slept += 60 * 60_000
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                locked = false
+                kept = "another"
+                assertEquals(1, c.folder("INBOX") { asked(it) })
+            }
+        }
+    }
+
     @Test
     fun `the account's own connection found dropped, a folder kept open that died without a word isn't waited for (#399)`() {
         append("INBOX", message("In"))

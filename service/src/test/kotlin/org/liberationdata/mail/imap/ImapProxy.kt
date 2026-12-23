@@ -6,7 +6,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 
 /** A TCP relay in front of GreenMail that the test can cut, as a network or a server dropping the connection would. */
-internal class ImapProxy(private val target: Int, private val refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
+internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean = false, private val dropAfterMillis: Long = 0) : AutoCloseable {
     private val server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
     val port = server.localPort
     val accepted = AtomicInteger()
