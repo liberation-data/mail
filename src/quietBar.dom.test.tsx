@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { THREADS } from './data'
 import type { Message, Thread } from './data'
-import { allThreads, replaceThreads } from './store'
+import { allThreads, mergeThreads, replaceThreads } from './store'
 import { MODELS } from './ui'
 
 /*
@@ -94,6 +94,33 @@ describe('the reader’s Quiet bar', () => {
     act(() => screen.getByRole('listbox').focus())
     key({ key: 'J', code: 'KeyJ', shiftKey: true })
     expect(allThreads().find(t => t.id === 'x')!.mailbox).toBe('inbox')
+  })
+
+  it('Ctrl+Shift+J held moves one conversation, not the next ones too (#88)', () => {
+    open([thread('q', { quiet: 'newsletter' }), thread('r', { quiet: 'notification' }), thread('s', { quiet: 'notification' })])
+    mailbox(/^Quiet/)
+    fireEvent.click(option('q'))
+    act(() => screen.getByRole('listbox').focus())
+    for (const repeat of [false, true, true]) key({ key: 'J', code: 'KeyJ', shiftKey: true, repeat })
+    expect(['q', 'r', 's'].map(quietOf)).toEqual([undefined, 'notification', 'notification'])
+  })
+
+  it('Ctrl+Shift+J does nothing in the Inbox', () => {
+    open([thread('i'), thread('q', { quiet: 'newsletter' })])
+    fireEvent.click(option('i'))
+    act(() => screen.getByRole('listbox').focus())
+    key({ key: 'J', code: 'KeyJ', shiftKey: true })
+    expect(allThreads().map(t => [t.id, t.mailbox, t.quiet])).toEqual([['i', 'inbox', undefined], ['q', 'inbox', 'newsletter']])
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('goes when the conversation leaves Quiet from another device', () => {
+    open([thread('q', { quiet: 'newsletter' }), thread('r', { quiet: 'notification' })])
+    mailbox(/^Quiet/)
+    fireEvent.click(option('q'))
+    expect(bar()).not.toBeNull()
+    act(() => mergeThreads([{ ...allThreads().find(t => t.id === 'q')!, quiet: undefined }]))
+    expect(bar()).toBeNull()
   })
 
   it('the row’s menu names the key', () => {

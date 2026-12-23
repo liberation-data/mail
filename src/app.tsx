@@ -253,11 +253,11 @@ const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.
 
 const CLOSE_KEY = parseShortcut('mod+w')
 /**
- * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive to file the
- * conversations below, Flag and Mark as unread to go back and forth, and Send to press Send again in the window
+ * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive and Move to Inbox
+ * to move the conversations below, Flag and Mark as unread to go back and forth, and Send to press Send again in the window
  * that comes in front once it has gone. Undo repeats, as everywhere.
  */
-const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), attachKey(), SEND_KEY, BCC_KEY].map(parseShortcut)]
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), TO_INBOX_KEY, attachKey(), SEND_KEY, BCC_KEY].map(parseShortcut)]
 /** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
 const TRASH_KEYS = ['Backspace', 'Delete']
 const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
