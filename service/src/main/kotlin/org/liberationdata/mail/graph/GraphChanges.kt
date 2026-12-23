@@ -263,8 +263,12 @@ class GraphChanges(
         var gone = 0
         var behind = false
         for (a in items) {
+            // A draft: whether it is as the store has it, asked first, so an edit made elsewhere is never taken for Mail's own change (#379).
+            // One made between the two is the race left, as for a copy replaced: Graph has no change only of a version.
+            val before = if (a.role != FolderRole.DRAFTS) null else graph.fields(a.node.providerId, "id,changeKey", deadline)?.let { GraphSync.draftId(account, it) }?.takeIf { store.isDraftVersion(a.node.id, it) }
             val now = store.askThenWrite({ orNoted({ did(a) }) { graph.update(a.node.providerId, fields, deadline) } }) { now, changedHere ->
                 if (now == null) return@askThenWrite
+                if (before != null) store.noteDraftVersion(account, before, GraphSync.draftId(account, now))
                 made(a)
                 a.took(now)
                 graph.changedNow(a.node.providerId)

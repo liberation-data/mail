@@ -189,7 +189,12 @@ class DraftUploader(
                 // Compose hasn't read the Bcc of the one it was opened from yet (#254): adopting now would find none
                 // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
                 // Nor while a file of it is still to come from there (#157): taken over, its message goes from here, and its files.
-                if ((awaits(d) || !d.bccFrom.isNullOrEmpty()) && store.messages(listOf(d.adopt)).isNotEmpty()) continue
+                if ((awaits(d) || !d.bccFrom.isNullOrEmpty()) && store.draftOpened(d.adopt) != null) continue
+                // Flagged from Mail since, its text still to be read as the version it is now (#379): not taken without it, the copy would be a second draft.
+                if (store.draftOpened(d.adopt)?.let { it.id != d.adopt && it.bodyFetched == null } == true) {
+                    later(now + retryMillis.first())
+                    continue
+                }
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).at)
                     continue
@@ -411,7 +416,7 @@ class DraftUploader(
         if (!lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) return if (stillAsOpened(id, opened)) Opened.SAME else throw java.io.IOException("the drafts are busy")
         try {
             // Taken before that was noted: its message went from here as it was. A copy Mail made (or none) doesn't say it was.
-            if (store.draftCopy(id, account)?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
+            if (store.draftCopy(id, account)?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.draftOpened(it.adopt) == null } == true) store.noteAdopted(id, DraftNode.TAKEN)
             val c = if (tookOne(id)) settled(id) else null
             val h = c?.handle()?.takeIf { it.id != null }
             if (h != null) {
@@ -427,7 +432,7 @@ class DraftUploader(
                 DraftNode.CHANGED, DraftNode.GONE -> return Opened(false, d.adopted == DraftNode.CHANGED, d.changedTo?.let { store.heldAs(account, listOf(it)).firstOrNull() })
             }
             val from = d?.adopt ?: opened ?: return Opened.SAME
-            val m = store.messages(listOf(from)).firstOrNull()?.takeIf { it.account == account }
+            val m = store.draftOpened(from)?.takeIf { it.account == account }
             if (m != null && server.adopt(m) != null) return Opened.SAME
             // Its newer version, if the sync has brought it: an Outlook draft keeps its id, others may keep their Message-ID.
             val now = (m?.messageId ?: messageId)?.let { server.find("<${it.trim().removeSurrounding("<", ">")}>") }
@@ -444,7 +449,7 @@ class DraftUploader(
         if (d?.adopted == DraftNode.CHANGED || d?.adopted == DraftNode.GONE) return false
         if (tookOne(id)) return store.draftCopy(id, account)?.handle()?.takeIf { it.id != null }?.let(server::state) == CopyState.SAME
         val from = d?.adopt ?: opened ?: return true
-        return store.messages(listOf(from)).firstOrNull()?.takeIf { it.account == account }?.let(server::adopt) != null
+        return store.draftOpened(from)?.takeIf { it.account == account }?.let(server::adopt) != null
     }
 
     /** [same]: as Compose read it. Else [changed] when it is known to be changed, not deleted; [latest], the newer version's message here, if known. */
@@ -521,8 +526,8 @@ class DraftUploader(
      * it isn't asked again and is copied as any other.
      */
     private fun adopt(id: String): Unit = lock.withLock {
-        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!awaits(it) || store.messages(listOf(it.adopt)).isEmpty()) } ?: return
-        val m = store.messages(listOf(d.adopt!!)).firstOrNull()?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
+        val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!awaits(it) || store.draftOpened(it.adopt) == null) } ?: return
+        val m = store.draftOpened(d.adopt!!)?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         // Its Bcc, read from the server as it isn't stored (#254): each of them must still be one this draft goes to.
         val h = m?.takeIf { bccHeld(it, d) }?.let { server.adopt(it) }
         val adopted = store.transaction {

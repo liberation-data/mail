@@ -21,6 +21,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -707,6 +708,84 @@ class GraphDraftsTest {
             assertTrue(uploader().asOpened(id, stored("p1").id).same)
         }
         assertTrue("STARRED" in stored("p1").labelIds.orEmpty())
+    }
+
+    private fun flag(flagged: Boolean) =
+        GraphChanges(graph, store, acct).apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = flagged), null)
+
+    @Test
+    fun `a draft open in Compose and flagged, then unflagged, from Mail is as it was opened, before the sync and after (#379)`() {
+        val opened = outlooks("p1")
+        val up = uploader()
+        fun same() = up.asOpened(id, opened.id, opened.messageId).same
+        flag(true)
+        assertTrue(same())
+        // Twice before any sync has brought the first.
+        flag(false)
+        assertTrue(same())
+        sync()
+        assertNotEquals(opened.id, stored("p1").id)
+        assertTrue(same())
+        flag(true)
+        sync()
+        assertTrue(same())
+        // The Bcc a window asks for by the version it was opened from.
+        assertEquals(stored("p1").id, store.draftOpened(opened.id)!!.id)
+        // Edited in Outlook then: said, and found.
+        ms.edit("p1", "Second words")
+        assertFalse(same())
+        sync()
+        assertEquals(DraftUploader.Opened(false, changed = true, latest = stored("p1").id), up.asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
+    fun `a draft edited in Outlook, then flagged from Mail before the sync knew, isn't as it was opened (#379)`() {
+        val opened = outlooks("p1")
+        ms.edit("p1", "Second words")
+        flag(true)
+        val up = uploader()
+        assertFalse(up.asOpened(id, opened.id, opened.messageId).same)
+        sync()
+        assertFalse(up.asOpened(id, opened.id, opened.messageId).same)
+        // Nor taken over: both are kept.
+        save(1, subject = "Edited here", adopt = opened.id)
+        up.round()
+        assertEquals(setOf("Second words", "Edited here"), drafts().map { it.subjectNow }.toSet())
+    }
+
+    @Test
+    fun `a draft flagged from Mail while it is written in here is taken over, not made a second draft (#379)`() {
+        for (synced in listOf(false, true)) {
+            val opened = outlooks("p1")
+            flag(true)
+            if (synced) sync()
+            save(1, subject = "Edited here", adopt = opened.id)
+            val up = uploader()
+            up.round()
+            if (synced) {
+                // Its text not read yet as the version it is now: neither taken nor copied.
+                assertNull(copy())
+                assertEquals(listOf("First words"), drafts().map { it.subjectNow })
+                store.readForTest(stored("p1"), acct)
+                up.round()
+            }
+            assertEquals("p1", copy()!!.serverId, "synced: $synced")
+            assertEquals(listOf("Edited here"), drafts().map { it.subjectNow })
+            sync()
+            assertEquals(emptyList(), listed())
+            store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+            ms.delete("p1")
+            sync()
+        }
+    }
+
+    @Test
+    fun `what Mail made of a draft's versions goes with its account (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        assertNotEquals(opened.id, store.draftNow(opened.id))
+        store.removeAccount(acct)
+        assertEquals(opened.id, store.draftNow(opened.id))
     }
 
     @Test

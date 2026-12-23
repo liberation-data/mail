@@ -33,7 +33,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     init {
         val catalog = SchemaCatalog.fromFragments(
-            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
+            AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class,
         ).forDatabase(DB)
@@ -152,7 +152,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -486,6 +486,26 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
         draft(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
             ?: draftTombstone(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** The store id of the version Mail made of draft [id], made elsewhere, by flagging it ([DraftVersionNode]); else [id]. */
+    fun draftNow(id: String): String = pm.query(
+        QuerySpecification.withStatement("MATCH (v:DraftVersion {id: \$id}) RETURN v.now").bind(mapOf("id" to id)).transform(String::class.java),
+    ).firstOrNull() ?: id
+
+    /** Whether [version] is draft [id] as it was, or as Mail made it since. */
+    fun isDraftVersion(id: String, version: String) = version == id || version == draftNow(id)
+
+    /** The message of draft [id], made elsewhere, that something here was opened from: as that version, or as the one Mail made of it since. */
+    fun draftOpened(id: String): MessageNode? = messages(listOf(id)).firstOrNull() ?: draftNow(id).takeIf { it != id }?.let { messages(listOf(it)).firstOrNull() }
+
+    /** Mail made version [now] of [account]'s draft [was], changing nothing it says. */
+    fun noteDraftVersion(account: String, was: String, now: String) {
+        if (was == now) return
+        transaction {
+            exec("MATCH (v:DraftVersion {now: \$was}) SET v.now = \$now", mapOf("was" to was, "now" to now))
+            gom.save(DraftVersionNode(was, account, now))
+        }
     }
 
     /** [account]'s copy of draft [id] (#43), if there is one. */
