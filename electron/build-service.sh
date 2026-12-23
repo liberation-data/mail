@@ -61,11 +61,5 @@ fi
 # the DNS client sender pictures look BIMI records up with: pictures/Dns.kt).
 extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []).join(',')" "$here/package.json" | tr -d '\r')"
 "$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
-# The runtime's archive of the JDK's classes, which the service's own needs under it (electron/class-archive.cjs). Made
-# here, not by jlink (--generate-cds-archive): it makes none for compact object headers, and one is only used with the
-# flags it was made with (jvmOptions in electron/service.cjs). Before 25 there are none, and the app keeps no archive.
-if [ "$(sed -n 's/^JAVA_VERSION="\([0-9]*\).*/\1/p' "$out/jre/release")" -ge 25 ]; then
-  "$out/jre/bin/java" -XX:+UseG1GC -XX:+UseCompactObjectHeaders --enable-native-access=ALL-UNNAMED -Xshare:dump -Xlog:disable -Xlog:all=error
-fi
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version

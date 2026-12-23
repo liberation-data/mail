@@ -10,7 +10,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
-const { archiveFlags } = require('./class-archive.cjs');
+const { classArchive } = require('./class-archive.cjs');
 
 /** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
 const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
@@ -436,9 +436,8 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * where it would sit beside the code) nor the shared temp folder. It names the account in a thread's name, so the folder
  * is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
  *
- * archiveDir, when given, is where the JVM keeps its archive of the service's classes, which it starts faster with
- * (class-archive.cjs): with the app's own runtime only, as that one is built with the base archive it needs, and is 25 or
- * later.
+ * archiveDir, when given, is where the archive of the service's classes is kept, which the JVM starts faster with
+ * (class-archive.cjs): with the app's own runtime only. `makeArchive` is what is needed to make it when there is none.
  *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
@@ -452,17 +451,16 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   const java = env.MAIL_JAVA || files.java || (env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', 'java') : 'java');
   const found = version(java, { env, readFile });
   if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
-  const options = jvmOptions({ env, version: found });
-  const archive = archiveDir && java === files.java && found >= 25 ? archiveFlags({ dir: archiveDir, java, classpath: files.classpath, options, logError }) : [];
+  const jvm = [...jvmOptions({ env, version: found }), '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true'];
+  const archive = archiveDir && java === files.java ? classArchive({ dir: archiveDir, java, classpath: files.classpath, options: jvm, logError }) : null;
   const main = files.watch.kind === 'source' ? [files.watch.file] : [WATCH_CLASS];
   return {
     command: java,
+    makeArchive: archive?.make ?? null,
     args: [
       ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
-      ...archive,
-      ...options,
-      '--enable-native-access=ALL-UNNAMED',
-      '-Djava.awt.headless=true',
+      ...(archive?.flags ?? []),
+      ...jvm,
       '-cp', files.classpath.join(path.delimiter),
       ...main,
       'serve', '--port', String(port), ...(sync ? [] : ['--no-sync']),

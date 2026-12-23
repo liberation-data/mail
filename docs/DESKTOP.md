@@ -33,14 +33,15 @@ A splash comes first (electron/start-up.cjs, #51, #57): a frameless 640×400 win
 
 ## The service's class archive
 
-Much of the service's start is the JVM reading and checking its classes. The app has the JVM keep them ready to map in an archive (#471, electron/class-archive.cjs): `service-classes/service-<hash>.jsa` in the app's data folder (`~/.config/liberation-mail` on Linux), about 40 MB. The JVM writes it as the service stops, when there is none (`-XX:+AutoCreateSharedArchive`), so the first quit after an install or an update takes about a second longer, and the starts after it are faster. It is made on the person's machine, not at packaging: the JVM checks each jar's size and date, which an installer may change, and the download and what is signed stay as they are.
+Much of the service's start is the JVM reading and checking its classes. With an archive of them (#471, electron/class-archive.cjs) it maps them ready: `service-classes/service-<hash>.jsa` in the app's data folder (`~/.config/liberation-mail` on Linux), about 60 MB.
 
-- The JVM passes over an archive made from other jars, and keeps it. So its name is a hash of the runtime's `release` file, the JVM's flags and each jar's name, size and date: an update makes a new one, and the old one is deleted at that start. The app's folder isn't part of it, as an AppImage's differs at each start.
-- `-XX:+VerifySharedSpaces` has the JVM check the archive's checksums first. Without it a damaged archive crashes the JVM at every start; with it the service starts as without one, until the next update or until the file is deleted.
-- It needs the runtime's own archive of the JDK's classes, for compact object headers, which electron/build-service.sh makes (`jre/lib/server/classes_coh.jsa`, 15 MB). So only the app's own runtime gets the flags, not `MAIL_JAVA`'s nor a run from source.
-- On Windows the app ends the service's process outright, so the JVM never writes one there (#483).
+- **Made on the person's machine, once an update.** The first start has the JVM list the classes it loads (`-XX:DumpLoadedClassList`). A minute after it answers, a second JVM makes the archive from that list (`-Xshare:dump`, about 3 s at the lowest priority), and the starts after that use it. Quitting stops it, and the next start tries again. It isn't made at packaging, as the JVM checks each jar's size and date, which an installer may change; the download and what is signed stay as they are.
+- **Never by the service's own JVM.** `-XX:+AutoCreateSharedArchive` would write it as the service stops, but a JVM stopped while its threads still ran crashed as it wrote (5 of 6 stopped 0.4 s into their start). It would also need a clean stop, which Windows doesn't give (#483).
+- **Its name** is a hash of the runtime's `release` file, the JVM's flags and each jar's name, size and date. The JVM passes over an archive that doesn't match these and keeps it, so an update makes a new one, and the old one is deleted at that start. The app's folder isn't part of it, as an AppImage's differs at each start.
+- **Damage.** It has another name until it is whole, and `-XX:+VerifySharedSpaces` has the JVM check its checksums first. Without that a damaged archive crashes the JVM at every start; with it the service starts as without one, until the next update or until the file is deleted.
+- **Only with the app's own runtime**, not `MAIL_JAVA`'s nor the one on the PATH, and not when `MAIL_JAVA_OPTS` has class archive flags of its own.
 
-Measured on a desktop with the packaged service and an empty store: ready in 1.0–1.3 s with the archive, 1.3–1.6 s without, and about 35 MB less memory (PSS) three seconds later.
+Measured on a desktop with the packaged service and an empty store: ready in 0.7–0.8 s with the archive, 1.3–1.8 s without, and about 25 MB less memory (PSS) three seconds later.
 
 ## The service's memory
 

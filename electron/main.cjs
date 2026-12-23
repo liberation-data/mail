@@ -23,6 +23,7 @@ const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
 const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
+const classArchive = require('./class-archive.cjs');
 const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
@@ -252,7 +253,7 @@ async function startService() {
     const port = fixed ?? (await svc.freePort());
     // Quit while it started (the window closed), the port's wait included: no other JVM.
     if (quitting) throw new Error('Mail quit while its service started');
-    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir(), archiveDir: path.join(app.getPath('userData'), 'service-classes'), logError });
+    const { command, args, env, makeArchive } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir(), archiveDir: path.join(app.getPath('userData'), 'service-classes'), logError });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     // Until it answers, quitting stops it too (before-quit).
@@ -278,6 +279,7 @@ async function startService() {
       await svc.waitForService(url, { stopped });
       Object.assign(service, { url, child, pid: child.pid, owned: true, sync });
       log('The Mail service answers at', url, sync ? '(syncing)' : '(--no-sync)');
+      if (makeArchive) makeArchiveLater(makeArchive, child);
       await readAccounts();
       return;
     } catch (error) {
@@ -289,6 +291,16 @@ async function startService() {
     }
   }
   throw lastError;
+}
+
+/** The JVM making the service's class archive (makeArchive in class-archive.cjs), stopped at quit; the next start tries again. */
+let archiving = null;
+
+/** Makes the class archive of the service [child] runs once its start is well over, if it still runs then (#471). */
+function makeArchiveLater(make, child) {
+  setTimeout(() => {
+    if (!quitting && service.child === child) archiving = classArchive.makeArchive(make, { log, logError });
+  }, classArchive.MAKE_AFTER_MS).unref();
 }
 
 /**
@@ -979,6 +991,7 @@ const quit = createQuit({
   hide: () => mainWindow?.hide(),
   stopService: () => {
     devServer?.kill('SIGTERM');
+    archiving?.stop();
     const child = (service.owned ? service.child : null) ?? starting;
     if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
     return svc.stopChild(child);
