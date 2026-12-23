@@ -4,6 +4,7 @@ import org.liberationdata.mail.store.FolderRole
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
 import jakarta.mail.Folder
+import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.Session
 import jakarta.mail.search.FlagTerm
@@ -96,7 +97,15 @@ class ImapDrafts(
         fun put(f: IMAPFolder) = append(f, m, h.messageId).also { changing { removeUid(f, h) } }
         if (m.mail.hasFiles) connection.upload(name, Folder.READ_WRITE, ::put)
         // On the account's own connection the folder is held for both, as signing out closes it between two commands otherwise.
-        else changing { connection.writable(name) { f -> synchronized(f) { put(f) } } }
+        else changing {
+            connection.writable(name) { f ->
+                synchronized(f) {
+                    // Closed before its turn: Angus would APPEND over a connection made anew, and then not remove the older one.
+                    if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
+                    put(f)
+                }
+            }
+        }
     }
 
     override fun unanswered(h: CopyHandle, version: String): CopyHandle? = call {

@@ -55,6 +55,7 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
                 val n = input.read(buf)
                 if (n < 0) break
                 if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) { appending = from; onAppend() }
+                if (" SELECT " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) onSelect()
                 val text = String(buf, 0, n, Charsets.US_ASCII)
                 losesAnswerTo?.let { what -> Regex("(?m)^(\\S+) (UID )?$what\\b").find(text)?.let { lost = it.groupValues[1]; losesAnswerTo = null } }
                 if (lost?.let { "$it OK" in text } == true) {
@@ -89,6 +90,9 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
 
     /** Run as an APPEND comes, before the server has it. */
     @Volatile var onAppend: () -> Unit = {}
+
+    /** As [onAppend], for a folder opened read-write. */
+    @Volatile var onSelect: () -> Unit = {}
 
     /** The connection an APPEND came on last. */
     @Volatile var appending: Socket? = null

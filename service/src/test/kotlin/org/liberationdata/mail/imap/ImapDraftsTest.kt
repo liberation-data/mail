@@ -918,6 +918,31 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `signed out of as the folder is opened for a new version, one draft is left there, whichever comes first (#388)`() = losing(files = false) { proxy, _, _ ->
+        repeat(20) { n ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { going ->
+                val m = org.liberationdata.mail.gmail.Outgoing.written(
+                    org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans $n", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true),
+                )
+                val signOut = Thread { going.end() }.apply { isDaemon = true }
+                proxy.onSelect = {
+                    proxy.onSelect = {}
+                    signOut.start()
+                    val until = System.nanoTime() + 20_000_000_000
+                    while (signOut.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(5)
+                }
+                val there = drafts().single()
+                val h = org.liberationdata.mail.drafts.CopyHandle(ImapFolders.providerId(org.liberationdata.mail.store.FolderRole.DRAFTS, folder("Drafts").uidValidity, there.uid), null, copy()!!.messageId!!)
+                // Signed out first, nothing is sent: the older one stays.
+                val put = runCatching { ImapDrafts(going, store, acct).replace(h, org.liberationdata.mail.drafts.CopyMessage(m, null)) }
+                signOut.join(20_000)
+                assertTrue(!signOut.isAlive && going.ended)
+                assertEquals(listOf(if (put.isSuccess) "Plans $n" else there.mimeMessage.subject), drafts().map { it.mimeMessage.subject }, "${put.exceptionOrNull()}")
+            }
+        }
+    }
+
+    @Test
     fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
         filing()
         var appends = 0
