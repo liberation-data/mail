@@ -99,13 +99,14 @@ export async function swipeStress() {
   let mail = null
   try {
     await svc.waitForService(url)
-    // A fresh app for each play: after a long one slowed down, DevTools' input to the page stopped arriving.
+    // A fresh app for each play: after a long one slowed down, DevTools' input to the page stopped arriving...
     const start = async () => {
       if (mail && mail.app.exitCode === null) {
         mail.kill()
         await mail.exited
       }
-      mail = await launch(dir, { MAIL_SWIPE_LOG: '1' })
+      // ...and a profile of its own: one kept from the last play kept what that play had done to the list.
+      mail = await launch(mkdtempSync(join(dir, 'play-')), { MAIL_SWIPE_LOG: '1', MAIL_DB: join(dir, 'mail.db') })
       await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN}`), 'Mail’s list')
       await new Promise(r => setTimeout(r, 1000))
       await mail.main(`{
