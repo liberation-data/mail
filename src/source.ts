@@ -773,6 +773,29 @@ export async function draftAsOpened(draft: string, from: string, messageId?: str
   }
 }
 
+/** A draft another device may have sent: the message in Sent it looks to be, if that is here. */
+export interface SentElsewhere {
+  readonly message: { readonly id: string; readonly thread: string } | null
+}
+
+/** How long Send waits to hear whether another device sent the draft: the service looks at its server, then waits for a sync. */
+export const SENT_WAIT_MS = 15_000
+
+/**
+ * Asked before draft [draft] is sent: whether another device may have sent it already (#179). Null when nothing says so, or it
+ * couldn't be asked, which is no reason to keep a message from going. Never throws.
+ */
+export async function draftSentElsewhere(draft: string, fetcher: typeof fetch = fetch): Promise<SentElsewhere | null> {
+  try {
+    const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/sent`, { signal: AbortSignal.timeout(SENT_WAIT_MS) })
+    if (!res.ok) return null
+    const { sent, message } = (await res.json()) as { sent?: boolean; message?: SentElsewhere['message'] }
+    return sent === true ? { message: message ?? null } : null
+  } catch {
+    return null
+  }
+}
+
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
 export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
   return new Map(

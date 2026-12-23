@@ -9,8 +9,8 @@ import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
-import { draftAsOpened, draftBcc, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
-import type { NoText } from './source'
+import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
+import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
 import { deleteDraft } from './draftsView'
@@ -190,16 +190,21 @@ export function MediaGrid({
   )
 }
 
-export function PersonPage() {
-  const [route] = useWindowRoute()
-  const threads = useThreads()
+/** Shows a conversation in Mail, opening Mail first if it was closed. */
+function useShowThread() {
+  const desk = useDesk()
   const publish = usePublish()
-  /** Shows a conversation in Mail, opening Mail first if it was closed. */
-  const showThread = (id: string) => {
+  return (id: string) => {
     askForThread(id)
     desk.open('mail')
     publish(SHOW_THREAD, { id })
   }
+}
+
+export function PersonPage() {
+  const [route] = useWindowRoute()
+  const threads = useThreads()
+  const showThread = useShowThread()
   const p = person(route || 'tess')
   const theirs = threads
     .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
@@ -316,6 +321,9 @@ export const blankWords = (blank: Blank): string =>
   blank === 'empty' ? 'Send this message with no subject and nothing written?'
     : blank === 'nothing' ? 'Send this message with nothing written?'
       : 'This message has no subject. Send it anyway?'
+
+/** A draft in its window, or asked about at Send, for less than this can't have been sent from another device since (ms). */
+const SENT_FRESH_MS = 60_000
 
 /** What is said of a draft changed (or deleted) on another device as it is sent: [latest], its newer version can be opened; [noBcc], its Bcc was never read. */
 const versionWords = (latest: boolean, noBcc: boolean) =>
@@ -893,6 +901,17 @@ export function Compose() {
   // chooses: the newer version, or this one as this window shows it.
   const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
   const [checking, setChecking] = useState(false)
+  // Kept a while, the draft may have been sent from another device meanwhile (#179): asked at Send, and the person when it may have.
+  const [sentAsked, setSentAsked] = useState<SentElsewhere | null>(null)
+  const sendAgain = useRef(false)
+  const sentLooked = useRef(-Infinity)
+  const showThread = useShowThread()
+  const showSent = async ({ thread }: NonNullable<SentElsewhere['message']>) => {
+    setSentAsked(null)
+    await loadDraft(thread)
+    if (threadById(thread)) showThread(thread)
+    else toast.show({ message: 'Mail couldn’t open the sent message. Look for it in Sent.', tone: 'bad' })
+  }
   // Send waits for the draft's server: whether it was changed, or its Bcc once its account may be signed in to again (#364).
   const asksVersion = useRef(false)
   const versionKnown = useRef(false)
@@ -1040,6 +1059,30 @@ export function Compose() {
     }
     if (!files.rows.length && !answered.current && body.current && speaks(subject, body.current.view.state.doc)) {
       setAsking(true)
+      return
+    }
+    // Written a while ago (kept, or not sent from the Outbox), it may have gone from another device since (#179). Not known, it goes.
+    if (SOURCE === 'service' && !sendAgain.current && (kept || restored || Date.now() - openedAt > SENT_FRESH_MS) && Date.now() - sentLooked.current > SENT_FRESH_MS) {
+      if (asksVersion.current) return
+      asksVersion.current = true
+      setChecking(true)
+      const versionAnswered = versionKnown.current
+      void draftSentElsewhere(draftId.current).then(sent => {
+        // Its window has gone, if only just: it is finished with a moment later, and says it wasn't sent.
+        if (finished.current || !form.current) return
+        asksVersion.current = false
+        setChecking(false)
+        if (!sent) {
+          sentLooked.current = Date.now()
+          // Send this version, pressed after a while, was the answer to what is asked next: not asked again.
+          versionKnown.current = versionAnswered
+          sendNow.current(without)
+          versionKnown.current = false
+          return
+        }
+        setWaiting(false)
+        setSentAsked(sent)
+      })
       return
     }
     // Opened from a draft made elsewhere: sent only if that one is still as it was read, or the person says so (#347).
@@ -1372,6 +1415,28 @@ export function Compose() {
             >
               Send anyway
             </Button>
+          </>
+        }
+      />
+      <Sheet
+        open={sentAsked !== null}
+        onDismiss={() => setSentAsked(null)}
+        title="This may have been sent already"
+        description={sentAsked?.message ? 'A message that looks like this draft is in Sent. Sending this one could send it twice.' : 'Another device sent an earlier version of it. Sending this one could send it twice.'}
+        actions={
+          <>
+            {/* First, so focus starts on it: Return never sends it again. */}
+            <Button intent={sentAsked?.message ? undefined : 'default'} onClick={() => setSentAsked(null)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setSentAsked(null)
+                sendAgain.current = true
+                send(goWithout.current)
+              }}
+            >
+              Send anyway
+            </Button>
+            {sentAsked?.message && <Button intent="default" onClick={() => void showSent(sentAsked.message!)}>Show sent message</Button>}
           </>
         }
       />

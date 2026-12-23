@@ -89,6 +89,8 @@ export interface Draft {
   readonly openedFrom?: string | null
   /** The service's only (a save's is ignored): why it isn't in its account's Drafts too, in words, when its files are too large (#157). */
   readonly keptHere?: string | null
+  /** The service's only (a save's is ignored): another device may have sent it (#179). Send asks first. */
+  readonly maybeSent?: boolean
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -615,7 +617,8 @@ export function createDrafts({
     /**
      * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
      * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
-     * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260).
+     * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260);
+     * and its `maybeSent`, which it finds out in between saves (#179).
      */
     async refresh(): Promise<void> {
       const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
@@ -625,9 +628,12 @@ export function createDrafts({
       const held = new Set(listed.map(d => d.id))
       const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
       // Not one with a save still to come, on its way, or answered while the list was asked for: its answer says.
-      const adopts = new Map(listed.map(d => [d.id, d.adopt || null]))
-      const quiet = (d: Draft) => before.has(d) && !pending.has(d.id) && !chains.has(d.id) && adopts.has(d.id) && adopts.get(d.id) !== (d.adopt || null)
-      if (went.length || items.some(quiet)) set(items.filter(d => !went.includes(d)).map(d => (quiet(d) ? { ...d, adopt: adopts.get(d.id) } : d)))
+      const theirs = new Map(listed.map(d => [d.id, { adopt: d.adopt || null, maybeSent: d.maybeSent === true }]))
+      const quiet = (d: Draft) => {
+        const now = before.has(d) && !pending.has(d.id) && !chains.has(d.id) && theirs.get(d.id)
+        return !!now && (now.adopt !== (d.adopt || null) || now.maybeSent !== (d.maybeSent === true))
+      }
+      if (went.length || items.some(quiet)) set(items.filter(d => !went.includes(d)).map(d => (quiet(d) ? { ...d, ...theirs.get(d.id) } : d)))
     },
     /** A change to a draft: it is saved `delay` after the last one, UNSAVED_MS after the first at most, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {

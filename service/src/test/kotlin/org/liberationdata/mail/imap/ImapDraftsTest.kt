@@ -498,6 +498,158 @@ class ImapDraftsTest {
         assertNull(copy())
     }
 
+    /** Another app sends the draft's copy: gone from Drafts, and in Sent under a Message-ID of its own, as [change] left it. */
+    private fun sendElsewhere(change: MimeMessage.() -> Unit = {}) {
+        val copy = drafts().single()
+        val m = object : MimeMessage(MimeMessage(copy.mimeMessage)) {
+            override fun updateMessageID() = setHeader("Message-ID", "<phone-1@example.org>")
+        }
+        m.change()
+        m.saveChanges()
+        folder("Sent").appendMessage(m, Flags(Flags.Flag.SEEN), Date())
+        expunge(copy.uid)
+    }
+
+    @Test
+    fun `a draft sent from another device under another Message-ID stays, and says it may have been sent once Sent is read (#179)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        sendElsewhere()
+        up.round()
+        assertKeptUnlinked()
+        // Its message isn't here yet.
+        assertNull(store.draft(id)!!.sentAs)
+        sync()
+        up.round()
+        assertEquals("phone-1@example.org", store.messages(listOf(store.draft(id)!!.sentAs!!)).single().messageId)
+        // Kept so by the page's next save, and by a Delete undone.
+        save(2)
+        assertNotNull(store.draft(id)!!.sentAs)
+        store.removeDraft(id, org.liberationdata.mail.store.DraftTombstoneNode.DISCARDED, rev = 2)
+        save(3)
+        assertNotNull(store.draft(id)!!.sentAs)
+        assertTrue(logged.none { "Plans" in it })
+    }
+
+    @Test
+    fun `a copy made before Mail noted when is looked after too, from when its draft was last changed (#179)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        store.updateDraftCopy(copy()!!) { it.copy(madeAt = null) }
+        sendElsewhere()
+        sync()
+        assertEquals("phone-1@example.org", store.messages(listOf(up.sentElsewhere(id)!!.message!!)).single().messageId)
+        assertEquals(0, store.draft(id)!!.goneFrom)
+        up.round()
+        assertKeptUnlinked()
+    }
+
+    @Test
+    fun `sent from another device a moment ago, found as it is about to be sent from its open window, after a sync round (#179)`() {
+        save(1, open = true)
+        var now = System.currentTimeMillis()
+        var rounds = 0
+        val up = DraftUploader(acct, store, ImapDrafts(connection, store, acct), quietMillis = 0, maxWaitMillis = 0, checkEveryMillis = 0, clock = { now }).start(awaitRound = { rounds++; sync() })
+        try {
+            up.flush(20_000)
+            assertNotNull(copy()?.serverId)
+            // Made a moment ago: not asked about.
+            sendElsewhere()
+            assertNull(up.sentElsewhere(id))
+            now += 61_000
+            val found = up.sentElsewhere(id)
+            assertEquals("phone-1@example.org", store.messages(listOf(found!!.message!!)).single().messageId)
+            assertEquals(1, rounds)
+            // Known now: nothing more is asked.
+            assertEquals(found, up.sentElsewhere(id))
+            assertEquals(1, rounds)
+            assertNotNull(store.draft(id))
+        } finally {
+            up.close()
+        }
+    }
+
+    @Test
+    fun `what isn't the draft as another device could have sent it isn't taken for it (#179)`() {
+        fun sentAs(change: MimeMessage.() -> Unit): String? {
+            save(1)
+            val up = uploader()
+            up.round()
+            sendElsewhere(change)
+            sync()
+            up.round()
+            return store.draft(id)!!.sentAs.also {
+                store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+                folder("Sent").deleteAllMessages()
+                sync()
+            }
+        }
+        assertNull(sentAs { subject = "Other plans" })
+        assertNull(sentAs { setRecipients(Message.RecipientType.TO, "sam@example.com") })
+        // Someone added there, and the text finished: still that draft.
+        assertNotNull(sentAs { addRecipients(Message.RecipientType.CC, "sam@example.com"); setText("Finished on the phone.") })
+        assertNotNull(sentAs { subject = " plans " })
+    }
+
+    @Test
+    fun `a draft with no subject is taken for one with none to the same people, and one with neither for nothing (#179)`() {
+        fun sentAs(to: String, change: MimeMessage.() -> Unit = {}): String? {
+            save(1, subject = "", to = to)
+            val up = uploader()
+            up.round()
+            sendElsewhere(change)
+            sync()
+            up.round()
+            return store.draft(id)!!.sentAs.also {
+                store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+                folder("Sent").deleteAllMessages()
+                sync()
+            }
+        }
+        assertNotNull(sentAs("tess@example.com"))
+        assertNull(sentAs("tess@example.com") { addRecipients(Message.RecipientType.CC, "sam@example.com") })
+        assertNull(sentAs(""))
+    }
+
+    @Test
+    fun `an open draft sent from another device with its own Message-ID is asked about too (#179)`() {
+        save(1, open = true)
+        val up = uploader()
+        up.round()
+        store.updateDraftCopy(copy()!!) { it.copy(madeAt = System.currentTimeMillis() - 61_000) }
+        val copy = drafts().single()
+        folder("Sent").appendMessage(MimeMessage(copy.mimeMessage), Flags(Flags.Flag.SEEN), Date())
+        expunge(copy.uid)
+        // Not here to be shown, but certain.
+        assertEquals(DraftUploader.SentElsewhere(null), up.sentElsewhere(id))
+        sync()
+        assertNotNull(up.sentElsewhere(id)!!.message)
+    }
+
+    @Test
+    fun `a draft only deleted elsewhere, or whose server can't be asked, is sent with nothing asked (#179)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        store.updateDraftCopy(copy()!!) { it.copy(madeAt = System.currentTimeMillis() - 61_000) }
+        assertNull(up.sentElsewhere(id))
+        val away = ImapConnection(settings.copy(imapPort = java.net.ServerSocket(0).use { it.localPort }), { password }, connectTimeoutMillis = 2_000)
+        assertNull(DraftUploader(acct, store, ImapDrafts(away, store, acct), log = {}).sentElsewhere(id))
+        expunge(drafts().single().uid)
+        assertNull(up.sentElsewhere(id))
+        // Asked again, it went no later than it was first found gone; and sending still knows the copy it had.
+        val gone = store.draft(id)!!.goneAt
+        assertNotNull(gone)
+        Thread.sleep(5)
+        assertNull(up.sentElsewhere(id))
+        assertEquals(gone, store.draft(id)!!.goneAt)
+        assertNotNull(copy()?.serverId)
+        up.round()
+        assertKeptUnlinked()
+    }
+
     @Test
     fun `a copy gone from Drafts with no trace is only missing, and the draft is kept here`() {
         save(1)

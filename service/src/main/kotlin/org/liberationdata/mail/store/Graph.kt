@@ -609,6 +609,14 @@ data class DraftNode(
      * and nothing is lost as this takes its place. Null when it has none, or on a draft kept before that.
      */
     val tookFiles: Boolean? = null,
+    /**
+     * Its copy in the account's Drafts was found gone (#179), at [goneAt], epoch millis: another device may have sent it, under a
+     * Message-ID of that device's own, since [goneFrom], when the copy was made. Null: not so, or not known. The service's own, never the page's.
+     */
+    val goneFrom: Long? = null,
+    val goneAt: Long? = null,
+    /** The message in Sent that looks to be this one, by its store id; [SOMEWHERE], known to be there but not held here yet. Null: none found. */
+    val sentAs: String? = null,
 ) {
     /** A file of it isn't kept here yet, or couldn't be: Compose names such a one by what it is to be made of (`received:<id>`). */
     val awaitsFiles: Boolean get() = attachments.any { ':' in it }
@@ -619,6 +627,7 @@ data class DraftNode(
         const val APART = "apart"
         const val CHANGED = "changed"
         const val GONE = "gone"
+        const val SOMEWHERE = ""
     }
 
     /** [SendNode.digestOf] what it says, as the message [sendId], from [from] if it names no account. */
@@ -678,9 +687,11 @@ data class DraftCopyNode(
      * server is asked, on IMAP, where it is a message beside the copy at first: not null after, its answer was lost, and it may be there (#388).
      */
     val making: String? = null,
+    /** When this version of it was made, or taken over, epoch millis; null when it was before Mail kept that (#179). */
+    val madeAt: Long? = null,
 ) {
     /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
-    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null, making = null)
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null, making = null, madeAt = null)
 
     companion object {
         const val NONE = -1L
@@ -727,6 +738,10 @@ data class DraftTombstoneNode(
     val adopted: String? = null,
     val changedTo: String? = null,
     val tookFiles: Boolean? = null,
+    /** The draft's [DraftNode.goneFrom], [DraftNode.goneAt] and [DraftNode.sentAs], for an Undo. */
+    val goneFrom: Long? = null,
+    val goneAt: Long? = null,
+    val sentAs: String? = null,
 ) {
     companion object {
         const val SENT = "sent"

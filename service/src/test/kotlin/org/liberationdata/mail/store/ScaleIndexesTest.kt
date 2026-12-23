@@ -54,6 +54,7 @@ class ScaleIndexesTest {
             val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L)
             store.searchesBy("MessageaccounttimeSpan", MailStore.MESSAGES_IN_SPANS, within, equalities = 4)
             store.searchesBy("AttachmentaccounttimeSpan", MailStore.FILES_IN_SPANS, within, equalities = 4)
+            store.searchesBy("MessageaccounttimeSpan", MailStore.SENT_IN_SPANS, within, equalities = 4)
             store.searchesBy("Threadaccountunread", MailStore.markedThreadsCypher(unread = true, flagged = false), within, equalities = 4)
             store.searchesBy("Threadaccountflagged", MailStore.markedThreadsCypher(unread = false, flagged = true), within, equalities = 4)
             store.searchesBy("Threadaccountflagged", MailStore.markedThreadsCypher(unread = true, flagged = true), within, equalities = 4)
