@@ -499,10 +499,11 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** The message of draft [id], made elsewhere, that something here was opened from: as that version, or as the one Mail made of it since. */
     fun draftOpened(id: String): MessageNode? = messages(listOf(id)).firstOrNull() ?: draftNow(id).takeIf { it != id }?.let { messages(listOf(it)).firstOrNull() }
 
-    /** Mail made version [now] of [account]'s draft [was], changing nothing it says. */
+    /** Mail made version [now] of [account]'s draft [was], changing nothing it says; not noted once the account has been signed out of. */
     fun noteDraftVersion(account: String, was: String, now: String) {
         if (was == now) return
         transaction {
+            if (account(account) == null) return@transaction
             exec("MATCH (v:DraftVersion {now: \$was}) SET v.now = \$now", mapOf("was" to was, "now" to now))
             gom.save(DraftVersionNode(was, account, now))
         }

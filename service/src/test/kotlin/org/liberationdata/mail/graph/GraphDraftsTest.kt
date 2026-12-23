@@ -909,6 +909,42 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft flagged as its account is signed out of leaves nothing noted of it (#379)`() {
+        val opened = outlooks("p1")
+        var out = false
+        // Between Mail's question and the flag's answer.
+        ms.afterRead = {
+            if (!out) {
+                out = true
+                store.removeAccount(acct)
+            }
+        }
+        flag(true)
+        assertTrue(out)
+        assertTrue(ms.messages.getValue("p1").flagged)
+        assertEquals(opened.id, store.draftNow(opened.id))
+    }
+
+    @Test
+    fun `a draft flagged from Mail is as it was opened, asked while the drafts are busy too (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        sync()
+        val up = DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { null }, log = { logged += it }, lookWaitMillis = 50)
+        var busy: Result<DraftUploader.Opened>? = null
+        var asked = false
+        ms.afterRead = {
+            // The first question holds the drafts' lock until this is answered.
+            if (!asked) {
+                asked = true
+                busy = runCatching { up.asOpened(id, opened.id, opened.messageId) }
+            }
+        }
+        up.asOpened(id, opened.id, opened.messageId)
+        assertEquals(DraftUploader.Opened.SAME, busy!!.getOrThrow())
+    }
+
+    @Test
     fun `flagged, mail that is no draft asks for no sync (#372)`() {
         ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z")))
         sync()
