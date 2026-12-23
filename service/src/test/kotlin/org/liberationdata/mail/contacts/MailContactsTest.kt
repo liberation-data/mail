@@ -166,10 +166,14 @@ class MailContactsTest {
     }
 
     @Test
-    fun `the account's own address, which all its mail went to, isn't looked through for a name (#161)`() {
+    fun `the accounts' own addresses, which all their mail went to, aren't looked through for a name (#161)`() {
         sent("1", 100, "Note to self <me@example.com>")
         store.saveFetched(acct, listOf(message("2", 200, "Eve <eve@example.org>", to = "Me Myself <me@example.com>")))
         assertEquals(listOf("Me Myself"), known("me@example.com")?.names)
+        // Nor another account of the person's, written to from this one.
+        sent("3", 300, "Office <work@example.com>")
+        store.saveFetched(work, listOf(message("4", 400, "Eve <eve@example.org>", to = "Me at Work <work@example.com>", account = work)))
+        assertEquals(listOf("Me at Work"), MailContacts(store, clock = now::get).use { it.people(setOf(acct)) }.single { it.addresses == listOf("work@example.com") }.names)
     }
 
     @Test
