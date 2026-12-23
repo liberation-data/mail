@@ -675,13 +675,9 @@ textarea {
   background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
 }
 
-/* Quiet's reason and Move to Inbox: their own line under the subject, which clips a long subject without them (#339).
-   The snippet gives up its second line for it, so the row keeps the height of the others. */
+/* Quiet's reason: its own line under the subject, which clips a long subject without it (#339). The snippet gives up its
+   second line for it, so the row keeps the height of the others. */
 .reason {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: var(--desk-space-2);
   font-size: var(--desk-text-caption);
   color: var(--desk-muted);
 }
@@ -759,6 +755,33 @@ textarea {
 }
 
 /* As Apple Mail: the message uses the pane, with a window's own margin; only prose keeps to the measure. */
+/* Why a conversation is in Quiet, and Move to Inbox (#427): the top of the reader's head band, a rule under it. */
+.quiet-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-4);
+  background: var(--desk-band);
+  border-block-end: 1px solid var(--desk-rule);
+  font-size: var(--desk-text-small);
+}
+
+.quiet-bar > svg {
+  flex: none;
+  color: var(--desk-muted);
+}
+
+.quiet-bar p {
+  flex: 1;
+  margin: 0;
+}
+
+.quiet-bar-actions {
+  display: flex;
+  flex: none;
+  gap: var(--desk-space-2);
+}
+
 .reader-head,
 .summary,
 .messages,

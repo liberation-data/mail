@@ -231,7 +231,7 @@ describe('the Mail window draws', () => {
     expect(selected()).toBe('row-t6')
   })
 
-  it('moved to Trash, a row’s swipe there is back to the Inbox; in Quiet, its button', () => {
+  it('moved to Trash, a row’s swipe there is back to the Inbox; in Quiet, the reader’s Move to Inbox', () => {
     open([...many(3), thread('q', { quiet: 'newsletter' })])
     fireEvent.click(option('t0'))
     fireEvent.keyDown(listbox(), { key: 'Delete' })
@@ -242,18 +242,21 @@ describe('the Mail window draws', () => {
     act(() => drawn.at(-1)!.trailing.run())
     expect(allThreads().find(t => t.id === 't0')!.mailbox).toBe('inbox')
     place(/^Quiet/)
-    fireEvent.click(within(option('q')).getByRole('button', { name: 'Move to Inbox' }))
+    fireEvent.click(option('q'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Quiet' })).getByRole('button', { name: 'Move to Inbox' }))
     expect(allThreads().find(t => t.id === 'q')!.quiet).toBeUndefined()
   })
 
-  it('in Quiet, the reason and Move to Inbox are a line of their own, not in the subject’s that a long one clips (#339); the row’s menu has it too', () => {
+  it('in Quiet, the reason is a line of its own, not in the subject’s that a long one clips (#339), with no button on it (#427); the row’s menu has Move to Inbox', () => {
     const long = 'A subject far too long for any list to show whole: it runs on and on past the row’s end and out of sight'
     open([thread('q', { quiet: 'notification', subject: long }), thread('r', { quiet: 'newsletter' })])
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Mailboxes' })).getByRole('button', { name: /^Quiet/ }))
     const subject = option('q').querySelector('.row-subject')!
     expect(subject.textContent).toBe(long)
     const reason = option('q').querySelector('.reason')!
-    expect(reason.textContent).toBe('NotificationMove to Inbox')
+    expect(reason.textContent).toBe('Notification')
+    // The way out is in the reader and the menus, not on the row, where choosing one could press it by accident.
+    expect(within(option('q')).queryByRole('button')).toBeNull()
     // Under the subject, before the snippet: in the same place on every row.
     expect(subject.nextElementSibling).toBe(reason)
     expect(reason.nextElementSibling!.classList.contains('row-snippet')).toBe(true)
