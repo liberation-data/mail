@@ -55,7 +55,7 @@ describe('Get new mail', () => {
     press()
     expect(asked).toHaveLength(1)
     asked[0]!([])
-    await waitFor(() => expect(screen.queryByText('Checking for new mail…')).toBeNull(), { timeout: 3000 })
+    await waitFor(() => expect(screen.queryByText('Checking for new mail…')).toBeNull())
     expect(screen.queryByText(/ada@example\.org|couldn’t check/)).toBeNull()
     press()
     expect(asked).toHaveLength(2)
@@ -65,7 +65,7 @@ describe('Get new mail', () => {
     await open()
     press()
     asked[0]!([{ account: 'ada@example.org', problem: 'unreachable' }])
-    await waitFor(() => expect(screen.getByText('Mail couldn’t reach the server for ada@example.org. Check your internet connection.')).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText('Mail couldn’t reach the server for ada@example.org. Check your internet connection.')).toBeTruthy())
     expect(screen.queryByText('Checking for new mail…')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Settings…' })).toBeNull()
   })
@@ -74,7 +74,7 @@ describe('Get new mail', () => {
     await open()
     press()
     asked[0]!([{ account: 'ada@example.org', problem: 'sign-in' }])
-    fireEvent.click(await screen.findByRole('button', { name: 'Settings…' }, { timeout: 3000 }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings…' }))
     await waitFor(() => expect(document.querySelector('[data-desk-window="settings"]')?.textContent).toContain('ada@example.org'))
   })
 
@@ -88,7 +88,7 @@ describe('Get new mail', () => {
     asked[0]!([{ account: 'ada@example.org', problem: 'locked' }, { account: 'bob@example.org', problem: 'locked' }])
     // The message's own, beside the line's.
     const inToast = () => screen.queryAllByRole('button', { name: 'Unlock' }).filter(b => !b.closest('.keyring-notice'))
-    await waitFor(() => expect(inToast()).toHaveLength(1), { timeout: 3000 })
+    await waitFor(() => expect(inToast()).toHaveLength(1))
     expect(screen.getAllByText('Your keyring is locked. Unlock it to get new mail.')).toHaveLength(2)
     const unlocks = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === '/api/keyring/unlock').length
     fireEvent.click(inToast()[0]!)
@@ -108,14 +108,14 @@ describe('Get new mail', () => {
     const before = listed()
     press()
     asked[0]!([])
-    await waitFor(() => expect(listed()).toBe(before + 1), { timeout: 3000 })
+    await waitFor(() => expect(listed()).toBe(before + 1))
   })
 
   it('says so when Mail’s own service doesn’t answer', async () => {
     await open()
     press()
     asked[0]!('down')
-    await waitFor(() => expect(screen.getByText(/^Mail couldn’t check for new mail\./)).toBeTruthy(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getByText(/^Mail couldn’t check for new mail\./)).toBeTruthy())
     expect(dimmed()).toBe(false)
   })
 

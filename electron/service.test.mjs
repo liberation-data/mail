@@ -481,7 +481,7 @@ describe('findRunning', () => {
     const older = (req, res) => (req.url === '/api/ready' ? ((res.statusCode = 404), res.end()) : mailService()(req, res))
     url = await listen(older)
     expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
-  }, 20000)
+  })
 
   it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {
     for (const handler of [(_, res) => ((res.statusCode = 404), res.end()), (req, res) => res.end('{"ready":true,"running":true}')]) {

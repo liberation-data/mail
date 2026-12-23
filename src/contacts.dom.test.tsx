@@ -141,7 +141,6 @@ describe('an account’s contacts', () => {
       }))
     })
     const on = (toggle: HTMLElement) => toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)
-    const soon = { timeout: 3000 }
 
     it('are off, and turning them on asks Google in the browser, and says when it did', async () => {
       const toggle = await open()
@@ -155,7 +154,7 @@ describe('an account’s contacts', () => {
       expect(puts).toEqual([])
       google = { on: true, problem: null, ask: false }
       signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
-      await screen.findByText('Google gave its permission. Mail is reading these contacts now.', undefined, soon)
+      await screen.findByText('Google gave its permission. Mail is reading these contacts now.')
       expect(on(toggle)).toBe('true')
       expect(document.body.textContent).toContain('Google’s permission lasts until you sign out.')
       fireEvent.click(toggle)
@@ -170,7 +169,7 @@ describe('an account’s contacts', () => {
       fireEvent.click(toggle)
       await screen.findByText(/^Allow it in your browser/)
       signIn = { state: 'failed', contacts: 'gmail:ada@example.org', error: 'Google wasn’t given permission, so this account’s contacts stay off. Its mail works as before.' }
-      expect((await screen.findByRole('alert', undefined, soon)).textContent).toContain('contacts stay off')
+      expect((await screen.findByRole('alert')).textContent).toContain('contacts stay off')
       expect(on(toggle)).toBe('false')
       expect(puts).toEqual([])
     })
@@ -219,7 +218,7 @@ describe('an account’s contacts', () => {
       fireEvent.click(toggle)
       await screen.findByText(/^Allow it in your browser/)
       signIn = { state: 'cancelled', contacts: 'gmail:ada@example.org' }
-      await waitFor(() => expect(screen.queryByText(/^Allow it in your browser/)).toBeNull(), soon)
+      await waitFor(() => expect(screen.queryByText(/^Allow it in your browser/)).toBeNull())
       expect(document.body.textContent).not.toContain('Google gave its permission')
     })
 
@@ -229,7 +228,7 @@ describe('an account’s contacts', () => {
       await screen.findByText(/^Allow it in your browser/)
       google = { on: true, problem: 'unavailable', ask: false }
       signIn = { state: 'signed-in', contacts: 'gmail:ada@example.org' }
-      await screen.findByText(/^Google Contacts isn’t set up for this copy of Mail yet/, undefined, soon)
+      await screen.findByText(/^Google Contacts isn’t set up for this copy of Mail yet/)
       expect(document.body.textContent).not.toContain('Mail is reading these contacts now')
       // People read before the API went off are kept.
       expect(document.body.textContent).not.toContain('no one from there is suggested')

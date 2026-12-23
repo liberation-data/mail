@@ -117,9 +117,9 @@ describe('a field in Settings goes with the focus in it', () => {
       })
       root.render(<StrictMode><ToastProvider><Field /></ToastProvider></StrictMode>)
       await shows
-      await vi.waitFor(() => expect(box.querySelector('input')!.value).toBe('Ada'))
+      await waitFor(() => expect(box.querySelector('input')!.value).toBe('Ada'))
       root.unmount()
-      await vi.waitFor(() => expect(saved).toEqual(['Ada']))
+      await waitFor(() => expect(saved).toEqual(['Ada']))
     } finally {
       root.unmount()
       box.remove()
@@ -189,10 +189,11 @@ describe('a field in Settings goes with the focus in it', () => {
     slow = new Promise(done => (answer = done))
     type('Your name', 'Ada')
     let flushed = false
-    const done = act(async () => void (await flush().then(() => (flushed = true))))
+    // Not in act: one that never ends, as this test fails before the answer, would leave React drawing nothing in every test after.
+    const done = flush().then(() => (flushed = true))
     await waitFor(() => expect(puts).toHaveLength(1))
     expect(flushed).toBe(false)
-    answer()
+    await act(async () => answer())
     await done
     expect(flushed).toBe(true)
     type('Name for this account', 'Cy B')
