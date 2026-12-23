@@ -12,6 +12,7 @@ import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import jakarta.mail.util.ByteArrayDataSource
+import org.eclipse.angus.mail.imap.IMAPFolder
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.gmail.Ids
@@ -689,6 +690,70 @@ class ImapSyncTest {
             val until = System.nanoTime() + 10_000_000_000
             while (proxy.live != 0 && System.nanoTime() < until) Thread.sleep(10)
             assertEquals(0, proxy.live)
+        }
+    }
+
+    /** [block]'s answer, within 10 s: far sooner than a dead connection is given up on. */
+    private fun <T> soon(block: () -> T): T = java.util.concurrent.CompletableFuture.supplyAsync(block).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+    /** How many messages [f] has, the server asked: the count alone may be answered from memory. */
+    private fun asked(f: IMAPFolder): Int {
+        f.doCommand { it.noop() }
+        return f.messageCount
+    }
+
+    @Test
+    fun `once the computer has slept, the connections from before aren't asked or waited for (#399)`() {
+        append("INBOX", message("In"))
+        append("Sent", message("Out"))
+        var slept = 0L
+        val end = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept })
+            try {
+                c.store()
+                assertEquals(1, c.withFolder("INBOX") { asked(it) })
+                assertEquals(1, c.withFolder("Sent") { asked(it) })
+                // One is being read in as it sleeps.
+                val reading = java.util.concurrent.CountDownLatch(1)
+                val file = kotlin.concurrent.thread { runCatching { c.withFolder("Sent") { reading.countDown(); end.await() } } }
+                assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                proxy.freezeThese()
+                slept += 60 * 60_000
+                assertEquals(1, soon { c.withFolder("INBOX") { asked(it) } })
+                assertEquals(1, soon { c.withFolder("Sent") { asked(it) } })
+                assertEquals(1, soon { c.folder("INBOX") { asked(it) } })
+                end.countDown()
+                file.join(10_000)
+                // A nap: the same connections.
+                val made = proxy.accepted.get()
+                slept += 5_000
+                c.store()
+                c.withFolder("INBOX") { asked(it) }
+                assertEquals(made, proxy.accepted.get())
+            } finally {
+                end.countDown()
+                c.close()
+            }
+        }
+    }
+
+    @Test
+    fun `the account's own connection found dropped, a folder kept open that died without a word isn't waited for (#399)`() {
+        append("INBOX", message("In"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            try {
+                c.withFolder("INBOX") { asked(it) }
+                proxy.freezeThese()
+                c.store()
+                // The account's own is the one still answering.
+                proxy.cutLast()
+                assertEquals(1, soon { c.folder("INBOX") { asked(it) } })
+                assertEquals(1, soon { c.withFolder("INBOX") { asked(it) } })
+            } finally {
+                c.close()
+            }
         }
     }
 
