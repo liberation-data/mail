@@ -689,5 +689,15 @@ export const rowKept = (t: Thread, kept: ReadonlySet<string>): boolean => rowThr
 /** When the thread last had a message, as ISO time: what lists sort by. */
 export const latest = (t: Thread): string => t.messages.at(-1)!.at
 
+/**
+ * The picture for the address [id], where it stands for no one message: its newest message's in [threads]. Never an older
+ * one's instead, as the newest may only claim to be from there (`Message.picture`: a message's own, once it is proven).
+ */
+export function pictureOf(threads: readonly Thread[], id: string): string | undefined {
+  let newest: Message | undefined
+  for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at >= newest.at)) newest = m
+  return newest?.picture
+}
+
 /** Newest first, by `latest`, and of one time the greatest id first: the order of every list, and the service's pages (its PageCursor). */
 export const newestFirst = (a: Thread, b: Thread): number => latest(b).localeCompare(latest(a)) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
