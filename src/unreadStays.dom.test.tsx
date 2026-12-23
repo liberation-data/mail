@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { THREADS } from './data'
 import type { Thread } from './data'
+import { outbox } from './outbox'
 import { mergeThreads, replaceThreads, setUnread } from './store'
 
 /*
@@ -64,6 +65,32 @@ describe('an unread list', () => {
     mailbox(/^Sent/)
     mailbox(/^Inbox/)
     expect(rows()).toBe('c•')
+  })
+
+  it('lets go of them for the Outbox too, a place of its own in the sidebar', () => {
+    act(() => outbox.add({ message: { to: 'tess@example.org', subject: 'Hi', text: 'Hello', html: '<p>Hello</p>', sendId: 'id-0000000000000466' }, route: 'new', toShown: 'Tess Calder' }))
+    try {
+      four()
+      show('Unread')
+      fireEvent.click(option('a'))
+      mailbox(/^Outbox/)
+      mailbox(/^Inbox/)
+      expect(rows()).toBe('b• c•')
+    } finally {
+      act(() => void outbox.takeBack('id-0000000000000466'))
+    }
+  })
+
+  it('keeps a conversation read in it though another thread joining gives its row a new id', () => {
+    const one = thread('a', 40, { conversation: 'a' })
+    open(newest, one, thread('b', 30))
+    show('Unread')
+    fireEvent.click(option('a'))
+    fireEvent.click(option('b'))
+    expect(rows()).toBe('a b')
+    act(() => mergeThreads([{ ...one, unread: false, conversation: 'k' }, thread('k', 35, { unread: false, conversation: 'k' })]))
+    expect(rows()).toBe('k b')
+    expect(screen.getAllByRole('option', { selected: true }).map(o => o.dataset.thread)).toEqual(['b'])
   })
 
   it('takes new unread mail as it comes, and not what was read when it opened', () => {

@@ -234,8 +234,10 @@ export function MailWindow({
   const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, foundStays) : null), [threads, searchFilters, foundStays])
   // Real mail: the service searches all of it, by words and by what narrows them, a moment after typing stops; the
   // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is. `next`:
-  // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more.
-  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null } | null>(null)
+  // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more. `read`: in an
+  // unread search, what was read here before it answered, which its answer may lack for that.
+  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null; readonly read: ReadonlySet<string> } | null>(null)
+  const staysNow = useLatest(foundStays)
   // The next page being asked for: one at a time, dropped when the search changes.
   const paging = useRef<AbortController | null>(null)
   const searchesService = SOURCE === 'service' && searchFilters !== null && asksService(searchFilters)
@@ -248,11 +250,11 @@ export function MailWindow({
     const abort = new AbortController()
     const timer = setTimeout(() => {
       searchService(searchFilters, foundStays, fetch, abort.signal)
-        .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next }))
+        .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next, read: new Set([...staysNow.current].filter(id => !threadById(id)?.unread)) }))
         .catch(e => {
           if (abort.signal.aborted) return
           console.warn('Search failed.', e)
-          setRemote({ filters: searchFilters, hits: null, next: null })
+          setRemote({ filters: searchFilters, hits: null, next: null, read: NONE })
         })
     }, 180)
     return () => {
@@ -273,7 +275,7 @@ export function MailWindow({
           const abort = new AbortController()
           paging.current = abort
           searchService(asked, foundStays, fetch, abort.signal, next)
-            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { filters: asked, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
+            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { ...now, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
             // The next scroll to the end asks again.
             .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
             .finally(() => {
@@ -290,10 +292,11 @@ export function MailWindow({
     const current = new Map(threads.map(t => [t.id, t]))
     const served = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
     if (!searchFilters.unread) return served
-    // One read was no longer unread to the service: it stays, below what the service ranked.
-    const reading = (localHits ?? []).filter(h => foundStays.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
+    // One read before it answered was no longer unread to the service: it stays, below what the service ranked. Not one
+    // still unread that it leaves out: it doesn't match.
+    const reading = (localHits ?? []).filter(h => remote.read.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
     return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
-  }, [searchesService, remote, searchFilters, localHits, threads, foundStays])
+  }, [searchesService, remote, searchFilters, localHits, threads])
   const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
   const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
   // As shown: Top hits, for a search with words, then every result: best first with words, newest first without (search.ts, `sections`).
@@ -301,7 +304,9 @@ export function MailWindow({
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
-  const unreadList = unreadOnly ? placeId(view, account) : null
+  const [inOutbox, setInOutbox] = useState(false)
+  // Going to the Outbox leaves it too, though `view` stays.
+  const unreadList = unreadOnly && !inOutbox ? placeId(view, account) : null
   const [stays, shownInPlace] = useUnreadStays(unreadList)
   /** The place's own rows: the list, or what a search leaves for. */
   const inPlace: readonly Thread[] = useMemo(() => {
@@ -389,7 +394,6 @@ export function MailWindow({
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
-  const [inOutbox, setInOutbox] = useState(false)
   useEffect(() => {
     if (queued.length === 0) setInOutbox(false)
   }, [queued.length])
@@ -495,10 +499,10 @@ export function MailWindow({
     if (keeps) keepWhereLeft({ place: placeNow, threads: threadsNow ? threadsNow.split('\n') : [] })
   }, [keeps, placeNow, threadsNow])
 
-  // Leaving the list lets go of it: back in Unread, or in another place, a conversation read here is gone, as in
-  // Apple Mail. And coming back to a list is not a removal from it: the selection doesn't slide onto the next
-  // conversation (which, in Unread, would mark it read unasked), so the conversation to go on to is let go,
-  // and, in a search, what was selected in the place it began in.
+  // Leaving the list lets go of `kept` (what was read in an unread list goes by itself: unreadStays.ts). And coming
+  // back to a list is not a removal from it: the selection doesn't slide onto the next conversation (which,
+  // in Unread, would mark it read unasked), so the conversation to go on to is let go, and, in a search, what was
+  // selected in the place it began in.
   const listChanges = useRef(0)
   useEffect(() => {
     if (listChanges.current++ === 0) return

@@ -26,7 +26,7 @@
  * nothing (Apple Mail: the filter reads nothing for you; each keystroke is a new search whose top hit would be read).
  * Every other change of list (typing a search, Escape, Unread Only, an account signing out) is the
  * window's, not an opening, so it picks nothing: a conversation that left for another reason (archived on another
- * device, read elsewhere while Unread Only is on) is never replaced by another, which reading would mark read unasked
+ * device, read before Unread Only was turned on) is never replaced by another, which reading would mark read unasked
  * (issue #36).
  *
  * The window settles the anchor after each render (`settled`), so each of rules 2 and 3 is used once at most: a first
