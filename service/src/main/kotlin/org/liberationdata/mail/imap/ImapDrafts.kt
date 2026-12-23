@@ -94,7 +94,9 @@ class ImapDrafts(
     override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
         val name = folder()
         fun put(f: IMAPFolder) = append(f, m, h.messageId).also { changing { removeUid(f, h) } }
-        if (m.mail.hasFiles) connection.upload(name, Folder.READ_WRITE, ::put) else changing { connection.writable(name, ::put) }
+        if (m.mail.hasFiles) connection.upload(name, Folder.READ_WRITE, ::put)
+        // On the account's own connection the folder is held for both, as signing out closes it between two commands otherwise.
+        else changing { connection.writable(name) { f -> synchronized(f) { put(f) } } }
     }
 
     override fun unanswered(h: CopyHandle, version: String): CopyHandle? = call {

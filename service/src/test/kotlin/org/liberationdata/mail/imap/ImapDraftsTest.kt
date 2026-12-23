@@ -898,6 +898,26 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `signed out of as a new version without files goes over the account's own connection, one draft is left there (#388)`() = losing(files = false) { proxy, _, _ ->
+        ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { going ->
+            val m = org.liberationdata.mail.gmail.Outgoing.written(
+                org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans, again", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true),
+            )
+            val signOut = Thread { going.end() }.apply { isDaemon = true }
+            // The sign-out waits for the APPEND before the server has it, so it is next when that is answered.
+            proxy.onAppend = {
+                signOut.start()
+                val until = System.nanoTime() + 20_000_000_000
+                while (signOut.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(5)
+            }
+            ImapDrafts(going, store, acct).replace(copy()!!.let { org.liberationdata.mail.drafts.CopyHandle(it.serverId, null, it.messageId!!) }, org.liberationdata.mail.drafts.CopyMessage(m, null))
+            signOut.join(20_000)
+            assertTrue(!signOut.isAlive && going.ended)
+        }
+        assertEquals(listOf("Plans, again"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
     fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
         filing()
         var appends = 0
