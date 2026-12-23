@@ -46,15 +46,25 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
     /** The tag of that command. */
     @Volatile private var lost: String? = null
 
+    /**
+     * Set: the next APPEND's connection takes a little of the message and then reads nothing more, without a reset, until this is
+     * counted down: what was on its way comes then. Null again once it has stopped.
+     */
+    @Volatile var stallsAppend: java.util.concurrent.CountDownLatch? = null
+
     private fun pipe(from: Socket, to: Socket) = Thread({
         runCatching {
             val buf = ByteArray(8192)
             val input = from.getInputStream()
             val out = to.getOutputStream()
+            var appended = 0
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
-                if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) { appending = from; onAppend() }
+                if (from === appending) appended += n
+                if (appended > 50_000) stallsAppend?.let { stallsAppend = null; it.await() }
+                // The command, not the server's "… OK [APPENDUID …] APPEND completed".
+                if (Regex("^\\S+ APPEND ").containsMatchIn(String(buf, 0, minOf(n, 40), Charsets.US_ASCII))) { appending = from; onAppend() }
                 if (" SELECT " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) onSelect()
                 val text = String(buf, 0, n, Charsets.US_ASCII)
                 losesAnswerTo?.let { what -> Regex("(?m)^(\\S+) (UID )?$what\\b").find(text)?.let { lost = it.groupValues[1]; losesAnswerTo = null } }

@@ -663,6 +663,34 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `a line that dies as a copy with files goes to Sent leaves the message sent, and the copy is made once after (#146)`() {
+        folder("Sent")
+        store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))
+        val (a, one) = attach("a.bin", 9_000_000)
+        val back = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password }, readTimeoutMillis = 5_000).also { connections += it }
+            val out = ImapOutbox(c, store, acct, log = { logged += it }, sentChecks = listOf(Duration.ofMillis(50)), outcomes = OnceOutbox.Outcomes(store), filesOf = files::forSending, copyAgain = Duration.ZERO)
+            proxy.stallsAppend = back
+            try {
+                aside { out.send(acct, hello(a)) }.get(40, java.util.concurrent.TimeUnit.SECONDS)
+                assertEquals(1, store.sendsToFile().size, "$logged")
+            } finally {
+                back.countDown()
+            }
+            // What was on its way comes after all: never the whole of it.
+            eventually("the line is closed") { proxy.appending!!.isClosed }
+            assertTrue(sent().isEmpty())
+            repeat(2) {
+                out.fileWaiting { false }
+                eventually("its copy is made: $logged") { store.sendsToFile().isEmpty() }
+            }
+        }
+        assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
+        assertEquals(1, received().size)
+    }
+
+    @Test
     fun `signed in to again as a copy with files goes to Sent, the account doesn't wait for it, and it is in Sent once`() {
         folder("Sent")
         val appending = java.util.concurrent.CountDownLatch(1)

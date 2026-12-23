@@ -13,6 +13,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Properties
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLException
@@ -46,6 +47,10 @@ class ImapConnection(
     /** Gives the password when a connection is made (and to the outbox, as it sends); kept nowhere else here but in [held]. */
     internal val password: () -> String?,
     private val connectTimeoutMillis: Int = 20_000,
+    /**
+     * How long an answer is waited for; and how long one write may take (#146), or a line that dies as a message goes up would
+     * hold its thread until the system gives up, some 15 minutes. A message is many writes, so a slow line isn't cut off.
+     */
     private val readTimeoutMillis: Int = 60_000,
     /**
      * How long a sign-in the server put off isn't asked for again: a batch of bodies would each sign in, one after
@@ -107,6 +112,8 @@ class ImapConnection(
         p["$k.port"] = settings.imapPort.toString()
         p["$k.connectiontimeout"] = connectTimeoutMillis.toString()
         p["$k.timeout"] = readTimeoutMillis.toString()
+        p["$k.writetimeout"] = readTimeoutMillis.toString()
+        p["$k.executor.writetimeout"] = WRITE_LIMIT
         // A message bigger than this is written to the server as it is read (an APPEND with files), not held whole first.
         p["$k.appendbuffersize"] = (64 * 1024).toString()
         // Reading never sets \Seen: bodies are fetched with BODY.PEEK.
@@ -379,6 +386,9 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
+        /** Closes a connection whose write takes too long. One for all: Angus would otherwise keep a thread for each connection. */
+        private val WRITE_LIMIT = ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("imap write limit").factory())
+            .apply { removeOnCancelPolicy = true }
         /** Asleep for less, the connections most likely still work. */
         const val SLEPT_MILLIS = 10_000L
         /**

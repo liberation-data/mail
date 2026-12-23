@@ -590,8 +590,8 @@ class ImapDraftsTest {
 
     // ---- with files (#157) ------------------------------------------------------------------------------------------
 
-    private fun filing(lacking: Set<String> = emptySet()): DraftUploader {
-        val content = ByteArray(300_000) { (it % 251).toByte() }
+    private fun filing(lacking: Set<String> = emptySet(), size: Int = 300_000): DraftUploader {
+        val content = ByteArray(size) { (it % 251).toByte() }
         java.nio.file.Files.write(dir.resolve("plan.pdf"), content)
         store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = "plan.pdf", name = "plan.pdf", type = "application/pdf", size = content.size.toLong(), sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content).joinToString("") { "%02x".format(it) }, at = 0))
         return DraftUploader(
@@ -737,6 +737,112 @@ class ImapDraftsTest {
                     done.countDown()
                     round.join(20_000)
                 }
+            }
+        }
+    }
+
+    /** More than the system takes in for a server that reads nothing of it. */
+    private val big = 12_000_000
+
+    /** Puts a message of [big] bytes in Drafts, over [c]'s connection for uploads or the account's own. */
+    private fun putBig(c: ImapConnection, upload: Boolean) {
+        val m = MimeMessage(session).apply {
+            setFrom(InternetAddress(email))
+            setText("The same line again.\r\n".repeat(big / 22))
+            saveChanges()
+        }
+        val put = { f: org.eclipse.angus.mail.imap.IMAPFolder -> f.appendMessages(arrayOf(m)) }
+        if (upload) c.upload("Drafts", block = put) else c.folder("Drafts", put)
+    }
+
+    @Test
+    fun `a line that dies as a copy is written is given up in the time an answer has, and the account goes on (#146)`() {
+        val over = java.util.concurrent.CountDownLatch(1)
+        // It asks for the message, and then reads nothing: no reset, as when the network is gone.
+        fakeServer({ _, _, say -> say("+ go on"); over.await() }) { port ->
+            try {
+                for (upload in listOf(true, false)) ImapConnection(settings.copy(imapPort = port), { password }, readTimeoutMillis = 3_000).use { c ->
+                    val put = java.util.concurrent.CompletableFuture.supplyAsync { runCatching { putBig(c, upload) } }
+                    val e = put.get(15, java.util.concurrent.TimeUnit.SECONDS).exceptionOrNull()
+                    assertTrue(e is jakarta.mail.MessagingException, "$e")
+                    // As the sync's next round.
+                    assertEquals(0, java.util.concurrent.CompletableFuture.supplyAsync { c.folder("INBOX") { it.messageCount } }.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                }
+            } finally {
+                over.countDown()
+            }
+        }
+        // One thread watches the writes of every connection, and never keeps the service from ending.
+        assertEquals(listOf(true), Thread.getAllStackTraces().keys.filter { it.name == "imap write limit" }.map { it.isDaemon })
+    }
+
+    @Test
+    fun `a copy that goes up slowly isn't cut off, however long all of it takes (#146)`() {
+        fakeServer({ c, tag, say ->
+            say("+ go on")
+            val buf = ByteArray(200_000)
+            var left = big
+            while (left > 0) {
+                val n = c.getInputStream().readNBytes(buf, 0, minOf(buf.size, left))
+                if (n == 0) break
+                left -= n
+                // What the system holds for it takes seconds to read once all is written: no answer meanwhile would be the read timeout's.
+                say("* OK reading")
+                Thread.sleep(100)
+            }
+            // The end of it and its headers are a little more.
+            c.soTimeout = 300
+            runCatching { while (c.getInputStream().read(buf) >= 0) Unit }
+            c.soTimeout = 0
+            say("$tag OK")
+        }) { port ->
+            ImapConnection(settings.copy(imapPort = port), { password }, readTimeoutMillis = 3_000).use { c ->
+                val from = System.nanoTime()
+                putBig(c, upload = true)
+                assertTrue(System.nanoTime() - from > 3_000_000_000, "slower than the limit for one write")
+            }
+        }
+    }
+
+    @Test
+    fun `a new version whose line dies as its file goes up isn't sent again at once, and is one draft in the end (#146)`() {
+        val back = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }, readTimeoutMillis = 5_000).use { c ->
+                var now = 1_000_000L
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0, clock = { now },
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                fun round() = java.util.concurrent.CompletableFuture.runAsync { up.round() }.get(40, java.util.concurrent.TimeUnit.SECONDS)
+                save(1)
+                round()
+                filing(size = 9_000_000)
+                saveWithFile(2)
+                val sent = java.util.concurrent.atomic.AtomicInteger()
+                proxy.onAppend = { sent.incrementAndGet() }
+                proxy.stallsAppend = back
+                try {
+                    round()
+                } finally {
+                    back.countDown()
+                }
+                assertNotNull(copy()!!.making, "$logged")
+                assertNull(up.keptHere(store.draft(id)!!))
+                // What was on its way comes after all: never the whole of it.
+                val until = System.nanoTime() + 20_000_000_000
+                while (!proxy.appending!!.isClosed && System.nanoTime() < until) Thread.sleep(20)
+                assertEquals(1, copy()!!.rev)
+                assertEquals(1, drafts().size)
+                now += 9 * 60_000
+                round()
+                assertEquals(1, sent.get(), "$logged")
+                now += 60_000
+                round()
+                assertEquals(2, sent.get(), "$logged")
+                assertEquals(2, copy()!!.rev)
+                assertNull(copy()!!.making)
+                assertTrue(fileThere().contentEquals(java.nio.file.Files.readAllBytes(dir.resolve("plan.pdf"))))
             }
         }
     }
