@@ -39,6 +39,8 @@ class SendingTest {
     @Volatile private var sentBody: String? = null
     /** How long the made-up Gmail takes to answer a read of the answered message. */
     @Volatile private var readDelayMillis = 0L
+    /** Reads of the answered message the made-up Gmail turns away for the rate, asking for a minute (Retry-After). */
+    private val readRefusals = AtomicInteger()
     /** Told when the made-up Gmail is asked for the send-as name (the last read before a new message goes). */
     @Volatile private var onSendAs: () -> Unit = {}
 
@@ -69,6 +71,13 @@ class SendingTest {
     private fun handle(ex: HttpExchange) {
         val path = ex.requestURI.path.removePrefix("/gmail")
         requests += "${ex.requestMethod} $path"
+        if (path == "/messages/gm1" && readRefusals.getAndUpdate { maxOf(0, it - 1) } > 0) {
+            val bytes = """{"error":{"code":429,"message":"Too many","errors":[{"reason":"rateLimitExceeded"}]}}""".toByteArray()
+            ex.responseHeaders.add("Retry-After", "60")
+            ex.sendResponseHeaders(429, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+            return
+        }
         val (status, body) = when ("${ex.requestMethod} $path") {
             "GET /messages" -> 200 to sent.answer(path, ex.requestURI.rawQuery)!!
             "GET /settings/sendAs" -> onSendAs().let { 200 } to mapOf("sendAs" to listOf(
@@ -288,6 +297,16 @@ class SendingTest {
     fun `a send whose reads ran past its time is not sent, so it can't go after the app has stopped waiting`() {
         readDelayMillis = 400
         assertFailsWith<SendTooSlowException> { outbox(within = java.time.Duration.ofMillis(200)).send(acct, reply()) }
+        assertEquals(0, sends.size)
+        assertEquals(0, woken.get())
+    }
+
+    @Test
+    fun `a send whose read Gmail asks to wait a minute for gives up at its own time, not after Gmail's minute`() {
+        readRefusals.set(1)
+        val started = System.nanoTime()
+        assertFailsWith<SendTooSlowException> { outbox(within = java.time.Duration.ofSeconds(2)).send(acct, reply()) }
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000, "${(System.nanoTime() - started) / 1_000_000} ms")
         assertEquals(0, sends.size)
         assertEquals(0, woken.get())
     }

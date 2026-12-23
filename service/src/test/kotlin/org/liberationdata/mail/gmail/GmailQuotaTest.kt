@@ -162,7 +162,7 @@ class DefaultRateTest {
     @Test
     fun `the old rate and costs were refused over and over`() {
         // 35 a second, each message counted as 5: the made-up Gmail does turn a pool away.
-        val calls = MadeUpCalls(time, RateLimiter(35.0, burst = 25.0, nanoTime = { time.now }, sleep = time::sleep), quota) { 5 }
+        val calls = MadeUpCalls(time, RateLimiter(35.0, burst = 25.0, nanoTime = { time.now }, sleep = time::sleep), quota, shared = false) { 5 }
         calls.background(GmailCall.MESSAGES_GET_FULL, 600, batch = 40)
         time.run()
         assertTrue(quota.refused > 50, "${quota.refused} refused")

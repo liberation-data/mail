@@ -95,7 +95,9 @@ data class OtherAddresses(val own: List<String>, val sendsAs: List<String> = emp
  * opening a message or a file, a label change, a send, a draft's copy (a send of that draft waits for it), and the three
  * small calls a sync round starts with (Get new mail). The rest, messages listed and fetched, are the background, where
  * headers go before bodies and files ([RateLimiter]'s `later`). A 429, a rate-limit 403 or a 5xx is retried with exponential backoff and
- * jitter, the whole pool paused meanwhile; a 401 refreshes the token once.
+ * jitter (or Gmail's Retry-After, if longer), the background paused meanwhile; a 401 refreshes the token once. The
+ * account's quota may be shared (Mail on another computer, #186), so a rate limit halves the background's pace and
+ * holds it there for minutes ([RateLimiter.refused]), while whoever waits goes on at the full pace.
  */
 class GmailClient(
     /** Its account's, for whatever else of Google's Mail asks with it: one owner, so two never refresh it side by side. */
@@ -193,9 +195,9 @@ class GmailClient(
         return n.path("data").asText(null)?.let(Mime::decodeBase64Url)
     }
 
-    /** The display name Gmail sends as for [email] (settings.sendAs, a read), or null when it has none. */
-    fun sendAsName(email: String): String? =
-        get("/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT).path("sendAs")
+    /** The display name Gmail sends as for [email] (settings.sendAs, a read), or null when it has none; a send's read stops at its [deadline]. */
+    fun sendAsName(email: String, deadline: Long? = null): String? =
+        request("GET", "/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT, deadline = deadline).path("sendAs")
             .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
@@ -309,11 +311,11 @@ class GmailClient(
         return parseMessage(n).headers[header.lowercase()].orEmpty()
     }
 
-    /** A message's Message-ID and References headers, for a reply to it; null when it is gone. */
-    fun replyHeaders(id: String): ReplyHeaders? {
+    /** A message's Message-ID and References headers, for a reply to it; null when it is gone. A send's read stops at its [deadline]. */
+    fun replyHeaders(id: String, deadline: Long? = null): ReplyHeaders? {
         val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,References", "fields" to "id,threadId,payload(headers)")
         val n = try {
-            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT, deadline = deadline)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -535,8 +537,8 @@ class GmailClient(
         var refreshed = false
         fun givesUp() = attempt > retries || (putsOff && failures > PUT_OFF_RETRIES && (soon || !urgent()))
         /** Waits to try again. One someone came to wait for meanwhile goes at once, and starts counting afresh. */
-        fun again(why: String, nudge: Int? = null) {
-            if (backoff(attempt, why, deadline, nudge, if (putsOff && !urgent()) urgent else BACKGROUND)) {
+        fun again(why: String, nudge: Int? = null, asked: Long = 0) {
+            if (backoff(attempt, why, deadline, nudge, if (putsOff && !urgent()) urgent else BACKGROUND, asked)) {
                 attempt = 0
                 failures = 0
             }
@@ -589,14 +591,14 @@ class GmailClient(
             val status = res.statusCode()
             when {
                 status == 200 -> {
-                    limiter.speedUp()
+                    limiter.speedUp(urgent())
                     runCatching { res.headers().firstValue("Date").orElse(null)?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() } }
                         .getOrNull()?.let { gmailTime = it to clock() - it }
                     return json.readTree(res.body())
                 }
                 // drafts.delete answers 204, nothing in it.
                 status == 204 -> {
-                    limiter.speedUp()
+                    limiter.speedUp(urgent())
                     return json.createObjectNode()
                 }
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
@@ -605,8 +607,13 @@ class GmailClient(
                     attempt++
                     if (status >= 500) failures++
                     if (givesUp()) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $attempt attempts")
-                    if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
-                    again("HTTP $status ${reason(res.body())}")
+                    // A gateway's 502 or 504 slows the pace as before; only a rate limit is another's use of the quota.
+                    val limited = status < 500
+                    val asked = if (limited) retryAfter(res) else 0L
+                    if (limited) refused(res.body(), asked) else if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
+                    // Gmail asks for longer than the deadline leaves: no try could start, so the wait isn't sat out.
+                    if (deadline != null && asked > 0 && System.nanoTime() + asked * 1_000_000 >= deadline) throw SendTooSlowException()
+                    again("HTTP $status ${reason(res.body())}", asked = asked)
                 }
                 else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")
             }
@@ -636,20 +643,55 @@ class GmailClient(
     }
 
     /**
-     * The pool pauses briefly together; this request then waits its own exponential backoff (1 s, 2 s … 64 s, with
-     * jitter) before trying again, so one unlucky request doesn't hold up the rest for long. A wait never goes past
+     * The background pauses briefly together (someone waiting goes on); this request then waits its own exponential
+     * backoff (1 s, 2 s … 64 s, with jitter), or Gmail's [asked] if longer, before trying again, so one unlucky request
+     * doesn't hold up the rest for long. A wait never goes past
      * the request's [deadline]: the next try then stops at once. With [nudge] ([nudges] as the try began), [retryNow]
      * ends the wait; and so does [urgent] coming to say that someone waits: true then.
      */
-    private fun backoff(attempt: Int, why: String, deadline: Long?, nudge: Int?, urgent: () -> Boolean): Boolean {
-        val millis = minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000)
+    private fun backoff(attempt: Int, why: String, deadline: Long?, nudge: Int?, urgent: () -> Boolean, asked: Long = 0): Boolean {
+        val millis = maxOf(asked, minOf(64_000L, 1000L shl (attempt - 1)) + ThreadLocalRandom.current().nextLong(1000))
         if (attempt >= 3) log("Gmail $why: retrying in ${millis / 1000}s (attempt $attempt, rate ${limiter.rate.toInt()} units/s)")
-        limiter.pause(1000)
+        limiter.pause(1000, everyone = false)
         val wait = deadline?.let { minOf(millis, maxOf(0L, (it - System.nanoTime()) / 1_000_000)) } ?: millis
         return waits.await(wait, nudge, urgent)
     }
 
     @Volatile private var explained = false
+
+    /**
+     * A rate-limit answer: the background's pace is cut ([RateLimiter.refused]), held off for [asked] as well. Each cut
+     * is logged with this Mail's own units in the last minute: well under Gmail's [GmailCall.UNITS_A_MINUTE], the
+     * account's quota is being used elsewhere too (Mail on another computer, #186).
+     */
+    private fun refused(body: String, asked: Long) {
+        explainOnce(body)
+        if (!limiter.refused(asked)) return
+        val own = limiter.lastMinute
+        val whose = if (own < GmailCall.UNITS_A_MINUTE * 9 / 10) "of ${GmailCall.UNITS_A_MINUTE}: the account's quota is in use elsewhere too (another computer?)" else "near Gmail's ${GmailCall.UNITS_A_MINUTE}"
+        log("Gmail refused at $own units of this Mail's in the last minute, $whose; the background slows to ${limiter.rate.toInt()} units/s")
+    }
+
+    /**
+     * How long Gmail asks to be left alone, in millis (0 when it doesn't say): its Retry-After, in seconds or a date, or
+     * the "Retry after <time>" its message may give for the user's rate, by Gmail's clock. Never more than [RETRY_AFTER_MOST].
+     */
+    private fun retryAfter(res: HttpResponse<String>): Long = retryAfter(res.headers().firstValue("Retry-After").orElse(null), res.body())
+
+    /** As above, of a Retry-After header ([given], if any) and an answer's [body]. */
+    internal fun retryAfter(given: String?, body: String): Long {
+        val gmailNow = clock() - (gmailTime?.second ?: 0L)
+        val header = given?.trim()
+        // Capped before it is made millis, so a huge number of seconds can't overflow into none.
+        val millis = header?.toLongOrNull()?.let { minOf(it, RETRY_AFTER_MOST / 1000) * 1000 }
+            ?: header?.let { runCatching { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - gmailNow }.getOrNull() }
+            ?: runCatching {
+                val msg = json.readTree(body).path("error").path("message").asText()
+                RETRY_AFTER_TEXT.find(msg)?.let { java.time.Instant.parse(it.groupValues[1]).toEpochMilli() - gmailNow }
+            }.getOrNull()
+            ?: 0L
+        return millis.coerceIn(0L, RETRY_AFTER_MOST)
+    }
 
     /** Gmail's message for a rate-limit answer names which quota, once a run; numbers (a project's) are left out. */
     private fun explainOnce(body: String) {
@@ -669,10 +711,22 @@ class GmailClient(
     companion object {
         const val MAX_ATTEMPTS = 8
 
+        /**
+         * The longest Retry-After waited for: a refusal of the per-minute quota asks for seconds; longer would be a
+         * daily limit or a mistake, and the sync's own rounds then try again.
+         */
+        const val RETRY_AFTER_MOST = 120_000L
+
+        /** Gmail's words for when the user's rate comes back, as its messages give them. */
+        private val RETRY_AFTER_TEXT = Regex("""Retry after (\d{4}-\d\d-\d\dT[0-9:.]+Z)""")
+
         /** The tries again of a message or file nobody waits for, after a 5xx or a dropped connection: some 4 s, then the caller puts it off. */
         const val PUT_OFF_RETRIES = 2
 
-        /** A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s. */
+        /**
+         * A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s.
+         * A longer Retry-After is waited for within a send's or a label change's deadline; one that runs past it ends the call at once, as too slow.
+         */
         const val MAX_WRITE_RETRIES = 2
 
         /** [request]'s urgent: someone is waiting for it, or nobody is. */

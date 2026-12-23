@@ -46,6 +46,9 @@ class RateLimiterSeededTest {
         private var lastUrgent = 0L
         private var lastEvent = 0L
         private var pausedUntil = 0L
+        /** Until when a Retry-After ([RateLimiter.refused]) holds the background; and how many refusals there were. */
+        private var heldUntil = 0L
+        private var refusals = 0
         private val stopping = mutableSetOf<Thread>()
 
         /** The wait, cut short as closing the pool does for one in [stopping]. */
@@ -73,6 +76,7 @@ class RateLimiterSeededTest {
                 if (went) {
                     check(until == null || time.now < until) { "went after its deadline" }
                     check(time.now >= pausedUntil) { "went in a pause" }
+                    check(w.urgent!! || time.now >= heldUntil) { "the background went while Gmail asked it to wait" }
                     val others = waiting.filter { it !== w && it.urgent != null && (until == null || it.until == null || it.until > time.now) }
                     others.forEach {
                         check(w.urgent!! || !it.urgent!!) { "the background went before someone waiting" }
@@ -124,12 +128,13 @@ class RateLimiterSeededTest {
             if (pace >= 85 && random.nextInt(4) == 0) repeat(80) { time.start { time.sleep(span + 60_000L); one(100, null, fixed = true, later = false) { true } } }
             repeat(random.nextInt(8)) {
                 val at = random.nextInt(span).toLong()
-                val what = random.nextInt(3)
+                val what = random.nextInt(4)
                 time.start {
                     time.sleep(at)
                     when (what) {
                         0 -> limiter.slowDown()
                         1 -> limiter.speedUp()
+                        2 -> random.nextInt(3_000).toLong().let { limiter.refused(it); refusals++; heldUntil = maxOf(heldUntil, time.now + it * 1_000_000) }
                         else -> random.nextInt(3_000).toLong().let { limiter.pause(it); pausedUntil = maxOf(pausedUntil, time.now + it * 1_000_000) }
                     }
                     lastEvent = time.now
@@ -139,7 +144,10 @@ class RateLimiterSeededTest {
             check(ended == begun && waiting.isEmpty()) { "$ended of $begun callers ended" }
             // Once nobody urgent is left, the rest go at the slowest pace at least, each wait to fill the bucket once.
             val last = taken.lastOrNull()?.first ?: 0
-            val most = maxOf(lastUrgent, lastEvent, (span + 60_000) * 1_000_000L) + ((units + burst) / least * 1e9).toLong() + begun * 600_000_000L + 3_000_000_000
+            // A refusal leaves the background its least pace, and a wait of a minute at most.
+            val slowest = if (refusals > 0) minOf(least, RateLimiter.BACKGROUND_LEAST) else least
+            val most = maxOf(lastUrgent, lastEvent, (span + 60_000) * 1_000_000L) + ((units + burst) / slowest * 1e9).toLong() + begun * 600_000_000L + 3_000_000_000 +
+                refusals * RateLimiter.BACKGROUND_WAIT_MOST * 1_000_000
             check(last <= most) { "the last went at $last, not by $most" }
             val overdraw = taken.maxOfOrNull { maxOf(0.0, it.second - burst) } ?: 0.0
             for ((i, t) in taken.withIndex()) {

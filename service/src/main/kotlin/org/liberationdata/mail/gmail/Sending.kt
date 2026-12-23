@@ -243,7 +243,7 @@ class GmailOutbox(
         val reply = request.inReplyTo?.let { id ->
             val m = store.answered(account, id, request.draft?.let(store::draft))
                 ?: throw SendRefusedException("The message this replies to isn't in this account.")
-            m.providerId?.let { gmail.replyHeaders(it) }
+            m.providerId?.let { gmail.replyHeaders(it, deadline) }
                 // Deleted for good: as it was here. Its thread only while it holds something else: Gmail refuses one that is gone.
                 ?: m.messageId?.let { ReplyHeaders(it, m.references, m.thread?.takeIf { t -> store.holdsProviderThread(account, t, besides = id) }) }
                 ?: throw SendRefusedException("The message this replies to is gone from Gmail.")
@@ -251,7 +251,7 @@ class GmailOutbox(
         // From an address with no name anywhere, Gmail puts the account's own.
         val from = request.fromAddress ?: acct.email
         val message = request.message(
-            from = Address(from, nameFor(from) ?: displayName(from)),
+            from = Address(from, nameFor(from) ?: displayName(from, deadline)),
             recipients = recipients,
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
@@ -290,7 +290,7 @@ class GmailOutbox(
                     store.updateDraftCopy(c) { it.unlinked() }
                 }
             }
-            val now = runCatching { gmail.draftMessage(copy) }.getOrElse { return null }
+            val now = runCatching { gmail.draftMessage(copy, deadline) }.getOrElse { return null }
             if (now != c.serverMessage) {
                 unlink(now)
                 return null
@@ -340,10 +340,10 @@ class GmailOutbox(
     }
 
     /** The name Gmail sends as for [email], read once; none if Gmail has none, and then the address alone shows. */
-    private fun displayName(email: String): String? {
+    private fun displayName(email: String, deadline: Long): String? {
         name?.takeIf { it.first == email }?.let { return it.second }
         // A failed read isn't kept: the next send asks again.
-        val found = runCatching { gmail.sendAsName(email) }.getOrElse { return null }
+        val found = runCatching { gmail.sendAsName(email, deadline) }.getOrElse { return null }
         name = email to found
         return found
     }
