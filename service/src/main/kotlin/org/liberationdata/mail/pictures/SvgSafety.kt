@@ -23,6 +23,8 @@ import javax.xml.parsers.DocumentBuilderFactory
  *   anything referenced (a mask, clip path, gradient, symbol, a use's target…), a reference to something that itself
  *   holds a reference is dropped, so no chain of masks, clip paths or gradients multiplies the work. A file with more
  *   than [MAX_REFS] references is refused.
+ * - At most [MAX_DRAWN] characters to draw, were every reference written out where it stands ([drawn]): 32 uses of
+ *   something with 32 masks, each a whole drawing, keep to every limit above and still draw it a thousand times.
  * - Only SVG drawing elements ([ELEMENTS]), in the SVG namespace; anything else (script, foreignObject, style, image,
  *   a, animation, other namespaces) is dropped with everything inside it. Text only in title, desc, text and tspan.
  * - Only drawing attributes ([ATTRIBUTES]): no event handler (`on…`), no class. `href` and `xlink:href` only on use and
@@ -40,6 +42,9 @@ object SvgSafety {
     const val MAX_DEPTH = 32
     const val MAX_USES = 64
     const val MAX_REFS = 64
+
+    /** 32 times the largest file. The real logos the tests have use no reference at all, so draw no more than their file. */
+    const val MAX_DRAWN = 32L * MAX_BYTES
 
     private const val SVG = "http://www.w3.org/2000/svg"
     private const val XLINK = "http://www.w3.org/1999/xlink"
@@ -83,7 +88,10 @@ object SvgSafety {
             referenced = referenced,
         )
         if (!write(root, out, 0, limits, false, true)) return null
-        return out.toString().toByteArray(Charsets.UTF_8)
+        val safe = out.toString().toByteArray(Charsets.UTF_8)
+        // Of what was written: what is dropped is never drawn.
+        val written = parse(safe)?.documentElement ?: return null
+        return safe.takeIf { drawn(written) <= MAX_DRAWN }
     }
 
     private fun parse(input: ByteArray) = try {
@@ -147,6 +155,40 @@ object SvgSafety {
         if (holds && e.hasAttribute("id")) ids += e.getAttribute("id")
         return holds
     }
+
+    /**
+     * The work of drawing [root], as [write] left it: its characters (a path's data is most of a logo), with those of
+     * whatever an element refers to counted again at each reference, and again for the references within that. An id
+     * given twice counts as the costlier. References go one level only by now, so none leads back to itself; one
+     * that did would count as too much.
+     */
+    private fun drawn(root: Element): Long {
+        val byId = HashMap<String, MutableList<Element>>()
+        fun index(e: Element) {
+            if (e.hasAttribute("id")) byId.getOrPut(e.getAttribute("id")) { mutableListOf() } += e
+            children(e).forEach(::index)
+        }
+        index(root)
+        val known = HashMap<String, Long>()
+        fun work(e: Element): Long {
+            val attrs = e.attributes
+            var sum = e.localName.length + (0 until attrs.length).sumOf { attrs.item(it).nodeValue.length.toLong() }
+            for (id in refsOf(e)) {
+                sum += known[id] ?: run {
+                    known[id] = MAX_DRAWN + 1
+                    (byId[id].orEmpty().maxOfOrNull(::work) ?: 0).also { known[id] = it }
+                }
+            }
+            for (i in 0 until e.childNodes.length) {
+                val c = e.childNodes.item(i)
+                sum += if (c is Element) work(c) else c.nodeValue.orEmpty().length.toLong()
+            }
+            return sum.coerceAtMost(MAX_DRAWN + 1)
+        }
+        return work(root)
+    }
+
+    private fun children(e: Element): List<Element> = (0 until e.childNodes.length).mapNotNull { e.childNodes.item(it) as? Element }
 
     /** The ids [e]'s own attributes refer to, as written in the file (href, xlink:href, `url(#…)`), without the `#`. */
     private fun refsOf(e: Element): List<String> {
