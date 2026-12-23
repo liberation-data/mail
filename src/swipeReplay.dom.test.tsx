@@ -215,4 +215,16 @@ describe('swipes recorded on a real Magic Mouse', () => {
     expect(ran.done).toEqual(['Trash d', 'Trash e', 'Trash f', 'Trash g', 'Trash h', 'Trash i'])
     expect(ran.moved.j).toBe(0)
   })
+
+  it('a glide that skips 52 ms of its frames after its commit, then comes back at its own speed, moves no row (#220, as reported)', () => {
+    // Two swipes up the list, c then b. Row b sent away at 797117; its glide goes on, about 90 px a 16 ms frame and
+    // then 40 px an 8 ms one, skips the frames after 797245 (the list busy) and comes back on a, the row above, at
+    // 797297 with 38 px, 8 ms frames at the speed it had, and then 1.5 s more of it, slowing to 2 px. Over the 52 ms
+    // its first step back read as the glide all but stopped, so the frames after it read as a rise: the app took a
+    // with the rest, and sent it away too.
+    const ran = replay(capture(3))
+    expect(ran.recorded).toEqual(['Trash c', 'Trash b', 'Trash a'])
+    expect(ran.done).toEqual(['Trash c', 'Trash b'])
+    expect(ran.moved.a).toBe(0)
+  })
 })

@@ -468,9 +468,9 @@ describe('New Invitation, in its window', () => {
   })
 })
 
-/* New invitation's button (#268): a plain button as New message is, so the same height and edge; "Invite" beside its
-   icon on GNOME and Windows (mail.css hides it in a narrow sidebar), its icon alone on a Mac; named "Invite" where that word can show (WCAG 2.5.3), "New invitation" on a Mac, the tooltip
-   "New invitation" in each. */
+/* New invitation's button (#268, #440): a plain button as New message is, so the same height and edge; "Invite" beside its
+   icon in every look, the Mac's too, wherever the row has room for it as drawn (useFold); named "Invite" (WCAG 2.5.3),
+   the tooltip "New invitation". */
 describe('the New invitation button in each look', () => {
   afterEach(() => {
     cleanup()
@@ -482,21 +482,60 @@ describe('the New invitation button in each look', () => {
       act(() => setLookChoice(look))
       render(<App />)
       await waitFor(() => expect(document.documentElement.dataset.look).toBe(look))
-      const button = await screen.findByRole('button', { name: look === 'mac' ? 'New invitation' : 'Invite' })
+      // "Invite" in every look (#440), shown where the row has room (useFold), so the name is the word seen.
+      const button = await screen.findByRole('button', { name: 'Invite' })
       expect(button.getAttribute('title')).toBe('New invitation')
-      expect(screen.queryByRole('button', { name: look === 'mac' ? 'Invite' : 'New invitation' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'New invitation' })).toBeNull()
       expect(button.dataset.intent).toBe(screen.getByRole('button', { name: /New message/ }).dataset.intent)
       expect(button.querySelector('.desk-button-icon')).toBeTruthy()
-      const label = button.querySelector('.new-invite-label')
-      if (look === 'mac') {
-        expect(label).toBeNull()
-        expect(button.hasAttribute('data-icon-only')).toBe(true)
-      } else {
-        expect(label?.textContent).toBe('Invite')
-        expect(button.hasAttribute('data-icon-only')).toBe(false)
-      }
+      expect(button.querySelector('.new-invite-label')?.textContent).toBe('Invite')
+      expect(button.hasAttribute('data-icon-only')).toBe(false)
     })
   }
+
+  // happy-dom lays nothing out: the row's width is given, and each button needs 100px (fold.dom.test.tsx has the measure).
+  it('folds "Invite" first, then New message’s icon, as the row is drawn narrower, and back as it widens (#440)', async () => {
+    const reports: (() => void)[] = []
+    let frames: FrameRequestCallback[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(report: () => void) {
+        reports.push(report)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+    try {
+      render(<App />)
+      await screen.findByRole('button', { name: 'Invite' })
+      const head = document.querySelector<HTMLElement>('.mail-side-head')!
+      let width = 400
+      head.getBoundingClientRect = () => ({ width }) as DOMRect
+      for (const button of head.children) {
+        button.getBoundingClientRect = () => ({ width: 100 }) as DOMRect
+        button.getClientRects = () => [{}] as unknown as DOMRectList
+        for (const part of button.children) part.getClientRects = () => [] as unknown as DOMRectList
+      }
+      const resize = (to: number) => act(() => {
+        width = to
+        reports.forEach(report => report())
+        const run = frames
+        frames = []
+        run.forEach(frame => frame(0))
+      })
+      resize(400)
+      expect(head.hasAttribute('data-invite-icon')).toBe(false)
+      expect(head.hasAttribute('data-words')).toBe(false)
+      resize(150)
+      expect(head.hasAttribute('data-invite-icon')).toBe(true)
+      expect(head.hasAttribute('data-words')).toBe(true)
+      resize(400)
+      expect(head.hasAttribute('data-invite-icon')).toBe(false)
+      expect(head.hasAttribute('data-words')).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 it('Cancel event on the made-up invitation (#241): held while it waits, and once it has gone the banner says Cancelled', async () => {

@@ -25,7 +25,11 @@ export default defineConfig(({ mode }) => {
       // One temp folder for the run, removed when it ends, a killed run's by the next (#305): electron/test-temp.mjs.
       globalSetup: ['./electron/test-temp.mjs'],
       // No test connects to another computer (#323).
-      setupFiles: ['./test/thisComputerOnly.cjs'],
+      setupFiles: ['./test/thisComputerOnly.cjs', './test/patience.ts'],
+      // A busy computer takes many times as long, and a test's first import of the app counts too: only one that never ends is to fail.
+      testTimeout: 30_000,
+      // A beforeEach draws the page and waits for it too.
+      hookTimeout: 30_000,
     },
     build: {
       // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).

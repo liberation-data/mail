@@ -256,6 +256,23 @@ class ApiServerTest {
         assertFalse("script" in html || "onclick" in html)
         assertTrue("""data-remote-src="https://x.example/t.gif"""" in html)
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
+        // The one in its text that isn't among its files (#149); one with none says nothing of them.
+        assertEquals(listOf("${Ids.message(acct, "m2")}:a:2"), (m2["pictures"] as List<Map<String, Any?>>).map { it["id"] })
+        assertFalse("pictures" in m1)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a body's pictures are only those not among its files, and only pictures`() {
+        val m3 = Ids.message(acct, "m3")
+        val t2 = Ids.thread(acct, "t2")
+        fun file(n: Int, name: String, type: String, listed: Boolean) =
+            AttachmentNode("$m3:a:$n", m3, acct, t2, 2000, "$n", null, name, type, 3, contentId = "c$n", inline = true, listed = listed)
+        store.saveContent(listOf(MailStore.Content(m3, t2, null, listOf(
+            file(1, "photo.jpg", "image/jpeg", true), file(2, "logo.png", "Image/PNG", false), file(3, "style.css", "text/css", false),
+        ))))
+        val message = (get("/api/threads/${enc(t2)}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(listOf("logo.png"), (message["pictures"] as List<Map<String, Any?>>).map { it["name"] })
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -267,6 +284,31 @@ class ApiServerTest {
         fun fetched(thread: String) = (get("/api/threads/${enc(Ids.thread(acct, thread))}/bodies").second["messages"] as List<Map<String, Any?>>).single()["fetched"]
         assertEquals(true, fetched("t3"))
         assertEquals(false, fetched("t4"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a draft made elsewhere with words that aren't in what is given says so, so Compose can (#438)`() {
+        val d1 = Ids.message(acct, "d1")
+        val t4 = Ids.thread(acct, "t4")
+        val html = files.saveHtml(d1, "<p>Hi Tess</p>")
+        val body = BodyNode(id = d1, threadId = t4, account = acct, text = "Hi Tess", plain = true)
+        val whole = "x".repeat(org.liberationdata.mail.sync.ContentFetcher.MAX_TEXT - 1)
+        fun apart(b: BodyNode, label: String = "DRAFT"): Any? {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("d1", "t4", listOf(label), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))))
+            store.saveContent(listOf(MailStore.Content(d1, t4, b, emptyList())))
+            return (get("/api/threads/${enc(t4)}/bodies").second["messages"] as List<Map<String, Any?>>).single()["apart"]
+        }
+        assertEquals(null, apart(body))
+        assertEquals(null, apart(body.copy(text = whole)))
+        assertEquals(true, apart(body.copy(text = whole + "x")))
+        assertEquals(true, apart(body.copy(plain = false)))
+        // Beside HTML, which is kept whole: only words that aren't in it, once that was noted.
+        assertEquals(null, apart(body.copy(htmlFile = html, text = whole + "x")))
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = false)))
+        assertEquals(true, apart(body.copy(htmlFile = html, textApart = true)))
+        // Not a draft: nothing is written on from it.
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = true), label = "INBOX"))
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, MOST_DRAFT_BYTES, NotSavedYet, overLimit, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, TooLarge, triesBefore } from './drafts'
 import { fromAccount } from './compose'
-import type { Draft, DraftBackend } from './drafts'
+import type { Draft, DraftBackend, LocalCopies } from './drafts'
 import { createOutbox } from './outbox'
 import type { Outgoing, SendResult } from './source'
 
@@ -846,6 +846,31 @@ describe('drafts: the service away', () => {
     expect(store.length).toBe(0)
   })
 
+  it('copies are unread until the drafts are read at start, and none after, whatever became of each', async () => {
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const mem = memoryBackend()
+    await mem.save(draft({ id: 'd-0000000000000002', rev: 5 }))
+    copies.put(copied({ id: 'd-0000000000000001', rev: 2 }))
+    copies.put(copied({ id: 'd-0000000000000002', rev: 3 }))
+    copies.put(copied({ id: 'd-0000000000000003', rev: 2, account: 'gone@example.com' }))
+    copies.put(copied({ id: 'd-0000000000000004', rev: 2 }))
+    copies.putRemoval('d-0000000000000004', 2)
+    let away = true
+    const no = () => Promise.reject(new Error('away'))
+    const next = createDrafts({ backend: { ...mem, save: no, remove: no, list: () => (away ? no() : mem.list()) }, copies, accounts: async () => ['me@example.com'] })
+    const unread = () => next.unread.map(d => d.id).sort()
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003', 'd-0000000000000004'])
+    // Not read: they stay so, but for the one discarded.
+    await expect(next.load()).rejects.toThrow('away')
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003'])
+    away = false
+    await next.load()
+    expect(unread()).toEqual([])
+    // The one the service still didn't take is told by its save instead.
+    await expect(next.flushAll()).resolves.toEqual(['d-0000000000000001'])
+  })
+
   it('a copy refused for good at start (its account signed out) is dropped from the list too', async () => {
     const { state, backend } = flaky()
     state.away = false
@@ -947,6 +972,282 @@ describe('drafts: the service', () => {
     expect(asked[0]!.signal).toBeInstanceOf(AbortSignal)
     asked[0]!.signal!.dispatchEvent(new Event('abort'))
     await expect(saving).rejects.toBeInstanceOf(NotSavedYet)
+  })
+})
+
+describe('drafts: too large to keep (#445)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /** A backend over memory that takes no draft saying "BIG", as the service takes none over its limit. */
+  function sized() {
+    const counted = counting()
+    const backend: DraftBackend = {
+      ...counted.backend,
+      save: async d => {
+        counted.saves.push(d)
+        if (d.html.includes('BIG')) throw new TooLarge()
+        return counted.mem.save(d)
+      },
+    }
+    return { ...counted, backend }
+  }
+
+  it('stays listed as written, named by flushAll, and isn’t tried again until it changes; once it fits it is saved', async () => {
+    const { saves, mem, backend } = sized()
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend, copies })
+    let told = 0
+    drafts.subscribe(() => told++)
+    let now = draft({ html: '<p>BIG</p>' })
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(drafts.tooLarge(now.id)).toBe(true)
+    expect(drafts.tooLargeIds).toEqual([now.id])
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>BIG</p>'])
+    expect(told).toBeGreaterThan(0)
+    // Not kept here either: the next start would only be refused it again.
+    expect(copies.list()).toEqual([])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(1)
+    await expect(drafts.flushAll()).resolves.toEqual([now.id])
+    expect(saves).toHaveLength(1)
+    // Shortened: saved, and no longer too large.
+    now = { ...now, html: '<p>Short</p>' }
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(drafts.tooLarge(now.id)).toBe(false)
+    expect(mem.kept.get(now.id)?.html).toBe('<p>Short</p>')
+    await expect(drafts.flushAll()).resolves.toEqual([])
+  })
+
+  it('is no longer too large once discarded', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    drafts.change(draft().id, () => draft({ html: '<p>BIG</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    await drafts.remove(draft().id)
+    expect(drafts.tooLarge(draft().id)).toBe(false)
+    await expect(drafts.flushAll()).resolves.toEqual([])
+  })
+
+  it('closed anyway, the version the service keeps stays, closed; with none kept it goes', async () => {
+    const { mem, backend } = sized()
+    const drafts = createDrafts({ backend })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Kept</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    expect(drafts.tooLarge(id)).toBe(true)
+    await drafts.leaveUnsaved(id)
+    expect(drafts.tooLarge(id)).toBe(false)
+    expect(drafts.items.map(d => [d.html, d.open])).toEqual([['<p>Kept</p>', false]])
+    expect(mem.kept.get(id)).toMatchObject({ html: '<p>Kept</p>', open: false })
+
+    const other = 'd-0000000000000002'
+    drafts.change(other, () => draft({ id: other, html: '<p>BIG</p>' }))
+    await drafts.flush(other)
+    await drafts.leaveUnsaved(other)
+    expect(drafts.items.map(d => d.id)).toEqual([id])
+    expect(mem.kept.has(other)).toBe(false)
+  })
+
+  it('closed anyway with the service away, it leaves the list; the version the service has comes back at the next start, open', async () => {
+    const { mem, backend } = sized()
+    let away = false
+    const drafts = createDrafts({ backend: { ...backend, list: () => (away ? Promise.reject(new Error('away')) : backend.list()) } })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Kept</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    away = true
+    await drafts.leaveUnsaved(id)
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+    // Not marked closed: the service wasn't asked what it has.
+    expect(mem.kept.get(id)).toMatchObject({ html: '<p>Kept</p>', open: true })
+    expect((await createDrafts({ backend }).load()).map(d => [d.html, d.open])).toEqual([['<p>Kept</p>', true]])
+  })
+
+  it('isn’t let go when it isn’t too large', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    drafts.change(draft().id, () => draft())
+    await drafts.flush(draft().id)
+    await drafts.leaveUnsaved(draft().id)
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>Hello Tess</p>'])
+  })
+
+  it('an earlier copy kept here, the service away, stays when a version too large follows: a crash keeps its words', async () => {
+    // The made-up mail's backend keeps to the service's limit itself.
+    const { mem, backend } = counting()
+    const BIG = `<p>${'a'.repeat(MOST_DRAFT_BYTES)}</p>`
+    let away = true
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend: { ...backend, save: d => (away && d.html !== BIG ? Promise.reject(new NotSavedYet()) : backend.save(d)) }, copies })
+    drafts.change(draft().id, () => draft({ html: '<p>Written while away</p>' }))
+    await drafts.flush(draft().id)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    drafts.change(draft().id, () => draft({ html: BIG }))
+    await drafts.flush(draft().id)
+    expect(drafts.tooLarge(draft().id)).toBe(true)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    // The next start, the service back: saved from it.
+    away = false
+    await createDrafts({ backend, copies }).load()
+    expect(mem.kept.get(draft().id)?.html).toBe('<p>Written while away</p>')
+    // Closed anyway instead, it goes with the rest of what wasn't saved, as the question says.
+    const other = 'd-0000000000000002'
+    away = true
+    drafts.change(other, () => draft({ id: other, html: '<p>Away</p>' }))
+    await drafts.flush(other)
+    drafts.change(other, () => draft({ id: other, html: BIG, open: false }))
+    await drafts.flush(other)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Away</p>'])
+    await drafts.leaveUnsaved(other)
+    expect(copies.list()).toEqual([])
+  })
+
+  it('one too large is known at once as Mail quits, though an earlier save is still unanswered, and stays so once that is kept (#454)', async () => {
+    const { backend } = counting()
+    let answer = () => {}
+    const slow = new Promise<void>(resolve => (answer = resolve))
+    const drafts = createDrafts({ backend: { ...backend, save: d => (d.html.includes('Slow') ? slow.then(() => backend.save(d)) : backend.save(d)) }, copies: storageCopies(() => store) })
+    const store = storage()
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Slow</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: 'a'.repeat(MOST_DRAFT_BYTES) }))
+    const counts: number[] = []
+    drafts.subscribe(() => counts.push(drafts.tooLargeIds.length))
+    const flushed = drafts.flushAll()
+    expect(drafts.tooLargeIds).toEqual([id])
+    answer()
+    await expect(flushed).resolves.toEqual([id])
+    // Never none in between: the desktop app would ask a second time about what was agreed to.
+    expect(counts.slice(counts.indexOf(1))).not.toContain(0)
+  })
+
+  it('closed anyway and opened again before the service answers, what is written then is kept, and counted (#454)', async () => {
+    for (const waitingFor of ['its save', 'its list']) {
+      const { mem, backend } = counting()
+      let answer = () => {}
+      const slow = new Promise<void>(resolve => (answer = resolve))
+      const drafts = createDrafts({
+        backend: {
+          ...backend,
+          save: d => (waitingFor === 'its save' && d.html.includes('Slow') ? slow.then(() => backend.save(d)) : backend.save(d)),
+          list: () => (waitingFor === 'its list' ? slow.then(() => backend.list()) : backend.list()),
+        },
+      })
+      const BIG = 'a'.repeat(MOST_DRAFT_BYTES)
+      const id = draft().id
+      drafts.change(id, () => draft({ html: '<p>Slow</p>' }))
+      await vi.advanceTimersByTimeAsync(1000)
+      drafts.change(id, () => draft({ html: BIG, open: false }))
+      const left = drafts.flush(id).then(() => drafts.leaveUnsaved(id))
+      await vi.advanceTimersByTimeAsync(0)
+      drafts.opened(id)
+      drafts.change(id, () => draft({ html: `${BIG}b` }))
+      // Not saved yet as the save answers; on its way as the list does.
+      if (waitingFor === 'its list') await vi.advanceTimersByTimeAsync(1000)
+      answer()
+      await left
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(drafts.tooLargeIds, waitingFor).toEqual([id])
+      expect(drafts.get(id)?.html.endsWith('b'), waitingFor).toBe(true)
+      expect(mem.kept.get(id), waitingFor).toMatchObject({ html: '<p>Slow</p>', open: true })
+    }
+  })
+
+  it('closed anyway as it is written, an earlier save failing with the service away, it is neither listed nor counted (#454)', async () => {
+    const { mem, backend } = counting()
+    let fail = () => {}
+    const away = new Promise<never>((_, reject) => (fail = () => reject(new NotSavedYet())))
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend: { ...backend, save: d => (d.html.includes('Slow') ? away : backend.save(d)), list: () => Promise.reject(new Error('away')) }, copies })
+    const id = draft().id
+    const BIG = 'a'.repeat(MOST_DRAFT_BYTES)
+    drafts.change(id, () => draft({ html: '<p>Slow</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    // Written just before the window closes: its own save hasn't been made yet.
+    drafts.change(id, () => draft({ html: BIG }))
+    await vi.advanceTimersByTimeAsync(500)
+    drafts.change(id, () => draft({ html: BIG, open: false }))
+    const left = drafts.flush(id).then(() => drafts.leaveUnsaved(id))
+    expect(drafts.tooLargeIds).toEqual([id])
+    fail()
+    await left
+    // Nor again later: no try of either is left.
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(drafts.tooLargeIds).toEqual([])
+    expect(drafts.items).toEqual([])
+    expect(drafts.dirty).toBe(false)
+    expect(copies.list()).toEqual([])
+    expect(mem.kept.size).toBe(0)
+  })
+
+  it('a Discard undone stays listed, only this page having it, until it is discarded again', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>BIG</p>' }))
+    await drafts.flush(id)
+    await drafts.remove(id)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    // Drafts, shown, asks the service what it has.
+    await drafts.refresh()
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>BIG</p>'])
+    expect(drafts.tooLargeIds).toEqual([id])
+    await drafts.remove(id)
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+  })
+
+  it('a copy too large read at start is let go, as one refused is', async () => {
+    const { backend } = sized()
+    const store = storage()
+    const copies = storageCopies(() => store)
+    copies.put(copied({ html: '<p>BIG</p>' }))
+    const drafts = createDrafts({ backend, copies })
+    await drafts.load()
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+    expect(copies.list()).toEqual([])
+  })
+})
+
+describe('drafts: the limit the service keeps (#445)', () => {
+  it('is 10 MB, counted as the service counts it: UTF-8 bytes of the save as sent, not JS string length', () => {
+    expect(MOST_DRAFT_BYTES).toBe(10 * 1024 * 1024)
+    expect(overLimit('a'.repeat(MOST_DRAFT_BYTES))).toBe(false)
+    expect(overLimit('a'.repeat(MOST_DRAFT_BYTES + 1))).toBe(true)
+    // Two bytes each: under the limit in length, over it in bytes.
+    const accents = 'é'.repeat(MOST_DRAFT_BYTES / 2 + 1)
+    expect(accents.length).toBeLessThan(MOST_DRAFT_BYTES)
+    expect(overLimit(accents)).toBe(true)
+    expect(overLimit('é'.repeat(MOST_DRAFT_BYTES / 2))).toBe(false)
+  })
+
+  it('the service’s 413 says too large; one over the limit isn’t sent at all', async () => {
+    let asked = 0
+    const answering = (status: number) => serviceBackend((async () => (asked++, new Response('{}', { status }))) as typeof fetch)
+    await expect(answering(413).save(draft())).rejects.toBeInstanceOf(TooLarge)
+    expect(asked).toBe(1)
+    await expect(answering(200).save(draft({ html: 'é'.repeat(MOST_DRAFT_BYTES / 2) }))).rejects.toBeInstanceOf(TooLarge)
+    expect(asked).toBe(1)
+  })
+
+  it('the made-up mail keeps none over it either', async () => {
+    const mem = memoryBackend()
+    await expect(mem.save(draft({ html: 'a'.repeat(MOST_DRAFT_BYTES) }))).rejects.toBeInstanceOf(TooLarge)
+    expect(mem.kept.size).toBe(0)
   })
 })
 
@@ -1071,6 +1372,51 @@ describe('drafts: a save answered with a newer version kept (stale)', () => {
     expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
     expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
     expect(drafts.dirty).toBe(false)
+  })
+
+  it('saving all while the first is on its way names it: its save above the newer one isn\'t answered', async () => {
+    const { mem, backend } = counting()
+    await mem.save(draft({ rev: 5, html: '<p>Elsewhere</p>' }))
+    const answers: (() => void)[] = []
+    const copied = new Map<string, Draft>()
+    const copies: LocalCopies = { put: d => void copied.set(d.id, d), remove: id => void copied.delete(id), list: () => [...copied.values()], putRemoval() {}, removeRemoval() {}, removals: () => [] }
+    const drafts = createDrafts({ copies, backend: { ...backend, save: d => new Promise(resolve => answers.push(() => resolve(backend.save(d)))) } })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Here</p>' }))
+    void drafts.flush('d-0000000000000001')
+    const all = drafts.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!()
+    await expect(all).resolves.toEqual(['d-0000000000000001'])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Elsewhere</p>' })
+    // Kept here meanwhile, as Mail may quit now.
+    expect([...copied.values()]).toMatchObject([{ rev: 6, html: '<p>Here</p>' }])
+    answers[1]!()
+    await expect(drafts.flushAll()).resolves.toEqual([])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
+    expect(copied.size).toBe(0)
+  })
+
+  it('saving all names none whose save was refused for good, nor one discarded and undone on its way', async () => {
+    const { mem, backend } = counting()
+    const answers: ((refused: boolean) => void)[] = []
+    const drafts = createDrafts({ backend: { ...backend, save: d => new Promise(resolve => answers.push(refused => resolve(refused ? null : backend.save(d)))) } })
+    drafts.change('d-0000000000000001', () => draft())
+    const refused = drafts.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!(true)
+    await expect(refused).resolves.toEqual([])
+
+    drafts.change('d-0000000000000001', () => draft())
+    void drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    void drafts.remove('d-0000000000000001')
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Undone</p>' }))
+    const undone = drafts.flushAll()
+    answers[1]!(false)
+    await vi.advanceTimersByTimeAsync(0)
+    answers[2]!(false)
+    await expect(undone).resolves.toEqual([])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Undone</p>' })
   })
 
   it('saves nothing again when the newer version kept says the same', async () => {
@@ -1398,6 +1744,18 @@ describe('drafts: one finished on another device (#43)', () => {
     await drafts.refresh()
     expect(drafts.items.map(d => d.id).sort()).toEqual(ids.slice(1))
     await drafts.remove(ids[2]!)
+  })
+  it('says one may have been sent from another device once the service does, though it was listed before that, and no more once it doesn’t (#179)', async () => {
+    const mem = memoryBackend()
+    const id = 'a-0000000000000001'
+    mem.kept.set(id, draft({ id, open: false, modifiedAt: 1, maybeSent: false }))
+    const drafts = createDrafts({ backend: mem })
+    await drafts.load()
+    for (const maybeSent of [true, false]) {
+      mem.kept.set(id, { ...mem.kept.get(id)!, maybeSent })
+      await drafts.refresh()
+      expect(drafts.get(id)?.maybeSent).toBe(maybeSent)
+    }
   })
   it('asking for the list undoes nothing done while it is asked for: a Discard, its Undo, a save, one opened', async () => {
     const mem = memoryBackend()

@@ -9,10 +9,11 @@ import { Icon } from './icons'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
-import { draftAsOpened, draftBcc, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
-import type { NoText } from './source'
+import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
+import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
+import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, refreshAccounts, useAccounts } from './accounts'
@@ -25,7 +26,7 @@ import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
-import { droppedFiles, limitWords, MOST_FILES, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, receivedDropped, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 import { playSound } from './sounds'
@@ -190,16 +191,21 @@ export function MediaGrid({
   )
 }
 
-export function PersonPage() {
-  const [route] = useWindowRoute()
-  const threads = useThreads()
+/** Shows a conversation in Mail, opening Mail first if it was closed. */
+function useShowThread() {
+  const desk = useDesk()
   const publish = usePublish()
-  /** Shows a conversation in Mail, opening Mail first if it was closed. */
-  const showThread = (id: string) => {
+  return (id: string) => {
     askForThread(id)
     desk.open('mail')
     publish(SHOW_THREAD, { id })
   }
+}
+
+export function PersonPage() {
+  const [route] = useWindowRoute()
+  const threads = useThreads()
+  const showThread = useShowThread()
   const p = person(route || 'tess')
   const theirs = threads
     .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
@@ -317,6 +323,9 @@ export const blankWords = (blank: Blank): string =>
     : blank === 'nothing' ? 'Send this message with nothing written?'
       : 'This message has no subject. Send it anyway?'
 
+/** A draft in its window, or asked about at Send, for less than this can't have been sent from another device since (ms). */
+const SENT_FRESH_MS = 60_000
+
 /** What is said of a draft changed (or deleted) on another device as it is sent: [latest], its newer version can be opened; [noBcc], its Bcc was never read. */
 const versionWords = (latest: boolean, noBcc: boolean) =>
   [
@@ -326,6 +335,16 @@ const versionWords = (latest: boolean, noBcc: boolean) =>
 
 /** How long files no draft names are surely still kept: the service lets them go after a day (its OutgoingFiles). */
 const UNNAMED_MS = 12 * 3600_000
+
+/** Said below what is written while the draft is too large to keep (#445): the service's limit (MOST_DRAFT_BYTES). */
+export const TOO_LARGE = 'This draft is too large to save: it has over 10 MB of text. Shorten it, or attach the long part as a file.'
+/**
+ * Said as Send is pressed on one too large to send. Its text goes twice, as words and as they look, so one that can still
+ * be saved may be too large to send.
+ */
+export const TOO_LARGE_TO_SEND = 'Not sent. This message has too much text to send. Shorten it, or attach the long part as a file.'
+/** Asked as its window closes then. */
+export const CLOSE_TOO_LARGE = 'Mail can’t keep a draft with over 10 MB of text. If you close this window, what wasn’t saved will be lost.'
 
 export function Compose() {
   const [route] = useWindowRoute()
@@ -570,9 +589,10 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
   // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
-  // too: the quote is words alone.
+  // too, but for the small ones (`pictures`, below): the quote is words alone.
   const addTheirs = (theirs: readonly Attachment[]) => {
-    files.addReceived(theirs)
+    const full = files.addReceived(theirs)
+    if (full) setProblem(full)
     if (changed.current) save()
   }
   const lookForFiles = () => {
@@ -600,10 +620,20 @@ export function Compose() {
   // once the person has attached one of them again, as its name says.
   const theirFiles = thread?.messages[upTo]?.attachments ?? []
   const theirs = theirFiles.length
-  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
-  const leftOut = mode === 'forward' && textIn ? [
+  const small = thread?.messages[upTo]?.pictures ?? []
+  const missing = notAmong([...theirFiles, ...small], rows)
+  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && theirFiles.every(f => missing.includes(f))
+  // The original's small pictures, which aren't among its files, as most are logos: said, and attached if wanted (#149).
+  // Not while a file its draft named is still to be looked for: it may be one of them.
+  const pictures = mode === 'forward' && textIn && !files.forwards && !rows.some(r => r.id && !r.file) ? small.filter(p => missing.includes(p)) : []
+  // A draft made elsewhere that says more than Compose can hold: it stays as it is, and this is a second one.
+  // As its draft was kept when this window opened: one taken back from the Outbox has it too.
+  const [draftThen] = useState(() => kept ?? drafts.get(draftId.current))
+  const apart = (elsewhere ?? draftThen)?.apart === true
+  const leftOut = apart ? 'Some of this draft can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+    ...(pictures.length ? [pictures.length === 1 ? 'A small picture in the forwarded message’s text isn’t included.' : `${pictures.length} small pictures in the forwarded message’s text aren’t included.`] : []),
   ].join(' ') : ''
 
   const draft = () => {
@@ -716,8 +746,7 @@ export function Compose() {
    */
   const [madeElsewhere] = useState(() => {
     if (SOURCE !== 'service') return null
-    const before = kept ?? drafts.get(draftId.current)
-    return (elsewhere ? serverDraftOf(route) : (before?.openedFrom ?? before?.server)) ?? bccFrom
+    return (elsewhere ? serverDraftOf(route) : (draftThen?.openedFrom ?? draftThen?.server)) ?? bccFrom
   })
   // Its Message-ID as it was read: the sync puts its newer version in its place, found by this.
   const [madeAs] = useState(() => (elsewhere && madeElsewhere ? messageHolding(madeElsewhere)?.message.messageId : undefined))
@@ -736,9 +765,10 @@ export function Compose() {
     subject,
     open: true,
     modifiedAt: 0,
-    server: kept?.server ?? elsewhere?.server ?? null,
-    ...(kept?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
+    server: draftThen?.server ?? elsewhere?.server ?? null,
+    ...(draftThen?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
     ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
+    ...(apart ? { apart } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,
@@ -787,7 +817,8 @@ export function Compose() {
         if (isBlank(last)) void drafts.remove(last.id)
         else {
           drafts.change(last.id, () => ({ ...last, open: false }))
-          void drafts.flush(last.id)
+          // Still too large to keep (#445), closed as the person chose: what the service has of it stays.
+          void drafts.flush(last.id).then(() => drafts.leaveUnsaved(last.id))
         }
         leaveFiles()
       })
@@ -804,10 +835,10 @@ export function Compose() {
   const [problem, setProblem] = useState<string | null>(null)
   const [said, setSaid] = useState('')
   const removedToast = `removed:${draftId.current}`
-  const attach = (given: readonly File[], why: string | null = null, pasted = false) => {
+  const attach = (given: readonly File[], why: string | null = null, unnamed = false) => {
     const taken = files.rows.map(r => r.name)
     const named = given.map(file => {
-      const name = pasted ? pastedName(file, taken) : file.name
+      const name = unnamed ? pastedName(file, taken) : file.name
       taken.push(name)
       return { file, name }
     })
@@ -822,6 +853,8 @@ export function Compose() {
   }
   useCommand(Commands.attachFiles, choose)
   const over = useFileDrop(form, data => {
+    const received = receivedDropped(data)
+    if (received) return setProblem(files.addDragged(received))
     const { files: dropped, folders } = droppedFiles(data)
     attach(dropped, folders)
   })
@@ -844,6 +877,23 @@ export function Compose() {
       setSaid(came.current.length === 1 ? `${came.current[0]} is attached.` : `${came.current.length} files are attached.`)
       came.current = []
     })
+  /*
+   * Too large to keep (#445): said below what is written, until a change fits. Closing the window then would lose what
+   * isn't saved, so it asks first, Cancel the default, as closing Mail with messages in the Outbox does.
+   */
+  const tooLarge = useTooLarge(drafts, draftId.current)
+  const [closeAsked, setCloseAsked] = useState(false)
+  const closeAnyway = useRef(false)
+  useEffect(() => {
+    if (!id) return
+    // Measured as closing saves it, so one written just now, not yet tried, asks too.
+    return guardClose(id, () => {
+      if (finished.current || closeAnyway.current || !changed.current || !drafts.tooLargeToSave(draftId.current, { ...now(), open: false })) return true
+      setCloseAsked(true)
+      return false
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id])
   /** The window closes, its message kept: a file on its way still comes, and one that can't is said. */
   const leaveFiles = () =>
     sendFiles.leave(draftId.current, row => {
@@ -893,6 +943,17 @@ export function Compose() {
   // chooses: the newer version, or this one as this window shows it.
   const [versionAsked, setVersionAsked] = useState<{ readonly changed: boolean; readonly latest: string | null } | null>(null)
   const [checking, setChecking] = useState(false)
+  // Kept a while, the draft may have been sent from another device meanwhile (#179): asked at Send, and the person when it may have.
+  const [sentAsked, setSentAsked] = useState<SentElsewhere | null>(null)
+  const sendAgain = useRef(false)
+  const sentLooked = useRef(-Infinity)
+  const showThread = useShowThread()
+  const showSent = async ({ thread }: NonNullable<SentElsewhere['message']>) => {
+    setSentAsked(null)
+    await loadDraft(thread)
+    if (threadById(thread)) showThread(thread)
+    else toast.show({ message: 'Mail couldn’t open the sent message. Look for it in Sent.', tone: 'bad' })
+  }
   // Send waits for the draft's server: whether it was changed, or its Bcc once its account may be signed in to again (#364).
   const asksVersion = useRef(false)
   const versionKnown = useRef(false)
@@ -954,6 +1015,22 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
 
+  /** The message as it would go now. */
+  const outgoing = () => ({
+    to,
+    ...(cc.trim() ? { cc } : {}),
+    ...(bcc.trim() ? { bcc } : {}),
+    subject,
+    text: body.current?.text() ?? '',
+    html: written() ?? html.current ?? '',
+    sendId: sendId.current,
+    draft: draftId.current,
+    ...(files.rows.length ? { attachments: files.kept() } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(from ? { account: from } : {}),
+    ...(fromAddress ? { fromAddress } : {}),
+  })
+
   /*
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
    * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
@@ -1010,6 +1087,14 @@ export function Compose() {
       toast.show({ message: noOneWords({ bcc: bccShown }), tone: 'bad' })
       return
     }
+    // Every file listed goes, or nothing does. Said at once, whatever else is on its way (#158).
+    const not = files.rows.filter(r => r.state !== 'kept' && r.state !== 'coming')
+    if (not.length) {
+      const again = not.every(r => r.again)
+      refuse(`Not sent. ${not.length === 1 ? `“${not[0]!.name}” isn’t attached. ${again ? 'Try it again, or remove it' : 'Remove it'}` : `${not.length} files aren’t attached. ${again ? 'Try them again, or remove them' : 'Remove them'}`}, then send.`)
+      return
+    }
+    if (room?.over) return refuse(`Not sent. ${room.words}`)
     // One whose Send was pressed before, without the text, goes so again.
     if (coming && !without && !(noText === 'left' && kept?.sendId)) {
       if (noText === 'left') {
@@ -1022,17 +1107,11 @@ export function Compose() {
       return
     }
     goWithout.current = coming
-    // Every file listed goes, or nothing does.
     if (!waiting) lookForUnnamed()
     if (filesComing()) return wait()
     if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
-    const not = files.rows.filter(r => r.state !== 'kept')
-    if (not.length) {
-      const again = not.every(r => r.again)
-      refuse(`Not sent. ${not.length === 1 ? `“${not[0]!.name}” isn’t attached. ${again ? 'Try it again, or remove it' : 'Remove it'}` : `${not.length} files aren’t attached. ${again ? 'Try them again, or remove them' : 'Remove them'}`}, then send.`)
-      return
-    }
-    if (room?.over) return refuse(`Not sent. ${room.words}`)
+    // The service would refuse it, with this window closed (#454).
+    if (overLimit(JSON.stringify(outgoing()))) return refuse(TOO_LARGE_TO_SEND)
     const blank = body.current ? blankOf(subject, body.current.view.state.doc, files.rows.length > 0) : null
     if (blank && !answeredBlank.current) {
       setBlankAsked(blank)
@@ -1040,6 +1119,30 @@ export function Compose() {
     }
     if (!files.rows.length && !answered.current && body.current && speaks(subject, body.current.view.state.doc)) {
       setAsking(true)
+      return
+    }
+    // Written a while ago (kept, or not sent from the Outbox), it may have gone from another device since (#179). Not known, it goes.
+    if (SOURCE === 'service' && !sendAgain.current && (kept || restored || Date.now() - openedAt > SENT_FRESH_MS) && Date.now() - sentLooked.current > SENT_FRESH_MS) {
+      if (asksVersion.current) return
+      asksVersion.current = true
+      setChecking(true)
+      const versionAnswered = versionKnown.current
+      void draftSentElsewhere(draftId.current).then(sent => {
+        // Its window has gone, if only just: it is finished with a moment later, and says it wasn't sent.
+        if (finished.current || !form.current) return
+        asksVersion.current = false
+        setChecking(false)
+        if (!sent) {
+          sentLooked.current = Date.now()
+          // Send this version, pressed after a while, was the answer to what is asked next: not asked again.
+          versionKnown.current = versionAnswered
+          sendNow.current(without)
+          versionKnown.current = false
+          return
+        }
+        setWaiting(false)
+        setSentAsked(sent)
+      })
       return
     }
     // Opened from a draft made elsewhere: sent only if that one is still as it was read, or the person says so (#347).
@@ -1080,7 +1183,6 @@ export function Compose() {
     }
     if (!waiting) playSound('sent')
     if (waiting && leftOut && leftOut !== told.current) toast.show({ message: leftOut })
-    const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
     finished.current = true
@@ -1091,20 +1193,7 @@ export function Compose() {
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
     outbox.add({
-      message: {
-        to,
-        ...(cc.trim() ? { cc } : {}),
-        ...(bcc.trim() ? { bcc } : {}),
-        subject,
-        text: editor?.text() ?? '',
-        html: html.current ?? '',
-        sendId: sendId.current,
-        draft: draftId.current,
-        ...(files.rows.length ? { attachments: files.kept() } : {}),
-        ...(inReplyTo ? { inReplyTo } : {}),
-        ...(from ? { account: from } : {}),
-        ...(fromAddress ? { fromAddress } : {}),
-      },
+      message: outgoing(),
       route: keptRoute,
       // A message to Cc or Bcc alone is shown by who it goes to there.
       toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
@@ -1164,10 +1253,10 @@ export function Compose() {
       onPasteCapture={e => {
         if (!(e.target as Element).closest('.compose-body')) return
         const pasted = pastedFiles(e.clipboardData)
-        if (!pasted.length) return
+        if (!pasted.files.length) return
         e.preventDefault()
         e.stopPropagation()
-        attach(pasted, null, true)
+        attach(pasted.files, null, !pasted.named)
       }}
       onSubmit={e => {
         e.preventDefault()
@@ -1288,7 +1377,7 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || leftOut) && createPortal(
+      {editorBox && (!textIn || leftOut || tooLarge) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
           {!textIn && (
             <ForwardedText
@@ -1304,6 +1393,19 @@ export function Compose() {
             />
           )}
           {leftOut && <span role="status">{leftOut}</span>}
+          {tooLarge && <span role="status">{TOO_LARGE}</span>}
+          {pictures.length > 0 && !apart && (
+            <Button
+              size="small"
+              onClick={() => {
+                setProblem(files.addReceived(pictures))
+                save()
+                body.current?.focus()
+              }}
+            >
+              {pictures.length === 1 ? 'Attach it' : 'Attach them'}
+            </Button>
+          )}
         </div>,
         editorBox,
       )}
@@ -1376,6 +1478,28 @@ export function Compose() {
         }
       />
       <Sheet
+        open={sentAsked !== null}
+        onDismiss={() => setSentAsked(null)}
+        title="This may have been sent already"
+        description={sentAsked?.message ? 'A message that looks like this draft is in Sent. Sending this one could send it twice.' : 'Another device sent an earlier version of it. Sending this one could send it twice.'}
+        actions={
+          <>
+            {/* First, so focus starts on it: Return never sends it again. */}
+            <Button intent={sentAsked?.message ? undefined : 'default'} onClick={() => setSentAsked(null)}>Cancel</Button>
+            <Button
+              onClick={() => {
+                setSentAsked(null)
+                sendAgain.current = true
+                send(goWithout.current)
+              }}
+            >
+              Send anyway
+            </Button>
+            {sentAsked?.message && <Button intent="default" onClick={() => void showSent(sentAsked.message!)}>Show sent message</Button>}
+          </>
+        }
+      />
+      <Sheet
         open={versionAsked !== null}
         onDismiss={() => setVersionAsked(null)}
         title={versionAsked?.changed ? 'This draft was changed on another device' : 'This draft was changed or deleted on another device'}
@@ -1398,6 +1522,37 @@ export function Compose() {
               Send this version
             </Button>
             {versionAsked?.latest && <Button intent="default" onClick={() => openLatest(versionAsked.latest!)}>Open latest version</Button>}
+          </>
+        }
+      />
+      <Sheet
+        open={closeAsked}
+        onDismiss={() => setCloseAsked(false)}
+        title="This draft is too large to save"
+        description={CLOSE_TOO_LARGE}
+        actions={
+          <>
+            {/* First, so focus starts on it, and the default: Return never loses what is written. */}
+            <Button
+              intent="default"
+              onClick={() => {
+                setCloseAsked(false)
+                body.current?.focus()
+              }}
+            >
+              Cancel
+            </Button>
+            {/* Destructive: what wasn't saved goes, with no Undo (HIG §6). */}
+            <Button
+              intent="destructive"
+              onClick={() => {
+                setCloseAsked(false)
+                closeAnyway.current = true
+                if (id) desk.close(id)
+              }}
+            >
+              Close anyway
+            </Button>
           </>
         }
       />

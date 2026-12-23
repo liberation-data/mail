@@ -130,8 +130,38 @@ class ApiOutgoingTest {
     }
 
     @Test
+    fun `a PDF to send has a thumbnail and pages, as a received one does (#148)`() {
+        val pdf = ask("POST", "/api/outgoing?name=plan.pdf", Samples.pdf(pages = 2)).json()["id"].asText()
+        val thumb = ask("GET", "/api/outgoing/$pdf/thumb", with = null)
+        assertEquals(listOf("200", "image/jpeg", "nosniff"), listOf("${thumb.statusCode()}", thumb.headers().firstValue("Content-Type").get(), thumb.headers().firstValue("X-Content-Type-Options").get()))
+        assertContentEquals(thumb.body(), ask("GET", "/api/outgoing/$pdf/thumb").body())
+        assertEquals("""{"count":2,"of":2}""", ask("GET", "/api/outgoing/$pdf/pages").json().toString())
+        val first = ask("GET", "/api/outgoing/$pdf/pages/0")
+        assertEquals("image/jpeg", first.headers().firstValue("Content-Type").get())
+        assertTrue(first.body().size > thumb.body().size)
+        for (n in listOf("2", "-1", "x", "20", "0/1")) assertEquals(404, ask("GET", "/api/outgoing/$pdf/pages/$n").statusCode(), n)
+        assertEquals(404, ask("GET", "/api/outgoing/$pdf/thumb/0").statusCode())
+
+        val text = ask("POST", "/api/outgoing?name=a.txt", "hello".toByteArray()).json()["id"].asText()
+        for (what in listOf("thumb", "pages", "pages/0")) assertEquals(404, ask("GET", "/api/outgoing/$text/$what").statusCode(), what)
+        // Says it is a PDF and can't be drawn: no picture, and Quick Look says so.
+        val broken = ask("POST", "/api/outgoing?name=broken.pdf", "%PDF-1.7 no more".toByteArray()).json()["id"].asText()
+        assertEquals(404 to "no thumbnail", ask("GET", "/api/outgoing/$broken/thumb").said())
+        assertEquals(422 to "This PDF can’t be shown here. Open it in another app.", ask("GET", "/api/outgoing/$broken/pages").said())
+    }
+
+    @Test
+    fun `a PDF to send that is gone has no picture or pages, though they were drawn (#148)`() {
+        val pdf = ask("POST", "/api/outgoing?name=plan.pdf", Samples.pdf(pages = 1)).json()["id"].asText()
+        val drawn = listOf("thumb", "pages", "pages/0")
+        for (what in drawn) assertEquals(200, ask("GET", "/api/outgoing/$pdf/$what").statusCode(), what)
+        Files.delete(dir.resolve("outgoing/$pdf"))
+        for (what in drawn) assertEquals(404 to "no such file", ask("GET", "/api/outgoing/$pdf/$what").said(), what)
+    }
+
+    @Test
     fun `no path and no other address gives anything`() {
-        for (path in listOf("..%2Fmail.db/content", "%2e%2e/mail.db/content", "../mail.db", "x/content", "${"0".repeat(8)}-0000-0000-0000-000000000000/content", "content")) {
+        for (path in listOf("..%2Fmail.db/content", "%2e%2e/mail.db/content", "../mail.db", "x/content", "x/thumb", "..%2Fmail.db/pages", "x/pages/0", "${"0".repeat(8)}-0000-0000-0000-000000000000/content", "content")) {
             assertEquals(404, ask("GET", "/api/outgoing/$path").statusCode(), path)
         }
         for ((method, path) in listOf("DELETE" to "/api/outgoing/x", "PUT" to "/api/outgoing", "POST" to "/api/outgoing/x/content")) assertEquals(405, ask(method, path, ByteArray(1)).statusCode())

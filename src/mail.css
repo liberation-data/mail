@@ -5,7 +5,8 @@
   --mail-flag: #f29a1f;
   /* The flag drawn on a row: its hue, dark enough on light's white to be seen (3.5:1, where the flag's own is 2.2:1). */
   --mail-flag-mark: #c37902;
-  --mail-unread: var(--desk-accent);
+  /* The unread dot is a mark: Desk's accent mark, which holds 3:1 on every opaque ground for any accent (HIG §2). */
+  --mail-unread: var(--desk-accent-mark);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
   /* Dark's sidebar, under Desk's recessed ground, which is see-through in dark (desk#391). */
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
@@ -67,10 +68,9 @@ textarea {
 }
 
 /* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
-   macWindow). They keep their size when the page is zoomed, so the room for them is the page's pixels at its zoom. */
+   macWindow); the sidebar's part of it is theirs alone (.mail-side-head). */
 .mail-stage[data-host-frame] {
   --desk-host-bar-height: var(--mail-top-row);
-  --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
 }
 
 /* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
@@ -108,52 +108,44 @@ textarea {
 }
 
 /* New message, on the row of the search field and the reader's buttons: the padding a Desk toolbar has, above a control
-   of its height. The mailboxes scroll under it. */
+   of its height. The mailboxes scroll under it. On a Mac the window's own controls are over the first row (app.tsx,
+   macWindow), so there it is theirs alone, as in Apple Mail, and New message is on the row under it (#440): the empty
+   row is the top of the stage, which drags the window (Desk's host strip). */
 .mail-side-head {
   flex: none;
-  container-type: inline-size;
-  padding: var(--desk-space-2) var(--desk-space-2) 0;
-  /* On a Mac the window's own controls are over this row's start (app.tsx, macWindow). */
-  padding-inline-start: max(var(--desk-space-2), var(--desk-host-controls-width));
+  padding: calc(var(--desk-space-2) + var(--desk-host-bar-height)) var(--desk-space-2) 0;
   font-size: var(--desk-text-body);
-}
-
-.mail-side-head {
   display: flex;
   gap: var(--desk-space-1);
 }
 
+/* New message and New invitation (#238, #268) share the row's slack evenly, from each one's own width (#440): the pair
+   runs edge to edge as the mailboxes under them do, and the calendar is a button beside New message, not a speck at its
+   end. Neither is pushed narrower than its words. */
 .mail-side-head > .desk-button:first-child {
-  flex: 1;
+  flex: 1 1 auto;
   min-inline-size: 0;
 }
 
-/* New invitation (#238, #268): a button of New message's height and edge, never pushing it narrower than its words. Its
-   icon alone, square, until the row has room for "Invite" too (GNOME and Windows only; on a Mac it has no word). */
+/* New invitation: "Invite" beside its calendar while both buttons' words fit as drawn, in whatever font the machine has
+   (mailWindow, useFold), and its icon alone, from a square, where they don't. */
 .mail-side-head > .new-invite-button {
-  flex: none;
+  flex: 1 1 auto;
+  min-inline-size: var(--desk-control-height);
 }
 
-.mail-side-head > .new-invite-button:not([data-icon-only]) {
+.mail-side-head[data-invite-icon] > .new-invite-button {
+  flex: 1 1 var(--desk-control-height);
   padding: 0;
-  inline-size: var(--desk-control-height);
 }
 
-.new-invite-label {
+.mail-side-head[data-invite-icon] .new-invite-label {
   display: none;
 }
 
-/* Room for New message's icon and words, and the calendar's with "Invite" (about 15.5em of them at body size), with some
-   to spare so neither crowds the other. */
-@container (inline-size >= 17em) {
-  .mail-side-head > .new-invite-button:not([data-icon-only]) {
-    padding: 0 var(--desk-space-3);
-    inline-size: auto;
-  }
-
-  .new-invite-label {
-    display: inline;
-  }
+/* Their icons are never squeezed: the words give way, and then the steps (useFold), which read the icons as drawn. */
+.mail-side-head .desk-button-icon {
+  flex: none;
 }
 
 .new-message-label {
@@ -162,26 +154,14 @@ textarea {
   text-overflow: ellipsis;
 }
 
-/* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon: below 9.7em alone, and
-   below 12.5em with New invitation's square beside it, so its words aren't cut at the narrowest the sidebar drags to. */
-@container (inline-size < 9.7em) {
-  .mail-side-head > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+/* A sidebar too narrow for New message's icon and words too (a small window, large text) keeps the words rather than
+   the icon, so they aren't cut at the narrowest the sidebar drags to. */
+.mail-side-head[data-words] > .desk-button:first-child {
+  padding-inline: var(--desk-space-1);
 }
 
-@container (inline-size < 12.5em) {
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+.mail-side-head[data-words] > .desk-button:first-child .desk-button-icon {
+  display: none;
 }
 
 /* A new version (updatesView.tsx), under the mailboxes, which scroll above it. */
@@ -835,7 +815,7 @@ textarea {
   padding: var(--desk-space-3) var(--desk-space-4);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
-  border-inline-start: 3px solid var(--desk-accent);
+  border-inline-start: 3px solid var(--desk-accent-mark);
 }
 
 .messages {
@@ -1093,7 +1073,7 @@ textarea {
 .mail-quote {
   margin: 0 0 var(--desk-space-3);
   padding-inline-start: var(--desk-space-3);
-  border-inline-start: 2px solid var(--desk-accent);
+  border-inline-start: 2px solid var(--desk-accent-mark);
   color: var(--desk-muted);
 }
 
@@ -1859,6 +1839,12 @@ button.attached-open:focus-visible {
   object-fit: cover;
 }
 
+/* A white page has an edge on the white card. */
+.attached-thumb.page {
+  outline: 1px solid var(--desk-rule);
+  outline-offset: -1px;
+}
+
 .attached-doc {
   display: grid;
   place-content: center;
@@ -1942,7 +1928,7 @@ button.attached-open:focus-visible {
   display: grid;
   place-content: center;
   pointer-events: none;
-  border: 2px dashed var(--desk-accent);
+  border: 2px dashed var(--desk-accent-mark);
   border-radius: var(--desk-control-radius);
   background: color-mix(in srgb, var(--desk-surface) 80%, transparent);
 }
@@ -2156,7 +2142,7 @@ button.attached-open:focus-visible {
   text-align: center;
   color: var(--desk-ink);
 }
-.welcome > svg { color: var(--desk-accent); }
+.welcome > svg { color: var(--desk-accent-mark); }
 .welcome h1 { margin: 0; font-size: var(--desk-text-display); }
 .welcome p { margin: 0; max-width: var(--desk-measure); }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
@@ -2173,7 +2159,11 @@ button.attached-open:focus-visible {
 .account, .account-add { border-block-start: 1px solid var(--desk-rule); padding-block-start: var(--desk-space-5); }
 .account .settings-rows { gap: var(--desk-space-3); }
 .account-add { display: flex; flex-direction: column; gap: var(--desk-space-2); }
-.account-add p { margin: 0; }
+.account-add p, .gnome-accounts p { margin: 0; }
+.gnome-accounts ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--desk-space-3); }
+.gnome-accounts li { display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.gnome-account { display: flex; align-items: center; justify-content: space-between; gap: var(--desk-space-3); }
+.gnome-account > div { display: flex; flex-direction: column; min-inline-size: 0; overflow-wrap: anywhere; }
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
 .settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
 
@@ -2443,7 +2433,7 @@ button.attached-open:focus-visible {
   margin-block-end: var(--desk-space-3);
   padding: var(--desk-space-3) var(--desk-space-4);
   border: 1px solid var(--desk-rule);
-  border-inline-start: 3px solid var(--desk-accent);
+  border-inline-start: 3px solid var(--desk-accent-mark);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 6%, var(--desk-surface));
 }
@@ -2455,7 +2445,7 @@ button.attached-open:focus-visible {
 
 .invite-icon {
   flex: none;
-  color: var(--desk-accent);
+  color: var(--desk-accent-mark);
 }
 
 .invite.cancelled .invite-icon {
@@ -2534,7 +2524,7 @@ button.attached-open:focus-visible {
 /* The answer given: pressed, so it reads as chosen without words being the only sign (the line below says it too). */
 .invite-buttons [aria-pressed='true'] {
   background: color-mix(in srgb, var(--desk-accent) 18%, var(--desk-surface));
-  border-color: var(--desk-accent);
+  border-color: var(--desk-accent-mark);
   font-weight: 600;
 }
 

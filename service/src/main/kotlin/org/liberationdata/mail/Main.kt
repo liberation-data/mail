@@ -11,6 +11,7 @@ import org.liberationdata.mail.accounts.findOAuthClient
 import org.liberationdata.mail.accounts.findMicrosoftClient
 import org.liberationdata.mail.accounts.microsoftClientFiles
 import org.liberationdata.mail.accounts.MicrosoftSignIn
+import org.liberationdata.mail.accounts.OnlineAccounts
 import org.liberationdata.mail.graph.GraphClient
 import org.liberationdata.mail.accounts.oauthClientFiles
 
@@ -165,6 +166,8 @@ fun main(args: Array<String>) {
                 firstPages = firstPages,
                 // iCloud's, Zoho's and Google's address books, read only, once the window's first pages are out (#163, #178).
                 addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
+                // Never where a file is asked for: tests, which don't reach the person's own accounts.
+                gnome = if (System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file") OnlineAccounts() else null,
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)

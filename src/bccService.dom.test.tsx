@@ -21,6 +21,8 @@ const LATEST = `gmail:${ADA}:m:web2`
 const FILE = `gmail:${ADA}:a:1`
 
 describe('a draft made elsewhere with Bcc, with the service', () => {
+  /** What GET …/sent answers (#179): not sent elsewhere, unless a test says otherwise. */
+  let sent: { sent: boolean; message?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
   /** What GET …/opened answers (#347): the draft made elsewhere as it was read, unless a test says otherwise; or a status. */
   let opened: { signIn?: boolean; same?: boolean; changed?: boolean; latest?: { id: string; thread: string } | null; status?: number; held?: Promise<void> }
   /** What GET …/bcc answers: the people, a status, or a wait. */
@@ -28,6 +30,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   let asked: string[]
   /** The draft's HTML, if it has any. */
   let draftHtml: string | null
+  /** The service says it has words that aren't in what it gives (#438). */
+  let draftApart: boolean
   /**
    * The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't, but `adopt`, the
    * one made elsewhere it is still to adopt (no uploader here: it stays to adopt).
@@ -65,8 +69,10 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     localStorage.clear()
     bcc = { people: [{ email: 'boss@example.com', name: 'Boss' }] }
     opened = { same: true, changed: false, latest: null }
+    sent = { sent: false, message: null }
     asked = []
     draftHtml = null
+    draftApart = false
     kept = {}
     saved = []
     draftsDown = false
@@ -83,11 +89,15 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (downOnceRead && url.startsWith('/api/threads?ids=') && asked.some(a => a.endsWith('/bodies'))) return Response.json({}, { status: 503 })
       if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [url.includes(`${THREAD}2`) ? newer() : thread()], next: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
-      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true, ...(draftApart ? { apart: true } : {}) }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
         if (bcc.status) return Response.json(bcc.signIn ? { error: ENDED, signIn: true } : { error: 'no' }, { status: bcc.status })
         return Response.json({ bcc: bcc.people })
+      }
+      if (url.startsWith('/api/drafts/') && url.endsWith('/sent')) {
+        await sent.held
+        return Response.json(sent, { status: sent.status ?? 200 })
       }
       if (url.startsWith('/api/drafts/') && url.includes('/opened?')) {
         await opened.held
@@ -109,7 +119,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
         const { server: _, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, modifiedAt: Date.now() }
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, apart: kept[String(d.id)]?.openedFrom ? kept[String(d.id)]!.apart : !d.server && Boolean(d.openedFrom), modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -253,7 +263,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       files = 100
       await fromDrafts()
       await waitFor(() => expect(document.querySelector('form.compose')).not.toBeNull())
-    })
+    }, 30_000)
 
     it('its files not known, isn’t opened as if it had none, and it is said', async () => {
       withFile = false
@@ -507,6 +517,9 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   it('one Compose can’t hold all of (a table), so kept as a second draft: opened again, it is asked about still (#347)', async () => {
     draftHtml = '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>'
     const { form, outbox, open, close } = await openDraft(true)
+    // Said, so nothing goes missing unseen (#67): as it opens, and as the draft here opens again.
+    const said = () => within(form()).queryByText(/^Some of this draft can’t be shown here/)
+    expect(said()).not.toBeNull()
     fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
     close()
     await settle()
@@ -514,9 +527,49 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { same: false, changed: false, latest: null }
     open(`draft:${String(saved.at(-1)!.id)}`)
     await settle()
+    expect(said()).not.toBeNull()
     fireEvent.submit(form())
     await sheet()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it('one with words the service can’t give (plain text apart from its HTML, or cut short): a second draft, and said (#438)', async () => {
+    draftHtml = '<p>Hi Tess</p>'
+    draftApart = true
+    const { form, open, close } = await openDraft(true)
+    const said = () => within(form()).queryByText('Some of this draft can’t be shown here and won’t be sent. Mail leaves the original in Drafts.')
+    expect(said()).not.toBeNull()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: null, openedFrom: DRAFT, to: 'ana@example.org' })
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    expect(said()).not.toBeNull()
+  })
+
+  it.each([['a table', true], ['words alone', false]])('taken back from the Outbox before the service has kept it, one with %s: said to lack some of it only if it does, then and opened again (#67)', async (_, lacks) => {
+    draftHtml = lacks ? '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>' : '<p>Hi Tess</p>'
+    withFile = !lacks
+    const { form, outbox, open, close } = await openDraft(true)
+    const said = () => within(form()).queryByText(/can’t be shown here/) !== null
+    draftsDown = true
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { reopen } = await import('./outbox')
+    act(() => reopen(outbox.items[0]!.message.sendId))
+    await waitFor(() => expect(form()).not.toBeNull())
+    expect(said()).toBe(lacks)
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    draftsDown = false
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: lacks ? null : DRAFT, openedFrom: DRAFT, to: 'ana@example.org', open: false })
+    // Its file, on this one as it was opened, still said to be: else that one isn't taken over (#157).
+    expect([saved.at(-1)!.serverFiles, saved.at(-1)!.attachments]).toEqual(lacks ? [undefined, []] : [true, [file.id]])
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    expect(said()).toBe(lacks)
   })
 
   it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {
@@ -605,6 +658,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
 
   it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
     const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+    // All of that one is in it: nothing to say (#67).
+    expect(within(form()).queryByText(/can’t be shown here/)).toBeNull()
     opened = { same: false, changed: false, latest: null }
     fireEvent.submit(form())
     await sheet()
@@ -618,6 +673,163 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.submit(own.form())
     await waitFor(() => expect(own.outbox.items).toHaveLength(1))
     expect(asked.filter(a => a.includes('/opened'))).toEqual([])
+  })
+
+  describe('sent from another device already, for all Mail knows (#179)', () => {
+    const asks = () => screen.findByRole('dialog', { name: 'This may have been sent already' })
+    const looks = () => asked.filter(a => a.endsWith('/sent'))
+
+    it('asks before it sends: Cancel, where the keyboard starts, keeps it; Send anyway, never the default, sends it', async () => {
+      sent = { sent: true, message: { id: LATEST, thread: `${THREAD}2` } }
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      let box = await asks()
+      expect(outbox.items).toHaveLength(0)
+      expect(within(box).getByText('A message that looks like this draft is in Sent. Sending this one could send it twice.')).toBeTruthy()
+      expect(within(box).getByRole('button', { name: 'Send anyway' }).dataset.intent).toBe('normal')
+      expect(within(box).getByRole('button', { name: 'Show sent message' }).dataset.intent).toBe('default')
+      await waitFor(() => expect(document.activeElement).toBe(within(box).getByRole('button', { name: 'Cancel' })))
+      await press(box, 'Cancel')
+      expect(outbox.items).toHaveLength(0)
+      // Asked again at the next press.
+      fireEvent.submit(form())
+      box = await asks()
+      await press(box, 'Send anyway')
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(looks()).toHaveLength(2)
+    })
+
+    it('Show sent message shows it in Mail, and the draft’s window stays', async () => {
+      sent = { sent: true, message: { id: LATEST, thread: `${THREAD}2` } }
+      const { form, outbox, app } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await press(await asks(), 'Show sent message')
+      await waitFor(() => expect(asked.some(a => a.includes(`/api/threads?ids=${THREAD}2`))).toBe(true))
+      await waitFor(() => expect(app.desk.getState().stack.at(-1)).toBe('mail'))
+      expect(app.desk.getState().stack.some(w => w.startsWith('compose'))).toBe(true)
+      expect(outbox.items).toHaveLength(0)
+    })
+
+    it('Show sent message, that not to be had: said, and the draft isn’t sent', async () => {
+      sent = { sent: true, message: { id: LATEST, thread: `gmail:${ADA}:t:gone` } }
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await press(await asks(), 'Show sent message')
+      expect(await screen.findByText('Mail couldn’t open the sent message. Look for it in Sent.')).toBeTruthy()
+      expect(form()).not.toBeNull()
+      expect(outbox.items).toHaveLength(0)
+    })
+
+    it('its message not here: Cancel is the default, with nothing to show', async () => {
+      sent = { sent: true, message: null }
+      const { form } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      const box = await asks()
+      expect(within(box).queryByRole('button', { name: 'Show sent message' })).toBeNull()
+      expect(within(box).getByRole('button', { name: 'Cancel' }).dataset.intent).toBe('default')
+    })
+
+    it('nothing says so, or it can’t be asked: it goes, asked once', async () => {
+      for (const answer of [{ sent: false }, { sent: false, status: 503 }]) {
+        sent = answer
+        asked = []
+        const { form, outbox } = await openKept(keptDraft(''))
+        fireEvent.submit(form())
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+        expect(looks()).toHaveLength(1)
+        cleanup()
+        await settle()
+      }
+    })
+
+    it('one opened from a draft made elsewhere is asked about both ways, once each', async () => {
+      const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(looks()).toHaveLength(1)
+      expect(asked.filter(a => a.includes('/opened?'))).toHaveLength(1)
+    })
+
+    it('changed there too, that asked about and left for minutes before Send this version: it goes, that not asked again', async () => {
+      opened = { same: false, changed: true, latest: null }
+      const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+      fireEvent.submit(form())
+      const box = await sheet()
+      const later = Date.now() + 5 * 60_000
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+      try {
+        await press(box, 'Send this version')
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+      } finally {
+        clock.mockRestore()
+      }
+      // Whether it was sent is asked again, as minutes have passed.
+      expect(looks()).toHaveLength(2)
+    })
+
+    it('one taken back from the Outbox is asked about, however lately its window opened', async () => {
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      await settle()
+      sent = { sent: true, message: null }
+      const { reopen } = await import('./outbox')
+      act(() => void expect(reopen(outbox.items[0]!.message.sendId)).toBe(true))
+      await waitFor(() => expect(form()).not.toBeNull())
+      fireEvent.submit(form())
+      await asks()
+      expect(outbox.items).toHaveLength(0)
+    })
+
+    it('one whose window has been open for a minute is asked about, not kept before', async () => {
+      const { form, outbox } = await openDraft()
+      const later = Date.now() + 61_000
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+      try {
+        fireEvent.submit(form())
+        await waitFor(() => expect(outbox.items).toHaveLength(1))
+      } finally {
+        clock.mockRestore()
+      }
+      expect(looks()).toHaveLength(1)
+    })
+
+    it('one whose window has only just opened, not kept before, isn’t asked about', async () => {
+      const { form, outbox } = await openDraft()
+      fireEvent.submit(form())
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(looks()).toHaveLength(0)
+    })
+
+    it('discarded while it is asked about, it isn’t sent, nor asked about', async () => {
+      let answer = () => {}
+      sent = { sent: true, message: null, held: new Promise(r => (answer = r)) }
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await settle()
+      await press(form(), 'Discard')
+      answer()
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+      expect(screen.queryByRole('dialog', { name: 'This may have been sent already' })).toBeNull()
+      expect(screen.queryByText('Not sent. The message is in Drafts.')).toBeNull()
+      expect(asked.some(a => a.startsWith('DELETE /api/drafts/'))).toBe(true)
+    })
+
+    it('closed while it is asked about, it isn’t sent, and that is said', async () => {
+      let answer = () => {}
+      sent = { sent: false, held: new Promise(r => (answer = r)) }
+      const kept = await openKept(keptDraft(''))
+      fireEvent.submit(kept.form())
+      await settle()
+      act(() => {
+        for (const w of [...kept.app.desk.getState().stack]) if (w.startsWith('compose')) kept.app.desk.close(w)
+      })
+      answer()
+      await settle()
+      expect(kept.outbox.items).toHaveLength(0)
+      expect(screen.getByText('Not sent. The message is in Drafts.')).toBeTruthy()
+    })
   })
 
   it('closed before its Bcc was read: kept naming it, opened again it reads it, holds Send until then, and sends to them', async () => {

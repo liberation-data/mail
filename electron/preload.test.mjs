@@ -19,7 +19,6 @@ function load({ argv = [] } = {}) {
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
     ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
-    webFrame: { getZoomFactor: () => 1.2 },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
@@ -31,8 +30,6 @@ function load({ argv = [] } = {}) {
   }
   return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, invoked, heard }
 }
-
-it('preload: says how far the page is zoomed', () => expect(load().native.zoom()).toBe(1.2))
 
 it('preload: tells the page to record its swipes only when the app says so (MAIL_SWIPE_LOG)', () => {
   expect(load().native.swipeLog).toBe(false)
@@ -89,7 +86,8 @@ describe('preload: signing in', () => {
     const { native, invoked } = load()
     native.startSignIn()
     native.startSignIn('gmail:ada@example.org')
-    expect(invoked).toEqual([['mail:start-sign-in', null], ['mail:start-sign-in', 'gmail:ada@example.org']])
+    native.startSignIn(null, 'bob@example.org')
+    expect(invoked).toEqual([['mail:start-sign-in', null, null], ['mail:start-sign-in', 'gmail:ada@example.org', null], ['mail:start-sign-in', null, 'bob@example.org']])
   })
 
   it('asks for Microsoft’s sign-in on its own channel, naming the account signed in to again', () => {
@@ -107,6 +105,14 @@ describe('preload: the sign-in dialog’s Open Settings', () => {
     native.onOpenAccounts((...args) => told.push(args))
     heard['mail:open-accounts']({ sender: 'the app' })
     expect(told).toEqual([[undefined]])
+  })
+})
+
+describe('preload: what leaving would lose', () => {
+  it('tells the app how many messages wait, and how many drafts are too large to save', () => {
+    const { native, sent } = load()
+    native.outbox(2, 1)
+    expect(sent).toEqual([['mail:outbox', 2, 1]])
   })
 })
 

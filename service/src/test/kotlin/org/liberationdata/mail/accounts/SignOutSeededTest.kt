@@ -88,7 +88,7 @@ class SignOutSeededTest {
         val parts = path.split('/').filter { it.isNotEmpty() }
         val email = ex.requestHeaders.getFirst("Authorization").removePrefix("Bearer ")
         val full = "format=full" in ex.requestURI.query.orEmpty()
-        val call = when { parts.size == 4 -> "file"; parts.size == 2 && parts[0] == "messages" -> if (full) "body" else "headers"; else -> "" }
+        val call = when { parts.size == 4 -> "file"; parts.size == 2 && parts[0] == "messages" -> if (full) "body" else "headers"; parts.size == 2 && parts[0] == "threads" && full -> "body"; else -> "" }
         if (call == holds && synchronized(this) { after-- } <= 0) {
             reached.countDown()
             held.await(60, TimeUnit.SECONDS)
@@ -103,17 +103,20 @@ class SignOutSeededTest {
                 "id" to parts[1], "threadId" to "t${parts[1].drop(1).toInt() / 3}", "labelIds" to listOf("INBOX"), "internalDate" to (now - parts[1].drop(1).toLong() * 1000).toString(),
                 "payload" to mapOf("mimeType" to "multipart/mixed", "headers" to listOf("From" to "Ada <ada@example.org>", "To" to email, "Subject" to "Kiwi", "Message-ID" to "<${parts[1]}.$email>").map { (n, v) -> mapOf("name" to n, "value" to v) }),
             )
-            call == "body" -> mapOf("id" to parts[1], "payload" to Parts.part("", "multipart/mixed", parts = listOf(
-                Parts.part("0", "text/html", data = "<p>kiwi ${parts[1]}</p>"),
-                Parts.part("1", "text/plain", filename = "small.txt", data = "small"),
-                Parts.part("2", "application/pdf", filename = "big.pdf", attachmentId = "a2", size = 3),
-            )))
+            call == "body" && parts[0] == "threads" -> mapOf("messages" to (0 until messages).filter { "t${it / 3}" == parts[1] }.map { whole("m$it") })
+            call == "body" -> whole(parts[1])
             else -> emptyMap<String, Any>()
         }
         val bytes = json.writeValueAsBytes(body)
         ex.sendResponseHeaders(200, bytes.size.toLong())
         ex.responseBody.use { it.write(bytes) }
     }
+
+    private fun whole(id: String) = mapOf("id" to id, "payload" to Parts.part("", "multipart/mixed", parts = listOf(
+        Parts.part("0", "text/html", data = "<p>kiwi $id</p>"),
+        Parts.part("1", "text/plain", filename = "small.txt", data = "small"),
+        Parts.part("2", "application/pdf", filename = "big.pdf", attachmentId = "a2", size = 3),
+    )))
 
     @Test
     fun `signed out of at any moment, an account leaves nothing behind, and another keeps everything`() {
@@ -213,7 +216,7 @@ class SignOutSeededTest {
             messages = if (random.nextInt(4) == 0) 210 + random.nextInt(30) else 3 + random.nextInt(40)
             held = CountDownLatch(1)
             reached = CountDownLatch(1)
-            after = random.nextInt(when (moment.call) { "headers" -> messages; "file" -> 3; else -> minOf(messages, 6) })
+            after = random.nextInt(when (moment.call) { "headers" -> messages; "file" -> 3; else -> minOf((messages + 2) / 3, 6) }) // three bodies come in one answer
             holds = moment.call
             signIn()
             val file = outgoing.keep("mine.txt", ByteArrayInputStream("mine".toByteArray())).id

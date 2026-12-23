@@ -62,6 +62,8 @@ const keptOf = ({ id, name, type, size: bytes, kind }: KeptJson): Kept => ({
     kind: kind === 'photo' || kind === 'pdf' || kind === 'text' ? kind : 'file',
     size: size(bytes),
     url: `/api/outgoing/${encodeURIComponent(id)}/content`,
+    // A picture is shown itself: it is on this computer.
+    ...(kind === 'pdf' ? { thumbUrl: `/api/outgoing/${encodeURIComponent(id)}/thumb` } : {}),
     local: true,
     mimeType: type,
     tags: [],
@@ -167,8 +169,29 @@ export interface Row {
   readonly again?: boolean
 }
 
+/** A name near enough as the service keeps it (OutgoingFiles.safeName): a received file's own may be written otherwise (é as two characters, say). */
+const asKept = (name: string) => name.split(/[\\/]/).pop()!.normalize('NFC').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+
+/**
+ * Those of a forwarded message's [files] not among [rows]. A draft opened again names its files, not what they were made
+ * of: a row then stands for one file of its name, no more, as several may share one (a picture with none is image.png).
+ */
+export function notAmong(files: readonly Attachment[], rows: readonly Row[]): readonly Attachment[] {
+  const made = new Set(rows.map(r => r.received?.id))
+  const names = rows.filter(r => !files.some(f => f.id === r.received?.id)).map(r => asKept(r.name))
+  return files.filter(f => {
+    if (made.has(f.id)) return false
+    const at = names.indexOf(asKept(f.name))
+    if (at >= 0) names.splice(at, 1)
+    return at < 0
+  })
+}
+
 /** The most files the service takes on a message (its MAX_FILES). */
 export const MOST_FILES = 100
+/** Said when only [taken] of the [given] files fit on a message; null when all did. */
+const notTaken = (given: number, taken: number): string | null =>
+  taken < given ? `A message can have ${MOST_FILES} files at most. ${given - taken === 1 ? 'One wasn’t' : `${given - taken} weren’t`} attached.` : null
 /** How many are copied at a time: the rest wait their turn. */
 const AT_ONCE = 3
 
@@ -197,8 +220,10 @@ export interface MessageFiles {
   subscribe(listener: () => void): () => void
   /** Attaches files a person chose, in their order; gives why some weren't taken, if any. */
   add(files: readonly { readonly file: File; readonly name: string }[]): string | null
-  /** Puts a forwarded message's files on it. */
-  addReceived(files: readonly Attachment[]): void
+  /** Puts a forwarded message's files on it; gives why some weren't taken, if any. */
+  addReceived(files: readonly Attachment[]): string | null
+  /** Attaches a file of any message Mail has, by its id: a picture dragged from it (#158). Gives why it wasn't taken, if so. */
+  addDragged(id: string): string | null
   /** Takes one off (one on its way is cancelled); gives how to put it back. */
   remove(key: string): (() => void) | null
   again(key: string): void
@@ -224,6 +249,8 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
   const lists = new Map<string, MessageFiles & { drop(): void }>()
   /** Files kept, as they were last said: a message opened again shows its own at once. */
   const known = new Map<string, Kept>()
+  /** A received file, as its message says it is, when Mail has that at hand. */
+  const receivedFile = (id: string): Attachment => received(id) ?? { id, name: 'Attachment', kind: 'file', size: '', tags: [] }
   let running = 0
   const turns: (() => void)[] = []
   /** [work] in its turn, unless cancelled before. */
@@ -252,7 +279,7 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
       const key = crypto.randomUUID()
       if (value.startsWith(RECEIVED)) {
         const id = value.slice(RECEIVED.length)
-        const file = received(id) ?? { id, name: 'Attachment', kind: 'file' as const, size: '', tags: [] }
+        const file = receivedFile(id)
         asks.set(key, signal => backend.keepReceived(file, signal))
         return { key, name: file.name, state: 'coming', received: file }
       }
@@ -320,6 +347,18 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
       for (const r of added) run(r.key)
     }
 
+    const putReceived = (files: readonly Attachment[]) => {
+      const taken = files.slice(0, Math.max(0, MOST_FILES - rows.length))
+      put(
+        taken.map(file => {
+          const key = crypto.randomUUID()
+          asks.set(key, signal => backend.keepReceived(file, signal))
+          return { key, name: file.name, state: 'coming', received: file }
+        }),
+      )
+      return notTaken(files.length, taken.length)
+    }
+
     const list: MessageFiles & { drop(): void } = {
       forwards: named.includes(FORWARDED),
       get rows() {
@@ -341,34 +380,41 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
           }),
         )
         if (taken.length) told('changed')
-        return taken.length < files.length ? `A message can have ${MOST_FILES} files at most. ${files.length - taken.length === 1 ? 'One wasn’t' : `${files.length - taken.length} weren’t`} attached.` : null
+        return notTaken(files.length, taken.length)
       },
       addReceived(files) {
-        put(
-          files.slice(0, Math.max(0, MOST_FILES - rows.length)).map(file => {
-            const key = crypto.randomUUID()
-            asks.set(key, signal => backend.keepReceived(file, signal))
-            return { key, name: file.name, state: 'coming', received: file }
-          }),
-        )
+        // One dragged from the message before its files were known is on it already (#158).
+        const not = putReceived(files.filter(f => !rows.some(r => r.received?.id === f.id)))
         list.forwards = false
+        return not
+      },
+      addDragged(id) {
+        const not = putReceived([receivedFile(id)])
+        if (!not) told('changed')
+        return not
       },
       remove(key) {
         const at = rows.findIndex(r => r.key === key)
         const row = rows[at]
         if (!row) return null
         const before = rows.slice(0, at)
+        const had = new Set(rows.map(r => r.key))
         stop(key)
         set(rows.filter(r => r.key !== key))
         told('changed')
-        if (row.state !== 'kept') return null
+        // One being looked for, or that couldn't be, is still the service's; one on its way was cancelled, and one gone is no more.
+        if (!row.id || row.state === 'gone') return null
         return () => {
           if (rows.some(r => r.key === key) || rows.length >= MOST_FILES) return
+          // Attached again from the forwarded message since (#149): it is on it, once.
+          if (rows.some(r => !had.has(r.key) && r.received && (row.received ? r.received.id === row.received.id : asKept(r.received.name) === asKept(row.name)))) return
           // Where it was: after the nearest file before it that is still there.
           const after = before.findLast(r => rows.some(x => x.key === r.key))
           const to = after ? rows.findIndex(r => r.key === after.key) + 1 : 0
           set([...rows.slice(0, to), row, ...rows.slice(to)])
           told('changed')
+          // What was found of it while it was off went nowhere.
+          if (row.state === 'coming') void look([row.id!])
         }
       },
       again(key) {
@@ -446,7 +492,7 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
     get coming(): boolean {
       return [...lists.values()].some(l => l.coming)
     },
-    /** Resolves once nothing is on its way, or after [ms]: Mail is quitting, and waits a moment for the last of them. */
+    /** Resolves once nothing is on its way, or after [ms]: Mail is quitting, or about to ask of signing out, and waits a moment for the last of them. */
     async settled(ms: number): Promise<void> {
       const until = Date.now() + ms
       while ([...lists.values()].some(l => l.coming) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
@@ -478,19 +524,21 @@ export function droppedFiles(data: DataTransfer): { files: File[]; folders: stri
 /**
  * The files a paste holds, when they are what is pasted: none when there is text with them, as a spreadsheet's cells come
  * with a picture of themselves, unless the text only names them (a file copied in a file manager). HTML that says nothing
- * but shows a picture (a web page's, copied) is no text.
+ * but shows a picture (a web page's, copied) is no text. [named]: the text names them, so each has its own name, one called
+ * image.png too.
  */
-export function pastedFiles(data: DataTransfer): File[] {
+export function pastedFiles(data: DataTransfer): { readonly files: File[]; readonly named: boolean } {
   const files = [...data.files]
-  if (!files.length) return []
+  const none = { files: [], named: false }
+  if (!files.length) return none
   const named = (line: string) => {
     const last = decoded(line.trim()).split(/[\\/]/).pop()
     return files.some(f => f.name === last)
   }
   const lines = data.getData('text/plain').split(/\r?\n/).filter(l => l.trim())
-  if (lines.length) return lines.every(named) ? files : []
+  if (lines.length) return lines.every(named) ? { files, named: true } : none
   const html = data.getData('text/html')
-  return html && new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim() ? [] : files
+  return html && new DOMParser().parseFromString(html, 'text/html').body.textContent?.trim() ? none : { files, named: false }
 }
 
 /** A picture pasted has no name of its own (browsers call each image.png): it gets one, told apart from those there. */
@@ -506,12 +554,27 @@ export function pastedName(file: File, taken: readonly string[]): string {
 /** Marks a drag begun in Mail's own page: a browser gives a picture dragged from a page as a file too, a thumbnail's included. */
 const FROM_MAIL = 'application/x-liberation-mail'
 const holdsFiles = (data: DataTransfer | null): boolean => Boolean(data && [...data.types].includes('Files'))
+/** With it, the id of the received file dragged: a picture shown in its message, or a file's picture beside it. */
+const RECEIVED_FILE = 'application/x-liberation-mail-file'
+/** Whether a drag begun in Mail carries a received file, which a message can attach. Its id is only told as it is dropped. */
+export const carriesReceived = (data: DataTransfer | null): boolean => Boolean(data && [...data.types].includes(RECEIVED_FILE))
+export const receivedDropped = (data: DataTransfer): string | null => (carriesReceived(data) && data.getData(RECEIVED_FILE)) || null
+
+/** The received file [target] is the picture of; null for any other, one in a message being written among them, which is moved in it. */
+function receivedShown(target: EventTarget | null): string | null {
+  // By name: one in a message's frame is of another window's class.
+  const img = target as HTMLImageElement | null
+  if (img?.nodeName !== 'IMG' || img.closest('.compose')) return null
+  const id = /^\/api\/attachments\/([^/]+)\/(?:content|thumb)$/.exec(img.getAttribute('src') ?? '')?.[1]
+  return id ? decoded(id) : null
+}
+
 /** Whether a drag carries files from outside Mail, so Compose would attach what is dropped. */
 export const carriesFiles = (data: DataTransfer | null): boolean => holdsFiles(data) && ![...data!.types].includes(FROM_MAIL)
 
 /**
  * A file dropped on [target] where nothing takes it is let fall: a browser would open it in Mail's place. A drag begun
- * there is marked as Mail's own. Gives how to stop.
+ * there is marked as Mail's own, and with the received file it is of, if any. Gives how to stop.
  */
 export function letFilesFall(target: Window | Document): () => void {
   const stray = (event: Event) => {
@@ -522,7 +585,10 @@ export function letFilesFall(target: Window | Document): () => void {
   }
   const begun = (event: Event) => {
     const data = (event as DragEvent).dataTransfer
-    if (data?.types.length) data.setData(FROM_MAIL, '1')
+    if (!data?.types.length) return
+    data.setData(FROM_MAIL, '1')
+    const id = receivedShown(event.target)
+    if (id) data.setData(RECEIVED_FILE, id)
   }
   target.addEventListener('dragstart', begun)
   target.addEventListener('dragover', stray)

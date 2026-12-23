@@ -21,7 +21,7 @@
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
-//                   didn't take); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//                   didn't take, kept in the page's storage); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
 //                   (page-life.cjs)
 //   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
@@ -30,9 +30,7 @@
 //                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
-//   zoom()          how far the page is zoomed (View ▸ Zoom In), 1 when it isn't: a Mac's own window controls are not
-//                   scaled by it, so the page needs it to leave them room (--mail-zoom)
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 // What the app sends, alone: the event that carries it carries ipcRenderer.
 function hear(channel, listener) {
@@ -72,8 +70,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
   service: () => ipcRenderer.invoke('mail:service'),
   signIn: () => ipcRenderer.invoke('mail:sign-in'),
-  // Opens Google's sign-in page in the browser; gives {ok} or {error}. With an account's id: to read its contacts too.
-  startSignIn: contacts => ipcRenderer.invoke('mail:start-sign-in', contacts == null ? null : String(contacts)),
+  // Opens Google's sign-in page in the browser; gives {ok} or {error}. With an account's id: to read its contacts too; with an address: to sign in to that.
+  startSignIn: (contacts, email) => ipcRenderer.invoke('mail:start-sign-in', contacts == null ? null : String(contacts), email == null ? null : String(email)),
   // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
@@ -101,8 +99,8 @@ contextBridge.exposeInMainWorld('mailNative', {
     restart: () => updatesDo('restart'),
   },
   doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
-  // How many messages wait in the Outbox, so closing or quitting asks first.
-  outbox: count => ipcRenderer.send('mail:outbox', count),
+  // How many messages wait in the Outbox, and how many drafts are too large to save, so closing or quitting asks first.
+  outbox: (count, drafts) => ipcRenderer.send('mail:outbox', count, drafts),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
   // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
@@ -115,7 +113,6 @@ contextBridge.exposeInMainWorld('mailNative', {
         .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
     }),
   swipeLog: process.argv.includes('--mail-swipe-log'),
-  zoom: () => webFrame.getZoomFactor(),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),
     zoom: () => ipcRenderer.send('mail:window', 'zoom'),

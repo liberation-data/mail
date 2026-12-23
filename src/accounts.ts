@@ -24,6 +24,8 @@ export interface AccountJson {
   readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
+  /** Added from GNOME's Settings, which has its password (#308); signed-out: removed, or its mail turned off, there. */
+  readonly gnome?: boolean
   /** Its other addresses, the person's own too (#275), lower case. A service from before gives none. */
   readonly aliases?: readonly string[]
   /** Someone else's addresses it may send as (#275), lower case: offered in From, set apart, and never the person's own. A service from before gives none. */
@@ -60,6 +62,17 @@ export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !==
  * refused in words, saying to sign in again).
  */
 export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
+
+/** An account in GNOME's Settings that Mail can have (#308): an IMAP one is added as it is, a Google one through Mail's own sign-in. */
+export interface GnomeAccountJson {
+  readonly id: string
+  readonly email: string
+  readonly kind: 'imap' | 'google'
+  /** Whose mail, in words: Gmail, Zoho Mail, iCloud Mail, or a server's name. */
+  readonly service: string
+  readonly inMail: boolean
+}
+
 export interface SignInJson {
   readonly state: 'waiting' | 'signed-in' | 'failed' | 'cancelled'
   readonly email?: string | null
@@ -83,7 +96,7 @@ export interface AccountsJson {
 }
 
 interface Native {
-  readonly startSignIn?: (contacts?: string) => Promise<{ ok?: boolean; error?: string } | null>
+  readonly startSignIn?: (contacts?: string | null, email?: string) => Promise<{ ok?: boolean; error?: string } | null>
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
@@ -222,11 +235,13 @@ export async function signIn(
   cancelled: () => boolean = () => false,
   contacts?: string,
   microsoft?: { readonly again?: string },
+  /** For a sign-in to Google: the address it is for, filled in on Google's page. */
+  email?: string,
 ): Promise<{ email?: string; error?: string; cancelled?: true }> {
   const n = native()
   const start = microsoft ? n?.startMicrosoftSignIn : n?.startSignIn
   if (!start) return { error: 'Sign in from the Mail app: a browser tab can’t sign in.' }
-  const opened = await (microsoft ? start(microsoft.again) : contacts ? start(contacts) : start())
+  const opened = await (microsoft ? start(microsoft.again) : contacts ? start(contacts) : email ? n!.startSignIn!(null, email) : start())
   if (!opened?.ok) return { error: opened?.error ?? 'Mail couldn’t start the sign-in.' }
   for (let i = 0; i < 600; i++) {
     await wait(1000)
@@ -293,6 +308,60 @@ export async function suggestContacts(id: string, on: boolean, fetcher: typeof f
 export async function cancelContacts(id: string, fetcher: typeof fetch = fetch): Promise<void> {
   await write(fetcher, 'DELETE', `/api/accounts/sign-in?contacts=${encodeURIComponent(id)}`)
   await refreshAccounts(fetcher)
+}
+
+/** The accounts in GNOME's Settings that Mail can have; none on another desktop, or while GNOME doesn't say. */
+export async function gnomeAccounts(fetcher: typeof fetch = fetch): Promise<readonly GnomeAccountJson[]> {
+  try {
+    const res = await fetcher('/api/accounts/gnome')
+    return res.ok ? (((await res.json()) as { accounts?: readonly GnomeAccountJson[] }).accounts ?? []) : []
+  } catch {
+    return []
+  }
+}
+
+/** Adds one of GNOME's IMAP accounts, its password left there. Gives an error in words, or null. */
+export async function addGnomeAccount(id: string, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'POST', '/api/accounts/gnome', { id })
+  if (typeof res === 'string') return res
+  await changed(fetcher)
+  return null
+}
+
+/** Drafts that signing out would delete for good, and how many of them may have been sent from another device. */
+export interface DraftsLeft {
+  readonly notCopied: number
+  readonly maybeSent: number
+}
+
+/** The longest signing out waits to hear of an account's drafts, saving them here included (ms): the service gives copying them 10 s. A file on its way to one has had its moment before this (`askToLeave`). */
+const DRAFTS_WAIT_MS = 15_000
+
+/**
+ * Before signing out of an account: what is being written is saved (`save`: the account's drafts as the service now has them, each with its revision; null when it didn't take them all), its
+ * drafts are copied to its own Drafts, and how many still aren't there is given, and how many of those another device may have sent (#179). Null when that isn't known: the service
+ * can't count what it doesn't have, one written on while it looked included. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
+ * `unsaved`: its drafts too large to keep (#445), which the service hasn't as they are here, or at all: counted among them, once each.
+ */
+export async function draftsNotCopied(id: string, save: () => Promise<string | null>, unsaved: () => readonly string[] = () => [], fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
+  const ask = async () => {
+    const saved = await save()
+    const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`, { unsaved: unsaved() })
+    if (saved === null || typeof res === 'string') return null
+    const left = (await res.json()) as Partial<DraftsLeft>
+    if ((await save()) !== saved) return null
+    return typeof left.notCopied === 'number' ? { notCopied: left.notCopied, maybeSent: left.maybeSent ?? 0 } : null
+  }
+  return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])
+}
+
+/** What signing out would do to an account's drafts not in its own Drafts, as they are here ([left]; null: not known), to say before it is done; none when each is there. */
+export const draftsLost = (left: DraftsLeft | null): string => {
+  if (!left) return 'Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. '
+  const { notCopied: n, maybeSent } = left
+  if (n === 0) return ''
+  const sent = maybeSent === 0 ? '' : `${n === 1 ? 'It' : `${maybeSent} of them`} may have been sent from another device. `
+  return `${n === 1 ? '1 draft isn’t' : `${n} drafts aren’t`} in the account’s Drafts yet, and will be deleted. ${sent}`
 }
 
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
@@ -560,6 +629,10 @@ setChangePlace(changePlaceOf)
 
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
+  // GNOME has its password: what is wrong is put right there, and Mail goes on by itself.
+  if (a.gnome && a.state === 'signed-out') return 'This account was removed, or its mail was turned off, in GNOME’s Settings, so no new mail comes in. Turn it on there, under Online Accounts, and Mail will get new mail again.'
+  if (a.gnome && a.state !== 'signed-in')
+    return `${providerName(a)} turned down the password GNOME has${a.state === 'refused' ? ', so no new mail comes in' : ' for sending. New mail still comes in'}. Sign in to it again in GNOME’s Settings, under Online Accounts.`
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
   if (a.state === 'refused' && a.provider === 'microsoft') return 'Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused' && a.provider !== 'imap') return 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
@@ -586,7 +659,7 @@ export function contactsProblem(a: AccountJson): string | null {
   if (problem === 'unavailable') return 'Google Contacts isn’t set up for this copy of Mail yet, so Mail can’t read this account’s contacts. It looks again each day. Its mail still works.'
   if (problem === 'refused' && a.provider !== 'imap')
     return 'Mail no longer has Google’s permission to read this account’s contacts, so this was turned off. Turn it on to ask again. Its mail still works.'
-  if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again with a new app password. Its mail still works.`
+  if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again${a.gnome ? ' in GNOME’s Settings' : ''} with a new app password. Its mail still works.`
   return `Mail can’t read this account’s contacts at the moment and will try again later. People it read before are still suggested.`
 }
 

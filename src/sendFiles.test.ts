@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
-import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
-import type { Row } from './sendFiles'
-import { previewKind } from './attachments'
+import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, notAmong, pastedName, serviceFiles } from './sendFiles'
+import type { Kept, Row } from './sendFiles'
+import { pictureUrl, previewKind } from './attachments'
+import { pagesUrl } from './source'
 
 /* The files to send, against the service's answers (made up here), and what no window is needed to check. */
 
@@ -19,8 +20,19 @@ describe('the service’s files to send', () => {
     const kept = await serviceFiles(fetcher).keep(file, file.name, signal)
     expect(fetcher).toHaveBeenCalledWith('/api/outgoing?name=plan%20%26%20more.pdf', expect.objectContaining({ method: 'POST', body: file, signal }))
     expect(kept).toMatchObject({ id: ID, bytes: 2048, file: { id: `outgoing:${ID}`, name: 'plan & more.pdf', kind: 'pdf', size: '2 KB', url: `/api/outgoing/${ID}/content`, local: true } })
-    // Its pages aren't drawn by the service, as a received PDF's are.
-    expect(previewKind(kept.file)).toBe('none')
+    // Its picture and its pages are drawn by the service, as a received PDF's are (#148).
+    expect(previewKind(kept.file)).toBe('pdf')
+    expect(pictureUrl(kept.file)).toBe(`/api/outgoing/${ID}/thumb`)
+    expect(pagesUrl(kept.file.id)).toBe(`/api/outgoing/${ID}/pages`)
+    expect(pagesUrl(kept.file.id, 2)).toBe(`/api/outgoing/${ID}/pages/2`)
+    // The made-up mail's is in the page's memory only: no one draws it.
+    expect(previewKind((await memoryFiles().keep(new File(['x'], 'a.pdf', { type: 'application/pdf' }), 'a.pdf', signal)).file)).toBe('none')
+  })
+
+  it('a picture to send is shown itself, with no thumbnail asked for', async () => {
+    const { file } = await serviceFiles(async () => Response.json({ ...json, name: 'falls.jpg', type: 'image/jpeg', kind: 'photo' })).keep(new File(['x'], 'falls.jpg'), 'falls.jpg', quiet())
+    expect(file).not.toHaveProperty('thumbUrl')
+    expect(pictureUrl(file)).toBe(`/api/outgoing/${ID}/content`)
   })
 
   it('makes one of a received file by its id', async () => {
@@ -98,6 +110,49 @@ describe('the service’s files to send', () => {
   })
 })
 
+it('one removed while it is looked for, or as it couldn’t be, is put back, and looked for again; one gone isn’t (#158)', async () => {
+  const kept: Kept = { id: ID, bytes: 3, file: { id: `outgoing:${ID}`, name: 'plan.pdf', kind: 'pdf', size: '3 B', tags: [] } }
+  const backend = memoryFiles()
+  const answers: { ok(v: { files: Kept[]; missing: string[] }): void; no(e: Error): void }[] = []
+  const read = vi.spyOn(backend, 'read').mockImplementation(() => new Promise((ok, no) => void answers.push({ ok, no })))
+  const list = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }) }).open('d1', [ID])
+  list.start()
+  let putBack = list.remove(list.rows[0]!.key)!
+  // Found while it was off: it is asked for again as it comes back.
+  answers[0]!.ok({ files: [kept], missing: [] })
+  await Promise.resolve()
+  putBack()
+  expect(list.rows).toMatchObject([{ state: 'coming', id: ID }])
+  expect(read).toHaveBeenCalledTimes(2)
+  answers[1]!.no(new Error('away'))
+  await vi.waitFor(() => expect(list.rows[0]!.state).toBe('failed'))
+  putBack = list.remove(list.rows[0]!.key)!
+  putBack()
+  expect(list.rows).toMatchObject([{ state: 'failed', again: true, id: ID }])
+  list.again(list.rows[0]!.key)
+  answers[2]!.ok({ files: [], missing: [ID] })
+  await vi.waitFor(() => expect(list.rows[0]!.state).toBe('gone'))
+  expect(list.remove(list.rows[0]!.key)).toBeNull()
+})
+
+it('a received file dragged on a forward whose files aren’t known yet is on it once, when they are; no more are taken than fit (#158)', async () => {
+  const file = { id: 'gmail:me@example.org:m:1:a:1', name: 'falls.jpg', kind: 'photo' as const, size: '3 KB', tags: [] }
+  const other = { ...file, id: 'a-2', name: 'form.pdf' }
+  const lists = createSendFiles({ backend: memoryFiles(), drafts: createDrafts({ backend: memoryBackend() }), received: id => (id === file.id ? file : undefined) })
+  const list = lists.open('d1', ['forwarded:'])
+  expect(list.addDragged(file.id)).toBeNull()
+  expect(list.forwards).toBe(true)
+  expect(list.ids()).toEqual([`received:${file.id}`, 'forwarded:'])
+  expect(list.addReceived([file, other])).toBeNull()
+  expect(list.rows.map(r => r.name)).toEqual(['falls.jpg', 'form.pdf'])
+  const full = lists.open('d2', Array.from({ length: 100 }, (_, n) => `unfinished:${n}`))
+  const told = vi.fn()
+  full.watch(told)
+  expect(full.addDragged(file.id)).toBe('A message can have 100 files at most. One wasn’t attached.')
+  expect(full.rows).toHaveLength(100)
+  expect(told).not.toHaveBeenCalled()
+})
+
 it('quitting waits for a file on its way, but not for ever', async () => {
   const backend = memoryFiles()
   vi.spyOn(backend, 'keep').mockImplementation(() => new Promise(() => {}))
@@ -113,6 +168,39 @@ it('quitting waits for a file on its way, but not for ever', async () => {
   // Cancelled, nothing is waited for.
   list.remove(list.rows[0]!.key)
   expect(files.coming).toBe(false)
+})
+
+it('a forwarded message’s file is known among a draft’s by its name as the service keeps it', () => {
+  const file = (name: string) => ({ id: `a:${name}`, name, kind: 'photo' as const, size: '', tags: [] })
+  const row = (name: string): Row => ({ key: name, name, state: 'kept' })
+  const written = ['Cafe\u0301.png', 'at  9\u202fam.png', 'C:\\pics\\plan.png', 'a\u200eb.png'].map(file)
+  expect(notAmong(written, ['Caf\u00e9.png', 'at 9 am.png', 'plan.png', 'ab.png'].map(row))).toEqual([])
+  expect(notAmong(written, [row('other.png')])).toEqual(written)
+})
+
+it('Undo of removing a forwarded message’s file, attached again from it since, puts it on once (#149)', async () => {
+  const picture = { id: 'a:1', name: 'plan.png', kind: 'photo' as const, size: '4 KB', tags: [] }
+  const lists = createSendFiles({ backend: memoryFiles(), drafts: createDrafts({ backend: memoryBackend() }) })
+  const list = lists.open('d1', [])
+  const attached = async () => {
+    list.addReceived([picture])
+    await vi.waitFor(() => expect(list.coming).toBe(false))
+  }
+  await attached()
+  let putBack = list.remove(list.rows[0]!.key)!
+  putBack()
+  expect(list.rows).toHaveLength(1)
+  putBack = list.remove(list.rows[0]!.key)!
+  await attached()
+  putBack()
+  expect(list.rows).toHaveLength(1)
+  // In a draft opened again it is known by its name only.
+  const again = lists.open('d2', list.ids())
+  again.start()
+  putBack = again.remove(again.rows[0]!.key)!
+  again.addReceived([picture])
+  putBack()
+  expect(again.rows).toHaveLength(1)
 })
 
 it('a file just over the limit is never said to be at it; one gone or refused isn’t counted', () => {

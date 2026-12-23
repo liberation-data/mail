@@ -113,6 +113,8 @@ export interface BodyJson {
   readonly html: string | null
   readonly remoteImages: boolean
   readonly fetched: boolean
+  readonly pictures?: readonly AttachmentJson[]
+  readonly apart?: boolean
 }
 export interface HitJson {
   readonly thread: ThreadJson
@@ -152,7 +154,7 @@ export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id
 /** Where the service serves a file's thumbnail: a few KB, for the list, Media and a message's files. */
 export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/thumb`
 /** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
-export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
+export const pagesUrl = (id: string, n?: number) => `${id.startsWith('outgoing:') ? `/api/outgoing/${encodeURIComponent(id.slice('outgoing:'.length))}` : `/api/attachments/${encodeURIComponent(id)}`}/pages${n === undefined ? '' : `/${n}`}`
 
 const addresses = (people: readonly PersonJson[]): string => people.map(p => p.email).join(', ')
 
@@ -773,6 +775,29 @@ export async function draftAsOpened(draft: string, from: string, messageId?: str
   }
 }
 
+/** A draft another device may have sent: the message in Sent it looks to be, if that is here. */
+export interface SentElsewhere {
+  readonly message: { readonly id: string; readonly thread: string } | null
+}
+
+/** How long Send waits to hear whether another device sent the draft: the service looks at its server, then waits for a sync. */
+export const SENT_WAIT_MS = 15_000
+
+/**
+ * Asked before draft [draft] is sent: whether another device may have sent it already (#179). Null when nothing says so, or it
+ * couldn't be asked, which is no reason to keep a message from going. Never throws.
+ */
+export async function draftSentElsewhere(draft: string, fetcher: typeof fetch = fetch): Promise<SentElsewhere | null> {
+  try {
+    const res = await fetcher(`/api/drafts/${encodeURIComponent(draft)}/sent`, { signal: AbortSignal.timeout(SENT_WAIT_MS) })
+    if (!res.ok) return null
+    const { sent, message } = (await res.json()) as { sent?: boolean; message?: SentElsewhere['message'] }
+    return sent === true ? { message: message ?? null } : null
+  } catch {
+    return null
+  }
+}
+
 /** What each message gets from its body: the text (the snippet stays when there is none) and the safe HTML. */
 export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<Message>> {
   return new Map(
@@ -783,6 +808,9 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
+        ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : {}),
+        // Said either way: a body not fetched may have said so of the words kept meanwhile, and whole now, it has them all.
+        apart: b.apart === true,
         ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),
       },
     ]),

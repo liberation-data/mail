@@ -12,6 +12,7 @@ import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.drafts.wordsLeftOut
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -95,7 +96,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads?ids=<id>,<id>…     those threads, wherever they are; `missing` names the ids that are gone
  *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
- *                                       fetched yet are fetched now, ahead of the background
+ *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
+ *                                       its text too small to be among its files, when it has any; `apart`: true for a
+ *                                       draft that says more than these (its plain text cut short, or apart from its HTML)
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
@@ -146,6 +149,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
+ *   GET /api/drafts/<id>/sent     before a draft is sent: whether another device may have sent it already (#179), and as which message
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
@@ -176,6 +180,7 @@ import java.util.concurrent.TimeUnit
  *                                       gone; 502: its server didn't give it just now
  *   GET /api/outgoing?ids=<id>,<id>…    {files: [OutgoingJson], missing: [ids]}: a kept draft's files, by its attachments
  *   GET /api/outgoing/<id>/content      a file to send, as GET /api/attachments/<id>/content gives a received one
+ *   GET /api/outgoing/<id>/thumb        a PDF's to send: its first page small, drawn now; …/pages and …/pages/<n> as a received one's
  *   GET /api/outgoing/limit?account=<address>
  *                                       {account, bytes, file}: the most bytes of files a message from it may have (null: not
  *                                       known, or no limit said; an SMTP server is asked, which can take some seconds), and
@@ -257,7 +262,19 @@ data class ThreadJson(
     /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
     val split: String? = null,
 )
-data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
+data class BodyJson(
+    val id: String,
+    val text: String?,
+    val html: String?,
+    val remoteImages: Boolean,
+    val fetched: Boolean,
+    /** The pictures in its text too small to be listed as its files ([Attachments.listed]): a forward says it goes without them (#149). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    val pictures: List<AttachmentJson> = emptyList(),
+    /** A draft made elsewhere that says more than is here ([wordsLeftOut]): Compose opens it as a second one, and says so (#438). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    val apart: Boolean = false,
+)
 /**
  * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as an address.
  * `modifiedAt` is set by the service when it is kept.
@@ -304,8 +321,12 @@ data class DraftJson(
     val adopt: String? = null,
     /** The draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). A save's counts only as the first to name one: without [server], it is never adopted. */
     val openedFrom: String? = null,
+    /** Given back only: Compose can't hold all [openedFrom] says ([DraftNode.APART]), so this is a second draft, without that. Compose says so (#67). */
+    val apart: Boolean = false,
     /** Given back only: why it has no copy in its account's Drafts, in words to show, when its files are too large for one (#157). */
     val keptHere: String? = null,
+    /** Given back only: another device may have sent it (#179, [DraftNode.sentAs]). Its row says so, and Send asks first. */
+    val maybeSent: Boolean = false,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -453,6 +474,7 @@ class ApiServer(
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
+        if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
             return send(ex, 200, models.status(check = q["check"] == "1"))
@@ -620,19 +642,30 @@ class ApiServer(
     }
 
     /**
+     * GET /api/accounts/gnome: the accounts in GNOME's Online Accounts that Mail can have, {accounts: [{id, email, kind:
+     * imap|google, service, inMail}]}; none on another desktop. Apart from the list, which needn't wait for GNOME.
+     */
+    private fun gnomeJson(): Map<String, Any?> = mapOf("accounts" to accounts?.gnomeAccounts().orEmpty())
+
+    /**
      * The account writes, each needing the secret:
      *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser.
      *                                   JSON {contacts: <id>}: asks for that Google account's contacts as well, and turns them
-     *                                   on once Google says yes
+     *                                   on once Google says yes. JSON {email}: a sign-in to that address, filled in on Google's page
      *   DELETE /api/accounts/sign-in?contacts=<id>  gives that asking up
      *   POST /api/accounts/microsoft    starts a sign-in to a Microsoft account; gives {url}, Microsoft's page. JSON
      *                                   {again: <address>}: one Mail has, signed in to again
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
+     *   POST /api/accounts/gnome        JSON {id}: adds one of GNOME's IMAP accounts ([gnomeJson]), checked first; answers as imap's does
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
      *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
      *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
+     *   POST /api/accounts/<id>/drafts  before signing out: copies its drafts to its own Drafts, seconds at most, and gives
+     *                                   {notCopied, maybeSent}, how many aren't there as they are here (#66), and how many of
+     *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy.
+     *                                   JSON {unsaved: [draft id]}: its drafts Compose couldn't save, too large to keep (#445), counted too
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -643,8 +676,12 @@ class ApiServer(
         when {
             ex.requestMethod == "POST" && rest == "sign-in" -> {
                 if (!accounts.canSignIn) return send(ex, 503, mapOf("error" to "Mail has no Google sign-in set up (client_secret.json)."))
-                val contacts = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("contacts") else null
-                if (contacts == null || contacts.isMissingNode) return send(ex, 200, mapOf("url" to accounts.signIn()))
+                val asked = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull() else null
+                val contacts = asked?.path("contacts")
+                if (contacts == null || contacts.isMissingNode) {
+                    val email = asked?.path("email")?.takeIf { it.isTextual }?.asText()?.trim()?.lowercase()?.takeIf { '@' in it }
+                    return send(ex, 200, mapOf("url" to accounts.signIn(email)))
+                }
                 val url = accounts.askContacts(contacts.asText("")) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
                 send(ex, 200, mapOf("url" to url))
             }
@@ -658,6 +695,11 @@ class ApiServer(
                 send(ex, 200, mapOf("url" to accounts.signInMicrosoft(again?.trim()?.lowercase()?.takeIf { '@' in it })))
             }
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
+            ex.requestMethod == "POST" && rest == "gnome" -> {
+                if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+                val id = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("id")?.asText("").orEmpty()
+                added(ex) { accounts.addGnome(id) }
+            }
             ex.requestMethod == "PUT" && '/' !in rest -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val body = runCatching { json.readTree(ex.requestBody.readNBytes(16_384)) }.getOrNull()
@@ -683,6 +725,15 @@ class ApiServer(
                 val done = accounts.rename(rest, name) ?: return send(ex, 404, mapOf("error" to "no such account"))
                 send(ex, 200, done)
             }
+            ex.requestMethod == "POST" && rest.endsWith("/drafts") ->
+                try {
+                    // Ids only, a few hundred at most: anything else in it is not one.
+                    val asked = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull() else null
+                    val unsaved = asked?.path("unsaved")?.takeIf { it.isArray }?.mapNotNull { n -> n.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotEmpty() && it.length <= 128 } }?.distinct()?.take(500).orEmpty()
+                    accounts.draftsNotCopied(rest.removeSuffix("/drafts"), unsaved)?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                } catch (e: IOException) {
+                    notAsked(ex, rest.removeSuffix("/drafts"), e)
+                }
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
@@ -719,8 +770,13 @@ class ApiServer(
             smtpSecurity = text("smtpSecurity"),
             username = text("username"),
         )
+        added(ex) { accounts.addImap(request, password) }
+    }
+
+    /** Answers with the IMAP account [add] adds, or why it wasn't; null: there is none to add. */
+    private fun added(ex: HttpExchange, add: () -> AccountView?) {
         try {
-            send(ex, 200, accounts.addImap(request, password))
+            add()?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "This account is no longer in GNOME’s Settings, or its mail is switched off there."))
         } catch (e: ImapSettingsException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: ImapSignInException) {
@@ -871,6 +927,7 @@ class ApiServer(
             return send(ex, 200, mapOf("drafts" to store.drafts().map { it.json() }))
         }
         if (rest.endsWith("/opened") && DRAFT_ID.matches(rest.removeSuffix("/opened"))) return opened(ex, rest.removeSuffix("/opened"))
+        if (rest.endsWith("/sent") && DRAFT_ID.matches(rest.removeSuffix("/sent"))) return sentElsewhere(ex, rest.removeSuffix("/sent"))
         if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
         when (ex.requestMethod) {
             "GET" -> store.draft(rest)?.takeUnless(store::hasGone)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
@@ -957,13 +1014,24 @@ class ApiServer(
         send(ex, 200, mapOf("same" to now.same, "changed" to now.changed, "latest" to now.latest?.let { id -> store.messages(listOf(id)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
     }
 
-    /** 502: [account]'s server couldn't be asked about a draft made elsewhere, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
+    /**
+     * GET /api/drafts/<id>/sent: before Compose sends draft [id], whether another device may have sent it (#179). `sent`, and
+     * `message`, what it was most likely sent as, with its thread, or null when that isn't here. Not sent, for all Mail knows, when its server can't be asked.
+     */
+    private fun sentElsewhere(ex: HttpExchange, id: String) {
+        if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
+        val account = store.draft(id)?.account?.takeIf { it in shown() }
+        val found = account?.let { accounts?.draftSentElsewhere(it, id) }
+        send(ex, 200, mapOf("sent" to (found != null), "message" to found?.message?.let { store.messages(listOf(it)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
+    }
+
+    /** 502: [account]'s server couldn't be asked about a draft, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
     private fun notAsked(ex: HttpExchange, account: String, e: Exception) {
         val service = accounts?.serviceOf(account) ?: "the mail server"
         // As Settings shows it: with no sign-in kept there may be no work to ask at all.
         val state = accounts?.all()?.firstOrNull { it.id == account }?.state
         val signIn = when {
-            state == "signed-out" -> "Mail isn't signed in to ${Ids.emailOf(account)}. Sign in to it again in Settings › Accounts."
+            state == "signed-out" -> "Mail isn't signed in to ${Ids.emailOf(account)}. Sign in to it again ${accounts?.signInPlace(account)}."
             state == "refused" || e is DraftSignInRefused || SyncProblem.of(e) == SyncProblem.SIGN_IN -> signInEnded(account, service)
             else -> null
         }
@@ -978,8 +1046,8 @@ class ApiServer(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
-        adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt,
-        keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) },
+        adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt, apart = adopted == DraftNode.APART,
+        keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) }, maybeSent = sentAs != null,
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)
@@ -1006,8 +1074,32 @@ class ApiServer(
                 val (f, path) = files.file(rest.removeSuffix("/content")) ?: return send(ex, 404, mapOf("error" to "no such file"))
                 serve(ex, path, f.name, f.type, f.kind)
             }
+            OUTGOING_DRAWN.matches(rest) -> {
+                val (id, what, n) = OUTGOING_DRAWN.matchEntire(rest)!!.destructured
+                val (f, path) = files.file(id) ?: return send(ex, 404, mapOf("error" to "no such file"))
+                when {
+                    f.kind != FileKind.PDF -> send(ex, 404, mapOf("error" to "not a PDF"))
+                    what == "thumb" -> outgoingThumb(ex, f, path)
+                    n.isEmpty() -> sendPageCount(ex, path)
+                    else -> sendPage(ex, outgoingKey(id), n) { path }
+                }
+            }
             else -> send(ex, 404, mapOf("error" to "no such file"))
         }
+    }
+
+    /** What [pages] keeps a file to send by: never a received file's id. */
+    private fun outgoingKey(id: String) = "outgoing:$id"
+
+    /** A PDF to send, small, for Compose: drawn when it is shown and kept in memory only, as most are sent and gone soon. */
+    private fun outgoingThumb(ex: HttpExchange, f: OutgoingFileNode, path: java.nio.file.Path) {
+        val key = outgoingKey(f.id)
+        val jpeg = pages.get(key, THUMB) ?: when (val t = Thumbnailer.thumbnail(path, f.type, f.name)) {
+            is Drawn.Made -> t.value.also { pages.put(key, THUMB, it) }
+            Drawn.None -> return send(ex, 404, mapOf("error" to "no thumbnail"))
+            Drawn.Busy -> return send(ex, 503, mapOf("error" to BUSY_DRAWING))
+        }
+        sendJpeg(ex, jpeg, "private, max-age=86400")
     }
 
     private fun keepOutgoing(ex: HttpExchange, files: OutgoingFiles, q: Map<String, String>) {
@@ -1248,7 +1340,7 @@ class ApiServer(
     /** What to say when a send, a change or a question about a draft finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
     private fun signInEnded(account: String, service: String, so: String = ""): String {
         accounts?.run(account)?.syncSoon()
-        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."
+        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again ${accounts?.signInPlace(account) ?: "in Settings › Accounts"}."
     }
 
     private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }
@@ -1358,7 +1450,8 @@ class ApiServer(
             // A blank text part beside the HTML says nothing: the HTML's words, or a forward would hold only the snippet.
             val text = b?.text?.takeUnless(String::isBlank) ?: html?.let { HtmlSafety.text(it).take(ContentFetcher.MAX_TEXT) } ?: b?.text
             val safe = html?.let { HtmlSafety.sanitize(it) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
-            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true)
+            val small = atts[m.id].orEmpty().filter { it.inline == true && it.listed != true && it.mimeType.orEmpty().startsWith("image/", ignoreCase = true) }
+            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true, small.map(::attachmentJson), apart = b != null && Gmail.DRAFT in m.labelIds.orEmpty() && wordsLeftOut(b))
         }
     }
 
@@ -1437,10 +1530,14 @@ class ApiServer(
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
         val (_, path) = localFile(ex, id, shown) ?: return
+        sendPageCount(ex, path)
+    }
+
+    private fun sendPageCount(ex: HttpExchange, path: java.nio.file.Path) {
         when (val n = Thumbnailer.pageCount(path)) {
             is Drawn.Made -> send(ex, 200, mapOf("count" to n.value.first, "of" to n.value.second))
             Drawn.None -> send(ex, 422, mapOf("error" to "This PDF can’t be shown here. Open it in another app."))
-            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to BUSY_DRAWING))
         }
     }
 
@@ -1451,16 +1548,21 @@ class ApiServer(
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
+        sendPage(ex, a.id, n) { localFile(ex, id, shown)?.second }
+    }
+
+    /** Page [n] of the PDF kept in [pages] by [key], its file asked of [at] only when it has to be drawn; [at] answers itself when there is none. */
+    private fun sendPage(ex: HttpExchange, key: String, n: String, at: () -> java.nio.file.Path?) {
         val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
-        pages.get(a.id, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
-        val (_, path) = localFile(ex, id, shown) ?: return
+        pages.get(key, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
+        val path = at() ?: return
         when (val page = Thumbnailer.page(path, index)) {
             is Drawn.Made -> {
-                pages.put(a.id, index, page.value)
+                pages.put(key, index, page.value)
                 sendJpeg(ex, page.value, "private, max-age=3600")
             }
             Drawn.None -> send(ex, 404, mapOf("error" to "no such page"))
-            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to BUSY_DRAWING))
         }
     }
 
@@ -1587,6 +1689,11 @@ class ApiServer(
     }
 
     private companion object {
+        /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
+        private val OUTGOING_DRAWN = Regex("([^/]+)/(thumb|pages)(?:(?<=pages)/([^/]+))?")
+        /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
+        private const val THUMB = -1
+        private const val BUSY_DRAWING = "Mail is busy drawing other files. Try again in a moment."
         /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */

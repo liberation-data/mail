@@ -16,7 +16,9 @@
  * and every 10 s while the draft is there; meanwhile its text is copied to the page's own storage (owner-only, in
  * the app's profile), so it survives Mail quitting with the service away, and is saved from there at the next start.
  * The copy is deleted once the service has it. One refused for good (409: sent; 422: its account isn't signed in;
- * 404, 410: gone) isn't tried again. A Discard the service can't take now is tried again the same way, in the same
+ * 404, 410: gone) isn't tried again. One too large to keep (over MOST_DRAFT_BYTES, the service's 413: #445) isn't sent
+ * again until it changes, and Compose says so: it stays listed with what it says here, `flushAll` names it as not
+ * saved, and a change that brings it under the limit is saved as any other. A Discard the service can't take now is tried again the same way, in the same
  * order as the draft's saves (so an Undo after it still lands after it), and noted here too (its id and revision), so
  * a quit before the service answers doesn't bring the draft back: the next start makes it before anything is listed.
  * An Undo calls it off.
@@ -87,8 +89,12 @@ export interface Draft {
    * before it sends (#347). The service keeps the first a save names, and gives it back. Null or absent: none.
    */
   readonly openedFrom?: string | null
+  /** Compose can't hold all that one says (`composeKeeps`, `Message.apart`), so this is a second draft, without that: Compose says so (#67). The service gives it back, from `server` (a save's is ignored). */
+  readonly apart?: boolean
   /** The service's only (a save's is ignored): why it isn't in its account's Drafts too, in words, when its files are too large (#157). */
   readonly keptHere?: string | null
+  /** The service's only (a save's is ignored): another device may have sent it (#179). Send asks first. */
+  readonly maybeSent?: boolean
 }
 
 /** A draft as Compose reads it: its revision is given as it is saved. */
@@ -100,7 +106,8 @@ export interface DraftBackend {
   /**
    * The draft as kept: this one, or (its `rev` not newer) the newer one kept already. Null when it is refused for good
    * (409: its message was sent; 422: its account isn't signed in; 404, 410: it is gone; one the service can't keep).
-   * Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx, 408, 429): tried again.
+   * Rejects (`NotSavedYet`) when it couldn't be saved now (away, too slow, a 5xx, 408, 429): tried again; and
+   * (`TooLarge`) when it is too large to keep (413): tried again only once it changes.
    */
   save(draft: Draft): Promise<Draft | null>
   /**
@@ -113,6 +120,20 @@ export interface DraftBackend {
 
 /** A save that couldn't be made now, and is tried again: the service away, too slow, or failing (5xx, 408, 429). */
 export class NotSavedYet extends Error {}
+
+/** A save too large to keep (#445): over MOST_DRAFT_BYTES, or the service's 413. Not tried again until the draft changes. */
+export class TooLarge extends Error {}
+
+/**
+ * The most a draft may be, saved: the service's own limit (ApiServer.MAX_SEND_BYTES), measured as it measures it, in
+ * UTF-8 bytes of the whole save as sent (`JSON.stringify`), every field and its JSON escapes with it. Not JS string
+ * length: an "é" is one of those and two bytes.
+ */
+export const MOST_DRAFT_BYTES = 10 * 1024 * 1024
+
+/** Whether a save's body is over MOST_DRAFT_BYTES: no string is fewer bytes than its length, nor more than three times it. */
+export const overLimit = (body: string): boolean =>
+  body.length > MOST_DRAFT_BYTES || (body.length * 3 > MOST_DRAFT_BYTES && new TextEncoder().encode(body).length > MOST_DRAFT_BYTES)
 
 /** How long a save waits for the service. */
 export const SAVE_TIMEOUT_MS = 10_000
@@ -130,13 +151,16 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
       try {
         // keepalive: a save made as the page goes (pagehide) still reaches the service.
         const body = JSON.stringify(draft)
+        // The service would only say 413 for it, once all of it had been sent.
+        if (overLimit(body)) throw new TooLarge()
         const signal = AbortSignal.timeout(SAVE_TIMEOUT_MS)
         const res = await fetcher(url(draft.id), { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body, keepalive: body.length < 60_000, signal })
         if (res.ok) return (await res.json()) as Draft
         if (res.status >= 500 || res.status === 408 || res.status === 429) throw new NotSavedYet(`HTTP ${res.status}`)
+        if (res.status === 413) throw new TooLarge()
         return null
       } catch (e) {
-        throw e instanceof NotSavedYet ? e : new NotSavedYet('not reached')
+        throw e instanceof NotSavedYet || e instanceof TooLarge ? e : new NotSavedYet('not reached')
       }
     },
     async remove(id, rev) {
@@ -155,6 +179,7 @@ export function serviceBackend(fetcher: typeof fetch = fetch): DraftBackend {
 /**
  * Drafts kept in memory only, gone with the page: the made-up mail's, and the tests'. A removal leaves a tombstone as
  * the service's does after a Discard (a save no newer is refused, a newer one is Undo); it has no sends to tell apart.
+ * It keeps none too large for the service (MOST_DRAFT_BYTES), so the made-up mail says so as real mail does.
  */
 export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly kept: Map<string, Draft> } {
   const kept = new Map<string, Draft>()
@@ -164,6 +189,7 @@ export function memoryBackend(now = () => Date.now()): DraftBackend & { readonly
     kept,
     list: async () => [...kept.values()].sort((a, b) => b.modifiedAt - a.modifiedAt),
     save: async d => {
+      if (overLimit(JSON.stringify(d))) throw new TooLarge()
       const gone = removed.get(d.id)
       if (gone !== undefined && d.rev <= gone) return null
       removed.delete(d.id)
@@ -289,7 +315,7 @@ export function isDraft(v: unknown): v is Draft {
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
     typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) && (d.serverFiles === undefined || typeof d.serverFiles === 'boolean') &&
-    (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom))
+    (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom)) && (d.apart === undefined || typeof d.apart === 'boolean')
   )
 }
 
@@ -393,6 +419,15 @@ export function createDrafts({
   const removeFailures = new Map<string, number>()
   /** The revision each draft's latest Discard names: an answer to an earlier one (before an Undo) arms no retry. */
   const removeRevs = new Map<string, number>()
+  /** Drafts whose newest version is too large to keep (#445): shown as written, not saved, until a change fits. */
+  const big = new Set<string>()
+  /** Marked too large to keep, or not: its listeners told of the change. */
+  const sized = (id: string, tooLarge: boolean) => {
+    if (big.has(id) === tooLarge) return
+    if (tooLarge) big.add(id)
+    else big.delete(id)
+    listeners.forEach(l => l())
+  }
   /** A Discard waiting to be tried again is called off (Undo): its draft is kept again, above the revision it named. */
   const callOffRemoval = (id: string) => {
     clearTimeout(removeTimers.get(id))
@@ -409,9 +444,14 @@ export function createDrafts({
     revs.set(id, rev)
     return { ...d, rev }
   }
-  /** Kept here until the service has it, unless the copy here is as new already. */
+  /**
+   * Kept here until the service has it, unless the copy here is as new already. Not one too large to keep (#445): the
+   * service would refuse it, and it would take the place of an earlier copy, whose words a crash would then lose. It is
+   * marked so at once: its own save may wait behind one the service is slow to answer, longer than quitting does (#454).
+   */
   const copy = (d: Draft) => {
     if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0)) return
+    if (overLimit(JSON.stringify(d))) return sized(d.id, true)
     copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
     copyRevs.set(d.id, d.rev)
   }
@@ -465,11 +505,21 @@ export function createDrafts({
       let kept: Draft | null
       try {
         kept = await backend.save(draft)
-      } catch {
+      } catch (e) {
         // A newer version read since is on its way, and is tried again as its own.
         const newer = unanswered.get(id) !== draft
         if (!newer) unanswered.delete(id)
+        if (e instanceof TooLarge) {
+          // Not kept here either, as the next start would only be refused it again; an earlier copy here (the service
+          // away) stays, so a crash keeps those words. Listed as written, and saved again as it changes; one not shown
+          // (a copy read at start) is let go, as one refused is.
+          failures.delete(id)
+          if (copyRevs.get(id) === draft.rev) uncopy(id)
+          if (!gone.has(id) && !newer) sized(id, items.some(x => x.id === id))
+          return
+        }
         if (gone.has(id)) return
+        if (!newer) sized(id, false)
         copy(draft)
         if (newer) return
         // Tried again as the draft is then, as a new revision.
@@ -484,6 +534,8 @@ export function createDrafts({
       }
       if (unanswered.get(id) === draft) unanswered.delete(id)
       failures.delete(id)
+      // A newer version on its way says for itself.
+      if (!unanswered.has(id)) sized(id, false)
       // Kept (this version, or a newer one kept already), or refused for good: a copy no newer isn't needed.
       uncopy(id, draft.rev)
       if (gone.has(id)) return
@@ -556,6 +608,7 @@ export function createDrafts({
     unanswered.delete(id)
     uncopy(id)
     drop(id)
+    sized(id, false)
     // Noted before it is asked for, so a quit while it is on its way still makes it at the next start.
     copies?.putRemoval(id, rev)
     return removal(id, rev)
@@ -614,20 +667,25 @@ export function createDrafts({
     },
     /**
      * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
-     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
-     * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260).
+     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays, and one
+     * too large to keep (a Discard of it undone), which only this page has.
+     * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260);
+     * and its `maybeSent`, which it finds out in between saves (#179).
      */
     async refresh(): Promise<void> {
-      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
+      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id) && !big.has(d.id)
       const asked = items.filter(settled)
       const before = new Set(items)
       const listed = await backend.list()
       const held = new Set(listed.map(d => d.id))
       const went = asked.filter(d => !held.has(d.id) && settled(d) && items.includes(d))
       // Not one with a save still to come, on its way, or answered while the list was asked for: its answer says.
-      const adopts = new Map(listed.map(d => [d.id, d.adopt || null]))
-      const quiet = (d: Draft) => before.has(d) && !pending.has(d.id) && !chains.has(d.id) && adopts.has(d.id) && adopts.get(d.id) !== (d.adopt || null)
-      if (went.length || items.some(quiet)) set(items.filter(d => !went.includes(d)).map(d => (quiet(d) ? { ...d, adopt: adopts.get(d.id) } : d)))
+      const theirs = new Map(listed.map(d => [d.id, { adopt: d.adopt || null, maybeSent: d.maybeSent === true }]))
+      const quiet = (d: Draft) => {
+        const now = before.has(d) && !pending.has(d.id) && !chains.has(d.id) && theirs.get(d.id)
+        return !!now && (now.adopt !== (d.adopt || null) || now.maybeSent !== (d.maybeSent === true))
+      }
+      if (went.length || items.some(quiet)) set(items.filter(d => !went.includes(d)).map(d => (quiet(d) ? { ...d, ...theirs.get(d.id) } : d)))
     },
     /** A change to a draft: it is saved `delay` after the last one, UNSAVED_MS after the first at most, as `read` gives it then. */
     change(id: string, read: () => DraftInput) {
@@ -659,13 +717,18 @@ export function createDrafts({
     /**
      * Every change not yet saved, now (Mail quitting, the page going), each copied here as it is read, in case the
      * service doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service
-     * didn't take.
+     * didn't take, or hasn't answered for yet: one written on, or saved again above a newer version, since this began;
+     * and those too large to keep (#445), which the service hasn't as they are here.
      */
     flushAll(): Promise<string[]> {
       runClosings()
       const saving = [...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))
       for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
-      return Promise.all(saving).then(() => [...pending.keys()].filter(id => !gone.has(id)))
+      return Promise.all(saving).then(() => {
+        // Those asked for since are copied too: Mail may quit before they are answered.
+        for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
+        return [...new Set([...pending.keys(), ...unanswered.keys(), ...big])].filter(id => !gone.has(id))
+      })
     },
     /** A window showing the draft has opened: listed as open at once, and a closing of it just before is called off. */
     opened(id: string) {
@@ -686,6 +749,43 @@ export function createDrafts({
           run()
         }, 0),
       })
+    },
+    /** Drafts kept here when the service was away that haven't been read since Mail started ([load]): it may not have them. */
+    get unread(): readonly Draft[] {
+      return (copies?.list() ?? []).filter(c => !copyRevs.has(c.id) && !gone.has(c.id))
+    },
+    /** Whether its newest version is too large to keep (#445): Compose says so, and asks before its window closes. */
+    tooLarge: (id: string): boolean => big.has(id),
+    /** Whether this, saved now as the draft's next revision, would be too large to keep: measured as its save is. */
+    tooLargeToSave: (id: string, d: DraftInput): boolean => overLimit(JSON.stringify({ ...d, rev: (revs.get(id) ?? 0) + 1 })),
+    /** The drafts too large to keep, by id. */
+    get tooLargeIds(): readonly string[] {
+      return [...big]
+    },
+    /**
+     * Its window closed with the draft too large to keep, as the person chose (#445): what the service keeps of it, an
+     * earlier version, stays, closed, in Drafts; none kept, it goes. What only this page had of it is let go.
+     */
+    async leaveUnsaved(id: string): Promise<void> {
+      // Opened again from Drafts, and written on, before its last save was answered: that says.
+      if (!big.has(id) || pending.has(id) || unanswered.has(id)) return
+      clearTimeout(timers.get(id))
+      timers.delete(id)
+      changedAt.delete(id)
+      retries.delete(id)
+      sized(id, false)
+      uncopy(id)
+      // After any save of it still on its way. The service away, it leaves the list: what the service has of it, if
+      // anything, is listed again at the next start, open, as it was saved. (Caught in the step: a chain never rejects.)
+      const kept = await chain(id, () => backend.list().then(l => l.find(d => d.id === id), () => undefined))
+      // Discarded, or written on again (opened again from Drafts), since: that says.
+      if (gone.has(id) || pending.has(id) || unanswered.has(id) || big.has(id)) return
+      if (!kept) return void drop(id)
+      known(id, kept.rev)
+      put(kept)
+      if (!kept.open) return
+      pending.set(id, () => ({ ...kept, open: false }))
+      await save(id)
     },
     /** Whether a change waits to be saved. */
     get dirty(): boolean {
@@ -866,15 +966,17 @@ export const RECEIVED = 'received:'
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
- * when it says anything Compose can't hold (`composeKeeps`), which the copy would lose: it stays, and this is a second draft.
+ * when it says anything Compose can't hold (`composeKeeps`, `Message.apart`), which the copy would lose: it stays, and this is a second draft.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
-  const server = m.loaded === false || !composeKeeps(m.html ?? '') ? null : id
+  const apart = m.apart === true || !composeKeeps(m.html ?? '')
+  const server = m.loaded === false || apart ? null : id
   return {
     server,
+    ...(apart ? { apart } : {}),
     ...(server && m.attachments?.length ? { serverFiles: true } : {}),
     // Its files, fetched as it opens (#157).
     attachments: (m.attachments ?? []).map(f => RECEIVED + f.id),
@@ -898,6 +1000,9 @@ export const closedDrafts = (list: readonly Draft[], account: string | null): re
   list.filter(d => !d.open && (account === null || d.account === account))
 
 export const useDrafts = (drafts: Drafts): readonly Draft[] => useSyncExternalStore(drafts.subscribe, () => drafts.items, () => drafts.items)
+
+/** Whether the draft is too large to keep (#445), as it changes. */
+export const useTooLarge = (drafts: Drafts, id: string): boolean => useSyncExternalStore(drafts.subscribe, () => drafts.tooLarge(id), () => drafts.tooLarge(id))
 
 /**
  * At start: the drafts that were open, each in a Compose window again (`open` opens one by route). Once a page, however

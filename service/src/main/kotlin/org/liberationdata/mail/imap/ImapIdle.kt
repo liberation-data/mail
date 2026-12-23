@@ -111,12 +111,12 @@ class ImapIdle(
                 } catch (e: ImapSignInException) {
                     if (e.noPassword) {
                         ended = "no-password"
-                        if (!stopped) log("Stopped waiting for new mail for $name: Mail has no password stored for it. Sign in to it again in Settings › Accounts.")
+                        if (!stopped) log("Stopped waiting for new mail for $name: Mail has no password stored for it. Sign in to it again ${connection.signInPlace}.")
                         return
                     }
                     if (e.refused) {
                         ended = "refused"
-                        if (!stopped) log("Stopped waiting for new mail for $name: the server turned down the password. Sign in to it again in Settings › Accounts.")
+                        if (!stopped) log("Stopped waiting for new mail for $name: the server turned down the password. Sign in to it again ${connection.signInPlace}.")
                         return
                     }
                     if (!stopped) log("Couldn't wait for new mail for $name; trying again in ${retry / 1000.0} s")

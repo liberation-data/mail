@@ -70,8 +70,70 @@ describe('leaving with messages in the Outbox', () => {
   it("ignores a count that isn't a whole number", () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
-    for (const bad of [-1, 1.5, '3', null, 1e9]) g.report(bad)
+    for (const bad of [-1, 1.5, '3', null, 1e9]) {
+      g.report(bad)
+      g.report(0, bad)
+    }
     expect(g.mayLeave('quit')).toBe(true)
+  })
+
+  it('asks about a draft too large to save, which nothing keeps, and both in one question (#454)', () => {
+    const ask = vi.fn(() => 0)
+    const g = createOutboxGuard(ask)
+    g.report(0, 1)
+    expect(g.waiting()).toBe(true)
+    expect(g.mayLeave('quit')).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 1))
+    g.report(2, 1)
+    expect(g.mayLeave('close')).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(2, 'close', 1))
+    g.report(0, 0)
+    expect(g.waiting()).toBe(false)
+    expect(g.mayLeave('quit')).toBe(true)
+  })
+
+  it('asks again about a draft found too large as the drafts are saved, not about one agreed to', () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    g.report(1, 0)
+    expect(g.mayLeave('quit')).toBe(true)
+    g.report(1, 1)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+    // The message goes meanwhile: the draft was agreed to.
+    g.report(0, 1)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it('forgets drafts too large with their page', () => {
+    for (const end of ['gone', 'reset']) {
+      const ask = vi.fn(() => 0)
+      const g = createOutboxGuard(ask)
+      g.report(0, 1)
+      g[end]()
+      expect(g.mayLeave('quit')).toBe(true)
+      expect(g.lost).toBe(0)
+      expect(ask).not.toHaveBeenCalled()
+    }
+  })
+
+  it('says what is lost of drafts too large, one or several, alone or with messages', () => {
+    expect(outboxQuestion(0, 'quit', 1)).toMatchObject({
+      message: 'A draft is too large to save.',
+      detail: "If you quit Mail now, what wasn't saved of it will be lost. Shorten it, or attach the long part as a file.",
+      buttons: ['Cancel', 'Quit anyway'],
+      defaultId: 0,
+    })
+    expect(outboxQuestion(0, 'close', 2)).toMatchObject({
+      message: '2 drafts are too large to save.',
+      detail: "If you close Mail now, what wasn't saved of them will be lost. Shorten them, or attach the long part as a file.",
+    })
+    expect(outboxQuestion(1, 'quit', 1)).toMatchObject({
+      message: 'A message is still in the Outbox, and a draft is too large to save.',
+      detail: "If you quit Mail now, the message won't be sent, and what wasn't saved of the draft will be lost. Open the Outbox to see what it waits for.",
+    })
+    expect(outboxQuestion(3, 'quit', 2).message).toBe('3 messages are still in the Outbox, and 2 drafts are too large to save.')
   })
 
   it('says close or quit, and one or several', () => {

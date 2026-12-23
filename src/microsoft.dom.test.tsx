@@ -19,6 +19,7 @@ describe('Microsoft accounts in Settings', () => {
       },
     }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/drafts')) return Response.json({ notCopied: 0 })
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, canSignInMicrosoft: true, signIn: { state: 'waiting' } })
       return Response.json({ ownRepliesRead: true, name: null })
     }))
@@ -56,6 +57,6 @@ describe('Microsoft accounts in Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again…' }))
     await waitFor(() => expect(started).toEqual(['ada@example.org']))
     fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
-    await screen.findByText('Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in Outlook, and comes back if you sign in again.')
+    await screen.findByText('The account’s mail on this computer is removed, and Mail forgets its sign-in. The mail stays in Outlook, and comes back if you sign in again.')
   })
 })

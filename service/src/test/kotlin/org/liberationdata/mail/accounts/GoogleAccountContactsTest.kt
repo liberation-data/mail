@@ -162,6 +162,9 @@ class GoogleAccountContactsTest {
         val plain = GoogleSignIn.query(URI.create(call("POST", "/api/accounts/sign-in").second["url"].asText()).rawQuery)
         assertEquals(MAIL, plain["scope"])
         assertNull(plain["login_hint"])
+        // To an address known already (#308): Google's page starts there, and asks for no more.
+        val known = GoogleSignIn.query(URI.create(call("POST", "/api/accounts/sign-in", """{"email":"$ada"}""").second["url"].asText()).rawQuery)
+        assertEquals(listOf(ada, "consent", plain["scope"]), listOf(known["login_hint"], known["prompt"], known["scope"]))
         // Not just switched on: there is nothing to read them with.
         assertEquals(409, call("PUT", "/api/accounts/$adaId", """{"contacts":true}""").first)
         assertEquals(404, call("POST", "/api/accounts/sign-in", """{"contacts":"imap:cy@example.org"}""").first)

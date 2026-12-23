@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import java.net.IDN
 import java.util.Locale
 
@@ -30,6 +31,9 @@ data class ImapSettings(
     val smtpSecurity: String? = null,
     /** The name to log in as: usually the whole address. */
     val username: String,
+    /** The name to log in to the SMTP server as, where that is another (GNOME's accounts can have one); null: [username]. Written only when set, as `AccountEntry.gnome` is. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val smtpUsername: String? = null,
 )
 
 /** What the person asked for in Add account: an address, and for another server its names. */
@@ -44,6 +48,7 @@ data class ImapRequest(
     val smtpPort: Int? = null,
     val smtpSecurity: String? = null,
     val username: String? = null,
+    val smtpUsername: String? = null,
 )
 
 /** A sign-in Mail can't try as asked (a field missing or wrong): the message says what to fix. */
@@ -112,14 +117,26 @@ object Presets {
                 }
                 val smtpPort = r.smtpPort ?: if (smtpSecurity == Security.SSL) 465 else 587
                 checkPort(smtpPort, "SMTP")
+                val username = r.username?.trim()?.ifEmpty { null } ?: email
                 listOf(
                     ImapSettings(
                         OTHER, null, host, port, security, smtpHost, smtpHost?.let { smtpPort }, smtpHost?.let { smtpSecurity },
-                        r.username?.trim()?.ifEmpty { null } ?: email,
+                        username, r.smtpUsername?.takeIf { smtpHost != null && it != username },
                     ),
                 )
             }
             else -> throw ImapSettingsException("Choose Zoho Mail, iCloud Mail or another IMAP server.")
+        }
+    }
+
+    /** The settings of [r], given with its servers' names (GNOME's), known for Zoho's or iCloud's by them. */
+    fun found(r: ImapRequest): ImapSettings {
+        val s = candidates(r.copy(service = OTHER)).single()
+        val zoho = Regex("""imap(?:pro)?\.zoho\.(.+)""").matchEntire(s.imapHost)?.groupValues?.get(1)?.takeIf { it in ZOHO_REGIONS }
+        return when {
+            s.imapHost == "imap.mail.me.com" -> s.copy(service = ICLOUD)
+            zoho != null -> s.copy(service = ZOHO, region = zoho)
+            else -> s
         }
     }
 

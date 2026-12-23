@@ -100,6 +100,7 @@ class ApiDraftsTest {
         assertEquals(web, store.draft(draftId)!!.adopt)
         // Given back as the one it is still to adopt, listed too (after a restart, the page's one link to it: #260).
         assertEquals(web, saved["adopt"])
+        assertEquals(false, saved["apart"])
         assertEquals(web, listed(port).single()["adopt"])
         val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
         val (_, notOne) = call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
@@ -122,6 +123,8 @@ class ApiDraftsTest {
             val (_, named) = call(port, "PUT", "/api/drafts/$apart", draft(id = apart, rev = rev).dropLast(1) + ""","server":null,"openedFrom":"$web"}""")
             assertEquals(web, named["openedFrom"])
             assertNull(named["adopt"])
+            // Compose says so (#67).
+            assertEquals(true, named["apart"])
         }
         assertEquals("apart", store.draft(apart)!!.adopted)
         // That Compose put its files on this one is kept from the save that names it (#157), and means nothing for one only named.
@@ -257,6 +260,25 @@ class ApiDraftsTest {
         assertEquals(400, call(port, "PUT", "/api/drafts/$draftId", draft().replace("\"reply\"", "\"other\"")).first)
         assertEquals(404, call(port, "PUT", "/api/drafts/short", draft(id = "short")).first)
         assertEquals(405, call(port, "POST", "/api/drafts", draft()).first)
+    }
+
+    @Test
+    fun `a draft over 10 MB is too large to keep (413), counted in UTF-8 bytes as sent, and the version kept stays (#445)`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        // ApiServer.MAX_SEND_BYTES, as the page has it too (drafts.ts, MOST_DRAFT_BYTES).
+        val most = 10 * 1024 * 1024
+        // Fewer characters than the limit, but two bytes each: the page measures it the same way (drafts.ts, overLimit).
+        val accents = draft(html = "é".repeat(most / 2), rev = 2)
+        assertTrue(accents.length < most)
+        assertEquals(413 to mapOf<String, Any?>("error" to "This draft is too large to keep."), call(port, "PUT", "/api/drafts/$draftId", accents))
+        assertEquals(413, call(port, "PUT", "/api/drafts/$draftId", draft(html = "a".repeat(most), rev = 2)).first)
+        assertEquals("<p>Hello Tess</p>", store.draft(draftId)!!.html)
+        // Just under it, whole: kept.
+        val fits = draft(html = "a", rev = 2).let { draft(html = "a".repeat(most - it.toByteArray().size + 1), rev = 2) }
+        assertEquals(most, fits.toByteArray().size)
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", fits).first)
+        assertEquals(most - draft(html = "", rev = 2).toByteArray().size, store.draft(draftId)!!.html.length)
     }
 
     @Test

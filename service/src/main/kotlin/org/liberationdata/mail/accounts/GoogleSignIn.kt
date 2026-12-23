@@ -58,8 +58,8 @@ class GoogleSignIn(
 ) : BrowserSignIn<GoogleSignIn.Ask>(timeout) {
     private val json = jacksonObjectMapper()
 
-    /** What is asked of Google: [contactsOf] null, a sign-in; else that this account's contacts may be read as well as its mail. */
-    class Ask(val contactsOf: String?) : BrowserSignIn.Ask {
+    /** What is asked of Google: [contactsOf] null, a sign-in; else that this account's contacts may be read as well as its mail. [email]: whose sign-in Google's page starts at; another may still be chosen there. */
+    class Ask(val contactsOf: String?, val email: String? = null) : BrowserSignIn.Ask {
         val scopes = if (contactsOf == null) SCOPES else SCOPES + GoogleContacts.SCOPE
         override val refused = if (contactsOf == null) "Google wasn't given permission, so Mail isn't signed in." else "Google wasn't given permission, so this account's contacts stay off. Its mail works as before."
 
@@ -90,9 +90,9 @@ class GoogleSignIn(
      * app to add a permission to those it has ("Incremental authorization is not supported for installed apps",
      * https://developers.google.com/identity/protocols/oauth2/native-app), so both are asked for, and what comes is a
      * sign-in of its own: whole, for the same address and with both permissions, or a failure. Until whoever asked
-     * keeps it, the one Mail has is as it was.
+     * keeps it, the one Mail has is as it was. [email]: for a sign-in, the address it is for, if that is known.
      */
-    fun start(contactsOf: String? = null, done: (Result<SignedIn>) -> Unit): String = begin(Ask(contactsOf), done)
+    fun start(contactsOf: String? = null, email: String? = null, done: (Result<SignedIn>) -> Unit): String = begin(Ask(contactsOf, email), done)
 
     override fun page(ask: Ask, redirect: String, state: String, challenge: String): String = client.authUri + "?" + form(
         "client_id" to client.clientId,
@@ -104,7 +104,7 @@ class GoogleSignIn(
         "code_challenge_method" to "S256",
         // A refresh token, so Mail stays signed in; and a choice of account each time, for Add Account.
         "access_type" to "offline",
-        *if (ask.contactsOf == null) arrayOf("prompt" to "select_account consent") else arrayOf("prompt" to "consent", "login_hint" to ask.contactsOf),
+        *(ask.contactsOf ?: ask.email).let { if (it == null) arrayOf("prompt" to "select_account consent") else arrayOf("prompt" to "consent", "login_hint" to it) },
     )
 
     override fun exchange(code: String, verifier: String, redirect: String, ask: Ask): SignedIn {

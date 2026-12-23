@@ -9,7 +9,7 @@ import type { Attachment } from './data'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { openQuickLook } from './quickLook'
-import { carriesFiles } from './sendFiles'
+import { carriesFiles, carriesReceived } from './sendFiles'
 import type { Row } from './sendFiles'
 import { extension, FileThumb, graphemes } from './ui'
 
@@ -30,8 +30,11 @@ function FileName({ name }: { readonly name: string }) {
 
 function Thumb({ file }: { readonly file: Attachment | undefined }) {
   const download = useDownloadChoice()
-  return file && (file.scene || pictureUrl(file, download)) ? (
-    <FileThumb file={file} className="attached-thumb" />
+  // One the service couldn't draw (a locked PDF, say): its kind is shown, not a broken picture.
+  const [failed, setFailed] = useState<string | null>(null)
+  const picture = file && pictureUrl(file, download)
+  return file && (file.scene || (picture && picture !== failed)) ? (
+    <FileThumb file={file} className="attached-thumb" onError={() => setFailed(picture ?? null)} />
   ) : (
     <span className="attached-thumb attached-doc">
       <Icon name="doc" size={20} />
@@ -174,7 +177,7 @@ export const DropSign = () => (
 const DRAG_QUIET_MS = 600
 
 /**
- * Takes files dropped anywhere on the window [inside] is in, its title bar too, before the editor sees them; gives
+ * Takes files, and a received one's picture dragged from its message (#158), dropped anywhere on the window [inside] is in, its title bar too, before the editor sees them; gives
  * whether some are over it now.
  */
 export function useFileDrop(inside: RefObject<HTMLElement | null>, onDrop: (data: DataTransfer) => void): boolean {
@@ -191,8 +194,9 @@ export function useFileDrop(inside: RefObject<HTMLElement | null>, onDrop: (data
       // A drag called off outside the page says nothing here.
       if (on) quiet = setTimeout(() => setOver(false), DRAG_QUIET_MS)
     }
+    const takes = (data: DataTransfer | null) => carriesFiles(data) || carriesReceived(data)
     const drag = (e: DragEvent) => {
-      if (!carriesFiles(e.dataTransfer)) return
+      if (!takes(e.dataTransfer)) return
       e.preventDefault()
       e.stopPropagation()
       e.dataTransfer!.dropEffect = 'copy'
@@ -203,7 +207,7 @@ export function useFileDrop(inside: RefObject<HTMLElement | null>, onDrop: (data
     }
     const drop = (e: DragEvent) => {
       show(false)
-      if (!carriesFiles(e.dataTransfer)) return
+      if (!takes(e.dataTransfer)) return
       e.preventDefault()
       e.stopPropagation()
       latest.current(e.dataTransfer!)

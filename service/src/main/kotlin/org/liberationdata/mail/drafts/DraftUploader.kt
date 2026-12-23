@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Answered
 import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
@@ -43,7 +44,9 @@ import kotlin.concurrent.withLock
  *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one as its copy.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
  *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
- *    quitting removes nothing here).
+ *    quitting removes nothing here; before signing out, only for copies no longer there).
+ *  - A draft whose copy has gone may have been sent on another device, under another Message-ID (#179): a message like it is
+ *    looked for in Sent ([likelySent]). Found, the draft stays, and says so; Send asks first ([sentElsewhere]).
  *
  * Failures never touch the draft: each is tried again after [retryMillis] (by draft), and a refused sign-in stops the
  * uploader until the account's sync works again ([signInWorks]) or its next run. The log names draft ids, counts and the kind of error only.
@@ -70,7 +73,13 @@ class DraftUploader(
     private val email = Ids.emailOf(account)
     private val lock get() = ServerDraftLocks.of(account)
     private val wake = LinkedBlockingQueue<Unit>()
-    private val flushes = LinkedBlockingQueue<CompletableFuture<Unit>>()
+    private val flushes = LinkedBlockingQueue<Flush>()
+
+    /** A [flush] asked for, done once its round is over, with what it saw ([seen]). */
+    private class Flush(val look: Boolean) : CompletableFuture<Map<String, CopyState>>()
+
+    /** The drafts whose copy the last look before signing out found on the server, and as what: only [CopyState.SAME] says what the draft here does ([check]). */
+    private var seen = emptyMap<String, CopyState>()
 
     /** When each draft's oldest revision not yet uploaded was first seen. */
     private val firstPending = HashMap<String, Long>()
@@ -99,10 +108,15 @@ class DraftUploader(
 
     @Volatile private var thread: Thread? = null
     private var askRound: () -> Unit = {}
+    private var awaitRound: (Long) -> Unit = {}
 
-    /** [askRound]: asks the account's sync for a round soon, when the sign-in is refused here, for Settings to say the same. */
-    fun start(askRound: () -> Unit = {}): DraftUploader {
+    /**
+     * [askRound]: asks the account's sync for a round soon, when the sign-in is refused here, for Settings to say the same.
+     * [awaitRound]: asks for one now, and waits for it, so many milliseconds at most: what was just sent elsewhere is then here ([sentElsewhere]).
+     */
+    fun start(askRound: () -> Unit = {}, awaitRound: (Long) -> Unit = {}): DraftUploader {
         this.askRound = askRound
+        this.awaitRound = awaitRound
         thread = Thread({ loop() }, "drafts ${Ids.providerOf(account)}").apply { isDaemon = true; start() }
         return this
     }
@@ -119,13 +133,16 @@ class DraftUploader(
         wake.offer(Unit)
     }
 
-    /** Uploads every draft not yet uploaded and removes the copies no longer wanted, now; waits [millis] at most. */
-    fun flush(millis: Long) {
-        if (thread == null || stopped || refused) return
-        val done = CompletableFuture<Unit>()
+    /**
+     * Uploads every draft not yet uploaded and removes the copies no longer wanted, now; waits [millis] at most. [look]: then looks whether the copies up to date are still there ([check]),
+     * and gives the drafts whose copy is, and as what ([seen]): none when that wasn't over in time, or nothing could be asked (stopped, its sign-in refused).
+     */
+    fun flush(millis: Long, look: Boolean = false): Map<String, CopyState> {
+        if (thread == null || stopped || refused) return emptyMap()
+        val done = Flush(look)
         flushes.offer(done)
         wake.offer(Unit)
-        runCatching { done.get(millis, TimeUnit.MILLISECONDS) }
+        return runCatching { done.get(millis, TimeUnit.MILLISECONDS) }.getOrDefault(emptyMap())
     }
 
     /** Stops it: nothing more is uploaded (signing out, a new run). */
@@ -137,28 +154,30 @@ class DraftUploader(
 
     private fun loop() {
         while (!stopped) {
+            // Before looking whether it is refused: one asked for once the sign-in works again is never answered without a round (#444).
+            val asked = generateSequence { flushes.poll() }.toList()
             if (refused) {
-                generateSequence { flushes.poll() }.forEach { it.complete(Unit) }
+                asked.forEach { it.complete(emptyMap()) }
                 wake.take()
                 continue
             }
-            val asked = generateSequence { flushes.poll() }.toList()
+            seen = emptyMap()
             val next = try {
-                round(all = asked.isNotEmpty())
+                round(all = asked.isNotEmpty(), look = asked.any { it.look })
             } catch (e: Exception) {
                 log("Drafts: a round stopped (${e.javaClass.simpleName})")
                 clock() + retryMillis.first()
             }
-            asked.forEach { it.complete(Unit) }
+            asked.forEach { it.complete(seen) }
             if (stopped || refused) continue
             wake.poll(maxOf(1, next - clock()), TimeUnit.MILLISECONDS)
             wake.clear()
         }
-        generateSequence { flushes.poll() }.forEach { it.complete(Unit) }
+        generateSequence { flushes.poll() }.forEach { it.complete(emptyMap()) }
     }
 
-    /** One look at the store: what is due is done. Gives when to look again. [all]: due or not (a flush). */
-    internal fun round(all: Boolean = false): Long {
+    /** One look at the store: what is due is done. Gives when to look again. [all]: due or not (a flush). [look]: as [flush]'s. */
+    internal fun round(all: Boolean = false, look: Boolean = false): Long {
         val now = clock()
         var next = now + checkEveryMillis
         fun later(at: Long) {
@@ -233,6 +252,7 @@ class DraftUploader(
             check()
             if (copyAgain) later(now)
         }
+        if (look) check(missingOnly = true)
         return next
     }
 
@@ -282,6 +302,9 @@ class DraftUploader(
 
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
     private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account && !store.hasGone(it) }
+
+    /** Draft [id] as kept now, if this account's copy of it was found gone, whichever account it goes from since (#434): what it was sent as is in Sent here. */
+    private fun goneHere(id: String): DraftNode? = store.draft(id)?.takeIf { account in it.goneAccounts().orEmpty() && !store.hasGone(it) }
 
     /** [mine], if its copy can say all it does: none when its files don't fit ([fits]). */
     private fun copied(id: String): DraftNode? = mine(id)?.takeIf(::fits)
@@ -336,7 +359,10 @@ class DraftUploader(
             if (version != null && !store.updateDraftCopy(c!!) { it.copy(serverId = h.id, making = version) }) return
             return made(c!!, sent(d) { server.replace(h, copyOf(d, h.messageId, version)) }, d)
         }
-        if (h != null) noteAdopted(id, h, state!!)
+        if (h != null) {
+            noteAdopted(id, h, state!!)
+            noteGone(c!!, d, state)
+        }
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
         if (state == CopyState.SENT && !d.open && c!!.says == d.says()) return finishedElsewhere(c, sent = true)
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
@@ -362,7 +388,7 @@ class DraftUploader(
     private fun create(d: DraftNode, before: DraftCopyNode?, messageId: String, theirs: ParsedMessage? = null) {
         val c = store.transaction {
             if (copied(d.id) == null || store.draftCopy(d.id, account) != before) null
-            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId)).also { keepTheirs(theirs) }
+            else store.saveDraftCopy(DraftCopyNode(DraftCopyNode.idOf(d.id, account), d.id, account, messageId, madeAt = clock())).also { keepTheirs(theirs) }
         } ?: return
         made(c, sent(d) { server.create(copyOf(d, messageId), messageId) }, d)
     }
@@ -384,7 +410,7 @@ class DraftUploader(
      */
     private fun made(c: DraftCopyNode, h: CopyHandle, d: DraftNode) {
         firstPending.remove(c.draftId)
-        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = d.rev, says = d.says(), making = null) }) forgetStored(h)
+        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = d.rev, says = d.says(), making = null, madeAt = clock()) }) forgetStored(h)
     }
 
     /** The sync may have stored the copy before its handle was kept: it isn't the server's draft, so it goes. */
@@ -395,6 +421,86 @@ class DraftUploader(
 
     /** Whether draft [id], or what a Discard left of it (for its Undo), took a draft from another app, not known to be changed there since. */
     private fun tookOne(id: String) = (store.draft(id)?.adopted ?: store.draftTombstone(id)?.adopted) == DraftNode.TAKEN
+
+    /**
+     * Copy [c], of draft [d] if it is still here, found as [state]: gone, so it may have been sent, which is noted (#179), and what
+     * it was most likely sent as, if that is here. Its own Message-ID in Sent says it was, for certain. Noted once for a copy:
+     * found gone again later, it went no later than it was first. The time noted is the last account's ([DraftNode.goneIn]): of another's copy it says nothing.
+     */
+    private fun noteGone(c: DraftCopyNode, d: DraftNode?, state: CopyState) {
+        if (state != CopyState.MISSING && state != CopyState.SENT) return
+        val noted = d?.goneAt?.let { it >= (c.madeAt ?: 0) } == true && account == d.goneAccounts()?.lastOrNull()
+        if (!noted || state == CopyState.SENT) store.noteGone(c.draftId, account, c.madeAt ?: d?.modifiedAt ?: return, clock(), sent = state == CopyState.SENT)
+        lookFor(c.draftId)
+    }
+
+    /** Notes the message in Sent that draft [id], its copy gone, was most likely sent as, if it is here now. */
+    private fun lookFor(id: String) {
+        val d = goneHere(id)?.takeIf { it.goneFrom != null && it.sentAs.isNullOrEmpty() } ?: return
+        likelySent(d)?.let {
+            store.noteSentAs(id, it)
+            log("Drafts: draft $id may have been sent from another device, so it is kept here and says so")
+        }
+    }
+
+    /**
+     * The newest message in Sent, from [DraftNode.goneFrom] to [DraftNode.goneAt], that says it is [d] as another device sent it:
+     * the same subject, and each person [d] goes to in its To or Cc (someone may have been added there; its Bcc isn't stored).
+     * With no subject here, none there either, and exactly the same people. An hour more each way, as this computer's
+     * clock may not be the server's. Never a proof: a person is asked, and nothing is removed for it.
+     */
+    private fun likelySent(d: DraftNode): String? {
+        fun words(subject: String?) = subject.orEmpty().trim().replace(Regex("\\s+"), " ").lowercase()
+        val about = words(d.subject)
+        val to = (Addresses.lenient(d.to) + Addresses.lenient(d.cc)).map { mailbox(it.email) }.toSet()
+        if (about.isEmpty() && to.isEmpty()) return null
+        return store.sentBetween(account, d.goneFrom!! - CLOCKS_MILLIS, (d.goneAt ?: clock()) + CLOCKS_MILLIS).firstOrNull { m ->
+            val theirs = m.to.map(::mailbox).toSet()
+            words(m.subject) == about && if (about.isEmpty()) theirs == to else theirs.containsAll(to)
+        }?.id
+    }
+
+    /** A draft that may have been sent on another device: [message], what it was most likely sent as, by its store id, if that is here. */
+    data class SentElsewhere(val message: String?)
+
+    /**
+     * Whether draft [id] may have been sent on another device, asked before it is sent from here (#179): its copy is looked at
+     * now, unless it was made a moment ago; that gone, Sent is looked through, after a sync round when it was only just sent.
+     * Null: nothing says so, or the server couldn't be asked, which is no reason not to send. Asked too of an account it went from
+     * before (#434), whose copy may still be there to look at.
+     */
+    fun sentElsewhere(id: String): SentElsewhere? {
+        val d = store.draft(id)?.takeUnless(store::hasGone) ?: return null
+        // Known to be sent, but not as which message: that may be here by now.
+        if (d.sentAs.isNullOrEmpty()) {
+            try {
+                if (!stopped && !refused && lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) try {
+                    lookAtCopy(id)
+                } finally {
+                    lock.unlock()
+                }
+            } catch (e: Exception) {
+                log("Drafts: draft $id is sent without its copy looked at (${e.javaClass.simpleName})")
+            }
+            lookFor(id)
+            // Sent there a moment ago: the sync may not have brought it yet.
+            if (goneHere(id)?.let { it.sentAs.isNullOrEmpty() && clock() - it.goneAt!! < JUST_GONE_MILLIS } == true) {
+                awaitRound(lookWaitMillis)
+                lookFor(id)
+            }
+        }
+        return store.draft(id)?.sentAs?.let { SentElsewhere(it.ifEmpty { null }) }
+    }
+
+    /**
+     * Draft [id]'s copy, looked at as it is about to be sent: gone, that is noted. Only looked at: it stays linked, as sending
+     * goes by that too (a retry says that the copy has gone, so it probably went), until the uploader's own check.
+     */
+    private fun lookAtCopy(id: String) {
+        val c = store.draftCopy(id, account)?.takeIf { it.serverId != null && it.making == null && clock() - (it.madeAt ?: 0) >= FRESH_MILLIS } ?: return
+        val h = c.handle() ?: return
+        noteGone(c, store.draft(id), server.state(h))
+    }
 
     /** Draft [id]'s copy [h], the draft it took from another app, found as [state]: changed or gone there since, it is noted (#347). */
     private fun noteAdopted(id: String, h: CopyHandle, state: CopyState) {
@@ -469,7 +575,16 @@ class DraftUploader(
         // Undone, or signed out of, while it was asked.
         if (copied(id) != null || store.draftCopy(id, account) != c) return
         // Going from another account or with files now, still in a window, or discarded and perhaps undone: Compose is to know if it was changed there.
-        if (tookOne(id)) c.handle()?.takeIf { it.id != null }?.let { noteAdopted(id, it, server.state(it)) }
+        // Still here, with files its copy can't have: if that was sent there, Send is to ask, and couldn't once it is let go (#179).
+        // Going from another account now, the same: sent there, it is asked about before it goes from here too (#434).
+        val here = store.draft(id)?.takeUnless(store::hasGone)
+        if (here != null || tookOne(id)) c.handle()?.takeIf { it.id != null }?.let { h ->
+            val state = server.state(h)
+            noteAdopted(id, h, state)
+            if (here != null) noteGone(c, here, state)
+            // Wanted here again, or signed out of, while that was asked: then it isn't Mail's to remove.
+            if (copied(id) != null || store.draftCopy(id, account) != c) return
+        }
         // Left there if it was changed elsewhere: the server's own draft from now on.
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
         store.transaction {
@@ -482,7 +597,10 @@ class DraftUploader(
     private fun noteIfSent(c: DraftCopyNode) {
         val says = c.says ?: return
         val h = c.handle()?.takeIf { it.id != null } ?: return
-        if (store.draftTombstone(c.draftId)?.reason == DraftTombstoneNode.DISCARDED && server.state(h) == CopyState.SENT) store.noteSentElsewhere(c.draftId, says)
+        if (store.draftTombstone(c.draftId)?.reason != DraftTombstoneNode.DISCARDED) return
+        val state = server.state(h)
+        if (state == CopyState.SENT) store.noteSentElsewhere(c.draftId, says)
+        noteGone(c, null, state)
     }
 
     /**
@@ -539,7 +657,7 @@ class DraftUploader(
             val now = mine(id)?.takeIf { store.draftCopy(id, account) == null && (m == null || !awaits(it)) } ?: return@transaction false
             val none = DraftCopyNode(DraftCopyNode.idOf(id, account), id, account)
             val ours = m != null && h != null && copyHoldsAll(m, now)
-            store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message) else none)
+            store.saveDraftCopy(if (ours) none.copy(messageId = h!!.messageId, serverId = h.id, serverMessage = h.message, madeAt = clock()) else none)
             // Not taken because it goes from another account now, or was taken before and has gone with that: nothing new is known of it.
             if (ours) store.noteAdopted(id, DraftNode.TAKEN)
             else if (now.adopted == null && Ids.accountOf(now.adopt!!) == account) store.noteAdopted(id, DraftNode.LEFT)
@@ -569,8 +687,7 @@ class DraftUploader(
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
         val body = store.bodies(listOf(m.id))[m.id]
-        if (body != null && body.htmlFile == null && (body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT)) return false
-        if (body?.htmlFile != null && body.textApart == true) return false
+        if (body != null && wordsLeftOut(body)) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> m.hasAttachments != true
@@ -611,20 +728,33 @@ class DraftUploader(
      * from here (rule 3), but for one changed there that holds more here than its copy could ([finishedElsewhere]). One
      * whose copy is only missing (nothing says why: deleted elsewhere, or a renamed or another Drafts folder, a new UIDVALIDITY) is kept and unlinked: it makes a new copy once it changes. An open one is
      * never checked here.
+     *
+     * [missingOnly], before signing out (#66): open ones too, and only a missing copy is acted on, so its draft is counted as
+     * one that would be lost ([MailStore.draftsCopied]) and none is removed here. The others are [seen], changed or sent there as well.
      */
-    private fun check() {
+    private fun check(missingOnly: Boolean = false) {
+        // What was sent elsewhere may come here after its copy was found gone.
+        if (!missingOnly) for (d in store.drafts()) if (account in d.goneAccounts().orEmpty() && d.goneAt != null && d.sentAs.isNullOrEmpty() && clock() - d.goneAt < DAY_MILLIS) lookFor(d.id)
+        // Before signing out, one not copied again (no Drafts folder, say) but whose copy says the same too: it may be there.
+        fun checked(d: DraftNode, c: DraftCopyNode) = if (missingOnly) !due(d, c) || c.says == d.says() else !d.open && !due(d, c)
         for (listed in store.draftCopiesIn(account)) {
             if (stopped || refused) return
             if (listed.serverId == null) continue
             // Nothing to ask of one open or still to be uploaded; and done with nothing asked, it would end that one's wait after a failure.
-            if (mine(listed.draftId)?.takeIf { !it.open && !due(it, listed) } == null) continue
+            if (mine(listed.draftId)?.takeIf { checked(it, listed) } == null) continue
             attempt(listed.draftId, "checked in") {
                 lock.withLock {
                     val c = store.draftCopy(listed.draftId, account) ?: return@withLock
-                    if (mine(c.draftId)?.takeIf { !it.open && !due(it, c) } == null) return@withLock
+                    if (mine(c.draftId)?.takeIf { checked(it, c) } == null) return@withLock
                     val h = c.handle()?.takeIf { it.id != null } ?: return@withLock
-                    val state = server.state(h)
+                    // Asked, and it has no Drafts any more: nor the copy.
+                    val state = try { server.state(h) } catch (e: NoDraftsFolder) { if (missingOnly) CopyState.MISSING else throw e }
+                    if (missingOnly && state != CopyState.MISSING) {
+                        seen = seen + (c.draftId to state)
+                        return@withLock
+                    }
                     noteAdopted(c.draftId, h, state)
+                    noteGone(c, mine(c.draftId), state)
                     when (state) {
                         CopyState.SAME -> Unit
                         CopyState.CHANGED -> finishedElsewhere(c, sent = false, theirs = server.changed(h))
@@ -693,5 +823,18 @@ class DraftUploader(
         const val LARGE = 1024L * 1024
         const val FILES_RETRY_MILLIS = 10 * 60_000L
         const val DAY_MILLIS = 24 * 60 * 60_000L
+        /** How far apart this computer's clock and a server's may be ([likelySent]). */
+        const val CLOCKS_MILLIS = 60 * 60_000L
+        /** A copy made this lately isn't asked about as its draft is sent: nobody has opened and sent it elsewhere since. */
+        const val FRESH_MILLIS = 60_000L
+        /** A copy found gone this lately may have been sent a moment ago. */
+        const val JUST_GONE_MILLIS = 10 * 60_000L
     }
 }
+
+/**
+ * Whether a draft made elsewhere with [body] says something Compose doesn't get to show: the end of a long plain text, of which only
+ * the start is kept, the markup of one that is markup, or words its HTML doesn't have ([BodyNode.textApart]). Compose says so (#438).
+ */
+fun wordsLeftOut(body: BodyNode): Boolean =
+    if (body.htmlFile == null) body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT else body.textApart == true

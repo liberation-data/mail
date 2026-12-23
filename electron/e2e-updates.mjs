@@ -6,7 +6,9 @@
 //   1. nothing is asked of GitHub by itself as Mail starts; asked by hand, the version is announced once downloaded;
 //   2. with a message being sent and a draft open, Restart to update asks first: Cancel installs nothing, and Mail, the
 //      message and the draft are as they were;
-//   3. once the message has gone, it saves the draft's last words and quits, and only then installs; sent once.
+//   3. a draft grown too large to save just before quitting (#454) is asked about once the drafts were to be saved: Cancel
+//      leaves Mail as it was;
+//   4. once the message has gone, it saves the draft's last words and quits, and only then installs; sent once.
 //
 //   node electron/e2e-updates.mjs          (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 import { spawn, spawnSync } from 'node:child_process'
@@ -95,6 +97,21 @@ export async function restartsToUpdate() {
 
     await test({ hold: false })
     await until(async () => !(await test()).drafts.some(d => d.subject === 'Being sent'), 'the message gone')
+
+    const words = async js => mail.page(`{ const p = [...document.querySelectorAll('form.compose')].at(-1).querySelector('[contenteditable] p'); p.textContent = ${js} }`)
+    const asked = await mail.main('leaving.length')
+    await words(`'words '.repeat(1_900_000)`)
+    const at = Date.now()
+    await mail.main(`void require('electron').app.quit()`)
+    await until(() => mail.main(`leaving.length === ${asked + 1}`), 'the question about the draft too large to save')
+    const took = Date.now() - at
+    assert.equal(await mail.main('leaving.at(-1)'), 'A draft is too large to save.')
+    await until(() => mail.said('Not quitting after all') === 1, 'Mail still there')
+    await mail.text('This draft is too large to save')
+    await words(`'The first words,'`)
+    await until(async () => !(await mail.page(`document.body.textContent.includes('This draft is too large to save')`)), 'saved again once it fits')
+    console.log(`ok - updates: a draft just grown too large to save is asked about (${took} ms), and Cancel leaves Mail as it was`)
+
     await mail.page(`[...document.querySelectorAll('form.compose')].at(-1).querySelector('[contenteditable]').focus()`)
     await mail.main(`win.webContents.insertText(' and the last.')`)
     await restart()

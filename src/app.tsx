@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
@@ -53,10 +53,13 @@ import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
 import { playSound, sounds } from './sounds'
+import { askingFirst } from './closeGuard'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
+// A window may ask before it closes (closeGuard.ts): its close button, Close window and its key all close it through here.
+desk.close = askingFirst(desk.close)
 
 type Kind = 'mail' | 'compose' | 'invite' | 'person' | 'preview'
 
@@ -143,7 +146,8 @@ live.mailDrafts = (() => {
       unsaved = await drafts.flushAll()
     }
     await fields
-    return unsaved
+    // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
+    return unsaved.filter(id => !drafts.tooLarge(id))
   })
   const away = () => {
     void drafts.flushAll()
@@ -662,22 +666,7 @@ const APP: DeskApp = {
 
 desk.open('mail')
 
-/** Says how far the page is zoomed (View ▸ Zoom In), for the room a Mac's own window controls take, which zoom leaves alone. */
-function useZoomUnderControls(): void {
-  useLayoutEffect(() => {
-    if (!macWindow) return
-    const zoom = (globalThis as { mailNative?: { zoom?: () => number } }).mailNative?.zoom
-    if (!zoom) return
-    // Zooming changes how many of the page's pixels the window holds, so it resizes the page.
-    const tell = () => document.documentElement.style.setProperty('--mail-zoom', String(zoom()))
-    tell()
-    addEventListener('resize', tell)
-    return () => removeEventListener('resize', tell)
-  }, [])
-}
-
 export function App() {
-  useZoomUnderControls()
   const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])
   return (
     <DeskShell desk={desk} app={APP}>

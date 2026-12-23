@@ -302,12 +302,12 @@ export const HasFiles = () => (
  * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),
  * else a picture itself (loaded lazily), else the file's kind. [large] (Quick Look) shows the whole picture.
  */
-export function FileThumb({ file, className, large }: { readonly file: Attachment; readonly className: string; readonly large?: boolean }) {
+export function FileThumb({ file, className, large, onError }: { readonly file: Attachment; readonly className: string; readonly large?: boolean; readonly onError?: () => void }) {
   const download = useDownloadChoice()
   if (file.scene) return <Picture scene={file.scene} className={className} label={large ? file.caption : undefined} />
   const src = large ? file.url : pictureUrl(file, download)
   if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
-    return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" />
+    return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" onError={onError} />
   }
   return (
     <span className="file-doc">
