@@ -94,7 +94,7 @@ class GnomeAccountsTest {
             listOf(row("g1", "ada@example.org", "google", "Gmail", true), row("i1", email, "imap", "127.0.0.1", false), row("g2", "cy@example.org", "google", "Gmail", false)),
             offered(),
         )
-        assertEquals(403, call("GET", "/api/accounts/gnome", secret = false).first)
+        assertEquals(403, call("POST", "/api/accounts/gnome", mapOf("id" to "i1"), secret = false).first)
     }
 
     @Test

@@ -1065,8 +1065,8 @@ class Accounts(
         }
     }
 
-    /** Starts a sign-in; gives the address of Google's page. [done] hears the account signed in, or why not. */
-    fun signIn(done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done)
+    /** Starts a sign-in, to [email]'s account if given; gives the address of Google's page. [done] hears the account signed in, or why not. */
+    fun signIn(email: String? = null, done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done, email)
 
     /**
      * Starts a sign-in to a Microsoft account; gives the address of Microsoft's page. [again]: the address of one Mail
@@ -1145,7 +1145,7 @@ class Accounts(
     }
 
     /** A sign-in in the browser, with contacts too for [contactsOf]; what comes of it goes to [keep]. */
-    private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit): String {
+    private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit, email: String? = null): String {
         val google = signIn ?: throw IllegalStateException("Mail has no OAuth client to sign in with")
         microsoft?.cancel()
         val id = contactsOf?.id
@@ -1153,7 +1153,7 @@ class Accounts(
         val attempt = Any()
         latest = attempt
         signInState = SignInState("waiting", contacts = id)
-        return google.start(contactsOf?.email) { result ->
+        return google.start(contactsOf?.email, email) { result ->
             val added = result.mapCatching { keep(it) }
             added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
             if (latest === attempt) signInState = added.fold(

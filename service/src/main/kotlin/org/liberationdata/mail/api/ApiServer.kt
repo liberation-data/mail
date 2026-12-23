@@ -445,7 +445,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
-        if (ex.requestURI.rawPath.startsWith("/api/accounts/") && (ex.requestMethod in setOf("POST", "PUT", "DELETE") || ex.requestURI.rawPath == "/api/accounts/gnome")) return accountWrite(ex)
+        if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
@@ -456,6 +456,7 @@ class ApiServer(
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
+        if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
             return send(ex, 200, models.status(check = q["check"] == "1"))
@@ -623,19 +624,23 @@ class ApiServer(
     }
 
     /**
-     * The account writes, and what GNOME has to add, each needing the secret:
+     * GET /api/accounts/gnome: the accounts in GNOME's Online Accounts that Mail can have, {accounts: [{id, email, kind:
+     * imap|google, service, inMail}]}; none on another desktop. Apart from the list, which needn't wait for GNOME.
+     */
+    private fun gnomeJson(): Map<String, Any?> = mapOf("accounts" to accounts?.gnomeAccounts().orEmpty())
+
+    /**
+     * The account writes, each needing the secret:
      *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser.
      *                                   JSON {contacts: <id>}: asks for that Google account's contacts as well, and turns them
-     *                                   on once Google says yes
+     *                                   on once Google says yes. JSON {email}: a sign-in to that address, filled in on Google's page
      *   DELETE /api/accounts/sign-in?contacts=<id>  gives that asking up
      *   POST /api/accounts/microsoft    starts a sign-in to a Microsoft account; gives {url}, Microsoft's page. JSON
      *                                   {again: <address>}: one Mail has, signed in to again
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
-     *   GET /api/accounts/gnome         the accounts in GNOME's Online Accounts that Mail can have: {accounts: [{id, email,
-     *                                   kind: imap|google, service, inMail}]}; none on another desktop
-     *   POST /api/accounts/gnome        JSON {id}: adds one of its IMAP accounts, checked first; answers as imap's does
+     *   POST /api/accounts/gnome        JSON {id}: adds one of GNOME's IMAP accounts ([gnomeJson]), checked first; answers as imap's does
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
      *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
      *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
@@ -649,8 +654,12 @@ class ApiServer(
         when {
             ex.requestMethod == "POST" && rest == "sign-in" -> {
                 if (!accounts.canSignIn) return send(ex, 503, mapOf("error" to "Mail has no Google sign-in set up (client_secret.json)."))
-                val contacts = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("contacts") else null
-                if (contacts == null || contacts.isMissingNode) return send(ex, 200, mapOf("url" to accounts.signIn()))
+                val asked = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull() else null
+                val contacts = asked?.path("contacts")
+                if (contacts == null || contacts.isMissingNode) {
+                    val email = asked?.path("email")?.takeIf { it.isTextual }?.asText()?.trim()?.lowercase()?.takeIf { '@' in it }
+                    return send(ex, 200, mapOf("url" to accounts.signIn(email)))
+                }
                 val url = accounts.askContacts(contacts.asText("")) ?: return send(ex, 404, mapOf("error" to "This account has no contacts Mail can read."))
                 send(ex, 200, mapOf("url" to url))
             }
@@ -664,7 +673,6 @@ class ApiServer(
                 send(ex, 200, mapOf("url" to accounts.signInMicrosoft(again?.trim()?.lowercase()?.takeIf { '@' in it })))
             }
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
-            ex.requestMethod == "GET" && rest == "gnome" -> send(ex, 200, mapOf("accounts" to accounts.gnomeAccounts()))
             ex.requestMethod == "POST" && rest == "gnome" -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val id = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("id")?.asText("").orEmpty()

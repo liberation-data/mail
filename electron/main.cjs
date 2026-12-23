@@ -204,11 +204,11 @@ async function readAccounts() {
  * A sign-in from the page: the service starts it and gives the provider's page, which opens in the person's own
  * browser (Google and Microsoft ask desktop apps to sign in there, not in a window of their own). Only that provider's
  * sign-in page is opened (svc.signInPage). With [contacts], an account's id: Google is asked to let Mail read that
- * account's contacts too. [microsoft]: Microsoft's sign-in, with [again] the address of an account Mail has.
+ * account's contacts too; with [email] instead, to sign in to that address. [microsoft]: Microsoft's sign-in, with [again] the address of an account Mail has.
  */
-async function startSignIn(contacts, microsoft = null) {
+async function startSignIn(contacts, microsoft = null, email = null) {
   if (!service.url) return { error: 'The Mail service is starting. Try again in a moment.' };
-  const body = microsoft ? (microsoft.again ? { again: microsoft.again } : null) : contacts ? { contacts } : null;
+  const body = microsoft ? (microsoft.again ? { again: microsoft.again } : null) : contacts ? { contacts } : email ? { email } : null;
   try {
     const res = await fetch(`${service.url}/api/accounts/${microsoft ? 'microsoft' : 'sign-in'}`, {
       method: 'POST',
@@ -771,9 +771,9 @@ ipcMain.on('mail:window-state', event => {
 });
 
 ipcMain.handle('mail:sign-in', event => (fromPage(event) ? signIn : null));
-ipcMain.handle('mail:start-sign-in', async (event, contacts) => {
+ipcMain.handle('mail:start-sign-in', async (event, contacts, email) => {
   if (!fromPage(event)) return null;
-  const result = await startSignIn(typeof contacts === 'string' ? contacts : null);
+  const result = await startSignIn(typeof contacts === 'string' ? contacts : null, null, typeof email === 'string' ? email : null);
   if (result.error) log('Sign-in:', result.error);
   return result;
 });
