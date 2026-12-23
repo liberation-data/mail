@@ -288,6 +288,31 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a draft made elsewhere with words that aren't in what is given says so, so Compose can (#438)`() {
+        val d1 = Ids.message(acct, "d1")
+        val t4 = Ids.thread(acct, "t4")
+        val html = files.saveHtml(d1, "<p>Hi Tess</p>")
+        val body = BodyNode(id = d1, threadId = t4, account = acct, text = "Hi Tess", plain = true)
+        val whole = "x".repeat(org.liberationdata.mail.sync.ContentFetcher.MAX_TEXT - 1)
+        fun apart(b: BodyNode, label: String = "DRAFT"): Any? {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("d1", "t4", listOf(label), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))))
+            store.saveContent(listOf(MailStore.Content(d1, t4, b, emptyList())))
+            return (get("/api/threads/${enc(t4)}/bodies").second["messages"] as List<Map<String, Any?>>).single()["apart"]
+        }
+        assertEquals(null, apart(body))
+        assertEquals(null, apart(body.copy(text = whole)))
+        assertEquals(true, apart(body.copy(text = whole + "x")))
+        assertEquals(true, apart(body.copy(plain = false)))
+        // Beside HTML, which is kept whole: only words that aren't in it, once that was noted.
+        assertEquals(null, apart(body.copy(htmlFile = html, text = whole + "x")))
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = false)))
+        assertEquals(true, apart(body.copy(htmlFile = html, textApart = true)))
+        // Not a draft: nothing is written on from it.
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = true), label = "INBOX"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `a message whose text part is blank has the words of its HTML, not only its snippet`() {
         val m4 = Ids.message(acct, "m4")
         val html = files.saveHtml(m4, "<p>Every word,</p><p>to the last.</p>")

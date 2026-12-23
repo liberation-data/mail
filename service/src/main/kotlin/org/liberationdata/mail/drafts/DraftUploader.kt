@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Answered
 import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
@@ -679,8 +680,7 @@ class DraftUploader(
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
         val body = store.bodies(listOf(m.id))[m.id]
-        if (body != null && body.htmlFile == null && (body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT)) return false
-        if (body?.htmlFile != null && body.textApart == true) return false
+        if (body != null && wordsLeftOut(body)) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> m.hasAttachments != true
@@ -824,3 +824,10 @@ class DraftUploader(
         const val JUST_GONE_MILLIS = 10 * 60_000L
     }
 }
+
+/**
+ * Whether a draft made elsewhere with [body] says something Compose doesn't get to show: the end of a long plain text, of which only
+ * the start is kept, the markup of one that is markup, or words its HTML doesn't have ([BodyNode.textApart]). Compose says so (#438).
+ */
+fun wordsLeftOut(body: BodyNode): Boolean =
+    if (body.htmlFile == null) body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT else body.textApart == true

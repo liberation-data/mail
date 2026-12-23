@@ -299,7 +299,7 @@ describe('a forward with the service', () => {
   it('a draft that says only that the original stays in Drafts has no Attach it with it', async () => {
     pictures = [{ id: 'pic:1', name: 'plan.png' }]
     const { form } = await reopened([], { apart: true })
-    expect(within(form).getByText(/^Some of this draft’s pictures/)).toBeTruthy()
+    expect(within(form).getByText(/^Some of this draft can’t be shown/)).toBeTruthy()
     expect(within(form).queryByRole('button', { name: 'Attach it' })).toBeNull()
   })
 
