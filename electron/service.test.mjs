@@ -104,6 +104,12 @@ describe('signInQuestion', () => {
     expect(signInQuestion([{ ...refusedAda, provider: 'microsoft' }]).detail).toMatch(/^Microsoft no longer accepts Mail’s sign-in, so no new mail comes in\./)
   })
 
+  it('says one from GNOME is signed in to again there', () => {
+    const { refused } = signInFromAccounts([{ email: 'bo@example.net', state: 'refused', provider: 'imap', gnome: true }])
+    expect(signInQuestion(refused).detail).toBe('Its server turned down the password GNOME has, so no new mail comes in. The mail already on this computer is still shown.\n\nSign in to it again in GNOME’s Settings, under Online Accounts.')
+    expect(signInQuestion([refusedAda, ...refused]).detail).toMatch(/Settings › Accounts says under each account how to sign in again\.$/)
+  })
+
   it('asks once for several', () => {
     const { message, detail } = signInQuestion([refusedAda, { email: 'b@example.org', provider: 'imap' }])
     expect(message).toBe('Sign in to 2 accounts again')

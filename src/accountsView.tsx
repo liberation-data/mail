@@ -12,6 +12,7 @@ import { Icon } from './icons'
 import { useKeptField } from './keptField'
 import { KeyringNotice } from './keyringView'
 import {
+  addGnomeAccount,
   addImapAccount,
   appPasswordPage,
   cancelContacts,
@@ -19,9 +20,11 @@ import {
   contactsPlace,
   contactsProblem,
   emptyImapForm,
+  gnomeAccounts,
   IMAP_SERVICES,
   nameChange,
   pastedAppPassword,
+  refreshAccounts,
   providerName,
   renameAccount,
   setAliases,
@@ -37,7 +40,7 @@ import {
   wholeAddress,
   ZOHO_REGIONS,
 } from './accounts'
-import type { AccountJson, ImapField, ImapForm, ImapService, Preferences, Security } from './accounts'
+import type { AccountJson, GnomeAccountJson, ImapField, ImapForm, ImapService, Preferences, Security } from './accounts'
 
 /**
  * Signing in, as one button: waiting on the browser, and what went wrong. Shared by first run and Add account, and,
@@ -52,7 +55,7 @@ function useSignIn(contacts?: string, microsoft?: { readonly again?: string }) {
   const ending = useRef<Promise<void> | null>(null)
   // What started it: Cancel goes as it is pressed, and the keyboard goes back there, not to the top of the page.
   const opener = useRef<Element | null>(null)
-  const start = async () => {
+  const start = async (email?: string) => {
     opener.current = document.activeElement
     const mine = { cancelled: false }
     if (attempt.current) attempt.current.cancelled = true
@@ -60,7 +63,7 @@ function useSignIn(contacts?: string, microsoft?: { readonly again?: string }) {
     setPhase({ k: 'waiting' })
     await ending.current
     if (mine.cancelled) return
-    const done = await signIn(fetch, undefined, () => mine.cancelled, contacts, microsoft)
+    const done = await signIn(fetch, undefined, () => mine.cancelled, contacts, microsoft, email)
     if (attempt.current !== mine) return
     setPhase(done.error ? { k: 'failed', error: done.error } : contacts && !done.cancelled ? { k: 'allowed' } : { k: 'idle' })
   }
@@ -471,7 +474,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         {problem && <p className="signin-status bad">{problem}</p>}
         <SignInStatus phase={again.phase} onCancel={again.cancel} waiting={ms ? WAITING_FOR_MICROSOFT : undefined} />
         <div className="account-actions">
-          {(problem || (imap && contacts && account.contacts?.problem === 'refused')) && (
+          {!account.gnome && (problem || (imap && contacts && account.contacts?.problem === 'refused')) && (
             <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? `Waiting for ${waitingFor}…` : 'Sign in again…'}
             </Button>
@@ -488,6 +491,8 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         message={
           ms
             ? `Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
+            : account.gnome
+            ? `Its mail${account.contacts ? ' and contacts' : ''} on this computer ${account.contacts ? 'are' : 'is'} removed. The account stays in GNOME’s Settings, and you can add it to Mail again.`
             : imap
             ? account.contacts
               ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
@@ -515,6 +520,70 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   )
 }
 
+/**
+ * The accounts in GNOME's Settings (#308), each to add with one press, or in Mail already. An IMAP account's password
+ * stays with GNOME; a Google account is signed in to in the browser ([onGoogle]), as GNOME's sign-in can't be used for
+ * Mail's Gmail; null: Mail has no Google sign-in, and those are left out. Nothing at all where GNOME has none.
+ */
+function GnomeAccounts({ mine, onGoogle, busy }: { readonly mine: readonly AccountJson[]; readonly onGoogle: ((email: string) => void) | null; readonly busy: boolean }) {
+  const [all, setAll] = useState<readonly GnomeAccountJson[]>([])
+  const [adding, setAdding] = useState<string | null>(null)
+  const [error, setError] = useState<{ readonly id: string; readonly text: string } | null>(null)
+  // Asked again as Mail's own change, and as the window is come back to: from GNOME's Settings, perhaps.
+  const ids = mine.map(a => `${a.id} ${a.state}`).join()
+  const has = mine.some(a => a.gnome)
+  useEffect(() => {
+    let gone = false
+    const ask = () => void gnomeAccounts().then(now => !gone && setAll(now))
+    ask()
+    const back = () => {
+      ask()
+      // One Mail has may have been switched off or on there: its own row says so.
+      if (has) void refreshAccounts()
+    }
+    window.addEventListener('focus', back)
+    return () => {
+      gone = true
+      window.removeEventListener('focus', back)
+    }
+  }, [ids, has])
+  const shown = all.filter(a => a.kind === 'imap' || a.inMail || onGoogle)
+  if (!shown.length) return null
+  const add = async (a: GnomeAccountJson) => {
+    setError(null)
+    if (a.kind === 'google') return onGoogle?.(a.email)
+    setAdding(a.id)
+    const failed = await addGnomeAccount(a.id)
+    setAdding(null)
+    if (failed) setError({ id: a.id, text: failed })
+  }
+  return (
+    <Section title="From GNOME’s Settings" className="account gnome-accounts">
+      <ul>
+        {shown.map(a => (
+          <li key={a.id}>
+            <div className="gnome-account">
+              <div>
+                <span>{a.email}</span>
+                <span className="desk-text-small desk-text-muted">{a.service}</span>
+              </div>
+              {a.inMail ? (
+                <span className="desk-text-small desk-text-muted">Already in Mail</span>
+              ) : (
+                <Button size="small" aria-label={adding === a.id ? undefined : `Add ${a.email}`} disabled={busy || adding !== null} onClick={() => void add(a)}>
+                  {adding === a.id ? 'Adding…' : a.kind === 'google' ? 'Add…' : 'Add'}
+                </Button>
+              )}
+            </div>
+            {error?.id === a.id && <p className="signin-status bad" role="alert">{error.text}</p>}
+          </li>
+        ))}
+      </ul>
+      {onGoogle && shown.some(a => a.kind === 'google' && !a.inMail) && <p className="desk-text-small desk-text-muted">To add a Google account, sign in to it in your browser. Mail can’t use GNOME’s sign-in for Gmail.</p>}
+    </Section>
+  )
+}
+
 /** Settings › Accounts with real mail: each account, and Add account. */
 export function ServiceAccountsSettings() {
   const accounts = useAccounts()
@@ -534,6 +603,7 @@ export function ServiceAccountsSettings() {
       {accounts.accounts.map(a => (
         <AccountRow key={a.id} account={a} oneName={oneName} onNotice={setNotice} />
       ))}
+      <GnomeAccounts mine={accounts.accounts} onGoogle={accounts.canSignIn ? email => void start(email) : null} busy={phase.k === 'waiting' || microsoft.phase.k === 'waiting'} />
       <div className="account-add">
         <div>
           <OtherAccountChoice

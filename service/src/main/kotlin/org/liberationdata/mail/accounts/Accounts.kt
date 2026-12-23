@@ -1,5 +1,6 @@
 package org.liberationdata.mail.accounts
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.github.javakeyring.PasswordAccessException
@@ -77,6 +78,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.withLock
 
 /**
  * An account as Mail keeps it, apart from its mail: its address, the name it sends as when it has one of its own (else
@@ -94,6 +97,9 @@ data class AccountEntry(
     val aliases: List<String> = emptyList(),
     /** Someone else's addresses it may send as (Gmail's send-as addresses not treated as aliases), lower case: offered in From, never the person's own. */
     val sendsAs: List<String> = emptyList(),
+    /** GNOME's own id for an IMAP account added from its Online Accounts (#308): its password is asked of GNOME at each sign-in, and never kept here. Written only when set, as a Mail from before can't read a list that has it. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val gnome: String? = null,
 )
 
 /** The account's id in the store: `gmail:<address>`, `imap:<address>` or `microsoft:<address>`. */
@@ -130,7 +136,7 @@ class AccountList(private val file: Path) {
 }
 
 /** Whether the accounts' sign-ins aren't in [file]: they are in a keyring, then ([openSecrets]). */
-fun AccountList.elsewhere(file: Secrets): Boolean = exists() && all().let { them -> them.isNotEmpty() && them.none { file.get(it.secretName) != null } }
+fun AccountList.elsewhere(file: Secrets): Boolean = exists() && all().filter { it.gnome == null }.let { them -> them.isNotEmpty() && them.none { file.get(it.secretName) != null } }
 
 /** A name as it is kept: on one line (no header can be slipped in after it), at most 200 characters; blank is none. */
 internal fun oneLineName(name: String?): String? = name?.replace(Regex("\\s+"), " ")?.trim()?.take(200)?.ifEmpty { null }
@@ -442,7 +448,15 @@ data class AccountView(
     val contacts: ContactsView? = null,
     val aliases: List<String> = emptyList(),
     val sendsAs: List<String> = emptyList(),
+    /** Added from GNOME's Online Accounts: signed-out then means removed, or its mail switched off, in GNOME's Settings. */
+    val gnome: Boolean = false,
 )
+
+/**
+ * An account in GNOME's Online Accounts, for adding to Mail (#308). `kind`: imap, added as it is; google, added through
+ * Mail's own sign-in, the one way Mail reads Gmail. `inMail`: Mail has it already.
+ */
+data class GnomeAccountView(val id: String, val email: String, val kind: String, val service: String, val inMail: Boolean)
 
 /**
  * An account's address books, where Mail can read them (Zoho's, iCloud's, Google's): `on`, whether their people are
@@ -512,6 +526,8 @@ class Accounts(
      */
     private val sendWithin: Duration = Duration.ofSeconds(45),
     private val startWithin: Duration = Duration.ofSeconds(10),
+    /** The accounts in GNOME's Settings; null: none looked for (another desktop's computer, tests). */
+    private val gnome: OnlineAccounts? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
     private val json = jacksonObjectMapper()
@@ -672,6 +688,8 @@ class Accounts(
         // Gmail's has its sign-in in memory; an IMAP account's password is read for each send.
         if (run.google != null) return false
         val entry = list.all().firstOrNull { it.id == account } ?: return false
+        // GNOME's isn't in Mail's keyring, and is asked for as it is sent.
+        if (entry.gnome != null) return false
         return runCatching { signIns.get(entry.secretName) }.exceptionOrNull() is KeyringNotOpenException
     }
 
@@ -732,7 +750,8 @@ class Accounts(
         val before = unstarted.toSet()
         unstarted.clear()
         for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
-            if (signIns.get(e.secretName) != null) start(e)
+            // GNOME's is started whatever it says now: each round asks it again, so one switched off there goes on once it is on.
+            if (e.gnome != null || signIns.get(e.secretName) != null) start(e)
         } catch (_: KeyringNotOpenException) {
             return
         } catch (x: Exception) {
@@ -786,6 +805,61 @@ class Accounts(
     /** Every address of Mail's accounts, their aliases among them, signed in or out (still the user's own), lowercased. */
     private fun ownAddresses(): Set<String> = list.all().flatMap { listOf(it.email.trim().lowercase()) + it.aliases }.toSet()
 
+    /** What [entry] signs in with, from where it is kept, [smtp] for sending; null: it isn't there. GNOME not giving one is said in words, as a server not reached: it is asked again. */
+    private fun signInOf(entry: AccountEntry, smtp: Boolean = false): String? {
+        val id = entry.gnome ?: return signIns.get(entry.secretName)
+        return try {
+            gnome.let { it ?: throw IllegalStateException("No GNOME here") }.password(id, smtp)
+        } catch (e: Exception) {
+            throw ImapSignInException("GNOME didn't give Mail the password for ${entry.email}. If your keyring is locked, unlock it, then try again.", refused = false, cause = e)
+        }
+    }
+
+    /** Where [id] is signed in to again, in words: GNOME has the password of one added from there. */
+    fun signInPlace(id: String): String = list.all().firstOrNull { it.id == id }?.let(::placeOf) ?: IN_MAIL
+
+    private fun placeOf(entry: AccountEntry) = if (entry.gnome == null) IN_MAIL else IN_GNOME
+
+    /**
+     * [entry]'s password for reading its mail, as each connection asks for it. GNOME doesn't say when an account is signed in
+     * to again, or switched on again, there: that is seen here, by another password than the one before (none, say), and
+     * [run]'s work starts again with it, as after signing in again in Mail. Else what was turned down would stay so, and
+     * IDLE, which ended then, wouldn't come back.
+     */
+    private fun passwordOf(entry: AccountEntry, run: () -> AccountRun?): () -> String? {
+        if (entry.gnome == null) return { signInOf(entry) }
+        // Only a hash of it is kept, as [ImapConnection] does.
+        val before = AtomicReference<Int?>()
+        return {
+            signInOf(entry).also { now ->
+                val was = before.getAndSet(now.hashCode())
+                // On a thread of its own: this one is the work's, with its connection's lock.
+                if (now != null && was != null && was != now.hashCode()) Thread.ofPlatform().daemon().name("gnome sign-in").start { startAgain(entry.id, run()) }
+            }
+        }
+    }
+
+    /** Whether [entry] is GNOME's, and GNOME says it was removed or its mail switched off there. Not while it doesn't answer. */
+    private fun offInGnome(entry: AccountEntry): Boolean = entry.gnome != null && peek(entry).let { it.isSuccess && it.getOrNull() == null }
+
+    /**
+     * An account's connections closed, as one switched off in GNOME would go on getting mail over them: each asks for the
+     * password as it connects again, and there is none, so the round and [idle] end as with no password kept.
+     */
+    private fun hangUp(connection: ImapConnection, idle: ImapConnection) {
+        // On a thread of its own, as [ImapIdle.stop] does: a dead one can take minutes to close.
+        Thread.ofPlatform().daemon().name("idle close").start { runCatching(idle::close) }
+        // Not halfway through a change.
+        connection.changing.withLock(connection::close)
+    }
+
+    /** [id]'s work started again in place of [old], unless that has been replaced or signed out of meanwhile. */
+    @Synchronized
+    private fun startAgain(id: String, old: AccountRun?) {
+        if (old == null || runs[id] !== old) return
+        runCatching { list.all().firstOrNull { it.id == id }?.let(::start) }.onFailure { log("Couldn't start $id again (${it.javaClass.simpleName})") }
+    }
+
     /** An IMAP account's run: its connection (the password read from the keyring as it connects), sync and bodies. */
     private fun startImap(entry: AccountEntry) {
         val settings = entry.imap ?: throw IllegalStateException("No servers are kept for ${entry.email}")
@@ -793,19 +867,22 @@ class Accounts(
         // Messages once taken for gone are looked for again (ImapContent asks the server for news now); any really gone
         // is marked again, and the sync drops it.
         store.retryBodyless(id).takeIf { it > 0 }?.let { log("$it message bodies to fetch again") }
-        val connection = ImapConnection(settings, { signIns.get(entry.secretName) })
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
+        val password = passwordOf(entry) { run }
+        val connection = ImapConnection(settings, password, signInPlace = placeOf(entry))
+        // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
+        val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
+        // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
+        if (entry.gnome != null) addressBooks?.signedIn(id)
         val newMail = NewMail(store.changes, ::ownAddresses)
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived)
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
-        val imapOutbox = ImapOutbox(connection, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
+        val imapOutbox = ImapOutbox(connection, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending, password = { signInOf(entry, smtp = true) })
         val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, startWithin = startWithin, service = service, outcomes = outcomes)
-        // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
-        val idleConnection = ImapConnection(settings, { signIns.get(entry.secretName) }, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
@@ -849,7 +926,7 @@ class Accounts(
     private fun readContacts(entry: AccountEntry) {
         val id = entry.id
         if (entry.provider != "gmail") {
-            if (sync) addressBooks?.start(id, entry.email, entry.imap, password = { signIns.get(entry.secretName) }, wait = { runs[id]?.refused?.invoke() == true }, changed = tellAccount(id), waitForKeyring = keyring::await)
+            if (sync) addressBooks?.start(id, entry.email, entry.imap, password = { signInOf(entry) }, wait = { runs[id]?.refused?.invoke() == true }, changed = tellAccount(id), waitForKeyring = keyring::await)
             return
         }
         val google = runs[id]?.google ?: return
@@ -916,19 +993,26 @@ class Accounts(
     }
 
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
-    private fun peek(entry: AccountEntry): Result<String?> = runCatching { signIns.peek(entry.secretName) }
+    private fun peek(entry: AccountEntry, inGnome: Lazy<Result<Set<String>>?> = inGnome()): Result<String?> = runCatching {
+        // GNOME is asked whether it is there, not for its password.
+        if (entry.gnome == null) signIns.peek(entry.secretName) else entry.gnome.takeIf { inGnome.value?.getOrThrow()?.contains(it) != false }
+    }
+
+    /** The ids of GNOME's accounts, asked for once, when first wanted; null where there is no GNOME, failed while it doesn't answer. */
+    private fun inGnome(): Lazy<Result<Set<String>>?> = lazy { gnome?.let { runCatching { it.ask().mapTo(HashSet()) { a -> a.id } } } }
 
     /**
      * Every account in the list, but one being signed out of ([leaving]): its sign-in goes from the keyring a moment before
      * it leaves the list, and in between it would be said to be signed out, which means it needs signing in again (#252).
      */
     fun all(): List<AccountView> {
+        val inGnome = inGnome()
         val views = list.all().map {
             // One the keyring doesn't give now (it is locked, or not open yet) isn't gone, and takes neither the others nor the list with it.
-            val asked = peek(it)
+            val asked = peek(it, inGnome)
             val signIn = asked.getOrNull()
             val state = if (asked.isSuccess && signIn == null) "signed-out" else runs[it.id]?.state ?: "signed-in"
-            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs)
+            AccountView(it.id, it.email, it.name, state, it.provider, it.imap?.service, it.imap?.region, it.imap?.takeIf { s -> s.service == Presets.OTHER }, contactsOf(it, signIn), it.aliases, it.sendsAs, gnome = it.gnome != null)
         }
         if (views.none { it.state == "signed-out" }) return views
         // Looked at after the keyring, in this order: one not leaving now either was never signed out of, or its sign-out
@@ -1044,8 +1128,8 @@ class Accounts(
         }
     }
 
-    /** Starts a sign-in; gives the address of Google's page. [done] hears the account signed in, or why not. */
-    fun signIn(done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done)
+    /** Starts a sign-in, to [email]'s account if given; gives the address of Google's page. [done] hears the account signed in, or why not. */
+    fun signIn(email: String? = null, done: (Result<AccountView>) -> Unit = {}): String = ask(null, ::add, done, email)
 
     /**
      * Starts a sign-in to a Microsoft account; gives the address of Microsoft's page. [again]: the address of one Mail
@@ -1124,7 +1208,7 @@ class Accounts(
     }
 
     /** A sign-in in the browser, with contacts too for [contactsOf]; what comes of it goes to [keep]. */
-    private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit): String {
+    private fun ask(contactsOf: AccountEntry?, keep: (SignedIn) -> AccountView, done: (Result<AccountView>) -> Unit, email: String? = null): String {
         val google = signIn ?: throw IllegalStateException("Mail has no OAuth client to sign in with")
         microsoft?.cancel()
         val id = contactsOf?.id
@@ -1132,7 +1216,7 @@ class Accounts(
         val attempt = Any()
         latest = attempt
         signInState = SignInState("waiting", contacts = id)
-        return google.start(contactsOf?.email) { result ->
+        return google.start(contactsOf?.email, email) { result ->
             val added = result.mapCatching { keep(it) }
             added.exceptionOrNull()?.let { log("A sign-in didn't finish (${(it.cause ?: it).javaClass.simpleName})") }
             if (latest === attempt) signInState = added.fold(
@@ -1235,12 +1319,53 @@ class Accounts(
         // Outside the lock: a server can take seconds to answer, and other accounts' changes needn't wait.
         val settings = ImapConnection.check(candidates, password)
         keyring.settle()
-        return addCheckedImap(email, settings, password)
+        return addCheckedImap(AccountEntry(email, provider = "imap", imap = settings), password)
+    }
+
+    /** GNOME's accounts that Mail can have, by address: IMAP ones it reaches safely, and Google's. */
+    fun gnomeAccounts(): List<GnomeAccountView> {
+        val mine = list.all()
+        return gnome?.list().orEmpty().mapNotNull { a ->
+            val service = when {
+                a.provider == "google" -> "Gmail"
+                a.imap != null -> runCatching { Presets.label(Presets.found(a.imap)) }.getOrNull() ?: return@mapNotNull null
+                else -> return@mapNotNull null
+            }
+            // One removed in GNOME and added there again has another id: offered, to go on with that.
+            GnomeAccountView(a.id, a.email, if (a.imap == null) "google" else "imap", service, mine.any { it.email == a.email && (it.gnome == null || it.gnome == a.id) })
+        }.sortedBy { it.email }
+    }
+
+    /** Adds GNOME's IMAP account [id] as [addImap] does, but that its password stays GNOME's. Null: GNOME has no such account now. */
+    fun addGnome(id: String): AccountView? {
+        val (request, password) = try {
+            val account = gnome?.ask()?.firstOrNull { it.id == id } ?: return null
+            (account.imap ?: return null) to (gnome.password(id) ?: return null)
+        } catch (e: Exception) {
+            log("GNOME didn't give an account's password (${e.javaClass.simpleName})")
+            throw ImapSettingsException("GNOME didn't give Mail this account's password. If your keyring is locked, unlock it, then try again.")
+        }
+        val settings = Presets.found(request)
+        val email = Presets.checkEmail(request.email)
+        refuseOwnPassword(email)
+        refuseOtherProvider(email)
+        try {
+            ImapConnection.check(listOf(settings), password)
+        } catch (e: ImapSignInException) {
+            // Its words are for a password typed in Mail; this one is put right in GNOME.
+            throw if (e.refused) ImapSignInException("${Presets.label(settings)} turned down the password GNOME has. Sign in to it again $IN_GNOME.", refused = true) else e
+        }
+        return addCheckedImap(AccountEntry(email, provider = "imap", imap = settings, gnome = id), password)
     }
 
     /** Why [what] wasn't kept, as the person is told: a keyring not answering is never passed over for the file ([Keyring.settle]). */
     private fun notKept(e: SecretNotKeptException, what: String) =
         if ((e.cause as? KeyringNotOpenException)?.state == KeyringState.MISSING) KEYRING_NOT_ANSWERING else "Mail couldn't keep this $what: ${e.message}"
+
+    /** One signed in to by hand isn't replaced by GNOME's. */
+    private fun refuseOwnPassword(email: String) {
+        if (list.all().any { it.email == email && it.provider == "imap" && it.gnome == null }) throw ImapSettingsException("Mail already has $email.")
+    }
 
     private fun refuseOtherProvider(email: String) {
         list.all().firstOrNull { it.email == email && it.provider != "imap" }?.let {
@@ -1249,17 +1374,20 @@ class Accounts(
     }
 
     @Synchronized
-    private fun addCheckedImap(email: String, settings: ImapSettings, password: String): AccountView {
+    private fun addCheckedImap(entry: AccountEntry, password: String): AccountView {
+        val email = entry.email
+        val settings = entry.imap!!
         refuseOtherProvider(email)
-        val entry = AccountEntry(email, provider = "imap", imap = settings)
+        // Again, as it may have been signed in to by hand while its server was asked.
+        if (entry.gnome != null) refuseOwnPassword(email)
         // In [add]'s order: whatever fails leaves the account's mail going on as it was.
         try {
-            signIns.put(entry.secretName, password)
+            if (entry.gnome == null) signIns.put(entry.secretName, password)
         } catch (e: SecretNotKeptException) {
             throw ImapSettingsException(notKept(e, "password"))
         }
         addressBooks?.signedIn(entry.id)
-        list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
+        list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings, gnome = entry.gnome) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
         startKept(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
@@ -1378,9 +1506,9 @@ class Accounts(
      * in again; a failure (offline, say) still signs out. Null when there's no such account.
      */
     fun signOut(id: String): SignedOut? {
-        if (id !in ids()) return null
-        keyring.ask()
-        val provider = list.all().firstOrNull { it.id == id }?.provider
+        val entry = list.all().firstOrNull { it.id == id } ?: return null
+        if (entry.gnome == null) keyring.ask()
+        val provider = entry.provider
         val (email, token, latch, gmail, left) = forgetAccount(id) ?: return null
         sweepFiles()
         // An IMAP account's password is only forgotten: there is no access at the provider to withdraw, so nothing failed.
@@ -1404,6 +1532,8 @@ class Accounts(
 
     /** [entry]'s sign-in removed from the keyring; when that still has it, or doesn't say, it is written down in [LEFT_IN_KEYRING]. Gives the entry's name then. */
     private fun removeSignIn(entry: AccountEntry): String? {
+        // GNOME's stays there: Mail never had it.
+        if (entry.gnome != null) return null
         val why = try {
             signIns.delete(entry.secretName)
             return null
@@ -1422,7 +1552,8 @@ class Accounts(
         val left = leftInKeyring()
         // Kept in a file now, the keyring with the others isn't here.
         if (left.isEmpty() || keyring.isFile) return
-        val listed = list.all().mapTo(HashSet()) { it.secretName }
+        // One added from GNOME since has none of its own there: what is left is from before.
+        val listed = list.all().filter { it.gnome == null }.mapTo(HashSet()) { it.secretName }
         saveLeft((left - listed).filterTo(LinkedHashSet()) { runCatching { signIns.delete(it, ask = false) }.isFailure })
     }
 
@@ -1483,6 +1614,10 @@ class Accounts(
 
         /** A sign-in refused as the keyring with the others doesn't answer: KeePassXC's Secret Service is only there while it runs, unlocked. */
         const val KEYRING_NOT_ANSWERING = "Mail keeps your sign-ins in your keyring, which isn't answering. If you use KeePassXC, open it and unlock its database, then try again."
+        /** Where an account is signed in to again ([signInPlace]). */
+        private const val IN_MAIL = "in Settings › Accounts"
+        private const val IN_GNOME = "in GNOME’s Settings, under Online Accounts"
+
         /** A Microsoft account's service, in words (Outlook.com, Hotmail and Microsoft 365 alike). */
         const val MICROSOFT = "Outlook"
 

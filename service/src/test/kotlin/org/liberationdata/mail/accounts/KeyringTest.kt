@@ -230,6 +230,14 @@ class KeyringTest {
             fake.locked = false
             until("never removed") { !Files.exists(left) }
             assertEquals(listOf(ada), inKeyring())
+            // Added from GNOME since: that has no entry of its own here, so the one left goes.
+            keep(imap.secretName)
+            list.save(listOf(imap))
+            signOutLocked(imap)
+            list.save(listOf(imap.copy(gnome = "i1")))
+            fake.locked = false
+            until("never removed") { !Files.exists(left) }
+            assertEquals(listOf(ada), inKeyring())
         } finally {
             accounts.runs().forEach { it.stop() }
             store.close()

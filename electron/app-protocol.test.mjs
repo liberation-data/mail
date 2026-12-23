@@ -166,16 +166,19 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'DELETE' }))).status).toBe(200)
     // An IMAP account is added from the page: its address and app password go to the service, with the secret.
     expect((await handle(new Request(`${ORIGIN}/api/accounts/imap`, { method: 'POST', body: '{"email":"ada@example.org"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    // One of GNOME's, by its id there.
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/gnome`, { method: 'POST', body: '{"id":"account_1"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
       `PUT http://127.0.0.1:6123/api/accounts/${id}`,
       `DELETE http://127.0.0.1:6123/api/accounts/${id}`,
       'POST http://127.0.0.1:6123/api/accounts/imap',
+      'POST http://127.0.0.1:6123/api/accounts/gnome',
     ])
-    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST']]) {
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(fetcher).toHaveBeenCalledTimes(4)
   })
 
   it('saves and deletes a draft with the secret, and makes no other change to drafts', async () => {

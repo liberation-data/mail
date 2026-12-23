@@ -89,7 +89,8 @@ describe('preload: signing in', () => {
     const { native, invoked } = load()
     native.startSignIn()
     native.startSignIn('gmail:ada@example.org')
-    expect(invoked).toEqual([['mail:start-sign-in', null], ['mail:start-sign-in', 'gmail:ada@example.org']])
+    native.startSignIn(null, 'bob@example.org')
+    expect(invoked).toEqual([['mail:start-sign-in', null, null], ['mail:start-sign-in', 'gmail:ada@example.org', null], ['mail:start-sign-in', null, 'bob@example.org']])
   })
 
   it('asks for Microsoft’s sign-in on its own channel, naming the account signed in to again', () => {
