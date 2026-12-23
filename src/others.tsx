@@ -609,7 +609,9 @@ export function Compose() {
   const theirFiles = thread?.messages[upTo]?.attachments ?? []
   const theirs = theirFiles.length
   const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
-  const leftOut = mode === 'forward' && textIn ? [
+  // A draft made elsewhere that says more than Compose can hold: it stays as it is, and this is a second one.
+  const [apart] = useState(() => (elsewhere ?? kept ?? drafts.get(draftId.current))?.apart === true)
+  const leftOut = apart ? 'Some of this draft’s pictures or formatting can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
   ].join(' ') : ''
@@ -747,6 +749,7 @@ export function Compose() {
     server: kept?.server ?? elsewhere?.server ?? null,
     ...(kept?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
     ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
+    ...(apart ? { apart } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,

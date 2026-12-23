@@ -87,6 +87,8 @@ export interface Draft {
    * before it sends (#347). The service keeps the first a save names, and gives it back. Null or absent: none.
    */
   readonly openedFrom?: string | null
+  /** Compose can't hold all that one says (`composeKeeps`), so this is a second draft, without that: Compose says so (#67). The service gives it back, from `server` (a save's is ignored). */
+  readonly apart?: boolean
   /** The service's only (a save's is ignored): why it isn't in its account's Drafts too, in words, when its files are too large (#157). */
   readonly keptHere?: string | null
   /** The service's only (a save's is ignored): another device may have sent it (#179). Send asks first. */
@@ -291,7 +293,7 @@ export function isDraft(v: unknown): v is Draft {
     isStringOrNull(d.inReplyTo) && isString(d.to) && isString(d.cc) && isString(d.bcc) && isString(d.subject) &&
     isString(d.html) && Array.isArray(d.attachments) && d.attachments.every(isString) && isStringOrNull(d.sendId) &&
     typeof d.open === 'boolean' && Number.isFinite(d.modifiedAt) && (d.server === undefined || isStringOrNull(d.server)) && (d.serverFiles === undefined || typeof d.serverFiles === 'boolean') &&
-    (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom))
+    (d.fromAddress === undefined || isStringOrNull(d.fromAddress)) && (d.bccFrom === undefined || isStringOrNull(d.bccFrom)) && (d.adopt === undefined || isStringOrNull(d.adopt)) && (d.openedFrom === undefined || isStringOrNull(d.openedFrom)) && (d.apart === undefined || typeof d.apart === 'boolean')
   )
 }
 
@@ -878,9 +880,11 @@ export function draftFromElsewhere(id: string | null, held: { readonly thread: T
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
-  const server = m.loaded === false || !composeKeeps(m.html ?? '') ? null : id
+  const apart = !composeKeeps(m.html ?? '')
+  const server = m.loaded === false || apart ? null : id
   return {
     server,
+    ...(apart ? { apart } : {}),
     ...(server && m.attachments?.length ? { serverFiles: true } : {}),
     // Its files, fetched as it opens (#157).
     attachments: (m.attachments ?? []).map(f => RECEIVED + f.id),

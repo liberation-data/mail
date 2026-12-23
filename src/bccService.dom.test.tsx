@@ -514,6 +514,9 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   it('one Compose can’t hold all of (a table), so kept as a second draft: opened again, it is asked about still (#347)', async () => {
     draftHtml = '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>'
     const { form, outbox, open, close } = await openDraft(true)
+    // Said, so nothing goes missing unseen (#67): as it opens, and as the draft here opens again.
+    const said = () => within(form()).queryByText(/^Some of this draft’s pictures or formatting can’t be shown here/)
+    expect(said()).not.toBeNull()
     fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
     close()
     await settle()
@@ -521,6 +524,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { same: false, changed: false, latest: null }
     open(`draft:${String(saved.at(-1)!.id)}`)
     await settle()
+    expect(said()).not.toBeNull()
     fireEvent.submit(form())
     await sheet()
     expect(outbox.items).toHaveLength(0)
@@ -612,6 +616,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
 
   it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
     const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+    // All of that one is in it: nothing to say (#67).
+    expect(within(form()).queryByText(/can’t be shown here/)).toBeNull()
     opened = { same: false, changed: false, latest: null }
     fireEvent.submit(form())
     await sheet()
