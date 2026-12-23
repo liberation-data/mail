@@ -196,7 +196,7 @@ export const matching = (thread: Thread, filters: Filters): readonly Message[] =
 
 /**
  * The threads that match, best first. `keep` names threads that stay in an unread search though they have
- * since been read (the one being shown), so showing a result doesn't make it vanish.
+ * since been read (unreadStays.ts), so reading a result doesn't make it vanish.
  */
 export function search(threads: readonly Thread[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const hits: Hit[] = []

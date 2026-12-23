@@ -18,8 +18,8 @@
  * moved by it after its commit (away from rest: one it drew before springs back), is a carry-over (#220).
  */
 
-/** One line of the swipe log (src/swipe.tsx `record`): a wheel step and what the swipe made of it, a commit, a swipe's end. */
-export type SwipeRecord = { readonly k: 'wheel' | 'commit' | 'end'; readonly t: number; readonly row: number | null } & Readonly<Record<string, unknown>>
+/** One line of the swipe log (src/swipe.tsx `record`): a wheel step and what the swipe made of it, a commit, a swipe's end, a press on a button that did nothing. */
+export type SwipeRecord = { readonly k: 'wheel' | 'commit' | 'end' | 'press'; readonly t: number; readonly row: number | null } & Readonly<Record<string, unknown>>
 
 /**
  * The swipe log's records in some text: the app's log file (each line after a time), its stdout, lines pasted from

@@ -228,3 +228,51 @@ describe('swipes recorded on a real Magic Mouse', () => {
     expect(ran.moved.a).toBe(0)
   })
 })
+
+/*
+ * A half swipe leaves the row open on Trash, and a press on it sends the row away (#465). A row let go past the button
+ * sways back to it for about half a second, the last of it a px or two: it looks at rest, and a press then did nothing.
+ * Recorded on a Magic Mouse (capture 45): three half swipes in whole notches, let go 21, 26 and 46 px past the button.
+ */
+describe('a press on the button a half swipe left open (#465)', () => {
+  const log = capture(45)
+  const records = swipeRecords(log)
+  const ends = records.filter(r => r.k === 'end' && r.gliding === false)
+
+  it('the recording’s two presses each send their row away', () => {
+    // The rows were c and then d by the time of each (the real list had gained a row above).
+    expect(replay(log).done).toEqual(['Trash c', 'Trash d'])
+  })
+
+  for (const end of ends) {
+    it(`a half swipe let go at ${end.x} px, its Trash pressed 100 ms to 2 s after, sends the row away every time`, () => {
+      const start = records.findLast(r => r.k === 'end' && r.t < end.t)?.t ?? -Infinity
+      // Its wheel steps and end only: not the press after the swipe before it.
+      const stroke = log.split('\n').filter(l => { const r = l ? (JSON.parse(l) as { k: string; t: number }) : null; return r && r.k !== 'commit' && r.t > start && r.t <= end.t }).join('\n')
+      const after = at(stroke, end.t)
+      const pos = swipeRecords(stroke).findLast(r => r.k === 'wheel')!.pos as number
+      const id = String.fromCharCode(97 + pos)
+      const dropped: number[] = []
+      for (const delay of [100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 700, 800, 1000, 1500, 2000]) {
+        const ran = replay(stroke, { presses: [{ t: after + delay, pos }] })
+        if (ran.done.join() !== `Trash ${id}`) dropped.push(delay)
+        cleanup()
+      }
+      expect(dropped).toEqual([])
+    })
+  }
+
+  it('...but a row let go short of the button and still sliding open to it isn’t sent away by a press then', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // Six steps of 10 px, a frame apart: let go 60 px out, it springs on to the 84 px button.
+    const short: Wheel[] = Array.from({ length: 6 }, (_, i) => ({ t: 16 * (i + 1), dx: 10 }))
+    const end = 16 * 6 + 120
+    expect(play(short, { presses: [{ t: end + 16 }] }).done).toEqual([])
+    expect(swipeRecords(lines.join('\n')).filter(r => r.k === 'press')).toEqual([expect.objectContaining({ action: 'removes', phase: 'open', opened: false })])
+    cleanup()
+    lines.length = 0
+    const ran = play(short, { presses: [{ t: end + 400 }] })
+    expect(ran.done).toEqual(['Trash a'])
+  })
+})
