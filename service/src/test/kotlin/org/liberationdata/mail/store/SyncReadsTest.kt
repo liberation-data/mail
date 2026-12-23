@@ -232,6 +232,23 @@ class SyncReadsTest {
     }
 
     @Test
+    fun `a message the provider puts in another thread takes its reads along, listed or fetched there`() {
+        open().use { store ->
+            store.writes()
+            // Fetched mail, each alone in its thread with headers read and a domain, then listed in another thread.
+            fun alone(id: String, t: String) = Mapping.parse(gmail, GmailMessage(id, t, listOf("INBOX"), null, 1_700_000_000_000L, 100, "text/plain",
+                mapOf("from" to "A <a@example.org>", "message-id" to "<$id@moved>"))).let { it.copy(node = it.node.copy(dmarcDomain = "moved-$id.example")) }
+            store.saveFetched(gmail, listOf(alone("mv1", "tmv1"), alone("mv2", "tmv2")))
+            store.agrees("to be moved")
+            store.saveStubs(gmail, listOf(MessageNode(id = Ids.message(gmail, "mv1"), account = gmail, providerId = "mv1", threadId = Ids.thread(gmail, "tmv1b"), listOrder = 1)))
+            store.agrees("listed in another thread")
+            store.saveFetched(gmail, listOf(alone("mv2", "tmv2b")))
+            store.agrees("fetched in another thread")
+            assertEquals(0, store.keepReads())
+        }
+    }
+
+    @Test
     fun `a sign-out leaves nothing of the account's reads`() {
         open().use { store ->
             store.writes()

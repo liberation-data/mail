@@ -1478,7 +1478,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         val nodes = fetched.map { it.node }
         val placed = place(nodes)
         val messages = if (placed === nodes) fetched else placed.associateBy { it.id }.let { byId -> fetched.map { it.copy(node = byId.getValue(it.node.id)) } }
-        val left = if (messages === fetched) emptySet() else rehome(placed)
+        // A held message the provider now puts in another thread (Microsoft's conversation of a draft whose subject
+        // changed) leaves its old one, worked out again below with its reads ([Reads]).
+        val left = rehome(placed)
         val people = LinkedHashMap<String, PersonNode>()
         for (a in messages.flatMap { it.people }) {
             // The display name last seen wins; one with a name beats one without.
