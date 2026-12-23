@@ -25,6 +25,13 @@ class FileSearchTest {
     }
 
     @Test
+    fun `a file whose message isn't indexed is found whatever dates are asked for`() = index().use { idx ->
+        // Files are indexed before their messages when built again: with no message to date it.
+        idx.indexFiles(listOf(FileDoc("a1", "m1", "t1", "invoice.pdf", null, null)))
+        assertEquals(listOf("a1"), idx.searchFiles("invoice", 10, since = 5000).map { it.attachmentId })
+    }
+
+    @Test
     fun `a match in the name ranks above one in the subject`() = index().use { idx ->
         idx.indexFiles(
             listOf(
@@ -71,10 +78,20 @@ class FileSearchTest {
             assertEquals(1, idx.count())
             assertFalse(idx.built())
             assertEquals(listOf("m1"), idx.search("kiwi", 10).map { it.messageId })
-            assertEquals(listOf("m1"), idx.ranked("kiwi", 2000, 10, 0).map { it.messageId })
+            assertEquals(listOf("m1"), idx.ranking("kiwi", 2000).next(10)!!.map { it.messageId })
             assertEquals(listOf("a1"), idx.searchFiles("kiwi", 10).map { it.attachmentId })
+            // With no time kept, whatever is asked for: who asks looks at the message's own.
+            assertEquals(listOf("m1"), idx.ranking("kiwi", 2000, since = 5000).next(10)!!.map { it.messageId })
+            assertEquals(listOf("m1"), idx.best("kiwi", 10, until = 5).map { it.messageId })
+            assertEquals(listOf("a1"), idx.searchFiles("kiwi", 10, since = 5000).map { it.attachmentId })
             idx.index(listOf(BodyNode("m1", "t1", "a", 1000, "Hello", "Ada", "kiwi", true)))
             idx.builtInFull()
+            // From the start given, up to the end and not it.
+            for ((since, until, found) in listOf(Triple(1000L, 1001L, true), Triple(1001L, null, false), Triple(null, 1000L, false))) {
+                assertEquals(found, idx.ranking("kiwi", 2000, since, until).next(10) != null)
+                assertEquals(found, idx.best("kiwi", 10, since, until).isNotEmpty())
+                assertEquals(found, idx.searchFiles("kiwi", 10, since, until).isNotEmpty())
+            }
         }
         // Opened again, it is kept, and known to be built.
         SearchIndex(file).use {
