@@ -959,9 +959,9 @@ function reopen() {
 app.on('activate', reopen);
 
 /*
- * Quitting (quit.cjs) stops what this app started, and waits for the service to have exited (SIGTERM, then SIGKILL after
- * 5 s), so no JVM is left on the database. A service this app found running is left as it was. Restart to update goes the
- * same way, and installs once all of it has stopped.
+ * Quitting (quit.cjs) stops what this app started, and waits for the service to have exited (SIGTERM, or asked on
+ * Windows, then SIGKILL after 5 s: stopChild), so no JVM is left on the database. A service this app found running is
+ * left as it was. Restart to update goes the same way, and installs once all of it has stopped.
  */
 const quit = createQuit({
   mayLeave: () => outboxGuard.mayLeave('quit'),
@@ -993,10 +993,11 @@ const quit = createQuit({
   stopService: () => {
     devServer?.kill('SIGTERM');
     archiving?.stop();
-    const child = (service.owned ? service.child : null) ?? starting;
+    const running = service.owned ? service.child : null;
+    const child = running ?? starting;
     if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
     // The archive's JVM too: on Windows an installer can't replace a java.exe that runs.
-    return Promise.all([svc.stopChild(child), archiving?.done]);
+    return Promise.all([svc.stopChild(child, { ask: running && svc.stopRequest({ url: service.url, secret: SECRET, log }) }), archiving?.done]);
   },
   stopped: () => {
     log(quit.installing ? 'Mail stopped, to be updated' : 'Mail quit');

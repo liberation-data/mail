@@ -508,11 +508,29 @@ function signInPage(href, provider) {
 }
 
 /**
- * Stops a child process: SIGTERM, then SIGKILL if it is still there after graceMs. Resolves once it has exited (at
- * once when it already had). The JVM's own shutdown runs on SIGTERM; SQLite needs nothing more, as a transaction cut
- * short is rolled back.
+ * How the Mail service at url is asked to stop where there is no SIGTERM (stopChild's ask): POST /api/stop with this
+ * run's secret, which only a service this app started takes. Windows only, where Node's kill ends a process outright,
+ * the JVM's shutdown and the drafts it takes to their accounts with it (#483); null elsewhere, or with no url.
  */
-function stopChild(child, { graceMs = 5000 } = {}) {
+function stopRequest({ platform = process.platform, url, secret, timeoutMs = 5000, log = () => {} }) {
+  if (platform !== 'win32' || !url) return null;
+  return async () => {
+    try {
+      const res = await fetch(`${url}/api/stop`, { method: 'POST', headers: { 'x-mail-secret': secret }, signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new Error(`it answered ${res.status}`);
+    } catch (error) {
+      log('The Mail service did not take the request to stop:', error.message);
+      throw error;
+    }
+  };
+}
+
+/**
+ * Stops a child process: SIGTERM (or ask(), where given: stopRequest; SIGTERM all the same when that fails), then
+ * SIGKILL if it is still there after graceMs. Resolves once it has exited (at once when it already had). The JVM's own
+ * shutdown runs on SIGTERM; SQLite needs nothing more, as a transaction cut short is rolled back.
+ */
+function stopChild(child, { graceMs = 5000, ask = null } = {}) {
   return new Promise(resolve => {
     if (!child || child.exitCode !== null || child.signalCode !== null) return resolve();
     const timer = setTimeout(() => {
@@ -526,12 +544,16 @@ function stopChild(child, { graceMs = 5000 } = {}) {
       clearTimeout(timer);
       resolve();
     });
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      clearTimeout(timer);
-      resolve();
-    }
+    const terminate = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    if (ask) ask().catch(terminate);
+    else terminate();
   });
 }
 
@@ -562,5 +584,6 @@ module.exports = {
   signInPage,
   signInQuestion,
   stopChild,
+  stopRequest,
   waitForService,
 };

@@ -60,7 +60,9 @@ class ApiAccountsTest {
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
     private val port = ServerSocket(0).use { it.localPort }
-    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts)
+    /** How often the service was asked to stop. */
+    private val stops = java.util.concurrent.atomic.AtomicInteger()
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, stopService = { stops.incrementAndGet() })
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -304,6 +306,18 @@ class ApiAccountsTest {
         assertEquals(403, call("POST", "/api/sync", withSecret = false).first)
         assertEquals(200 to mapOf<String, Any?>("failed" to emptyList<Any>()), call("POST", "/api/sync"))
         assertEquals(404, call("GET", "/api/sync").first)
+    }
+
+    @Test
+    fun `the service stops when the app asks, with its secret (#483)`() {
+        assertEquals(403, call("POST", "/api/stop", withSecret = false).first)
+        assertEquals(0, stops.get())
+        assertEquals(202, call("POST", "/api/stop").first)
+        // Answered first, stopped after.
+        val until = System.nanoTime() + 5_000_000_000
+        while (stops.get() == 0 && System.nanoTime() < until) Thread.sleep(5)
+        assertEquals(1, stops.get())
+        assertEquals(404, call("GET", "/api/stop").first)
     }
 
     @Test
