@@ -77,6 +77,7 @@ import java.security.MessageDigest
 import java.time.Duration
 import java.time.Instant
 import java.time.format.DateTimeFormatterBuilder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -352,6 +353,8 @@ class ApiServer(
     private val outgoing: OutgoingFiles? = accounts?.outgoing,
     /** Told what kind of failure an answer says in words: an exception's class, never its message. */
     private val log: (String) -> Unit = ::println,
+    /** The events a change or a cancellation is being sent of now, each with its send id. */
+    private val changing: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -1082,9 +1085,6 @@ class ApiServer(
         }
         send(ex, answer.first, answer.second)
     }
-
-    /** The events a change or a cancellation is being sent of now, each with its send id. */
-    private val changing = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
     private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
