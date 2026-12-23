@@ -15,7 +15,7 @@
  *     least two steps that didn't speed up (a glide decaying, then fingers again).
  * A tail only decays, so it never starts one: a glide back after a stall comes with a frame's travel at the speed it
  * had slowed to. A stroke's first commit is what the person meant; another commit made by the same stroke, or any row
- * moved by it after its commit, is a carry-over (#220).
+ * moved by it after its commit (away from rest: one it drew before springs back), is a carry-over (#220).
  */
 
 /** One line of the swipe log (src/swipe.tsx `record`): a wheel step and what the swipe made of it, a commit, a swipe's end. */
@@ -196,7 +196,7 @@ export function perturb(steps: readonly Step[], p: Perturbation = {}): Step[] {
 export interface Outcome {
   /** Commits: page time, the stroke whose step came last before, and the row. */
   readonly commits: ReadonlyArray<{ t: number; stroke: number; id: string }>
-  /** Carry-overs: a second commit by one stroke, or a row other than the committed one moved by it after its commit. */
+  /** Carry-overs: a second commit by one stroke, or a row other than the committed one moved away from rest by it after its commit. */
   readonly carryOvers: ReadonlyArray<{ stroke: number; kind: 'commit' | 'moved'; id: string; px?: number; t: number }>
   /** Strokes the person meant to commit that didn't. */
   readonly dead: readonly number[]

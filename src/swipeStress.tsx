@@ -95,7 +95,9 @@ export function stress(rec: Labelled, p: Perturbation = {}, { log }: { log?: str
     }
     for (const [id, x] of xs()) {
       if (id === watch.id || watch.flagged.has(id)) continue
-      const px = Math.abs(x - (watch.at.get(id) ?? 0))
+      // Only away from rest: a row the stroke drew before its commit (the pointer moved onto it, then onto the row that
+      // went) springs back to rest after, and that is not the stroke moving it (capture-24, stalls anywhere, seed 12).
+      const px = Math.abs(x) - Math.abs(watch.at.get(id) ?? 0)
       if (px > 1) {
         watch.flagged.add(id)
         carryOvers.push({ stroke: watch.stroke, kind: 'moved', id, px, t: now })

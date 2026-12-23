@@ -13,7 +13,9 @@ import { KINDS, type Labelled, type Outcome, label } from './swipeStrokes'
  *
  * The recordings: src/fixtures/swipe-capture-1/-2.jsonl and src/fixtures/swipe-stress/*.jsonl (records only: times,
  * sizes, row numbers and the log's fixed words). capture-6 was two sessions of the app, so 6a and 6b; capture-28 holds
- * capture-27, the carry-over reported onto "the row above". Those without commits (3, 8, 22, 23, 25b) still must not carry over.
+ * capture-27, the carry-over reported onto "the row above". Those without commits (3, 8, 22, 23, 25b, 29, 30, 31) still must not carry over.
+ * 29 to 32 came after the notch rule (#395) was tuned on the others, and were left out of it: scrolling with a few
+ * sideways notches (31 none), and one swipe that commits (32).
  *
  * The normal run plays each recording once per kind (one seed). MAIL_SWIPE_STRESS=<n> plays n seeds of each and writes
  * the table to MAIL_SWIPE_STRESS_OUT (a JSON file), failing on any carry-over.
@@ -23,7 +25,7 @@ const fixture = (path: string) => readFileSync(path, 'utf8')
 export const RECORDINGS: Record<string, string> = {
   'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
-  ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '3', '8', '22', '23', '25b'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
+  ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '3', '8', '22', '23', '25b', '29', '30', '31', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
 
 beforeEach(() => {
@@ -102,6 +104,14 @@ describe('every recording, as recorded and with the page held up (one seed each)
         if (kind === 'none') expect(o.dead).toEqual([])
       })
     }
+})
+
+describe('the measure', () => {
+  it('a row the stroke drew before its commit, springing back to rest after it, is no carry-over (capture-24, stalls anywhere, seed 12)', { timeout: 30_000 }, () => {
+    // A 181 ms stall in stroke 29 moved the pointer from row 50 (drawn to 35 px) on to row 49, which went; row 50 was at
+    // 6.8 px at the commit and settled to rest. Only a move away from rest is the stroke moving it.
+    expect(run('capture-24', 'stalls anywhere', 12).carryOvers).toEqual([])
+  })
 })
 
 const STRESS = Number(process.env.MAIL_SWIPE_STRESS ?? 0)

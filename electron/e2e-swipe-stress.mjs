@@ -34,7 +34,7 @@ const { label } = await import('../src/swipeStrokes.ts')
 const RECORDINGS = {
   'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
-  ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
+  ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
 const RATES = (process.env.MAIL_SWIPE_STRESS_RATES ?? '1,2,4,6').split(',').map(Number)
 const ONLY = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')

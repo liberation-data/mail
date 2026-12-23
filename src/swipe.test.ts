@@ -224,8 +224,9 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     const g = newGesture()
     let t = 0
     for (const [gap, d] of [[0, 48], [23, 96], [21, 192], [12, 96], [11, 144], [22, 240], [12, 240]] as const) lockAxis(g, d, 0, (t += gap), row)
-    // ...and its glide, the commit coming during it.
-    for (const d of [75, 132, 128, 126, 121]) lockAxis(g, d, 0, (t += 16), row)
+    // ...and its glide, the commit coming during it: five steps that aren't notches, each a steady fraction of the last,
+    // show the mouse's glide is smooth.
+    for (const d of [75, 132, 128, 126, 121, 117]) lockAxis(g, d, 0, (t += 16), row)
     expect(g).toMatchObject({ notched: true, smooth: true })
     spend(g, 1)
     return { g, t }
@@ -260,6 +261,58 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     expect(g.spent).toBeNull()
     expect(g.row).toBe(next)
     expect(g.notched).toBe(true)
+  })
+  // A wheel that counts in whole lines or clicks can send whole notches too (3 lines of 16 px, 2 clicks of 120), mixed
+  // with steps that aren't (16, 32, 120): those are no smooth glide, and its second swipe goes by speed, as before.
+  for (const [device, sizes] of [
+    ['a tilt wheel in 16 px lines', [48, 16, 48, 32, 48, 16]],
+    ['a wheel in 120 px clicks', [120, 240, 120, 240, 240, 120]],
+    ['a mouse whose glide comes in whole notches too', [48, 96, 48, 144, 48, 96]],
+  ] as const)
+    it(`${device}, mixed with whole notches, isn’t a mouse with a smooth glide: its second swipe starts as before`, () => {
+      const row = {}
+      const next = {}
+      const g = newGesture()
+      let t = 0
+      for (let i = 0; i < 12; i++) lockAxis(g, wheelStep(sizes[i % 6]!, 1), 0, (t += 30), row, sizes[i % 6]!)
+      spend(g, 1)
+      for (let i = 0; i < 6; i++) lockAxis(g, wheelStep(sizes[i % 6]!, 1), 0, (t += 30), row, sizes[i % 6]!)
+      // Let go, and again after a pause.
+      t += 600
+      for (let i = 0; i < 12; i++) lockAxis(g, wheelStep(sizes[(i + 1) % 6]!, 1), 0, (t += i ? 30 : 0), next, sizes[(i + 1) % 6]!)
+      expect(g.smooth).toBe(false)
+      expect(g.spent).toBeNull()
+      expect(g.row).toBe(next)
+    })
+  it('a Magic Mouse on macOS, in small px steps from rest and its glide after, is never read as notched (500 swipes)', () => {
+    const row = {}
+    let seed = 1
+    const next = () => (seed = (seed * 1664525 + 1013904223) % 2 ** 32) / 2 ** 32
+    for (let i = 0; i < 500; i++) {
+      const g = newGesture()
+      let t = 0
+      for (let swipe = 0; swipe < 2; swipe++) {
+        // From rest up to 1-9 px/ms over 8 frames, then its glide, slowing by 0.95 a frame; the next after a pause.
+        let v = 0.05 + next() * 0.5
+        const peak = 1 + next() * 8
+        t += swipe ? 150 + next() * 1500 : 0
+        for (let f = 0; f < 60; f++) {
+          v = f < 8 ? v + (peak - v) * 0.4 : v * 0.95
+          const d = Math.round(v * 16)
+          if (d) lockAxis(g, wheelStep(d, 1), 0, (t += 16), row, d)
+          expect(g.notched).not.toBe(true)
+        }
+      }
+    }
+  })
+  it('big steps that are by chance whole notches, two of the first three (a trackpad’s flick, a fast macOS swipe), aren’t notched', () => {
+    const row = {}
+    for (const steps of [[192, 150.2, 240], [97, 142, 164]]) {
+      const g = newGesture()
+      let t = 0
+      for (const d of steps) lockAxis(g, wheelStep(d, 1), 0, (t += 16), row, d)
+      expect(g.notched).toBe(false)
+    }
   })
   it('steps that aren’t notches (macOS, a trackpad) aren’t read as notched: they go by speed alone, as before', () => {
     const g = newGesture()
