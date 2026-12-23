@@ -234,12 +234,14 @@ class RefusedClientTest {
     /** What each answer is, in turn: a refusal's status, Retry-After and message, or null for an answer. */
     private val answers = java.util.concurrent.ConcurrentLinkedQueue<Triple<Int, String?, String>?>()
     private val asked = java.util.concurrent.CopyOnWriteArrayList<Long>()
+    /** The reason a refusal gives. */
+    @Volatile private var reason = "rateLimitExceeded"
     private val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/gmail") { ex ->
             asked += System.nanoTime()
             val refusal = answers.poll()
             val bytes = (if (refusal == null) """{"emailAddress":"me@example.com","historyId":"1"}"""
-                else """{"error":{"code":${refusal.first},"message":"${refusal.third}","errors":[{"reason":"rateLimitExceeded"}]}}""").toByteArray()
+                else """{"error":{"code":${refusal.first},"message":"${refusal.third}","errors":[{"reason":"$reason"}]}}""").toByteArray()
             ex.requestBody.readAllBytes()
             refusal?.second?.let { ex.responseHeaders.add("Retry-After", it) }
             ex.sendResponseHeaders(refusal?.first ?: 200, bytes.size.toLong())
@@ -264,6 +266,26 @@ class RefusedClientTest {
         gmail.profile()
         assertEquals(GmailClient.UNITS_PER_SECOND / 2, limiter.rate)
         assertTrue(logged.any { it.startsWith("Gmail refused at 1 units of this Mail's in the last minute, of 6000") }, "$logged")
+    }
+
+    @Test
+    fun `a 403 for permission isn't a rate limit, so it isn't retried and the pace stays`() {
+        reason = "insufficientPermissions"
+        answers += Triple(403, "30", "Insufficient Permission")
+        val e = kotlin.test.assertFailsWith<GmailException> { gmail.profile() }
+        assertEquals(403, e.status)
+        assertEquals(1, asked.size)
+        assertEquals(GmailClient.UNITS_PER_SECOND, limiter.rate)
+        assertTrue(logged.none { it.startsWith("Gmail refused") }, "$logged")
+    }
+
+    @Test
+    fun `a Retry-After past a send's deadline ends its read at once, as too slow`() {
+        answers += Triple(429, "30", "Too many")
+        val started = System.nanoTime()
+        kotlin.test.assertFailsWith<SendTooSlowException> { gmail.draftMessage("d", started + 5_000_000_000) }
+        assertTrue(System.nanoTime() - started < 3_000_000_000, "${(System.nanoTime() - started) / 1_000_000} ms")
+        assertEquals(1, asked.size)
     }
 
     @Test

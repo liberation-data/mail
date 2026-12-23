@@ -611,6 +611,8 @@ class GmailClient(
                     val limited = status < 500
                     val asked = if (limited) retryAfter(res) else 0L
                     if (limited) refused(res.body(), asked) else if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
+                    // Gmail asks for longer than the deadline leaves: no try could start, so the wait isn't sat out.
+                    if (deadline != null && asked > 0 && System.nanoTime() + asked * 1_000_000 >= deadline) throw SendTooSlowException()
                     again("HTTP $status ${reason(res.body())}", asked = asked)
                 }
                 else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")
@@ -723,7 +725,7 @@ class GmailClient(
 
         /**
          * A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s.
-         * A longer Retry-After is waited for only up to a send's or a label change's deadline, after which no try starts.
+         * A longer Retry-After is waited for within a send's or a label change's deadline; one that runs past it ends the call at once, as too slow.
          */
         const val MAX_WRITE_RETRIES = 2
 
