@@ -109,7 +109,7 @@ const STALL_MS = 60
 const STALL_RATIO = 4
 const GAP_MS = 20
 const GAP_RATIO = 2
-const NOTCH_PX = 30
+const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's smaller whole-px steps (8, 16, 8) are often whole multiples too
 /**
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
  * swipe after a fast one), and a glide back with a frame's travel as no slower than its slowest: the step after the
@@ -274,7 +274,7 @@ function wholeNotches(a: number, b: number) {
 function paceOf(g: Gesture, raw: number, dt: number): Pace {
   const own = Math.abs(raw) / dt
   const frame = Math.min(g.lastDt, g.prevDt)
-  const notch = wholeNotches(Math.abs(raw), g.lastD) && (!g.prevD || wholeNotches(g.lastD, g.prevD))
+  const notch = wholeNotches(Math.abs(raw), g.lastD) && wholeNotches(g.lastD, g.prevD)
   const glide = g.pace * GLIDE_DECAY ** dt
   const stalled = notch ? dt > Math.max(STALL_MS, STALL_RATIO * frame) : dt > Math.max(GAP_MS, GAP_RATIO * Math.min(frame, g.prev2Dt)) && GAP_RATIO * own < glide
   if (stalled) return { pace: Math.max(own, glide), stalled, own, glide }
