@@ -14,8 +14,8 @@ import { outbox } from './outbox'
 
 /** What quitting asks of the page: heard once, as the app starts. */
 const app = vi.hoisted(() => {
-  const heard: { flush?: () => Promise<string[]> } = {}
-  ;(globalThis as { mailNative?: unknown }).mailNative = { onFlushDrafts: (save: () => Promise<string[]>) => ((heard.flush = save), () => {}) }
+  const heard: { flush?: () => Promise<{ unsaved: string[]; saved: number }> } = {}
+  ;(globalThis as { mailNative?: unknown }).mailNative = { onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((heard.flush = save), () => {}) }
   return heard
 })
 delete (globalThis as { mailNative?: unknown }).mailNative
@@ -198,9 +198,11 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     expect(told.at(-1)).toEqual([0, 0])
     let at: number[] | undefined
     let unsaved: string[] | undefined
-    await act(() => app.flush!().then(ids => void ((unsaved = ids), (at = told.at(-1)))))
+    let saved: number | undefined
+    await act(() => app.flush!().then(answer => void ((unsaved = answer.unsaved), (saved = answer.saved), (at = told.at(-1)))))
     expect(at).toEqual([0, 1])
-    // Not in the log as kept in the page's storage: it is kept nowhere.
+    // Not in the log as kept in the page's storage: it is kept nowhere. Nor as saved (#489).
     expect(unsaved).toEqual([])
+    expect(saved).toBe(0)
   })
 })

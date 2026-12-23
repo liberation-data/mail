@@ -20,8 +20,10 @@
 //                   onState(fn), check(), setAutomatic(on), putAway(), restart() }
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
-//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
-//                   didn't take, kept in the page's storage); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of { unsaved, saved }: the ids of
+//                   those the service didn't take, kept in the page's storage, and how many open in Compose it has); the
+//                   app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   composeWindows(n)  how many Compose windows are open, as that changes: a count for the app's log (#489)
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
 //                   (page-life.cjs)
 //   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
@@ -103,14 +105,19 @@ contextBridge.exposeInMainWorld('mailNative', {
   outbox: (count, drafts) => ipcRenderer.send('mail:outbox', count, drafts),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
-  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
-  // few seconds at most anyway.
+  composeWindows: count => ipcRenderer.send('mail:compose-windows', count),
+  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved and how many were (for the log):
+  // the app waits a few seconds at most anyway.
   onFlushDrafts: listener =>
     hear('mail:flush-drafts', id => {
       Promise.resolve()
         .then(() => listener())
-        .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
-        .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
+        .then(
+          answer => ({ unsaved: Array.isArray(answer?.unsaved) ? answer.unsaved.filter(u => typeof u === 'string') : [], saved: Number.isInteger(answer?.saved) ? answer.saved : null }),
+          // Saving failed: nothing confirmed, no count.
+          () => ({ unsaved: [], saved: null }),
+        )
+        .then(({ unsaved, saved }) => ipcRenderer.send('mail:drafts-flushed', id, unsaved, saved));
     }),
   swipeLog: process.argv.includes('--mail-swipe-log'),
   window: {
