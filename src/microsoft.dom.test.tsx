@@ -31,7 +31,8 @@ describe('Microsoft accounts in Settings', () => {
   })
   const open = async () => {
     const { ServiceAccountsSettings } = await import('./accountsView')
-    render(<ServiceAccountsSettings />)
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    render(<ToastProvider><ServiceAccountsSettings /></ToastProvider>)
     return screen.findByRole('button', { name: 'Add account…' })
   }
 
