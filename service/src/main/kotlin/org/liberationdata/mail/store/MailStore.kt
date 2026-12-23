@@ -1237,14 +1237,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveThreading(nodes: List<MessageNode>) {
         if (nodes.isEmpty()) return
         transaction {
-            exec(
-                """
-                UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})
-                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.answersId = r.answersId, m.idsRead = true,
-                    m.subjectKey = r.subjectKey
-                """,
-                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "answersId" to it.answersId, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) }),
-            )
+            setOnMessages(nodes.associate { it.id to mapOf("messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "answersId" to it.answersId, "idsRead" to true, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) })
             // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
             val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()
             val read = nodes.filter { it.id in held }
@@ -1961,8 +1954,8 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Sets the flags of those of [messages] (as stored) that the mail doesn't say, and notes the spans they wait in. Call in a transaction. */
     private fun keepFlags(messages: Collection<Reads.Message>) {
         val off = messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan }
-        // Each a statement of its own, and a flag taken away by a null written in it: one set from a row's null reads every
-        // node of the label for each row, in Drivine's SQL on SQLite (half a minute for a round at 300,000 messages).
+        // Each a statement of its own, and a flag taken away by a null written in it, as [messageSets] does and why (half a
+        // minute for a round at 300,000 messages).
         val (spanned, unspanned) = off.partition { Reads.unbodiedSpan(it) != null }
         for (batch in spanned.chunked(500)) exec(
             "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.unbodiedSpan = r.s",
@@ -2590,10 +2583,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun setSnippets(snippets: Map<String, String?>) {
         if (snippets.isEmpty()) return
         transaction {
-            exec(
-                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.snippet = r.s",
-                mapOf("rows" to snippets.map { (m, s) -> mapOf("m" to m, "s" to s) }),
-            )
+            setOnMessages(snippets.mapValues { (_, s) -> mapOf("snippet" to s) })
             refreshThreads(messages(snippets.keys).map { it.threadId }.toSet(), Changes.Kind.CONTENT)
         }
     }
@@ -2776,11 +2766,26 @@ class MailStore(private val file: Path) : AutoCloseable {
     internal fun count(cypher: String, params: Map<String, Any?>): Long =
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Long::class.javaObjectType)).firstOrNull() ?: 0
 
+    /** Sets each message's properties, all of them the same ones, by its id ([messageSets]). Call in a transaction. */
+    private fun setOnMessages(sets: Map<String, Map<String, Any?>>) = messageSets(sets).forEach { (cypher, params) -> exec(cypher, params) }
+
     private fun exec(cypher: String, params: Map<String, Any?>) =
         pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
 
     companion object {
         const val DB = "mail"
+
+        /**
+         * The statements that set [sets], properties by message id: one for each group of messages with the same ones null,
+         * those nulls written in it. A null anywhere in an UNWIND's rows has Drivine's SQL on SQLite read every node of the
+         * label for each row, not find it by its id (drivine-cypher-spec#923): seconds for 100 rows at 20,000 messages (#405).
+         */
+        internal fun messageSets(sets: Map<String, Map<String, Any?>>): List<Pair<String, Map<String, Any?>>> =
+            sets.entries.groupBy { (_, set) -> set.mapValues { it.value == null } }.map { (nulls, some) ->
+                val setting = nulls.entries.joinToString { (p, isNull) -> "m.$p = ${if (isNull) "null" else "r.$p"}" }
+                // Under "m", which is no property's name.
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET $setting" to mapOf("rows" to some.map { (id, set) -> set.filterValues { it != null } + ("m" to id) })
+            }
         /** The types a calendar part is stored as ([calendarFilesSince], [repliesUnread]). */
         private val CALENDAR_TYPES = listOf("text/calendar", "application/ics", "application/x-ics")
 

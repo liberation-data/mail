@@ -62,6 +62,43 @@ class ScaleIndexesTest {
     }
 
     @Test
+    fun `properties set on many messages, some of them null, find each message by its id, never by every message (#405)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val sets = MailStore.messageSets(mapOf(
+                "m1" to mapOf("messageId" to "a@x", "inReplyTo" to null, "references" to listOf("b@x")),
+                "m2" to mapOf("messageId" to "b@x", "inReplyTo" to null, "references" to null),
+                "m3" to mapOf("messageId" to null, "inReplyTo" to null, "references" to null),
+                "m4" to mapOf("messageId" to "c@x", "inReplyTo" to null, "references" to emptyList<String>()),
+            ))
+            // m1 and m4 together: an empty list is no null.
+            assertEquals(3, sets.size)
+            // A write's plan doesn't say how its messages are found; a read of the same rows does.
+            for ((cypher, params) in sets) store.findsBy("drivine_uq2_Messageid_", cypher.substringBefore(" SET ") + " RETURN m.id", params)
+            assertEquals(emptyList(), MailStore.messageSets(emptyMap()))
+        }
+    }
+
+    @Test
+    fun `headers and snippets set on many messages at once each keep their own, nulls too (#405)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            store.saveFetched(acct, (1..4).map { Mapping.parse(acct, GmailMessage("m$it", "t$it", listOf("INBOX"), "snippet $it", 1000L * it, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "subject" to "About $it", "message-id" to "<old$it@x>", "in-reply-to" to "<was$it@x>"))).let { p -> p.copy(node = p.node.copy(idsRead = null, subjectKey = null)) } })
+            fun held() = store.messages((1..4).map { Ids.message(acct, "m$it") }).sortedBy { it.providerId }
+            store.saveThreading(held().mapIndexed { i, m -> m.copy(messageId = if (i == 3) null else "new$i@x", inReplyTo = if (i == 1) "up@x" else null, references = if (i == 2) listOf("r1@x", "r2@x") else if (i == 0) emptyList() else null, subject = if (i == 3) null else m.subject, answersId = if (i == 0) "" else null) })
+            assertEquals(listOf("new0@x", "new1@x", "new2@x", null), held().map { it.messageId })
+            assertEquals(listOf(null, "up@x", null, null), held().map { it.inReplyTo })
+            assertEquals(listOf(emptyList(), null, listOf("r1@x", "r2@x"), null), held().map { it.references })
+            assertEquals(listOf("", null, null, null), held().map { it.answersId })
+            // By the subject given, where no key is: none for none.
+            assertEquals(listOf("about 1", "about 2", "about 3", null), held().map { it.subjectKey })
+            // Stored as a boolean, as reads that match it by `= true` need.
+            assertEquals(4, store.count("MATCH (m:Message) WHERE m.idsRead = true RETURN count(m)", emptyMap()))
+            store.setSnippets(mapOf(held()[0].id to null, held()[1].id to "made again"))
+            assertEquals(listOf(null, "made again", "snippet 3", "snippet 4"), held().map { it.snippet })
+        }
+    }
+
+    @Test
     fun `a store from before the index on account and sender has it made as it opens`() {
         val file = dir.resolve("mail.db")
         MailStore(file).use { store ->
