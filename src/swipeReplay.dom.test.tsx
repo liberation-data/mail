@@ -206,6 +206,19 @@ describe('the wheel’s end, by the wheel’s clock (#497)', () => {
     act(() => vi.advanceTimersByTime(3000))
     expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
   })
+
+  it('a swipe in a window that draws no frames (hidden, minimised) still ends', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    rows()
+    const base = freshTime()
+    for (let i = 1; i <= 4; i++) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, 16 * i, 20)
+    }
+    act(() => vi.advanceTimersByTime(3000))
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).not.toBe('moving')
+  })
 })
 
 describe('replay: a recorded swipe log played through real rows', () => {

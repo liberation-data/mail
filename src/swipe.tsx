@@ -89,6 +89,7 @@ const DETENT_RESIST = 0.15
 const LATCH = 0.7 // of the width: past it, letting go commits
 const UNLATCH = 0.5 // ...and it lets go again only below this
 const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop this long
+const FRAME_WAIT_MS = 500 // ...at the next frame, or this long after if none comes (a hidden or minimised window draws none)
 /**
  * After a wheel swipe commits, what is left of it (fingers or glide) moves no row until a new swipe is clear: one that
  * speeds up to RISE times the slowest the wheel has gone since, RISE_STEPS steps in a row (`startsAgain`).
@@ -837,6 +838,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
      * so the timer ran with the next step, 8 ms after the last, still waiting (capture 55: it waited 120 ms or more), and
      * the swipe was let go under moving fingers. So the end waits for the next frame, whose input comes first: a step
      * that came in time goes on with the swipe, and one stamped after the time ends it first (`onWheel`).
+     * A window that draws no frames (hidden, minimised) ends it FRAME_WAIT_MS later; whichever comes first ends it once.
      */
     const endWheel = () => {
       window.clearTimeout(wheel.current)
@@ -870,7 +872,10 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       cancelAnimationFrame(wheelEnd.current)
       wheelEnd.current = 0
       wheelAt.current = Math.max(wheelAt.current, e.timeStamp)
-      wheel.current = window.setTimeout(() => (wheelEnd.current = requestAnimationFrame(endWheel)), WHEEL_END_MS)
+      wheel.current = window.setTimeout(() => {
+        wheelEnd.current = requestAnimationFrame(endWheel)
+        wheel.current = window.setTimeout(endWheel, FRAME_WAIT_MS)
+      }, WHEEL_END_MS)
       // The glide after the fingers lift moves nothing; the row was let go when it began.
       if (gliding.current) return 'glide'
       if (live.current.leaving) return 'leaving'
