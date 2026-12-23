@@ -10,6 +10,7 @@ import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, She
 import { listed, readField } from './addresses'
 import { Icon } from './icons'
 import { drafts } from './drafts'
+import type { Draft } from './drafts'
 import { useKeptField } from './keptField'
 import { KeyringNotice } from './keyringView'
 import {
@@ -403,11 +404,11 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     if (looking) return
     setLooking(true)
     // What is being written goes to the service first, then on to the account's own Drafts.
-    const saveAll = async () =>
-      !(await drafts.flushAll()).some(id => {
-        const d = drafts.get(id)
-        return !d || d.account?.toLowerCase() === account.email.toLowerCase()
-      })
+    const its = (d: Draft) => d.account?.toLowerCase() === account.email.toLowerCase()
+    const saveAll = async () => {
+      const failed = (await drafts.flushAll()).map(id => drafts.get(id))
+      return failed.some(d => !d || its(d)) ? null : drafts.items.filter(its).map(d => `${d.id} ${d.rev}`).sort().join()
+    }
     setLost(draftsLost(await draftsNotCopied(account.id, saveAll)))
     setLooking(false)
     setAsking(true)

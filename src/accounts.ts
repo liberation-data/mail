@@ -338,16 +338,17 @@ export interface DraftsLeft {
 const DRAFTS_WAIT_MS = 15_000
 
 /**
- * Before signing out of an account: what is being written is saved (`save`: whether the service took all of the account's), its
+ * Before signing out of an account: what is being written is saved (`save`: the account's drafts as the service now has them, each with its revision; null when it didn't take them all), its
  * drafts are copied to its own Drafts, and how many still aren't there is given, and how many of those another device may have sent (#179). Null when that isn't known: the service
- * can't count what it doesn't have. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
+ * can't count what it doesn't have, one written on while it looked included. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
  */
-export async function draftsNotCopied(id: string, save: () => Promise<boolean>, fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
+export async function draftsNotCopied(id: string, save: () => Promise<string | null>, fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
   const ask = async () => {
     const saved = await save()
     const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`)
-    if (!saved || typeof res === 'string') return null
+    if (saved === null || typeof res === 'string') return null
     const left = (await res.json()) as Partial<DraftsLeft>
+    if ((await save()) !== saved) return null
     return typeof left.notCopied === 'number' ? { notCopied: left.notCopied, maybeSent: left.maybeSent ?? 0 } : null
   }
   return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])

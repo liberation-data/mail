@@ -73,6 +73,24 @@ describe('signing out of an account with drafts', () => {
     expect(button.textContent).toBe('Sign out…')
   })
 
+  it.each([
+    ['ada@example.org', true],
+    ['bob@example.org', false],
+  ])('one from %s written on while it looks, which the count may not have', async (from, unknown) => {
+    let done = () => {}
+    answer = () => new Promise(resolve => (done = () => resolve(Response.json({ notCopied: 0 }))))
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    drafts.change('d-0000000000000001', () => written(from))
+    fireEvent.click(button)
+    await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`))
+    drafts.change('d-0000000000000001', () => ({ ...written(from), html: '<p>Hi, and more</p>' }))
+    done()
+    expect(within(await question()).getByText(unknown ? UNKNOWN : REMOVED)).toBeTruthy()
+    // Saved as well, so nothing typed waits behind the question.
+    expect(asked.at(-1)).toBe('PUT /api/drafts/d-0000000000000001')
+  })
+
   const UNKNOWN = `Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. ${REMOVED}`
 
   it('not told, it says so, and it can still be signed out of', async () => {
