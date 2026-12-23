@@ -30,7 +30,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  * - Only drawing attributes ([ATTRIBUTES]): no event handler (`on…`), no class. `href` and `xlink:href` only on use and
  *   gradients, and only to a `#fragment` in the same file. A value that refers to anything with `url(…)` other than
  *   `url(#fragment)` is dropped, as is one holding `\`, `javascript:` or `expression(`; `style` keeps only drawing
- *   properties whose values pass the same check.
+ *   properties whose values pass the same check. A mask or clip path is never `inherit`ed ([inherits]).
  * - Written out again by Mail: comments and processing instructions gone, every text and value escaped.
  *
  * The app then shows it only as a picture (`<img src>`), which never runs a script or fetches anything, and the API
@@ -74,6 +74,9 @@ object SvgSafety {
     private val fragment = Regex("^#[A-Za-z_][A-Za-z0-9_.:-]{0,127}$")
     private val localUrl = Regex("""url\(\s*(['"]?)#([A-Za-z_][A-Za-z0-9_.:-]{0,127})\1\s*\)""", RegexOption.IGNORE_CASE)
     private val forbidden = Regex("""url|javascript:|expression\(|\\|@import""", RegexOption.IGNORE_CASE)
+
+    /** Would give a mask or clip path to an element that doesn't name it, so [drawn] couldn't count it. */
+    private val inherits = Regex("""inherit|attr\(""", RegexOption.IGNORE_CASE)
 
     /** [input] made safe, as UTF-8 SVG; null when it isn't an SVG Mail can make safe (too large, a DOCTYPE, damaged…). */
     fun sanitise(input: ByteArray): ByteArray? {
@@ -159,7 +162,8 @@ object SvgSafety {
     /**
      * The work of drawing [root], as [write] left it: its characters (a path's data is most of a logo), with those of
      * whatever an element refers to counted again at each reference, and again for the references within that. An id
-     * given twice counts as the costlier. References go one level only by now, so none leads back to itself; one
+     * given twice counts as the costlier. A gradient inherited from a group isn't counted at each shape: it draws no shape of
+     * its own, only colours one that is counted. References go one level only by now, so none leads back to itself; one
      * that did would count as too much.
      */
     private fun drawn(root: Element): Long {
@@ -266,11 +270,14 @@ object SvgSafety {
         if (name == "id") return if (idValue.matches(value)) name to value else null
         if (name == "style") return cleanStyle(value)?.let { name to it }
         if (value.length > (if (name == "d" || name == "points") MAX_BYTES else 1024)) return null
-        return if (safeValue(value)) name to value else null
+        return if (safeValue(name, value)) name to value else null
     }
 
     /** No reference but to a fragment in the same file, and nothing CSS could run or escape with. */
-    private fun safeValue(value: String): Boolean = !forbidden.containsMatchIn(localUrl.replace(value, ""))
+    private fun safeValue(name: String, value: String): Boolean {
+        val rest = localUrl.replace(value, "")
+        return !forbidden.containsMatchIn(rest) && !((name == "mask" || name == "clip-path") && inherits.containsMatchIn(rest))
+    }
 
     /** Only drawing properties with safe values; null when none is left. */
     internal fun cleanStyle(style: String): String? {
@@ -278,7 +285,7 @@ object SvgSafety {
         val kept = style.split(';').mapNotNull { decl ->
             val prop = decl.substringBefore(':', "").trim().lowercase()
             val value = decl.substringAfter(':', "").trim()
-            if (prop in PRESENTATION && value.isNotEmpty() && safeValue(value) && '<' !in value && '{' !in value && '}' !in value) "$prop:$value" else null
+            if (prop in PRESENTATION && value.isNotEmpty() && safeValue(prop, value) && '<' !in value && '{' !in value && '}' !in value) "$prop:$value" else null
         }
         return kept.joinToString(";").ifEmpty { null }
     }
