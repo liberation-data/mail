@@ -1132,6 +1132,38 @@ describe('drafts: too large to keep (#445)', () => {
     expect(counts.slice(counts.indexOf(1))).not.toContain(0)
   })
 
+  it('closed anyway and opened again before the service answers, what is written then is kept, and counted (#454)', async () => {
+    for (const waitingFor of ['its save', 'its list']) {
+      const { mem, backend } = counting()
+      let answer = () => {}
+      const slow = new Promise<void>(resolve => (answer = resolve))
+      const drafts = createDrafts({
+        backend: {
+          ...backend,
+          save: d => (waitingFor === 'its save' && d.html.includes('Slow') ? slow.then(() => backend.save(d)) : backend.save(d)),
+          list: () => (waitingFor === 'its list' ? slow.then(() => backend.list()) : backend.list()),
+        },
+      })
+      const BIG = 'a'.repeat(MOST_DRAFT_BYTES)
+      const id = draft().id
+      drafts.change(id, () => draft({ html: '<p>Slow</p>' }))
+      await vi.advanceTimersByTimeAsync(1000)
+      drafts.change(id, () => draft({ html: BIG, open: false }))
+      const left = drafts.flush(id).then(() => drafts.leaveUnsaved(id))
+      await vi.advanceTimersByTimeAsync(0)
+      drafts.opened(id)
+      drafts.change(id, () => draft({ html: `${BIG}b` }))
+      // Not saved yet as the save answers; on its way as the list does.
+      if (waitingFor === 'its list') await vi.advanceTimersByTimeAsync(1000)
+      answer()
+      await left
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(drafts.tooLargeIds, waitingFor).toEqual([id])
+      expect(drafts.get(id)?.html.endsWith('b'), waitingFor).toBe(true)
+      expect(mem.kept.get(id), waitingFor).toMatchObject({ html: '<p>Slow</p>', open: true })
+    }
+  })
+
   it('a Discard undone stays listed, only this page having it, until it is discarded again', async () => {
     const { backend } = sized()
     const drafts = createDrafts({ backend })

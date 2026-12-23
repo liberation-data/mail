@@ -767,10 +767,10 @@ export function createDrafts({
      * earlier version, stays, closed, in Drafts; none kept, it goes. What only this page had of it is let go.
      */
     async leaveUnsaved(id: string): Promise<void> {
-      if (!big.has(id)) return
+      // Opened again from Drafts, and written on, before its last save was answered: that says.
+      if (!big.has(id) || pending.has(id) || unanswered.has(id)) return
       clearTimeout(timers.get(id))
       timers.delete(id)
-      pending.delete(id)
       changedAt.delete(id)
       retries.delete(id)
       sized(id, false)
@@ -779,7 +779,7 @@ export function createDrafts({
       // anything, is listed again at the next start, open, as it was saved. (Caught in the step: a chain never rejects.)
       const kept = await chain(id, () => backend.list().then(l => l.find(d => d.id === id), () => undefined))
       // Discarded, or written on again (opened again from Drafts), since: that says.
-      if (gone.has(id) || pending.has(id) || big.has(id)) return
+      if (gone.has(id) || pending.has(id) || unanswered.has(id) || big.has(id)) return
       if (!kept) return void drop(id)
       known(id, kept.rev)
       put(kept)
