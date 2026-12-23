@@ -19,7 +19,8 @@ const GONE_MS = 10_000;
 const FULL_SCREEN_MS = 2000;
 
 /**
- * mayLeave()     false to stay: messages wait in the Outbox and the person cancelled (outbox-guard.cjs)
+ * mayLeave()     false to stay: messages wait in the Outbox, or a draft is too large to save, and the person cancelled
+ *                (outbox-guard.cjs)
  * leaving()      quitting has begun
  * stayed()       it was called off, with everything still running
  * saveDrafts()   a promise: the page's drafts are saved, or a few seconds have passed
@@ -51,7 +52,7 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
 
   async function leave() {
     await tried('saving the drafts', saveDrafts);
-    // One sent while they were being saved: asked about, with the service still there to send it.
+    // One sent, or found too large to save, while they were being saved: asked about, with the service still there to send it.
     if (!mayLeave()) return stay();
     await tried('hiding the window', hide);
     await tried('stopping the service', () => Promise.race([stopService(), new Promise((_, reject) => timers.setTimeout(() => reject(new Error('It has not exited')), goneMs))]));

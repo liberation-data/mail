@@ -1,15 +1,24 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
 import { drafts, MOST_DRAFT_BYTES } from './drafts'
-import { CLOSE_TOO_LARGE, TOO_LARGE } from './others'
-import { outbox, reopen } from './outbox'
+import { CLOSE_TOO_LARGE, TOO_LARGE, TOO_LARGE_TO_SEND } from './others'
+import { outbox } from './outbox'
 
 /*
  * A draft too large to keep (#445), over the made-up mail, whose drafts keep to the service's limit: Compose says so
- * below what is written, asks before its window closes, and saves again once it fits.
+ * below what is written, asks before its window closes, doesn't send it, and saves again once it fits. The desktop app is
+ * told of it, to ask before Mail closes or quits (#454).
  */
+
+/** What quitting asks of the page: heard once, as the app starts. */
+const app = vi.hoisted(() => {
+  const heard: { flush?: () => Promise<string[]> } = {}
+  ;(globalThis as { mailNative?: unknown }).mailNative = { onFlushDrafts: (save: () => Promise<string[]>) => ((heard.flush = save), () => {}) }
+  return heard
+})
+delete (globalThis as { mailNative?: unknown }).mailNative
 
 const open = () => {
   let id = ''
@@ -116,23 +125,31 @@ describe('Compose with a draft too large to keep (#445)', () => {
     expect(isOpen(id)).toBe(false)
   })
 
-  it('Send closes it without asking, the message in the Outbox; Undo Send opens it again, says so, and asks', async () => {
+  it('Send says it is too large to send and leaves the window, as nothing would take it (#454)', async () => {
     const { id, form } = open()
     fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
     fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
     await write(form(), TOO_MUCH)
     fireEvent.submit(form())
+    expect(await screen.findByText(TOO_LARGE_TO_SEND)).toBeTruthy()
+    expect(outbox.items).toEqual([])
+    expect(isOpen(id)).toBe(true)
+  })
+
+  it('Send refuses one that can still be saved, as its text goes twice; shortened, it goes', async () => {
+    const { id, form } = open()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
+    await write(form(), 'a'.repeat(MOST_DRAFT_BYTES / 2 + 1))
+    fireEvent.submit(form())
+    expect(await screen.findByText(TOO_LARGE_TO_SEND)).toBeTruthy()
+    expect(outbox.items).toEqual([])
+    await drafts.flushAll()
+    expect(drafts.tooLargeIds).toEqual([])
+    await write(form(), 'Shorter now.')
+    fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(question()).toBeNull()
     expect(isOpen(id)).toBe(false)
-    await waitFor(() => expect(drafts.tooLargeIds).toHaveLength(1))
-    act(() => void reopen(outbox.items[0]!.message.sendId))
-    await settle()
-    const again = [...desk.getState().stack].find(w => w.startsWith('compose'))!
-    await waitFor(() => expect(notice(form())).toBeTruthy(), { timeout: 5000 })
-    act(() => desk.close(again))
-    expect(question()).toBeTruthy()
-    expect(isOpen(again)).toBe(true)
   })
 
   it('Discard closes it without asking', async () => {
@@ -142,5 +159,48 @@ describe('Compose with a draft too large to keep (#445)', () => {
     expect(question()).toBeNull()
     expect(isOpen(id)).toBe(false)
     await waitFor(() => expect(drafts.tooLargeIds).toEqual([]))
+  })
+})
+
+describe('the desktop app, told what leaving Mail would lose (#454)', () => {
+  const native = globalThis as { mailNative?: unknown }
+  let told: number[][] = []
+  beforeEach(() => {
+    told = []
+    native.mailNative = { outbox: (...counts: number[]) => void told.push(counts) }
+    render(<App />)
+  })
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    for (const b of screen.queryAllByRole('button', { name: 'Close anyway' })) fireEvent.click(b)
+    await settle()
+    cleanup()
+    delete native.mailNative
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('counts a draft too large to save, until it fits, and nothing for one that is saved', async () => {
+    const { form } = open()
+    await write(form(), 'Hello Tess')
+    await act(() => drafts.flushAll())
+    expect(told).toEqual([[0, 0]])
+    await write(form(), TOO_MUCH)
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 1]), { timeout: 5000 })
+    await write(form(), 'Shorter now.')
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 0]), { timeout: 5000 })
+  })
+
+  it('has the count of one written just now before the drafts count as saved, so it is asked about', async () => {
+    const { form } = open()
+    await write(form(), TOO_MUCH)
+    expect(told.at(-1)).toEqual([0, 0])
+    let at: number[] | undefined
+    let unsaved: string[] | undefined
+    await act(() => app.flush!().then(ids => void ((unsaved = ids), (at = told.at(-1)))))
+    expect(at).toEqual([0, 1])
+    // Not in the log as kept in the page's storage: it is kept nowhere.
+    expect(unsaved).toEqual([])
   })
 })

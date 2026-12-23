@@ -446,10 +446,12 @@ export function createDrafts({
   }
   /**
    * Kept here until the service has it, unless the copy here is as new already. Not one too large to keep (#445): the
-   * service would refuse it, and it would take the place of an earlier copy, whose words a crash would then lose.
+   * service would refuse it, and it would take the place of an earlier copy, whose words a crash would then lose. It is
+   * marked so at once: its own save may wait behind one the service is slow to answer, longer than quitting does (#454).
    */
   const copy = (d: Draft) => {
-    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0) || overLimit(JSON.stringify(d))) return
+    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0)) return
+    if (overLimit(JSON.stringify(d))) return sized(d.id, true)
     copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
     copyRevs.set(d.id, d.rev)
   }
@@ -532,7 +534,8 @@ export function createDrafts({
       }
       if (unanswered.get(id) === draft) unanswered.delete(id)
       failures.delete(id)
-      sized(id, false)
+      // A newer version on its way says for itself.
+      if (!unanswered.has(id)) sized(id, false)
       // Kept (this version, or a newer one kept already), or refused for good: a copy no newer isn't needed.
       uncopy(id, draft.rev)
       if (gone.has(id)) return
@@ -664,12 +667,13 @@ export function createDrafts({
     },
     /**
      * Drops the closed drafts the service no longer has: one changed or sent on another device goes there (#43), and
-     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays.
+     * opening it from here would bring it back, to be sent again. One with a save or removal still to come stays, and one
+     * too large to keep (a Discard of it undone), which only this page has.
      * Takes the service's `adopt` of the rest, open ones too: one it found it couldn't adopt is a draft of its own (#260);
      * and its `maybeSent`, which it finds out in between saves (#179).
      */
     async refresh(): Promise<void> {
-      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id)
+      const settled = (d: Draft) => !d.open && !pending.has(d.id) && !chains.has(d.id) && !big.has(d.id)
       const asked = items.filter(settled)
       const before = new Set(items)
       const listed = await backend.list()
@@ -763,10 +767,10 @@ export function createDrafts({
      * earlier version, stays, closed, in Drafts; none kept, it goes. What only this page had of it is let go.
      */
     async leaveUnsaved(id: string): Promise<void> {
-      if (!big.has(id)) return
+      // Opened again from Drafts, and written on, before its last save was answered: that says.
+      if (!big.has(id) || pending.has(id) || unanswered.has(id)) return
       clearTimeout(timers.get(id))
       timers.delete(id)
-      pending.delete(id)
       changedAt.delete(id)
       retries.delete(id)
       sized(id, false)
@@ -775,7 +779,7 @@ export function createDrafts({
       // anything, is listed again at the next start, open, as it was saved. (Caught in the step: a chain never rejects.)
       const kept = await chain(id, () => backend.list().then(l => l.find(d => d.id === id), () => undefined))
       // Discarded, or written on again (opened again from Drafts), since: that says.
-      if (gone.has(id) || pending.has(id) || big.has(id)) return
+      if (gone.has(id) || pending.has(id) || unanswered.has(id) || big.has(id)) return
       if (!kept) return void drop(id)
       known(id, kept.rev)
       put(kept)

@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
 import { unlockKeyring } from './accounts'
+import { drafts } from './drafts'
 import { editable, openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
 import { HasFiles } from './ui'
@@ -99,13 +100,23 @@ export function OutboxToasts() {
   // Stays until it is read: the person had pressed Send.
   useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
 
-  // The desktop app asks before closing or quitting while messages wait (electron/outbox-guard.cjs).
+  // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
+  // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number) => void } }).mailNative
     if (!native?.outbox) return
-    const tell = () => native.outbox?.(outbox.items.length)
+    let told = ''
+    const tell = () => {
+      const large = drafts.tooLargeIds.length
+      // Drafts tell of every change to any of them.
+      const now = `${outbox.items.length} ${large}`
+      if (now === told) return
+      told = now
+      native.outbox?.(outbox.items.length, large)
+    }
     tell()
-    return outbox.subscribe(tell)
+    const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]
+    return () => offs.forEach(off => off())
   }, [])
 
   const undo = (item: Queued) => {

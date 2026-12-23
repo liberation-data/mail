@@ -21,7 +21,7 @@
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
 //   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
-//                   didn't take); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//                   didn't take, kept in the page's storage); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
 //                   (page-life.cjs)
 //   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
@@ -99,8 +99,8 @@ contextBridge.exposeInMainWorld('mailNative', {
     restart: () => updatesDo('restart'),
   },
   doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
-  // How many messages wait in the Outbox, so closing or quitting asks first.
-  outbox: count => ipcRenderer.send('mail:outbox', count),
+  // How many messages wait in the Outbox, and how many drafts are too large to save, so closing or quitting asks first.
+  outbox: (count, drafts) => ipcRenderer.send('mail:outbox', count, drafts),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
   // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
