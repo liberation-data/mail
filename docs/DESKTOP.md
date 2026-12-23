@@ -50,6 +50,18 @@ Measured 2026-12-18 on sidepiece (128 GB, Java 25.0.3, the jlinked runtime), nev
 
 With no flags the heap grew to 1 GB committed (207 MB used) and none came back. G1's periodic collection gives back in one step a minute into idle; ZGC gives back as much, a little at a time over five minutes, from a higher peak, so G1 is the default. Java 25 has no automatic heap sizing for ZGC (no such flag in `java -XX:+PrintFlagsFinal`, experimental and diagnostic ones included). Runs vary: three more G1 runs side by side, under more CPU contention, peaked at 576 to 743 MB and idled at 305 to 447; the 447 was the one without `MALLOC_ARENA_MAX=2`. At idle, Native Memory Tracking put the JVM's own at 272 MB: heap 64, G1's structures 82, code 55, metaspace 41, other malloc. The store build itself, what a sync writes, never kept more than 45 MB live on the heap, so the 2 GB ceiling is room for a large message or picture, not a target.
 
+## The app's own memory
+
+Electron's own processes (main, renderer, GPU process, utilities, zygotes) are measured in the real app and held to a budget (#180): `electron/e2e-memory.mjs`, on every pull request and in `npm run electron:test`, on Linux, off screen, by `@liberation-data/desk/memory`: PSS, the median of five samples a second apart. Mail shows 200 made-up messages from a stand-in service, so the JVM isn't in it (above). It is measured 15 s after its list shows, and 15 s after a session: 30 letters of 12 KB read, two searches, a message written and closed.
+
+| Measured 2026-12-24, MiB | Idle | After a session |
+|---|---|---|
+| GitHub's runner (ubuntu-24.04) | 372 | 361 |
+| A desktop (128 GB, Fedora 45), eight runs, other Electron apps open | 170 to 264 | 194 to 251 |
+| **Budget** | **420** | **410** |
+
+PSS shares a library among all who have it loaded, so Mail measures less beside other apps, and the budget is the runner's, where it is alone. On the runner the GPU process, drawing without a graphics card, is 99 of it, the main process 110 and the page 99. Over budget, find what grew before raising it; raise it only with the reason, here.
+
 ## Sign-in
 
 The service keeps the accounts (README, "Signing in"); the app asks it, `GET /api/accounts`, after the service starts and whenever the page says they changed (`mailNative.accountsChanged()`: a sign-in, a sign-out, or an `accounts` event from `GET /api/events`). The service alone decides what ends a sign-in (`SyncProblem`); the app reads each account's `state`, never an error's words. An account that only can't send (`send-refused`) counts as signed in:

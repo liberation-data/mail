@@ -7,13 +7,16 @@
 //   1. idle: Mail started, its list of 200 messages shown, and left alone;
 //   2. after a session: 30 letters read, two searches, a message written and closed, and left alone.
 //
+// Each is held to its budget (docs/DESKTOP.md, "The app's own memory").
+//
 //   node electron/e2e-memory.mjs          (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { readFile, readdir } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { settledAppMemory } from '@liberation-data/desk/memory'
+import assert from 'node:assert/strict'
+import { checkMemoryBudget, settledAppMemory } from '@liberation-data/desk/memory'
 import { e2eFolder } from './test-temp.mjs'
 import { launch, until } from './e2e-page-dies.mjs'
 
@@ -23,6 +26,13 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 /** How long Mail is left alone before it is measured: what it does after its list shows, and Chromium's own tidying, over. */
 const SETTLE_MS = 15_000
+
+/**
+ * MiB, some 13% above what GitHub's runner measured on 2026-12-24 (372 and 361), the highest of the machines tried: alone
+ * on it, Mail shares its libraries with no other app, and with no graphics card its GPU process draws in memory. Raised
+ * only with the reason, in docs/DESKTOP.md, as the page's size budget is.
+ */
+const BUDGET = { idle: 420, 'after a session': 410 }
 
 export async function memory() {
   if (process.platform !== 'linux') throw new Error('e2e-memory.mjs runs on Linux only')
@@ -40,12 +50,13 @@ export async function memory() {
     // Electron's own, not xvfb-run.mjs's, which started it.
     const pid = await mail.main('process.pid')
     const metrics = () => mail.main(`require('electron').app.getAppMetrics().map(({ pid, type }) => ({ pid, type }))`)
+    // Both are measured and said before either fails the run.
+    const over = []
     const measure = async phase => {
       await sleep(SETTLE_MS)
-      const m = await settledAppMemory(pid, { readFile, readdir }, { sleep, metrics })
-      const each = m.processes.map(p => `${p.kind} ${(p.pssKiB / 1024).toFixed(1)}`).join(', ')
-      console.log(`ok - memory, ${phase}: ${m.totalMiB.toFixed(1)} MiB PSS (${each})`)
-      return m
+      const { within, line } = checkMemoryBudget(phase, await settledAppMemory(pid, { readFile, readdir }, { sleep, metrics }), BUDGET[phase])
+      console.log(`${within ? 'ok' : 'not ok'} - memory, ${line}`)
+      if (!within) over.push(line)
     }
     await measure('idle')
 
@@ -72,6 +83,7 @@ export async function memory() {
     await measure('after a session')
     await mail.main(`void require('electron').app.quit()`)
     await mail.ended()
+    assert.deepEqual(over, [], 'Mail’s memory within its budget (docs/DESKTOP.md, “The app’s own memory”)')
   } catch (error) {
     throw new Error(`${error.message}\n${mail?.output ?? ''}`, { cause: error })
   } finally {
