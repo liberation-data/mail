@@ -724,10 +724,10 @@ class ContentFetcherTest {
             SearchIndex(file).use { index ->
                 // Opened, before it is built again: still found.
                 assertEquals(6, index.count())
-                assertEquals(listOf(Ids.message(acct, "m4")), index.ranked("m4", now, 5, 0).map { it.messageId })
+                assertEquals(listOf(Ids.message(acct, "m4")), index.ranking("m4", now).next(5)!!.map { it.messageId })
                 fetcher(store, index).use { it.runOnce(acct) }
                 // Dated again: of the six alike, the newest first.
-                assertEquals(listOf("m6", "m5", "m4", "m3", "m2", "m1").map { Ids.message(acct, it) }, index.ranked("words", now, 10, 0).map { it.messageId })
+                assertEquals(listOf("m6", "m5", "m4", "m3", "m2", "m1").map { Ids.message(acct, it) }, index.ranking("words", now).next(10)!!.map { it.messageId })
             }
         }
     }
