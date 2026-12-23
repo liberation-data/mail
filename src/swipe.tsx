@@ -48,8 +48,8 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * and the mouse's glide is known to be smooth (`smooth`: a notched gesture has sent a glide, GLIDE_STEPS + 1 steps in
  * a row that weren't notches, each a steady fraction of the last, as `isGlide` reads one; until then, as for the first
  * swipes of a session before any glide, speed alone), only notches start a new swipe after a commit, whatever their
- * timing: a smooth step can't count as rising, nor is it ever read as a glide's let-go before the commit (`isGlide`).
- * Notches after a pause start one too (REST_MS). The speed rules and their stall handling still read the slowest
+ * timing: a smooth step can't count as rising. Nor is a notch ever read as a glide's let-go before the commit
+ * (`isGlide`). Notches after a pause start one too (REST_MS). The speed rules and their stall handling still read the slowest
  * those notches rise against: without them, a stall's low speed let a glide's chance 48s rise (a glide can pass
  * through 48, 48 as it slows; against an honest slowest, a slowing glide never rises).
  * Steps that aren't notched (macOS, whose Magic Mouse and trackpad send small px steps; a laptop trackpad; a mouse
@@ -301,7 +301,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
   const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
   const slowest = s.floor
-  if (stalled) s.pause = { at: now, low: Math.min(s.floor, own), glide }
+  if (stalled) s.pause = { at: now, low: own, glide }
   const p = s.pause
   const pastGlide = !!p && now - p.at <= PAUSE_MS && speed >= RISE * p.low && speed > PAST_GLIDE * p.glide * GLIDE_DECAY ** (now - p.at)
   const rose = speed >= RISE * s.floor || pastGlide
@@ -394,7 +394,6 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     if (!isNotch(raw)) g.notched = false
     else if (++g.notches >= NOTCHED_STEPS) g.notched = true
   }
-  if (g.notched && isGlide(g.tail)) g.smooth = true
   g.pace = pace
   g.stalled = stalled
   // Begun over a row on its way out (`row` null): the next row under the pointer takes it up.

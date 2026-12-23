@@ -262,6 +262,77 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     expect(g.row).toBe(next)
     expect(g.notched).toBe(true)
   })
+  // Committed, then px at a time: [ms since the step before, px].
+  const after = (steps: readonly (readonly [number, number])[], played = swipe()) => {
+    const { g } = played
+    let { t } = played
+    const next = {}
+    for (const [gap, d] of steps) lockAxis(g, d, 0, (t += gap), next)
+    return { g, next }
+  }
+  const GLIDE = [[16, 58], [16, 52], [16, 46], [16, 40]] as const
+  it('a notch after a pause that follows a notch (fingers, no glide) takes the next step with it, whatever its shape', () => {
+    const { g, next } = after([[22, 240], [12, 192], [700, 96], [16, 60]])
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+  })
+  it('...but after a glide, one notch and a smooth step don’t', () => {
+    expect(after([...GLIDE, [700, 48], [16, 40]]).g.spent).not.toBeNull()
+  })
+  it('a smooth step after a pause, then a notch, isn’t fingers again', () => {
+    expect(after([...GLIDE, [700, 30], [16, 48]]).g.spent).not.toBeNull()
+  })
+  it('two smooth steps after the notch drop it: a later notch doesn’t count with it', () => {
+    expect(after([...GLIDE, [700, 48], [16, 40], [16, 36], [16, 48]]).g.spent).not.toBeNull()
+  })
+  it('the second notch counts though another pause comes before it', () => {
+    const { g, next } = after([...GLIDE, [700, 48], [300, 48]])
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+  })
+  it('fingers again count their travel from the notch after the pause, not from the glide’s slowest', () => {
+    // The glide ends a little faster than its slowest, so the steps since that are still being counted at the pause.
+    const { g } = after([...GLIDE, [16, 30], [16, 20], [16, 12], [16, 7], [16, 4], [16, 3], [16, 2], [16, 2], [16, 3], [300, 96], [22, 48]])
+    expect(g.spent).toBeNull()
+    expect(g.dx).toBe(144)
+  })
+  it('a glide frame that comes in two pieces at once is still read as a smooth glide', () => {
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 48], [23, 96], [21, 192], [16, 132], [16, 128], [16, 126], [0, 6], [16, 121], [16, 117]] as const) lockAxis(g, d, 0, (t += gap), {})
+    expect(g.smooth).toBe(true)
+  })
+  // Notched, and no smooth glide seen: a mouse whose glide comes in notches too.
+  const notches = () => {
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 48], [23, 96], [21, 192], [12, 240], [11, 240]] as const) lockAxis(g, d, 0, (t += gap), {})
+    spend(g, 1)
+    for (const d of [240, 192, 144, 96]) lockAxis(g, d, 0, (t += 16), {})
+    return { g, t }
+  }
+  it('with no smooth glide seen, two notches after a pause go by speed, and are forgotten once a glide shows', () => {
+    const slow = [[300, 48], [22, 48]] as const
+    expect(after(slow, notches()).g).toMatchObject({ notched: true, smooth: false, spent: expect.anything() })
+    // Smooth steps slowing: the fifth shows the mouse's glide is smooth, and the two notches before are long gone.
+    const { g } = after([...slow, [16, 40], [16, 36], [16, 32], [16, 29], [16, 26]], notches())
+    expect(g).toMatchObject({ smooth: true, spent: expect.anything() })
+  })
+  it('with no smooth glide seen, smooth steps that speed up still start a new swipe', () => {
+    const { g, next } = after([[16, 20], [16, 40], [16, 80], [16, 130]], notches())
+    expect(g.row).toBe(next)
+  })
+  it('over a stall in whole notches, a step must also be 1.5 times the stall’s own speed', () => {
+    // 4 px/ms, then 70 ms and 240 px (3.4 px/ms): 4.7 px/ms is past the slowed glide, but not 1.5 times the stall's own.
+    const g = newGesture()
+    const next = {}
+    let t = 0
+    for (let i = 0; i < 4; i++) lockAxis(g, 48, 0, (t += 12), {})
+    spend(g, 1)
+    for (const [gap, d] of [[12, 48], [12, 48], [70, 240], [12, 144], [12, 144]] as const) lockAxis(g, d, 0, (t += gap), next)
+    expect(g.spent).not.toBeNull()
+  })
+
   // A wheel that counts in whole lines or clicks can send whole notches too (3 lines of 16 px, 2 clicks of 120), mixed
   // with steps that aren't (16, 32, 120): those are no smooth glide, and its second swipe goes by speed, as before.
   for (const [device, sizes] of [

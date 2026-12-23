@@ -21,6 +21,9 @@ import { List, WIDTH, type Wheel, play, rowEl, shownX } from './swipeTesting'
  * is, over whichever row is now first.
  */
 
+// Hundreds of swipes replayed through real rows: a second or two alone, several times that on a busy machine.
+const SLOW = { timeout: 30_000 }
+
 /** Fingers down at `at`, up to `speed` px/ms (signed) over `ramp` ms, moving for `hold` ms more, then lifted. */
 interface Touch {
   readonly at: number
@@ -208,7 +211,7 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
     expect(ran.moved).toMatchObject({ b: 0, c: 0 })
   })
 
-  it('a swipe that drifts down a little: its glide goes down too, in whole notches now and then a frame down only', () => {
+  it('a swipe that drifts down a little: its glide goes down too, in whole notches now and then a frame down only', SLOW, () => {
     // mousetouch glides each axis on its own, so a step down is no sign of a new gesture.
     let committed = 0
     for (let seed = 1; seed <= 150; seed++) {
@@ -234,7 +237,7 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
     expect(committed).toBeGreaterThan(120)
   })
 
-  it('on a 120 Hz display, where the page gets a step or two of the driver’s a frame', () => {
+  it('on a 120 Hz display, where the page gets a step or two of the driver’s a frame', SLOW, () => {
     let committed = 0
     for (let seed = 1; seed <= 60; seed++) {
       const next = random(seed * 31337)
@@ -250,7 +253,7 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
     expect(committed).toBe(60)
   })
 
-  it('a glide that comes back from a stall, short or long, with only a frame’s travel, at 60 and 120 Hz', () => {
+  it('a glide that comes back from a stall, short or long, with only a frame’s travel, at 60 and 120 Hz', SLOW, () => {
     // As recorded on a Magic Mouse (src/fixtures/swipe-capture-3.jsonl): 52 ms without a step, after 8 ms frames, then
     // the glide on at the speed it had. Taken over the gap, its first step back read as the glide all but stopped.
     // (Smooth glides, as recorded: one in whole notches back with a notch can't be told from a slow swipe's fingers.)
@@ -275,6 +278,19 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
       expect({ seed, done: ran.done, b: ran.moved.b, c: ran.moved.c }).toEqual({ seed, done: ['Trash a'], b: 0, c: 0 })
     }
     expect(committed).toBe(120)
+  })
+
+  it('slowing notches let the row go as a glide does, unless the mouse’s glide is known to be smooth and the gesture is in notches', () => {
+    const events = (sizes: readonly number[]) => sizes.map((dx, i) => ({ t: i * 16, dx }))
+    const push = Array<number>(12).fill(240)
+    // No smooth glide seen yet (nothing above comes in 48 px notches): the last notch here ends a glide, so nothing
+    // after it moves the row.
+    expect(play(events([48, 48, 48, 240, 192, 144, 96, 48, ...push])).done).toEqual([])
+    cleanup()
+    // A Magic Mouse's smooth glide, then a device that isn't in notches, its glide passing through 48 px.
+    play(events([48, 96, 192, 75, 132, 128, 126, 121, 117]))
+    cleanup()
+    expect(play(events([100, 200, 40, 80, 70, 60, 54, 48, ...push])).done).toEqual([])
   })
 
   it('a laptop trackpad’s fling, with the list busy as the row leaves', () => {
@@ -306,7 +322,7 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
     expect(ran.moved).toMatchObject({ a: 0, b: 0, c: 0 })
   })
 
-  it('never moves another row, whatever the swipe, the device, the stalls and the timing', () => {
+  it('never moves another row, whatever the swipe, the device, the stalls and the timing', SLOW, () => {
     for (let seed = 1; seed <= 120; seed++) expect(glideCase(seed)).toEqual({ seed, done: [], b: 0, c: 0 })
   })
 
@@ -393,7 +409,7 @@ describe('a swipe meant soon after is a swipe', () => {
     expect(ran.scrollsTaken).toBe(0)
   })
 
-  it('a second swipe from 0.4 to 1.6 s after the first is never dead', () => {
+  it('a second swipe from 0.4 to 1.6 s after the first is never dead', SLOW, () => {
     let tried = 0
     for (let seed = 1; seed <= 60; seed++) {
       const ran = secondCase(seed)
