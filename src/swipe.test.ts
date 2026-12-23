@@ -35,9 +35,29 @@ describe('lockAxis', () => {
   })
   it('two clearly sideways steps are a swipe, and the first step counts', () => {
     const g = newGesture()
+    expect(lockAxis(g, 40, 0, 0, row)).toBeNull()
+    expect(lockAxis(g, 40, 0, 11, row)).toBe('x')
+    expect(g.dx).toBe(80)
+  })
+  it('in whole notches, a swipe only from three notches on, all of them counting: two are a stray flick (#488)', () => {
+    const g = newGesture()
     expect(lockAxis(g, 48, 0, 0, row)).toBeNull()
-    expect(lockAxis(g, 48, 0, 11, row)).toBe('x')
-    expect(g.dx).toBe(96)
+    expect(lockAxis(g, 48, 0, 11, row)).toBeNull()
+    expect(lockAxis(g, 48, 0, 22, row)).toBe('x')
+    expect(g.dx).toBe(144)
+    // Three notches' travel in two steps (one of two notches, give or take NOTCH_SLACK) is a swipe at the second.
+    const h = newGesture()
+    expect(lockAxis(h, 48, 0, 1000, row)).toBeNull()
+    expect(lockAxis(h, 94, 0, 1011, row)).toBe('x')
+    // Two stray notches, then nothing: a pause, and the next gesture starts afresh.
+    const s = newGesture()
+    lockAxis(s, 48, 0, 0, row)
+    lockAxis(s, 48, 0, 11, row)
+    expect(lockAxis(s, 48, 0, 500, row)).toBeNull()
+    // A step that isn't a notch never waits: the gesture isn't in notches.
+    const t = newGesture()
+    expect(lockAxis(t, 48, 0, 0, row)).toBeNull()
+    expect(lockAxis(t, 30, 0, 11, row)).toBe('x')
   })
   it('a gesture that sent its row away moves no other row, through any pause, until a new swipe speeds up', () => {
     const row = {}
