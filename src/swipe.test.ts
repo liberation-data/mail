@@ -89,6 +89,34 @@ describe('lockAxis', () => {
     expect(g.row).toBe(row)
     expect(g.spent).not.toBeNull()
   })
+  it('...and so is one back from a short stall with the same travel as its last frame: a smooth glide, not notches (#220)', () => {
+    // Whole px, as a Magic Mouse's glide sends them: 40 px an 8 ms frame, 52 ms with nothing, then 40 px again (only a
+    // frame's worth, the rest lost), and on, slowing. The same size twice is not a swipe in whole notches.
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -44, 0, 0, row)
+    lockAxis(g, -43, 0, 8, row)
+    spend(g, -1)
+    let t = 8
+    for (const [gap, d] of [[8, -42], [8, -41], [8, -40], [52, -40], [8, -39], [8, -38], [8, -38], [8, -37], [8, -36], [8, -36]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
+  it('...and so is one whose short stall comes after two frames the page missed in a row (#220)', () => {
+    // 16 ms frames, then two of 32 ms (each with two frames' travel), then 40 ms with only a frame's worth: over the
+    // shorter of the two steps before it, 40 ms is no stall, but it is over the frames the glide had before them.
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -16, 0, 0, row)
+    lockAxis(g, -16, 0, 16, row)
+    spend(g, -1)
+    let t = 16
+    for (const [gap, d] of [[16, -15], [16, -15], [32, -29], [32, -27], [40, -13], [16, -12], [16, -11], [16, -11], [16, -11], [16, -10], [16, -10]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
   it('a spent glide whose steps come two at once, or out of order, is still the old gesture', () => {
     const row = {}
     const next = {}
