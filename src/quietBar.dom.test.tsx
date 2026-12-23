@@ -6,6 +6,7 @@ import { THREADS } from './data'
 import type { Message, Thread } from './data'
 import { allThreads, mergeThreads, replaceThreads } from './store'
 import { MODELS } from './ui'
+import { QuietBar } from './reader'
 
 /*
  * Issue #427: Quiet's Move to Inbox is at the top of the reader, beside why the conversation is there, not on every row
@@ -78,6 +79,15 @@ describe('the reader’s Quiet bar', () => {
     fireEvent.click(button)
     expect(quietOf('q')).toBeUndefined()
     expect(document.activeElement).toBe(screen.getByRole('listbox'))
+    // The one below is chosen next, as after Archive.
+    expect(option('r').getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('with no list beside it, the button still moves the conversation', () => {
+    let moved = 0
+    render(<QuietBar quiet="newsletter" onInbox={() => moved++} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Inbox' }))
+    expect(moved).toBe(1)
   })
 
   it('found by a search, it says so too, and goes once moved, the conversation still shown', () => {

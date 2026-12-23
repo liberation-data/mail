@@ -10,7 +10,7 @@ import { Icon } from './icons'
 import { latest } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
-import { archiveKey, Avatar, snippet, useLatest, usePerson, When } from './ui'
+import { archiveKey, Avatar, snippet, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { listRows, rowStep, shownRow } from './rows'
 import { useListMotion } from './listMotion'
@@ -258,8 +258,8 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
             e.preventDefault()
             return item.onSelect()
           }
-          // Its row is archived or in Trash already, so the menu has no such item: nor may the window file the selected one.
-          if (is(archiveKey()) || is('mod+backspace')) e.preventDefault()
+          // Its row is archived, in Trash or in the Inbox already, so the menu has no such item: nor may the window move the selected one.
+          if (is(archiveKey()) || is('mod+backspace') || is(TO_INBOX_KEY)) e.preventDefault()
         }
         context.target.onKeyDown(e)
         // Nor does a key the menu doesn't show, Ctrl+Delete say, file the selected one from there.
