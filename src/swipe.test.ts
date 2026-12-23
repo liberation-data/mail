@@ -463,9 +463,9 @@ describe('wheelStep', () => {
 
 import { clickCommits } from './swipe'
 describe('clickCommits', () => {
-  it('Trash commits from a click once its button has stopped moving, however it got there', () => {
-    expect(clickCommits(true, 'open', -1, 1000, -1)).toBe(true) // settled by its spring, or at once under reduced motion
-    expect(clickCommits(true, 'open', -1, Infinity, -1)).toBe(false) // still sliding to the button
+  it('Trash commits from a click once its button is all there, however it got there', () => {
+    expect(clickCommits(true, 'open', -1, 1000, -1)).toBe(true) // shown whole by its spring (or let go past it), or at once under reduced motion
+    expect(clickCommits(true, 'open', -1, Infinity, -1)).toBe(false) // still sliding open to the button
     expect(clickCommits(true, 'open', 1, 1000, -1)).toBe(false) // the side remembered is Flag's
   })
   it('a closing row (pressed elsewhere) commits nothing; Flag commits from any open button', () => {
