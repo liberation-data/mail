@@ -52,6 +52,10 @@ class PeopleBench {
         timed("$total messages stored") { (0 until total).map { message(it, now - (1 + it) * 40 * 60_000L) }.chunked(500).forEach { store.saveFetched(acct, it) } }
         val mail = MailContacts(store)
         println("BENCH ${timed("who is in the mail read") { mail.people(setOf(acct)) }.size} people")
+        // The part of that which reads what the person calls those who never wrote back (#161).
+        val silent = store.correspondents(acct).let { (heard, written) -> written.map { it.email } - heard.mapTo(HashSet()) { it.email } }
+        timed("the names given to ${silent.size} who never wrote back") { store.namesGiven(acct, silent) }
+        timed("the names given to everyone written to") { store.namesGiven(acct, store.correspondents(acct).second.map { it.email }) }
         val book = ContactBook(listOf(mail))
         fun ask(typed: String) = book.suggest(typed, setOf(acct), setOf("me@example.com"))
         timed("first answer") { ask("a") }

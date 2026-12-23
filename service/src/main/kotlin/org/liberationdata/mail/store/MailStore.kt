@@ -2416,7 +2416,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     data class Heard(val email: String, val name: String?, val labels: List<String>, val count: Int, val last: Long)
 
     /** Messages sent to [email], whose name was last seen as [name]: how many, and when the last went. */
-    data class WrittenTo(val email: String, val name: String?, val count: Int, val last: Long)
+    data class WrittenTo(val email: String, val name: String?, val count: Int, val last: Long, /** What the mail sent to it calls it ([namesGiven]). */ val given: String? = null)
 
     /** Who [account]'s mail is from, the user's own sent mail among it, counted by address, name and labels in one read. */
     fun heardFrom(account: String): List<Heard> = pm.query(
@@ -2427,6 +2427,24 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun writtenTo(account: String): List<WrittenTo> = pm.query(
         QuerySpecification.withStatement(WRITTEN_TO).bind(mapOf("a" to account)).transform(Map::class.java),
     ).map { WrittenTo(it["e"] as String, it["n"] as String?, (it["c"] as Number).toInt(), (it["t"] as Number?)?.toLong() ?: 0) }
+
+    /**
+     * What [account]'s own sent mail calls each of [emails] in its To and Cc (#161): the newest name each was given
+     * there, by address. None for one it only ever gave by address, or stored before Mail kept the names.
+     */
+    fun namesGiven(account: String, emails: Collection<String>): Map<String, String> {
+        // Whom each message went to, then each message's names once: one to hundreds of people is not read for each of them.
+        val sent = emails.distinct().chunked(500).flatMap { rows(SENT_TO_PEOPLE, mapOf("a" to account, "ids" to it)) }
+            .groupBy({ it["m"] as String }, { it["e"] as String })
+        val given = HashMap<String, Pair<Long, String>>()
+        for (batch in sent.keys.chunked(500)) for (r in rows(NAMES_IN_MESSAGES, mapOf("ids" to batch))) {
+            fun list(k: String) = (r[k] as? Collection<*>).orEmpty().map { it.toString() }
+            val at = (r["at"] as Number?)?.toLong() ?: 0
+            val names = givenNames(list("t"), list("tn"), list("c"), list("cn"))
+            for (e in sent.getValue(r["m"] as String)) names[e]?.let { n -> if (given[e].let { it == null || at > it.first }) given[e] = at to n }
+        }
+        return given.mapValues { it.value.second }
+    }
 
     fun people(emails: Collection<String>): Map<String, PersonNode> {
         if (emails.isEmpty()) return emptyMap()
@@ -2946,6 +2964,17 @@ class MailStore(private val file: Path) : AutoCloseable {
             "MATCH (m:Message {account: \$a})-[:TO|CC]->(p:Person) WHERE 'SENT' IN coalesce(m.labelIds, []) " +
                 "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) " +
                 "WITH p.email AS e, p.name AS n, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, c: c, t: t}"
+
+        /** What a message calls those it went to, by address ([MessageNode.toNames] beside `toEmails`, then Cc's): one it gives by address alone is left out. */
+        fun givenNames(to: List<String>, toNames: List<String>, cc: List<String>, ccNames: List<String>): Map<String, String> =
+            (cc.zip(ccNames) + to.zip(toNames)).filter { (e, n) -> n.isNotBlank() && !n.trim().equals(e, ignoreCase = true) }.toMap()
+
+        /** An account's sent messages to each of the people `$ids` ([namesGiven]), by the relationships' index on their end; what is sent is as [WRITTEN_TO] says. */
+        internal const val SENT_TO_PEOPLE =
+            "UNWIND \$ids AS id MATCH (p:Person {id: id})<-[:TO|CC]-(m:Message) WHERE m.account = \$a AND 'SENT' IN coalesce(m.labelIds, []) " +
+                "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {m: m.id, e: p.id}"
+        /** What the messages `$ids` call those they went to. */
+        internal const val NAMES_IN_MESSAGES = "UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN {m: m.id, at: m.at, t: m.toEmails, tn: m.toNames, c: m.ccEmails, cn: m.ccNames}"
 
         /** The people of the threads `$ids` ([keepPeopleOf]). */
         internal const val PEOPLE_OF_THREADS = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN properties(p)"

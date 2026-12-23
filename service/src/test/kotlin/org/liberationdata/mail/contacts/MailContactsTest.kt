@@ -124,6 +124,43 @@ class MailContactsTest {
     }
 
     @Test
+    fun `someone who never wrote back is called what your own mail to them last did, not what another calls them (#161)`() {
+        sent("1", 100, "Bo Berg <bo@example.net>, cy@example.net")
+        sent("2", 200, "Ada <ada@example.org>", cc = "Bo from the choir <bo@example.net>")
+        // By address alone since, to many at once, or with the address for a name: none of it a name.
+        sent("3", 300, "bo@example.net, \"BO@example.net\" <bo@example.net>")
+        sent("4", 350, "Dee Draft <bo@example.net>", labels = arrayOf("DRAFT"))
+        came("5", 400, "Eve <eve@example.org>")
+        store.saveFetched(acct, listOf(message("6", 500, "Eve <eve@example.org>", to = "Robert B. <bo@example.net>, Cyrus <cy@example.net>")))
+        assertEquals(Contact(listOf("Bo from the choir"), listOf("bo@example.net"), written = 3, heard = 0, last = 300), known("bo@example.net"))
+        // Never named by oneself: as anyone does, which is worth more than none.
+        assertEquals(listOf("Cyrus"), known("cy@example.net")?.names)
+        // Just after new mail.
+        now.set(2_000_000)
+        sent("7", 1_500_000, "Bo B <bo@example.net>")
+        assertEquals("Bo B", people().getValue("bo@example.net").maxBy { it.last ?: 0 }.names.first())
+        store.saveFetched(acct, listOf(message("8", 1_600_000, "Eve <eve@example.org>", to = "Bobby <bo@example.net>")))
+        sent("9", 1_700_000, "bo@example.net")
+        // The whole may be read again behind this, or not yet: the newest first either way.
+        people().getValue("bo@example.net").sortedByDescending { it.last }.flatMap { it.names }.let { names ->
+            assertEquals("Bo B", names.first())
+            assertFalse("Bobby" in names)
+        }
+        // Their own mail says better than any.
+        came("10", 1_800_000, "Bo Bergström <bo@example.net>")
+        assertEquals(listOf("Bo Bergström"), people().getValue("bo@example.net").flatMap { it.names })
+    }
+
+    @Test
+    fun `what one account's mail calls someone is used in another too, before what another person calls them (#161)`() {
+        sent("1", 100, "Bo Berg <bo@example.net>")
+        store.saveFetched(work, listOf(message("2", 200, "Eve <eve@example.org>", to = "Robert B. <bo@example.net>", account = work)))
+        sent("3", 300, "bo@example.net", account = work)
+        assertEquals(listOf("Bo Berg"), people(acct, work).getValue("bo@example.net").flatMap { it.names })
+        assertEquals(listOf("Robert B."), people(work).getValue("bo@example.net").flatMap { it.names })
+    }
+
+    @Test
     fun `every account's people, and an account no longer asked for takes its own with it`() {
         came("1", 100, "Ada <ada@example.org>")
         came("2", 100, "Bo <bo@example.net>", account = work)

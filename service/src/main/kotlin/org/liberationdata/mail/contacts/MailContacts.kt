@@ -25,7 +25,7 @@ class MailContacts(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ContactSource, AutoCloseable {
     private val mailboxes = ConcurrentHashMap<String, Mailbox>()
-    @Volatile private var joined: Pair<List<List<Contact>>, List<Contact>>? = null
+    @Volatile private var joined: Pair<List<List<Named>>, List<Contact>>? = null
 
     private val listening = store.changes.listen { kind, threads ->
         if (kind == Changes.Kind.MAIL) for (t in threads) Ids.accountOf(t)?.let(mailboxes::get)?.changed(t)
@@ -37,24 +37,37 @@ class MailContacts(
         mailboxes.keys.retainAll(accounts)
         val lists = accounts.map { mailboxes.computeIfAbsent(it, ::Mailbox).people() }
         joined?.let { (of, all) -> if (of.size == lists.size && of.indices.all { of[it] === lists[it] }) return all }
-        return ownNames(lists.flatten()).also { joined = lists to it }
+        return bestNames(lists.flatten()).also { joined = lists to it }
     }
 
-    /** [people], each by how they sign themselves where any of their mail says, not by what others call them, however lately. */
-    private fun ownNames(people: List<Contact>): List<Contact> {
-        val signed = HashSet<String>()
-        for (c in people) if (c.heard > 0 && c.names.isNotEmpty()) signed += c.addresses
-        return people.map { if (it.heard == 0 && it.names.isNotEmpty() && it.addresses.first() in signed) it.copy(names = emptyList()) else it }
+    /** [people], each by the best of what any account's mail says ([NamedBy]), however lately another was used. */
+    private fun bestNames(people: List<Named>): List<Contact> {
+        val best = HashMap<String, NamedBy>()
+        for (p in people) if (p.contact.names.isNotEmpty()) best.merge(p.contact.addresses.first(), p.by, ::minOf)
+        return people.map { p -> if (p.contact.names.isNotEmpty() && p.by > best.getValue(p.contact.addresses.first())) p.contact.copy(names = emptyList()) else p.contact }
     }
 
-    private class Reading(val people: List<Contact>, /** The time of the newest message in it. */ val through: Long, val at: Long)
+    /** Who calls someone what they are called here, the best first. */
+    internal enum class NamedBy {
+        /** They do: how they sign their own mail. */
+        THEMSELVES,
+        /** The person does, in the To or Cc of mail sent to them (#161). */
+        YOU,
+        /** Whoever wrote their address last. */
+        ANYONE,
+    }
+
+    /** One of an account's people, and where their names are from. */
+    internal data class Named(val contact: Contact, val by: NamedBy)
+
+    private class Reading(val people: List<Named>, /** The time of the newest message in it. */ val through: Long, val at: Long)
 
     private inner class Mailbox(private val account: String) {
         private var whole: Reading? = null
         private var reading = false
         /** Messages newer than [whole], by thread. */
         private val since = HashMap<String, List<MessageNode>>()
-        private var people: List<Contact> = emptyList()
+        private var people: List<Named> = emptyList()
 
         /** Threads changed and not looked at since: told by the thread that wrote them, which never waits here. */
         private val changed: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -66,7 +79,7 @@ class MailContacts(
         }
 
         @Synchronized
-        fun people(): List<Contact> {
+        fun people(): List<Named> {
             val held = whole
             if (held == null) take(read())
             else if (stale && !reading && clock() - held.at >= rereadAfter) {
@@ -89,7 +102,10 @@ class MailContacts(
             val (heard, written) = store.correspondents(account)
             // Mail dated ahead doesn't hide what comes next.
             val through = minOf(at, maxOf(heard.maxOfOrNull { it.last } ?: 0, written.maxOfOrNull { it.last } ?: 0))
-            return Reading(contactsOf(heard, written), through, at)
+            // Asked only of those whose own mail says no name: most have written back.
+            val signed = heard.filter { it.name != null && People.heardCounts(it.labels) }.mapTo(HashSet()) { it.email }
+            val given = store.namesGiven(account, written.map { it.email }.filter { it !in signed })
+            return Reading(contactsOf(heard, written.map { it.copy(given = given[it.email]) }), through, at)
         }
 
         private fun take(r: Reading) {
@@ -112,13 +128,16 @@ class MailContacts(
             if (some.isEmpty()) since.remove(thread) else since[thread] = some
         }
 
-        private fun newPeople(): List<Contact> {
+        private fun newPeople(): List<Named> {
             val messages = since.values.flatten()
             if (messages.isEmpty()) return emptyList()
             val heard = messages.mapNotNull { m -> m.fromEmail?.let { Heard(it, m.fromName, m.labelIds.orEmpty(), 1, m.at ?: 0) } }
-            val sent = messages.filter { MailStore.isSent(it.labelIds.orEmpty()) }.flatMap { m -> (m.toEmails.orEmpty() + m.ccEmails.orEmpty()).distinct().map { it to (m.at ?: 0) } }
-            val names = store.people(sent.mapTo(HashSet()) { it.first })
-            return contactsOf(heard, sent.map { (email, at) -> WrittenTo(email, names[email]?.name, 1, at) })
+            val sent = messages.filter { MailStore.isSent(it.labelIds.orEmpty()) }.flatMap { m ->
+                val given = MailStore.givenNames(m.toEmails.orEmpty(), m.toNames.orEmpty(), m.ccEmails.orEmpty(), m.ccNames.orEmpty())
+                (m.toEmails.orEmpty() + m.ccEmails.orEmpty()).distinct().map { WrittenTo(it, null, 1, m.at ?: 0, given[it]) }
+            }
+            val names = store.people(sent.mapTo(HashSet()) { it.email })
+            return contactsOf(heard, sent.map { it.copy(name = names[it.email]?.name) })
         }
     }
 
@@ -128,19 +147,24 @@ class MailContacts(
         /** The names one address is found by: an older one too, after a change of name. */
         private const val NAMES = 3
 
-        fun contactsOf(heard: List<Heard>, written: List<WrittenTo>): List<Contact> {
+        fun contactsOf(heard: List<Heard>, written: List<WrittenTo>): List<Named> {
             val from = heard.filter { People.heardCounts(it.labels) }.groupBy { it.email }
             val to = written.groupBy { it.email }
             return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && usable(it) }.map { email ->
                 val h = from[email].orEmpty()
                 val w = to[email].orEmpty()
-                Contact(
-                    // As they sign themselves, the latest first; else as the address was last written by anyone.
-                    names = h.sortedByDescending { it.last }.mapNotNull { it.name }.distinct().take(NAMES).ifEmpty { listOfNotNull(w.firstOrNull()?.name) },
-                    addresses = listOf(email),
-                    written = w.sumOf { it.count },
-                    heard = h.sumOf { it.count },
-                    last = if (w.isEmpty()) h.maxOf { it.last } else w.maxOf { it.last },
+                // As they sign themselves, the latest first; else as the mail sent to them last named them; else as anyone did.
+                val signed = h.sortedByDescending { it.last }.mapNotNull { it.name }.distinct().take(NAMES)
+                val given = w.filter { it.given != null }.maxByOrNull { it.last }?.given
+                Named(
+                    Contact(
+                        names = signed.ifEmpty { listOfNotNull(given ?: w.firstOrNull()?.name) },
+                        addresses = listOf(email),
+                        written = w.sumOf { it.count },
+                        heard = h.sumOf { it.count },
+                        last = if (w.isEmpty()) h.maxOf { it.last } else w.maxOf { it.last },
+                    ),
+                    if (signed.isNotEmpty()) NamedBy.THEMSELVES else if (given != null) NamedBy.YOU else NamedBy.ANYONE,
                 )
             }
         }
