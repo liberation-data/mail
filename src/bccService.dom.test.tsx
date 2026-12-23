@@ -532,6 +532,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
 
   it.each([['a table', true], ['words alone', false]])('taken back from the Outbox before the service has kept it, one with %s: said to lack some of it only if it does, then and opened again (#67)', async (_, lacks) => {
     draftHtml = lacks ? '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>' : '<p>Hi Tess</p>'
+    withFile = !lacks
     const { form, outbox, open, close } = await openDraft(true)
     const said = () => within(form()).queryByText(/can’t be shown here/) !== null
     draftsDown = true
@@ -546,6 +547,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     close()
     await settle()
     expect(saved.at(-1)).toMatchObject({ server: lacks ? null : DRAFT, openedFrom: DRAFT, to: 'ana@example.org', open: false })
+    // Its file, on this one as it was opened, still said to be: else that one isn't taken over (#157).
+    expect([saved.at(-1)!.serverFiles, saved.at(-1)!.attachments]).toEqual(lacks ? [undefined, []] : [true, [file.id]])
     open(`draft:${String(saved.at(-1)!.id)}`)
     await settle()
     expect(said()).toBe(lacks)
