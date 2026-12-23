@@ -53,10 +53,13 @@ import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
 import { playSound, sounds } from './sounds'
+import { askingFirst } from './closeGuard'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
+// A window may ask before it closes (closeGuard.ts): its close button, Close window and its key all close it through here.
+desk.close = askingFirst(desk.close)
 
 type Kind = 'mail' | 'compose' | 'invite' | 'person' | 'preview'
 

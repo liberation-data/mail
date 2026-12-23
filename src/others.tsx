@@ -12,7 +12,8 @@ import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubjec
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
+import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
 import { canSendFrom, refreshAccounts, useAccounts } from './accounts'
@@ -334,6 +335,11 @@ const versionWords = (latest: boolean, noBcc: boolean) =>
 
 /** How long files no draft names are surely still kept: the service lets them go after a day (its OutgoingFiles). */
 const UNNAMED_MS = 12 * 3600_000
+
+/** Said below what is written while the draft is too large to keep (#445): the service's limit (MOST_DRAFT_BYTES). */
+export const TOO_LARGE = 'This draft is too large to save: it has over 10 MB of text. Shorten it, or attach the long part as a file.'
+/** Asked as its window closes then. */
+export const CLOSE_TOO_LARGE = 'Mail can’t keep a draft with over 10 MB of text. If you close this window, what wasn’t saved will be lost.'
 
 export function Compose() {
   const [route] = useWindowRoute()
@@ -806,7 +812,8 @@ export function Compose() {
         if (isBlank(last)) void drafts.remove(last.id)
         else {
           drafts.change(last.id, () => ({ ...last, open: false }))
-          void drafts.flush(last.id)
+          // Still too large to keep (#445), closed as the person chose: what the service has of it stays.
+          void drafts.flush(last.id).then(() => drafts.leaveUnsaved(last.id))
         }
         leaveFiles()
       })
@@ -863,6 +870,22 @@ export function Compose() {
       setSaid(came.current.length === 1 ? `${came.current[0]} is attached.` : `${came.current.length} files are attached.`)
       came.current = []
     })
+  /*
+   * Too large to keep (#445): said below what is written, until a change fits. Closing the window then would lose what
+   * isn't saved, so it asks first, Cancel the default, as closing Mail with messages in the Outbox does.
+   */
+  const tooLarge = useTooLarge(drafts, draftId.current)
+  const [closeAsked, setCloseAsked] = useState(false)
+  const closeAnyway = useRef(false)
+  useEffect(() => {
+    if (!tooLarge || !id) return
+    return guardClose(id, () => {
+      if (finished.current || closeAnyway.current || !drafts.tooLarge(draftId.current)) return true
+      setCloseAsked(true)
+      return false
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tooLarge, id])
   /** The window closes, its message kept: a file on its way still comes, and one that can't is said. */
   const leaveFiles = () =>
     sendFiles.leave(draftId.current, row => {
@@ -1342,7 +1365,7 @@ export function Compose() {
         autoFocus={Boolean(thread || restored || kept || elsewhere)}
         className="compose-body"
       />
-      {editorBox && (!textIn || leftOut) && createPortal(
+      {editorBox && (!textIn || leftOut || tooLarge) && createPortal(
         <div className="compose-note" data-missing={!textIn || undefined}>
           {!textIn && (
             <ForwardedText
@@ -1358,6 +1381,7 @@ export function Compose() {
             />
           )}
           {leftOut && <span role="status">{leftOut}</span>}
+          {tooLarge && <span role="status">{TOO_LARGE}</span>}
           {pictures.length > 0 && !apart && (
             <Button
               size="small"
@@ -1486,6 +1510,35 @@ export function Compose() {
               Send this version
             </Button>
             {versionAsked?.latest && <Button intent="default" onClick={() => openLatest(versionAsked.latest!)}>Open latest version</Button>}
+          </>
+        }
+      />
+      <Sheet
+        open={closeAsked}
+        onDismiss={() => setCloseAsked(false)}
+        title="This draft is too large to save"
+        description={CLOSE_TOO_LARGE}
+        actions={
+          <>
+            {/* First, so focus starts on it, and the default: Return never loses what is written. */}
+            <Button
+              intent="default"
+              onClick={() => {
+                setCloseAsked(false)
+                body.current?.focus()
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                setCloseAsked(false)
+                closeAnyway.current = true
+                if (id) desk.close(id)
+              }}
+            >
+              Close anyway
+            </Button>
           </>
         }
       />
