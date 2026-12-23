@@ -454,7 +454,6 @@ function BrowserTitle() {
 
 function ReadingSettings() {
   const newestFirst = useNewestFirst()
-  const loadImages = useLoadImages()
   // Real mail always groups conversations and marks what is shown as read: no switch for what can't be changed yet.
   const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
@@ -471,12 +470,6 @@ function ReadingSettings() {
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
       {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
-      <Toggle
-        checked={loadImages}
-        onChange={setLoadImages}
-        label="Load pictures from the web"
-        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
-      />
       {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
@@ -526,8 +519,15 @@ const PICTURE_LOOKUPS_HELP =
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
+  const loadImages = useLoadImages()
   return (
     <div className="settings-rows">
+      <Toggle
+        checked={loadImages}
+        onChange={setLoadImages}
+        label="Load pictures from the web"
+        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
+      />
       {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
     </div>
   )
