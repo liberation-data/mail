@@ -72,6 +72,12 @@ describe('a sender’s picture (#34)', () => {
     show(message('1', '/api/pictures/a'), message('2'))
     expect(await onCard('.reader-people')).toBeUndefined()
   })
+
+  it('is not on the card of an older message without one, though a newer one from there has it', async () => {
+    show(message('1'), message('2', '/api/pictures/a'))
+    act(() => document.querySelector<HTMLElement>('[data-message="1"] .message-toggle')!.click())
+    expect(await onCard('[data-message="1"]')).toBeUndefined()
+  })
 })
 
 describe('a meeting invitation (#227)', () => {
