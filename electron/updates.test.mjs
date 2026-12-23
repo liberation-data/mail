@@ -1,26 +1,16 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { gzipSync, zstdCompressSync } from 'node:zlib'
+import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import updating from './updates.cjs'
-const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp } = updating
+const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp } = updating
 
 const ALL = Object.values(FILES).flatMap(of => Object.values(of))
 const release = (version, more = {}) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: ALL.map(name => ({ name })), ...more })
 const hostile = ['0.2.0; rm -rf ~', '0.2.0 && x', '$(x)', '`x`', '0.2.0\n', '\n0.2.0', '0.2.0\nsudo x', '0.2', '0.2.0.1', '0.2.0-beta', '0.2.0+1', '../../0.2.0', '0.2.0/..', 'https://example.org/0.2.0', '٠.٢.٠', '00.2.0', '1e3.0.0', '123456.0.0', '', 'v', 'vv0.2.0', null, undefined, 2, ['0.2.0'], { toString: () => '0.2.0' }]
 
-// The package repository's lists: Mail 0.2.0 for x64, in dnf's and apt's.
-const packages = 'Package: fornax-studio\nVersion: 0.4.5\n\nPackage: liberation-mail\nVersion: 0.2.0\nArchitecture: amd64\n'
-const primary = '<metadata><package type="rpm"><name>fornax-studio</name><arch>x86_64</arch><version epoch="0" ver="0.2.1" rel="1"/></package>\n<package type="rpm"><name>liberation-mail</name><arch>x86_64</arch><version epoch="0" ver="0.2.0" rel="1"/></package></metadata>'
-const sha = 'a'.repeat(64)
 /** The installed-by-package marker, as the .rpm (dnf) and the .deb (apt) carry it. */
 const marker = (manager, prefix = '/opt/Liberation Mail', pkg = 'liberation-mail') => `manager=${manager}\npackage=${pkg}\nprefix=${prefix}\nsetup=https://packages.liberation-data.com\n`
-const web = (type = 'gz') => async url => {
-  const file = { '/deb/dists/stable/main/binary-amd64/Packages': packages, '/rpm/repodata/repomd.xml': `<location href="repodata/${sha}-primary.xml.${type}"/>`, [`/rpm/repodata/${sha}-primary.xml.${type}`]: type === 'gz' ? gzipSync(primary) : zstdCompressSync(primary) }[new URL(url).pathname]
-  if (new URL(url).host !== 'packages.liberation-data.com' || !file) throw new Error(`HTTP 404 ${url}`)
-  return Buffer.from(file)
-}
 
 describe('versions', () => {
   it('are three plain numbers, a v before them or not, and nothing else', () => {
@@ -102,6 +92,14 @@ describe('installed by a package manager', () => {
     expect(asks(mark(marker('dnf', join(dir, 'gone'))))).toBeNull()
   })
 
+  it('isn’t for a relative prefix, even one that leads from the folder Mail was started in to its own', () => {
+    expect(asks(mark(marker('dnf', relative(process.cwd(), app))))).toBeNull()
+  })
+
+  it('reads CRLF lines, and a prefix with a space', () => {
+    expect(asks(mark(marker('apt', app).replaceAll('\n', '\r\n')))).toBe('apt')
+  })
+
   it('isn’t without the marker, with another package, manager or none, with no prefix, or off Linux', () => {
     expect(asks(join(dir, 'none'))).toBeNull()
     expect(asks(mark(marker('dnf', app, 'fornax-studio')))).toBeNull()
@@ -131,6 +129,12 @@ describe('installed by a package manager', () => {
   it('makes the copy packaged, with the marker’s manager, where that manager is here', () => {
     expect(linux({ text: marker('dnf'), there: ['/usr/bin/dnf'] })).toEqual({ kind: 'rpm', arch: 'x64', tool: 'dnf', packaged: true })
     expect(linux({ text: marker('apt'), type: 'deb', there: ['/usr/bin/apt'] })).toEqual({ kind: 'deb', arch: 'x64', tool: 'apt', packaged: true })
+  })
+
+  it('isn’t packaged when Mail runs from an AppImage, the package being on the computer too', () => {
+    const env = { APPIMAGE: '/home/ada/Mail.AppImage', APPDIR: '/tmp/.mount_MailXyz' }
+    const got = installedAs({ platform: 'linux', arch: 'x64', env, execPath: '/tmp/.mount_MailXyz/liberation-mail', resourcesPath: '/tmp/.mount_MailXyz/resources', read: f => ({ [MARKER]: marker('dnf') })[f] ?? null, exists: () => true, realpath: f => f })
+    expect(got).toEqual({ kind: 'appimage', arch: 'x64', tool: null, packaged: false })
   })
 
   it('leaves it to the package type otherwise: another prefix, no such manager, an image, openSUSE', () => {
@@ -163,13 +167,6 @@ describe('the package repository', () => {
     expect(set('apt', { 'b.list': '# deb https://packages.liberation-data.com/deb stable main\n' })).toBe(false)
     expect(set('dnf', {})).toBe(false)
     expect(set(null, { 'b.repo': repo })).toBe(false)
-  })
-
-  it.each([['dnf', 'gz'], ['zypper', 'zst'], ['apt', 'gz']])('offers a version when its list has Mail in it, for this processor (%s, %s)', async (tool, type) => {
-    const asks = (version, arch = 'x64') => repositoryOffers(version, { tool, arch }, web(type))
-    expect(await asks('0.2.0')).toBe(true)
-    expect(await asks('0.2.1')).toBe(false)
-    expect(await asks('0.2.0', 'arm64').catch(() => false)).toBe(false)
   })
 })
 
@@ -240,7 +237,7 @@ describe('following new versions', () => {
   beforeEach(() => ((dir = mkdtempSync(join(tmpdir(), 'mail-updates-'))), (file = join(dir, 'updates.json'))))
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false, repository = null } = {}) {
+  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false } = {}) {
     const clock = { now: 1_000_000_000_000, timers: [] }
     const at = { clock, asked: [], answer, told: [], log: [] }
     const add = (fn, ms, every) => (clock.timers.push({ fn, at: clock.now + ms, every }), { unref() {} })
@@ -249,7 +246,6 @@ describe('following new versions', () => {
       version: '0.1.1', installed, installer, setUp, choices: at.choices, now: () => clock.now, changed: s => at.told.push(s), log: (...a) => at.log.push(a.join(' ')),
       get: async url => {
         at.asked.push(url)
-        if (repository && new URL(url).host === 'packages.liberation-data.com') return repository(url)
         if (at.answer instanceof Error) throw at.answer
         return Buffer.from(JSON.stringify(at.answer))
       },
@@ -341,51 +337,57 @@ describe('following new versions', () => {
     }
   })
 
-  it('shows the repository’s command only when it is set up and has the version', async () => {
-    const at = following({ setUp: () => true })
-    // The repository has no list here: the link, which works either way.
-    await at.updates.check()
-    expect(at.updates.state().update.command).toMatch(/^sudo dnf install https:/)
-    expect(at.asked).toHaveLength(2)
+  it('asks GitHub alone, and shows the repository’s command where it is set up, for any tool', async () => {
+    for (const [installed, command] of [
+      [{ kind: 'rpm', arch: 'x64', tool: 'dnf' }, 'sudo dnf upgrade --refresh liberation-mail'],
+      [{ kind: 'rpm', arch: 'x64', tool: 'zypper' }, 'sudo zypper refresh && sudo zypper update liberation-mail'],
+      [{ kind: 'deb', arch: 'x64', tool: 'apt' }, 'sudo apt update && sudo apt install --only-upgrade liberation-mail'],
+    ]) {
+      const at = following({ installed, setUp: () => true })
+      await at.updates.check()
+      expect(at.updates.state().update.command).toBe(command)
+      expect(at.asked).toEqual([LATEST])
+    }
   })
 
   describe('a packaged copy', () => {
     const dnf = { kind: 'rpm', arch: 'x64', tool: 'dnf', packaged: true }
     const apt = { kind: 'deb', arch: 'x64', tool: 'apt', packaged: true }
 
-    it('gives its manager’s upgrade once the repository has the version', async () => {
+    it('gives its manager’s upgrade where the repository is set up, asking GitHub alone', async () => {
       for (const [installed, command] of [[dnf, 'sudo dnf upgrade --refresh liberation-mail'], [apt, 'sudo apt update && sudo apt install --only-upgrade liberation-mail']]) {
-        const at = following({ installed, setUp: () => true, repository: web() })
+        const at = following({ installed, setUp: tool => tool === installed.tool })
         await at.updates.check()
         expect(at.updates.state().update).toMatchObject({ version: '0.2.0', how: 'command', command })
+        expect(at.asked).toEqual([LATEST])
       }
     })
 
-    it('asks the repository where it isn’t set up, and sets it up first', async () => {
-      const at = following({ installed: dnf, repository: web() })
-      await at.updates.check()
-      expect(at.asked.some(url => url.startsWith('https://packages.liberation-data.com/'))).toBe(true)
-      expect(at.updates.state().update.command).toBe(`${SETUP.dnf} && sudo dnf upgrade --refresh liberation-mail`)
-    })
-
-    it('gives today’s command while the repository hasn’t the version, or can’t be asked', async () => {
-      for (const repository of [web(), async () => { throw new Error('HTTP 503') }]) {
-        const at = following({ installed: dnf, answer: release('0.2.1'), repository })
+    it('sets the repository up first where it isn’t, still asking GitHub alone', async () => {
+      for (const [installed, command] of [[dnf, `${SETUP.dnf} && sudo dnf upgrade --refresh liberation-mail`], [apt, `${SETUP.apt} && sudo apt update && sudo apt install --only-upgrade liberation-mail`]]) {
+        const at = following({ installed })
         await at.updates.check()
-        expect(at.updates.state().update.command).toBe('sudo dnf install https://github.com/liberation-data/mail/releases/download/v0.2.1/liberation-mail-linux-x86_64.rpm')
+        expect(at.updates.state().update.command).toBe(command)
+        expect(at.asked).toEqual([LATEST])
       }
+    })
+
+    it('gets today’s command on arm64, which the repository doesn’t carry', async () => {
+      const at = following({ installed: { ...dnf, arch: 'arm64' }, setUp: () => true })
+      await at.updates.check()
+      expect(at.updates.state().update.command).toBe('sudo dnf install https://github.com/liberation-data/mail/releases/download/v0.2.0/liberation-mail-linux-aarch64.rpm')
     })
 
     it('never downloads or replaces itself, even given an updater', async () => {
       const installer = { download: () => { throw new Error('downloaded') }, forget() {} }
-      const at = following({ installed: dnf, installer, setUp: () => true, repository: web() })
+      const at = following({ installed: dnf, installer, setUp: () => true })
       await at.updates.check()
       expect(at.updates.state().update).toMatchObject({ how: 'command', stage: null })
       expect(at.updates.ready).toBe(false)
     })
 
-    it('an unpackaged copy asks nothing of a repository it hasn’t set up', async () => {
-      const at = following({ installed: { ...dnf, packaged: false }, repository: web() })
+    it('an unpackaged copy where the repository isn’t set up gets today’s command', async () => {
+      const at = following({ installed: { ...dnf, packaged: false } })
       await at.updates.check()
       expect(at.asked).toEqual([LATEST])
       expect(at.updates.state().update.command).toMatch(/^sudo dnf install https:/)

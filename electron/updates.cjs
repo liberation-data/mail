@@ -11,7 +11,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const zlib = require('zlib');
 
 const REPO = 'https://github.com/liberation-data/mail';
 /** GitHub's latest published release: never a draft or a pre-release. */
@@ -59,9 +58,10 @@ const MARKER = `/usr/share/${PACKAGE}/installed-by-package`;
 
 /**
  * 'dnf' or 'apt' when this running copy of Mail is the one that package manager installed, else null: the marker
- * (MARKER) is there, names Mail's package and a manager, and its prefix is the folder Mail runs from, real paths
- * compared. A copy elsewhere (a build, an unpacked folder, a second copy) isn't, whatever the file says. The package
- * repository's own reader (its README, "Installed-by-package"), with the file system passed in for the tests.
+ * (MARKER) is there, names Mail's package and a manager, and its prefix, an absolute path, is the folder Mail runs
+ * from, real paths compared. A copy elsewhere (a build, an unpacked folder, a second copy) isn't, whatever the file
+ * says. The package repository's own reader (its README, "Installed-by-package"), with the file system passed in for
+ * the tests, and a relative prefix refused rather than read from the folder Mail was started in.
  */
 function installedByPackage({ platform = process.platform, execPath = process.execPath, read = readText, realpath = fs.realpathSync, file = MARKER } = {}) {
   if (platform !== 'linux') return null;
@@ -72,7 +72,7 @@ function installedByPackage({ platform = process.platform, execPath = process.ex
     const at = line.indexOf('=');
     if (at > 0 && !line.startsWith('#')) fields[line.slice(0, at).trim()] = line.slice(at + 1).trim();
   }
-  if (fields.package !== PACKAGE || !['dnf', 'apt'].includes(fields.manager) || !fields.prefix) return null;
+  if (fields.package !== PACKAGE || !['dnf', 'apt'].includes(fields.manager) || !path.isAbsolute(fields.prefix ?? '')) return null;
   try {
     const here = realpath(path.dirname(execPath));
     const prefix = realpath(fields.prefix);
@@ -157,29 +157,6 @@ function repositorySetUp(tool, { folder = readFolder, read = readText } = {}) {
   return sections.some(section => ours(/^\s*baseurl\s*=.*(?:\n[ \t]+.*)*/m.exec(section)?.[0] ?? '') && !/^\s*enabled\s*=\s*(0|no|false|off)\s*$/im.test(section));
 }
 
-const PRIMARY = /href="(repodata\/[0-9a-f]{32,128}-primary\.xml\.(gz|zst))"/;
-/** The most an unpacked package list may hold. */
-const LIST_MAX = { maxOutputLength: 64 * 1024 * 1024 };
-
-/**
- * Whether the house's package repository offers Mail in this version for this computer: it is set up by someone who has
- * only Fornax4j Studio too, and a release may reach it later than GitHub, when its command would find nothing.
- * `get(url)` gives a Buffer.
- */
-async function repositoryOffers(version, { tool, arch }, get) {
-  const base = `https://${PACKAGES_HOST}`;
-  if (tool === 'apt') {
-    const list = (await get(`${base}/deb/dists/stable/main/binary-${arch === 'arm64' ? 'arm64' : 'amd64'}/Packages`)).toString('utf8');
-    return list.split(/\n\s*\n/).some(one => new RegExp(`^Package: ${PACKAGE}$`, 'm').test(one) && new RegExp(`^Version: ${version.replaceAll('.', '\\.')}(-\\S+)?$`, 'm').test(one));
-  }
-  const at = PRIMARY.exec((await get(`${base}/rpm/repodata/repomd.xml`)).toString('utf8'));
-  if (!at) return false;
-  const packed = await get(`${base}/rpm/${at[1]}`);
-  const list = (at[2] === 'gz' ? zlib.gunzipSync(packed, LIST_MAX) : zlib.zstdDecompressSync(packed, LIST_MAX)).toString('utf8');
-  const cpu = arch === 'arm64' ? 'aarch64' : 'x86_64';
-  return list.split('<package ').some(one => one.includes(`<name>${PACKAGE}</name>`) && one.includes(`<arch>${cpu}</arch>`) && one.includes(` ver="${version}"`));
-}
-
 /**
  * The package repository's setup, as its README gives it (packages.liberation-data.com), for a copy that dnf or apt
  * installed from elsewhere. zypper has none: its copies are never marked (installedAs).
@@ -193,7 +170,7 @@ const SETUP = {
  * How this copy of Mail gets a version: { how, command, download, page }.
  * how: 'restart' (downloaded here, installed on a restart), 'command' (one to copy and run in a terminal) or 'download'.
  * `files`: the names of the release's files; a kind whose file isn't there gets the release's page.
- * `inRepository`: the package repository has this version, and is set up here or this copy is packaged (installedAs).
+ * `inRepository`: the package repository's command: it is set up here, or this copy is packaged (installedAs).
  * `setUp`: the package repository is set up here; when it isn't, the repository's command starts with its setup (dnf's
  * and apt's: zypper's copies are never packaged, so never get here without it).
  */
@@ -315,15 +292,11 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     const same = found?.version === release.version;
     // Downloaded, on its way, or restarting into it: left as it is.
     if (found?.how === 'restart' && (['downloading', 'restarting'].includes(found.stage) || (same && found.stage === 'ready'))) return;
-    // A packaged copy asks the repository even where it isn't set up: its command then sets it up first.
-    let inRepository = false;
+    // Only GitHub is asked, never the package repository. Where the repository is set up its command is shown; a packaged
+    // copy gets it either way, after the repository's setup where it isn't. The repository carries x86_64 alone. Its index
+    // may follow GitHub's release by a few minutes: dnf's --refresh reads the index anew, and apt's update does.
     const here = installed.tool ? setUp(installed.tool) : false;
-    if (here || (installed.packaged && installed.tool)) {
-      inRepository = await repositoryOffers(release.version, installed, get).catch(failure => {
-        log('The package repository could not be asked:', failure.message);
-        return false;
-      });
-    }
+    const inRepository = installed.arch === 'x64' && (here || Boolean(installed.packaged && installed.tool));
     const way = howToGet(release.version, installed, { files: release.files, inRepository, setUp: here });
     if (way.how === 'restart' && !installer) way.how = 'download';
     if (!same) log(`Version ${release.version} is available (${way.how})`);
@@ -400,4 +373,4 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   return api;
 }
 
-module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp };
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
