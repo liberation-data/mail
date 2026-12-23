@@ -153,7 +153,7 @@ object InviteRequest {
 
     private val DAY = DateTimeFormatter.ofPattern("EEE d MMM uuuu", Locale.ENGLISH)
     private val DAY_ONLY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
-    private val TIME = DateTimeFormatter.ofPattern("H:mm", Locale.ENGLISH)
+    internal val TIME = DateTimeFormatter.ofPattern("H:mm", Locale.ENGLISH)
 
     /** When, in the organiser's zone: "Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", "Sat 26 Dec 2026", "Sat 26 Dec - Sun 27 Dec 2026". */
     fun whenWords(p: Planned): String {
