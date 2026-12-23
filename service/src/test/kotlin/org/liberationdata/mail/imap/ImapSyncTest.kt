@@ -384,11 +384,46 @@ class ImapSyncTest {
         store.saveFetched(other, listOf(Mapping.parse(other, GmailMessage("inbox.1.1", "inbox.1.1", listOf("INBOX"), null, 1_700_000_001_000, 10, "text/plain",
             mapOf("from" to "Tess <tess@example.com>", "to" to email, "subject" to "Re: Plan", "message-id" to "<one@example.com>", "in-reply-to" to "<plan@example.com>")))))
         expunge(uid)
+        // Comes while the message is away, naming the plan too.
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
         sync()
         assertEquals(1, store.splitsOf(listOf(acct)).size)
+        assertNotEquals(conv("plan"), conv("three"))
         sync()
         assertTrue(store.splitsOf(listOf(acct)).isEmpty())
         assertEquals(null, store.thread(held("two").threadId)!!.split)
+        assertEquals(conv("plan"), conv("three"), "the reply that waited is back too")
+        assertEquals(null, store.thread(held("three").threadId)!!.split)
+    }
+
+    @Test
+    fun `two splits, one inside the other, both stay when their folder comes back with new ids, and can be undone (#35)`() {
+        fun fill() {
+            append("Archive", message("Plan", id = "plan@example.com"), at = 1_700_000_000_000)
+            for ((i, m) in listOf("one" to "plan", "two" to "one", "three" to "two").withIndex()) {
+                val references = listOf("plan", "one", "two").take(i + 1).joinToString(" ") { "<$it@example.com>" }
+                append("Archive", message("Re: Plan", id = "${m.first}@example.com", inReplyTo = "${m.second}@example.com").apply { setHeader("References", references) }, at = 1_700_000_001_000 + i * 1000L)
+            }
+        }
+        fun assertBoth() {
+            assertEquals(3, setOf(conv("plan"), conv("one"), conv("two")).size)
+            assertEquals(conv("two"), conv("three"))
+            assertEquals(setOf(held("one").id, held("two").id), store.splitsOf(listOf(acct)).map { it.id }.toSet())
+            assertEquals(listOf(null, held("one").id, held("two").id, held("two").id), listOf("plan", "one", "two", "three").map { store.thread(held(it).threadId)!!.split })
+        }
+        fill()
+        sync()
+        for (n in listOf("one", "two")) assertIs<MailStore.SplitResult.Done>(store.splitOff(held(n).id))
+        assertBoth()
+        val before = held("one").id
+        hosts.deleteMailbox(user, "Archive")
+        Thread.sleep(1100) // A new UIDVALIDITY, as above.
+        fill()
+        sync()
+        assertNotEquals(before, held("one").id)
+        assertBoth()
+        for (n in listOf("one", "two")) store.rejoin(held(n).id)
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two"), conv("three")).size)
     }
 
     @Test
