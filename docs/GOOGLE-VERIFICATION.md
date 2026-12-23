@@ -1,192 +1,325 @@
-# Google verification for gmail.modify
+# Google verification for Liberation Mail
 
-Liberation Mail asks Google for one scope, `https://www.googleapis.com/auth/gmail.modify`
-(`GoogleSignIn.SCOPES` in `service/.../accounts/GoogleSignIn.kt`). Google counts it as a **restricted** scope, so the
-app needs Google's restricted-scope verification before anyone outside the test users can sign in without the
-"Google hasn't verified this app" screen, and before the 100-user cap is lifted (issue #40).
+Liberation Mail asks Google for two scopes. `gmail.modify` is restricted, so the app needs Google's restricted-scope
+verification before anyone outside the test users can sign in without the "Google hasn't verified this app" screen, and
+before the 100-user cap is lifted (issue #40). This page holds the text to paste into Google Cloud Console, the steps
+around it, and the checks behind it. The demo video's script is in [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 
-This page holds the text to paste into Google Cloud Console, section by section, and the steps around it. Everything
-it says about the code was checked against the code on the day it was written; when the code changes what Mail asks
-Gmail for, change this page too.
+Everything this page says about the code was checked against `main` on 2026-12-24. When the code changes what Mail asks
+Google for, change this page, the video script and the privacy policy too.
+
+## Checklist
+
+### In Google Cloud Console (the maintainer), in this order
+
+Google Cloud Console calls this area **Google Auth Platform** (Branding, Audience, Clients, Data Access, Verification
+Center); older guides call it the OAuth consent screen.
+
+1. **APIs**: in APIs & Services › Library, check that the **Gmail API** and the **People API** are both enabled on the
+   project. Without the People API, the contacts switch says "Google Contacts isn't set up for this copy of Mail yet".
+2. **Domain**: in [Google Search Console](https://search.google.com/search-console), verify `liberation-data.com` (a DNS
+   TXT record), signed in with a Google account that is an Owner or Editor of the Cloud project.
+3. **Branding**, each field exactly:
+   - App name: `Liberation Mail`
+   - User support email: the address the privacy policy gives under "Questions"
+   - App logo: `docs/google/logo-120.png` (the app's icon, 120×120). A logo adds Google's brand review (a few days)
+     alongside the scope review.
+   - App home page: `https://liberation-data.com/mail/`
+   - App privacy policy link: `https://liberation-data.com/mail/privacy/`
+   - App terms of service link: leave empty (there are none)
+   - Authorised domains: `liberation-data.com`
+   - Developer contact information: the same address as the user support email
+4. **Clients**: one OAuth client, type **Desktop app**, named `Liberation Mail desktop`. It is the client in the
+   `MAIL_OAUTH_CLIENT_JSON` repository secret that release builds bundle. Delete any leftover web or test clients.
+5. **Data Access**: add exactly these two scopes, and no other:
+   - `https://www.googleapis.com/auth/gmail.modify`: paste [section 2](#2-scope-justification-gmailmodify)
+   - `https://www.googleapis.com/auth/contacts.readonly`: paste [section 3](#3-scope-justification-contactsreadonly)
+
+   Check the category the console shows for `contacts.readonly` (expected: sensitive) and note it in the table below.
+6. **Audience**: user type **External**. While the status is **Testing**, add the test Google account(s) used for the
+   video under Test users. Record the video ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)) and upload it
+   to YouTube as **Unlisted**. Then press **Publish app** (status **In production**): verification is for apps in
+   production.
+7. **Pages**: check that both pages load without signing in, name the app exactly as the consent screen does, and that
+   the privacy policy has the Limited Use statement and the corrections in [section 7](#7-privacy-policy-what-must-change)
+   (they go live before submitting: #40's decision).
+8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, sections 2 and 3 as the
+   justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
+   about data handling and the security assessment. Answer Google's emails from the developer contact address; they
+   often ask for a changed video or wording. Expect about six weeks for the restricted scope
+   ([Google's FAQ](https://support.google.com/cloud/answer/13463817)), and reverification every 12 months.
+
+### On Mail's side (#40)
+
+- [x] App homepage on liberation-data.com (`/mail/`)
+- [ ] Privacy policy on liberation-data.com: live, but needs the edits in [section 7](#7-privacy-policy-what-must-change) before submitting
+- [x] Scope justification text: sections 2 and 3, updated for drafts (#43) and Google contacts (#178)
+- [ ] Demo video: script done ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)); recording to do
+- [x] Ship the client in the installers: the release workflow bundles `MAIL_OAUTH_CLIENT_JSON` (set on the repository)
+  in tag and `main` builds; sign-in uses PKCE. Check that the client in the secret is the one being submitted.
+
+## Facts for the form
 
 - App name: **Liberation Mail**. The consent screen has to show exactly this. The app uses it (`app.setName` in
-  `electron/main.cjs`, `productName` in `package.json`, the sign-in page `GoogleSignIn` serves), and so does the
-  website (`MAIL_NAME` in the site's `src/lib/mail.ts`, which the /mail/ pages quote).
-- Homepage: https://liberation-data.com/mail/
-- Privacy policy: https://liberation-data.com/mail/privacy/
-- Authorised domain: `liberation-data.com`
+  `electron/main.cjs`, `productName` in `package.json`, the page `GoogleSignIn` serves after sign-in), and so does the
+  website (`MAIL_NAME` in the site's `src/lib/mail.ts`).
+- Homepage: https://liberation-data.com/mail/ · Privacy policy: https://liberation-data.com/mail/privacy/ ·
+  Authorised domain: `liberation-data.com`
 - OAuth client type: Desktop app ("installed"). Sign-in opens Google's page in the person's own browser and the answer
   comes back to a listener on `127.0.0.1` that lives only for that sign-in, with PKCE (S256) and a random state
   (RFC 8252). There are no redirect URIs to register.
+- Source code: https://github.com/liberation-data/mail (Apache 2.0).
+
+### The scopes
+
+From the code: `GoogleSignIn.SCOPES` and `GoogleSignIn.Ask` in `service/.../accounts/GoogleSignIn.kt`, and
+`GoogleContacts.SCOPE` in `service/.../contacts/GoogleContacts.kt`. Electron asks for no Google scope of its own.
+
+| Scope | Google's category | When Mail asks for it |
+|---|---|---|
+| `https://www.googleapis.com/auth/gmail.modify` | **Restricted** ([Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes), [restricted scopes](https://support.google.com/cloud/answer/13464325)) | At every Google sign-in. Mail refuses a sign-in where it was unticked. |
+| `https://www.googleapis.com/auth/contacts.readonly` | Not restricted (absent from [Google's restricted list](https://support.google.com/cloud/answer/13464325)); expected **sensitive**: confirm in Data Access | Only when the person turns on **Suggest people from this account's contacts** for a Google account (Settings › Accounts). Off by default; mail works without it. |
+
+Google gives installed apps no incremental authorization
+([Google's guide](https://developers.google.com/identity/protocols/oauth2/native-app)), so turning contacts on is a new
+sign-in for the same address that asks for both scopes; Mail refuses it if either is unticked or another account is
+chosen. Turning contacts off deletes the local copy of the contacts; the grant lasts until sign-out, which revokes it.
+
+Mail asks for no other Google scope: no `https://mail.google.com/`, no Gmail settings scopes, no `contacts` (write), no
+Drive or Calendar.
 
 ## 1. App description
 
-Paste into the consent screen's app description and the verification form's "What does your app do?":
+Paste into the verification form's "What does your app do?":
 
 > Liberation Mail is an open-source desktop mail client for Linux, macOS and Windows. It shows, searches, sends and
-> organises the user's own Gmail. It copies the user's mail onto their own computer and does its work there: search,
-> conversation summaries and draft replies run on AI models on the user's own computer, through the open-source
-> Fornax4j runtime. There is no Liberation Mail server: Gmail data goes from Google's API to the user's computer and
-> nowhere else. Signing out deletes that account's mail from the computer and revokes the app's access at Google.
+> organises the user's own Gmail. It copies the user's mail onto their own computer and does its work there. There is no
+> Liberation Mail server: Gmail data goes from Google's API to the user's computer and nowhere else. Signing out deletes
+> that account's mail from the computer and revokes the app's access at Google.
 >
-> The user signs in with Google from the app. Liberation Mail then reads their mail to show it, keeps Gmail in step
-> with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates tabs), and
-> sends the mail they write. It never deletes mail permanently and never changes Gmail settings.
+> The user signs in with Google from the app. Liberation Mail then reads their mail to show and search it, keeps Gmail in
+> step with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates tabs),
+> keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail they
+> write. If the user turns it on for an account, it also reads that account's Google contacts (names, organisations and
+> email addresses, read only) to suggest people as they address a message. It never deletes mail permanently (only its
+> own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
 ## 2. Scope justification: gmail.modify
 
-Paste into "How will the scopes be used?" / the justification box for `gmail.modify`:
+Paste into the justification box for `gmail.modify`:
 
-> Liberation Mail is a full mail client: the user reads, sends and organises their Gmail in it, and every change they
-> make in the app is made in Gmail too, so Gmail on the web and on their phone shows the same thing. That needs three
-> kinds of access: reading messages and attachments, sending, and changing labels and Trash on messages and threads.
-> gmail.modify is the narrowest Gmail scope that gives all three. Liberation Mail deliberately does not ask for
-> https://mail.google.com/: it never deletes mail permanently and never changes settings.
+> Liberation Mail is a full mail client: the user reads, writes, sends and organises their Gmail in it, and every change
+> they make in the app is made in Gmail too, so Gmail on the web and on their phone shows the same thing. That needs
+> reading messages and attachments, sending, keeping drafts in Gmail's Drafts, and changing labels and Trash on messages
+> and threads. gmail.modify is the narrowest Gmail scope that gives all of these. Liberation Mail deliberately does not
+> ask for https://mail.google.com/: it never deletes mail permanently and never changes settings.
 >
-> **What each feature calls** (all on `users/me`):
+> **What each feature calls** (all on `users/me`; a message over 5 MB goes by Gmail's upload address, the same calls):
 >
 > - **Sync** (the mailbox on the user's computer): `users.getProfile` (address and current history id),
 >   `users.labels.list`, `users.messages.list` (every message id, Spam and Trash included), `users.messages.get` with
->   `format=metadata` (headers, labels, snippet) for the message list, `users.history.list` for what changed since
->   the last sync, and `users.messages.get` with `format=full` plus `users.messages.attachments.get` for message bodies
->   and attachments (recent attachments are fetched ahead, the rest when opened).
-> - **Reading a conversation**: `users.messages.get` (`format=full`) and `users.messages.attachments.get` when a
->   message or file isn't on the computer yet.
-> - **Send, Reply, Reply all, Forward**: `users.messages.send`. A reply reads the original's Message-ID and
->   References first (`users.messages.get`, `format=metadata`) so it joins the right Gmail thread. The sender name
->   comes from `users.settings.sendAs.list` (read only). If the connection drops while sending, Mail searches for the
->   message by its own Message-ID (`users.messages.list` with `q=rfc822msgid:…`) instead of sending it twice.
+>   `format=metadata` (headers, labels, snippet) for the message list, `users.history.list` for what changed since the
+>   last sync, and `users.messages.get` with `format=full`, `users.threads.get` with `format=full` and
+>   `users.messages.attachments.get` for message bodies and attachments (recent attachments are fetched ahead, as
+>   Settings › Reading › Download attachments says; the rest when opened). `users.settings.sendAs.list` (read only) gives
+>   the user's own addresses and aliases, so their own mail is told from others'.
+> - **Reading a conversation**: `users.messages.get` (`format=full`) and `users.messages.attachments.get` when a message
+>   or file isn't on the computer yet.
+> - **Send, Reply, Reply all, Forward, and answering a meeting invitation**: `users.messages.send`. A reply reads the
+>   original's Message-ID and References first (`users.messages.get`, `format=metadata`) so it joins the right Gmail
+>   thread. The sender name comes from `users.settings.sendAs.list`. If the connection drops while sending, Mail looks
+>   for the message in Sent (`users.messages.list` with `labelIds=SENT`, then its headers with `users.messages.get`,
+>   `format=metadata`) instead of sending it twice.
+> - **Drafts**: as the user writes, the draft is kept in their Gmail Drafts so it shows on their other devices:
+>   `users.drafts.create`, then `users.drafts.update` as they type; `users.drafts.send` to send it (Gmail removes the
+>   draft); `users.drafts.delete` when they discard or delete it. Mail only ever updates or deletes a draft it keeps for
+>   the user (one it made, or one made elsewhere that the user opened and changed in Mail), and only while that draft still
+>   holds Mail's last version; one changed elsewhere since is left alone. To find its drafts again it reads
+>   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID). Drafts made on other devices arrive
+>   with the sync, as messages labelled `DRAFT`.
 > - **Mark as read / Mark as unread**: `users.threads.modify` removing `UNREAD`; Mark as unread adds `UNREAD` to the
 >   latest message with `users.messages.modify`, as Gmail's own button does.
 > - **Flag / Unflag** (Gmail's star): `users.messages.modify` adding `STARRED` to the latest message;
 >   `users.threads.modify` removing it.
 > - **Archive and Move to Inbox**: `users.threads.modify` removing or adding `INBOX`.
 > - **Move to Trash, and taking it back out** (Undo, Move to Inbox from Trash): `users.threads.trash` and
->   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never calls `delete`.
-> - **Quiet** (newsletters and notifications kept out of the Inbox): moving a conversation out of Quiet puts it in
->   Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions, Social,
->   Updates and Forums categories); its Undo puts it back in Promotions or Updates the same way.
-> - **Move to a new conversation** (splitting a conversation): Gmail's own thread is never changed. Afterwards the
->   actions above act message by message on the part the user split off, with `users.messages.modify`,
->   `users.messages.trash` and `users.messages.untrash`, so only the messages the user sees change.
-> - **Own replies arrive read** (Settings › Accounts, on by default, can be turned off): when the user replies from
->   one of their accounts into a conversation another of their Gmail accounts is in, the copy that arrives there is
->   marked read (`users.messages.modify` removing `UNREAD`). It never moves or deletes anything.
-> - **After each change** Mail reads the thread's labels back (`users.threads.get`, `format=minimal`) so it shows
->   what Gmail holds.
+>   `users.threads.untrash`. Gmail empties its Trash after 30 days as usual; Mail never deletes a message.
+> - **Quiet** (newsletters and notifications kept out of the Inbox, by Gmail's own tabs): moving a conversation out of
+>   Quiet puts it in Gmail's Primary tab (`users.threads.modify` adding `CATEGORY_PERSONAL` and removing the Promotions,
+>   Social, Updates and Forums categories); its Undo puts it back the same way.
+> - **Move to a new conversation** (splitting a conversation): Gmail's own thread is never changed. Afterwards the actions
+>   above act message by message on the part the user split off, with `users.messages.modify`, `users.messages.trash`
+>   and `users.messages.untrash`, so only the messages the user sees change.
+> - **Own replies arrive read** (Settings › Accounts › Mark my own replies from my other accounts as read, on by default):
+>   when the user replies from one of their accounts into a conversation another of their Gmail accounts is in, the copy
+>   that arrives there is marked read (`users.messages.modify` removing `UNREAD`). It never moves or deletes anything.
+> - **After each change** Mail reads the thread's labels back (`users.threads.get`, `format=minimal`) so it shows what
+>   Gmail holds.
 >
 > **Why narrower scopes don't do:**
 >
-> - `gmail.readonly` gives the reads but no writes: no sending, and none of read/unread, flag, archive, Trash or
->   tabs could reach Gmail, so the app and Gmail would disagree.
-> - `gmail.send` gives `messages.send` only: no reading at all.
-> - `gmail.labels` manages the label list itself (create, rename, delete labels). It doesn't let an app put labels
->   on messages or threads (`messages.modify`, `threads.modify`) or move them to Trash, which is what Mail does. Mail
->   creates and deletes no labels.
-> - `gmail.metadata` gives headers and labels but no bodies or attachments, and no search (`q`), so Mail couldn't
->   show a message, search it, or check whether an interrupted send went.
+> - `gmail.readonly` gives the reads but no writes: no sending, no drafts, and none of read/unread, flag, archive, Trash
+>   or tabs could reach Gmail, so the app and Gmail would disagree.
+> - `gmail.send` gives `messages.send` only: no reading at all, and no drafts.
 > - `gmail.compose` covers drafts and sending, not reading the mailbox or changing labels.
-> - Even `gmail.readonly` + `gmail.send` + `gmail.labels` together can't change labels on messages or move them to
+> - `gmail.labels` manages the label list itself (create, rename, delete labels). It doesn't let an app put labels on
+>   messages or threads (`messages.modify`, `threads.modify`) or move them to Trash, which is what Mail does. Mail creates
+>   and deletes no labels.
+> - `gmail.metadata` gives headers and labels but no bodies or attachments, so Mail couldn't show a message or search it.
+> - Even `gmail.readonly` + `gmail.compose` + `gmail.labels` together can't change labels on messages or move them to
 >   Trash: only `gmail.modify` (or full `https://mail.google.com/` access, which Mail doesn't want) allows
->   `messages.modify`, `threads.modify`, `trash` and `untrash`.
+>   `messages.modify`, `threads.modify`, `trash` and `untrash`. And one scope that covers it all is fewer boxes on the
+>   consent screen than three.
 >
-> The app enforces its own limits as well: its Gmail client refuses any write but `messages.send` and
-> `threads/messages` `modify`, `trash` and `untrash` (`GmailClient.WRITES`), and a test holds it to that list.
+> The app enforces its own limits as well: its Gmail client refuses any write that isn't on its list
+> (`GmailClient.WRITES`), and a test holds it to that list. The list is: `messages.send`; `drafts.create`,
+> `drafts.update`, `drafts.delete` and `drafts.send`; and `modify`, `trash` and `untrash` on threads and messages.
 
-## 3. Data handling (security assessment questions)
+## 3. Scope justification: contacts.readonly
+
+Paste into the justification box for `contacts.readonly`:
+
+> When the user addresses a message, Liberation Mail suggests people as they type. For a Gmail account it can also suggest
+> the people in that account's Google contacts, which the user turns on per account (Settings › Accounts › Suggest people
+> from this account's contacts; off by default). Only then does Mail ask for this scope, and the app works fully without
+> it.
+>
+> Mail calls one method: `people.connections.list` on `people/me`, with `personFields=metadata,names,emailAddresses,organizations`,
+> `sources=READ_SOURCE_TYPE_CONTACT` and a sync token, so later reads fetch only changes. It reads names, organisations
+> and email addresses, and nothing else (no phone numbers, addresses, photos, birthdays or notes). It never creates,
+> changes or deletes a contact.
+>
+> **Why narrower scopes don't do:** `contacts.readonly` is the narrowest scope that reads the user's own contacts.
+> `contacts.other.readonly` covers only "Other contacts" (people Gmail added automatically), not the contacts the user
+> keeps; `directory.readonly` is a Workspace organisation's directory, not the user's contacts. `contacts` (write) is
+> more than Mail needs, which is why it isn't asked for.
+>
+> The contacts are kept on the user's computer, with their mail, and nowhere else. Turning the switch off deletes that
+> copy; signing out deletes it and revokes the app's access.
+
+## 4. Data handling and the security assessment
 
 Paste where the verification form asks how the app stores, transmits and protects Google user data:
 
-> Liberation Mail has no server. Gmail data travels only from Google's API (`gmail.googleapis.com`, over HTTPS) to
-> the user's own computer, and is never sent to the developer or to any third party.
+> Liberation Mail has no server. Google user data (Gmail and, if the user turns it on, Google contacts) travels only from
+> Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer, and is never
+> sent to the developer or to any third party. The developer runs no server that stores, receives or relays it.
 >
-> - **Where mail is kept**: in the app's data folder on the user's computer (a SQLite database plus message bodies
->   and attachment files). The folder is readable only by the user: mode 0700 (files 0600) on Linux and macOS; on
->   Windows an access list that gives the user alone access, closed to inheritance from the folders above it.
-> - **Sign-ins**: each account's OAuth token is kept in the operating system's keyring (Secret Service on Linux,
->   Keychain on macOS, Credential Manager on Windows). Only where there is no keyring (a machine without a desktop
->   keyring service) is it kept instead in a file in the same owner-only folder, mode 0600, and the app's log says
->   so. Tokens are never logged.
-> - **AI features**: search by meaning, summaries, picture descriptions and draft replies run on models on the
->   user's own computer, through Fornax4j, a separate local program the app talks to on a loopback address
->   (`127.0.0.1`) only, and only after that program proves it holds the key in its owner-only discovery file. No mail
->   is sent to a cloud AI service.
-> - **Signing out** deletes the account's mail, files and search index from the computer and revokes the refresh
->   token at Google (`oauth2.googleapis.com/revoke`).
-> - **Other network requests**, none of which carry message content:
->   - IMAP and SMTP servers of non-Google accounts the user adds themselves (Zoho Mail, iCloud Mail, or a server
->     they name), with that account's own mail.
->   - Sender pictures (BIMI; Settings › Privacy › Look up sender pictures, on by default, off stops them all):
->     for sender domains whose mail passed DMARC, a DNS TXT lookup of `default._bimi.<domain>` through the system's
->     own resolver, an HTTPS fetch of the mark certificate the record names, and plain-HTTP fetches of the
->     certificate authorities' revocation lists (CRLs, signed by the CA and checked). These run during sync, not when
->     mail is opened. They send a domain name or a URL and nothing else: no cookies, no credentials, no proxy, and no
->     address on the local network.
->   - Pictures from the web inside an HTML email, only when the user clicks Load images on that message.
+> - **Where it is kept**: in the app's data folder on the user's computer (a SQLite database plus message bodies and
+>   attachment files). The folder is readable only by the user: mode 0700 (files 0600) on Linux and macOS; on Windows an
+>   access list that gives the user alone access, closed to inheritance from the folders above it.
+> - **Sign-ins**: each account's OAuth token is kept in the operating system's keyring (Secret Service on Linux, Keychain
+>   on macOS, Credential Manager on Windows). Only where there is no keyring (a machine without a desktop keyring
+>   service) is it kept instead in a file in the same owner-only folder, mode 0600, and the app's log says so. Tokens are
+>   never logged.
+> - **Signing out** deletes the account's mail, files, contacts and search index from the computer and revokes the
+>   refresh token at Google (`oauth2.googleapis.com/revoke`).
+> - **AI**: this release sends no Google user data to any AI model, local or remote. AI features are planned; see below.
+> - **Other network requests**, none of which carry Google user data:
+>   - Mail servers of non-Google accounts the user adds themselves (Outlook through Microsoft's API, Zoho Mail, iCloud
+>     Mail, or an IMAP server they name), with that account's own mail, and iCloud's and Zoho's contacts servers
+>     (CardDAV, read only) for those accounts.
+>   - Sender pictures (BIMI; Settings › Privacy › Look up sender pictures, on by default, off stops them all): for sender
+>     domains whose Gmail mail passed DMARC, a DNS TXT lookup of `default._bimi.<domain>` through the system's own
+>     resolver, an HTTPS fetch of the mark certificate the record names, and plain-HTTP fetches of the certificate
+>     authorities' revocation lists. These run during sync, not when mail is opened, and send a domain name or a URL and
+>     nothing else.
+>   - New versions (Settings › Updates › Check for new versions every day, on by default): once a day, a request to
+>     GitHub for the latest release's version; on macOS and Windows a new version is downloaded from GitHub. Nothing about
+>     the user or their mail is sent.
+>   - Pictures from the web inside an HTML email, only when the user clicks Load images on that message (or turns on
+>     Load pictures from the web in Settings › Reading).
 >   - Links the user clicks open in their own browser.
+>
+> **Planned, not shipped yet.** AI features (search by meaning, asking about one's inbox, using contacts for it) and a
+> connector that shares search and mail with Embabel Worlds, the user's own workspace app on the same computer, are being
+> built. Each will be off until the user turns it on. The AI will run on models on the user's own computer (through the
+> open-source Fornax4j runtime, a local program the app talks to on `127.0.0.1` only) unless the user picks a cloud model
+> themselves. Google user data will not be used to train any model. Before any of these ships, the privacy policy will
+> name it, and if it changes how Google user data is used or where it goes, we will update this verification first.
 
-## 4. Demo video
+### Does the security assessment (CASA) apply?
 
-Google wants one video (YouTube, unlisted is fine) showing the consent flow and every use of the scope. Record it
-with a **test Gmail account** filled with made-up mail, never a real mailbox. Narrate or caption each step in
-English.
+It shouldn't, and the submission should say why. Google's pages tie the assessment to servers:
 
-Before recording: a test Gmail account with a dozen made-up messages (a two- or three-message conversation, one with
-an attachment, a newsletter in Promotions, a notification in Updates, one HTML message with a web picture), and a
-second test address to reply from. Liberation Mail freshly installed, no accounts signed in. Close everything else on
-screen.
+- "If you store or transmit restricted scope data on servers, then you need to complete a security assessment"
+  ([Restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification));
+  the same page says an app that "has the ability to access data from or through a third-party server must go through a
+  security assessment".
+- Google's Gmail scopes page says the same: storing or transmitting restricted-scope data on servers requires a security
+  assessment ([Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)).
 
-| # | Show | Say |
-|---|------|-----|
-| 1 | Liberation Mail's first-run window, Sign in with Google | "Liberation Mail, a desktop mail client. Signing in with Google." |
-| 2 | The browser opening Google's account chooser; **the address bar with the URL, `client_id` visible** | "Google's own sign-in page, in the browser." |
-| 3 | The consent screen: the app name **Liberation Mail**, the developer's domain, and the Gmail permission Google lists for gmail.modify; pause on it, then Allow | "The app asks for gmail.modify, its only scope." |
-| 4 | The browser tab saying the sign-in finished, then Liberation Mail filling with the test mailbox | "Sync: the app reads the message list, labels and history, and copies mail to this computer." |
-| 5 | Open the conversation with an attachment; open the attachment in Quick Look | "Reading a message and its attachment." |
-| 6 | Reply in the conversation and send; then the reply in Gmail on the web, in the same thread | "Sending, with messages.send." |
-| 7 | New message to the second test address, send | "A new message." |
-| 8 | Mark as unread, then as read; show the same in Gmail on the web | "Read and unread go back to Gmail." |
-| 9 | Flag a message, show the star in Gmail; Unflag | "Flags are Gmail's stars." |
-| 10 | Archive a conversation; Move to Inbox | "Archive and Inbox." |
-| 11 | Move to Trash; show it in Gmail's Trash; Undo, and it is back | "Trash and back. Mail never deletes for good." |
-| 12 | Quiet: the newsletter there; Move to Inbox; Gmail shows it in Primary; Undo | "Quiet uses Gmail's Promotions and Updates tabs." |
-| 13 | Move to a new conversation on one message; then mark the new conversation unread and show only those messages changed in Gmail | "Splitting a conversation changes only the messages it holds." |
-| 14 | Reply from the second test account into a conversation the first is in; it arrives read; Settings › Accounts with the switch | "The one change made without a click, and where to turn it off." |
-| 15 | The HTML message: pictures held back; Load images | "Pictures from the web wait for the user." |
-| 16 | Settings › Privacy › Look up sender pictures | "The only other lookups, and the switch for them." |
-| 17 | Settings › Accounts › Sign out; the account's mail gone; Google Account › Security › third-party access, Liberation Mail no longer listed | "Signing out deletes the local copy and revokes access." |
+Mail has no server, and no server of anyone's stores, receives or relays Google user data: it goes from Google's API to
+the user's computer and stays there. So by those pages the assessment is not triggered.
 
-## 5. Console checklist
+Two cautions:
 
-Google Cloud Console calls this area **Google Auth Platform** (Branding, Audience, Data Access, Verification
-Center); older guides call it the OAuth consent screen.
+- Google's [Security Assessment](https://support.google.com/cloud/answer/13465431) page and the
+  [Workspace API user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy) state
+  it without that condition ("applications requesting access to restricted scopes must undergo an annual security
+  assessment"), and none of Google's pages states an exemption for client-only apps. Google's reviewers decide. If they
+  ask for one, the answer is the data flow above; if they still require it, it is CASA at the tier they assign
+  (AL1 or AL2, by user count).
+- **A cloud AI model would change this.** Once a user can send Google user data to a cloud model, that data is
+  transmitted to a third-party server, which is the condition above. That release needs this verification updated, and
+  may need the assessment.
 
-1. **Domain**: in Google Search Console, verify `liberation-data.com` (a DNS TXT record) with a Google account that
-   is an Owner or Editor of the Cloud project.
-2. **Branding**:
-   - App name: `Liberation Mail`
-   - User support email: the address the privacy policy gives (the same one for the developer contact)
-   - App logo: `docs/google/logo-120.png`, the app's icon at 120×120. A logo adds Google's brand review (a few days), alongside the scope review.
-   - App homepage: `https://liberation-data.com/mail/`
-   - Privacy policy: `https://liberation-data.com/mail/privacy/`
-   - Terms of service: optional (none yet)
-   - Authorised domains: `liberation-data.com`
-   - Developer contact email: the address the privacy policy gives
-3. **Data Access**: add `https://www.googleapis.com/auth/gmail.modify` and no other scope; paste section 2 as its
-   justification.
-4. **Clients**: one OAuth client of type Desktop app; its `client_secret.json` is the file the app reads. Check no
-   leftover web clients or other scopes are on the project.
-5. **Audience**: user type External. Publishing status **In production** (Publish app). Until verified, people see
-   the unverified-app screen and the project is capped at 100 users; test users stay useful for the demo account.
-6. **Pages**: check both pages load without signing in, name the app exactly as the consent screen does, and the
-   privacy policy has the Limited Use statement (it does).
-7. **Video**: upload the section 4 video to YouTube, unlisted.
-8. **Verification Center**: submit, with section 1 as the description, section 2 as the justification, the video
-   link, and section 3 where the form asks about data handling and the security assessment. Answer Google's emails
-   from the developer contact address; they often ask for a changed video or wording.
+### Google's Limited Use rules, and how Mail meets them
 
-## Reviewer access
+From the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy) and the
+[Workspace API user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy):
 
-Reviewers install the latest GitHub pre-release of Liberation Mail (https://github.com/liberation-data/mail/releases) and sign in with a Google account of their own; the app's sign-in uses the submitted client.
+| Rule | Mail |
+|---|---|
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail; nothing else. |
+| Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | No transfer: no server, no third party. |
+| No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: it never leaves the user's computer. |
+| No ads, no sale, no data brokers, no credit or lending decisions | None. |
+| No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. The planned AI uses models as they are, to answer the user; it trains nothing. |
+
+The privacy policy carries Google's Limited Use statement.
+
+## 5. Reviewer access
+
+Reviewers install the latest release of Liberation Mail from https://github.com/liberation-data/mail/releases and sign in
+with a Google account of their own: the installers carry the submitted client. Contacts: Settings › Accounts › Suggest
+people from this account's contacts.
+
+## 6. Demo video
+
+See [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
+
+## 7. Privacy policy: what must change
+
+The policy at https://liberation-data.com/mail/privacy/ (`src/pages/mail/privacy.astro` in the site's repository) was
+checked against the code on 2026-12-24. It has to say these before submitting; each is a change for the site's
+repository, with a new "last updated" date:
+
+1. **Google contacts (#178)** are missing. Add: if you turn on Suggest people from this account's contacts (Settings ›
+   Accounts) for a Google account, Mail asks Google for permission to read that account's contacts, and reads their
+   names, organisations and email addresses (never phone numbers, addresses, photos or notes), keeps them on your
+   computer to suggest people as you write, and never changes them. Turning it off deletes the copy; signing out deletes
+   it and ends the permission.
+2. **iCloud's and Zoho's contacts (#163)** are missing: the same, for those accounts, over CardDAV with the app password
+   you gave Mail.
+3. **Outlook accounts** are missing from "talks to Gmail and to the other mail servers you add (Zoho Mail, iCloud Mail or
+   any IMAP server)": release builds can add Microsoft accounts (through Microsoft's API). Add Outlook, that its
+   sign-in is kept in the keyring, and that signing out forgets it but leaves Mail's access at Microsoft until the person
+   removes it in their Microsoft account (Mail doesn't revoke it there, as it does at Google).
+4. **The update check (#20)** is missing: once a day Mail asks GitHub for the latest version, and on macOS and Windows
+   downloads it from GitHub; it sends nothing about you or your mail; off in Settings › Updates › Check for new versions
+   every day.
+5. **AI** says "run on your computer ... Your mail is never sent to AI models anywhere else." That holds for now, but the
+   planned AI lets the user pick a cloud model (#412–#415). For now say: this version sends your mail to no AI model;
+   AI features, when they come, are off until you turn them on, run on your computer unless you choose a cloud model,
+   and never train models. Name the cloud case properly when it ships.
+6. **Embabel Worlds (#416)** is not mentioned: add it when it ships (shares search, mail and people with Embabel Worlds
+   on the same computer, only when turned on).
+7. **"What Mail reads"** omits drafts and contacts: it also reads your Gmail Drafts (to keep the draft you're writing in
+   step) and, if turned on, your Google contacts.
+8. **"moves mail in or out of Gmail's Promotions and Updates tabs"**: moving out puts it in Gmail's Primary tab; say so.
+9. **"Signing out deletes that account's mail, files and search index"**: add its contacts.
+10. **"never read by people"** is right; add "never transferred to anyone", which Limited Use asks about, and "never used
+    to train AI models".

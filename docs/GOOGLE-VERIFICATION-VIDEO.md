@@ -1,0 +1,92 @@
+# Google verification demo video: script
+
+The video Google's reviewers watch for Liberation Mail's OAuth verification ([GOOGLE-VERIFICATION.md](GOOGLE-VERIFICATION.md),
+issue #40). What Google asks of it ([verification requirements](https://support.google.com/cloud/answer/13464321),
+[restricted scope verification](https://developers.google.com/identity/protocols/oauth2/production-readiness/restricted-scope-verification)):
+
+- the whole OAuth flow, from the app to Google's consent screen and back, with **the browser's address bar showing the
+  app's OAuth `client_id`**;
+- the complete consent screen, showing the app name and **exactly the scopes submitted**, with the language at the
+  bottom left set to **English**;
+- the same app as submitted (name, logo);
+- each feature that uses each scope, shown in the app;
+- one video, on YouTube, **Unlisted**.
+
+## Rules for the recording
+
+- **Use test Google accounts only**: two Gmail accounts made for this, filled with made-up mail and made-up contacts.
+  Never the maintainer's own mail, contacts or any real person's address. Nothing real may be on screen.
+- Record a **release build** that carries the submitted client (not a development build with a client of one's own),
+  freshly installed, with no accounts signed in. The client ID in the address bar must be the submitted one.
+- Before publishing the app, add both test accounts under Audience › Test users; the video can be recorded while the
+  app is in Testing.
+- A clean desktop: close everything else, turn off notifications, hide bookmarks and other browser profiles.
+- Narrate or caption each step in English, as in the Say column. Pause two or three seconds on each consent screen and on
+  each result in Gmail, so a reviewer can read it. Gmail on the web in a second browser window shows each change landing.
+- About 6–8 minutes. If a step goes wrong, record it again rather than cut mid-step: reviewers look for continuity in the
+  consent flow.
+
+## Before recording
+
+In test account A (the one signed in to Mail):
+
+- a two- or three-message conversation, one message with an attachment (a PDF);
+- a newsletter in Promotions and a notification in Updates;
+- one HTML message with a picture from the web;
+- three or four Google contacts with made-up names, organisations and addresses, one of them not in any mail.
+
+Test account B: a second Gmail account to reply from, also signed in to Mail later in the video (for step 15).
+
+## Script
+
+### Part 1: signing in (gmail.modify)
+
+| # | Show | Say |
+|---|------|-----|
+| 1 | Liberation Mail's first window; **Sign in with Google** | "This is Liberation Mail, an open-source desktop mail app. I'm signing in with a test Google account." |
+| 2 | The browser opening Google's account chooser. **Zoom or point to the address bar: `client_id=` is visible**; choose test account A | "Google's own sign-in page, in the browser. The address shows Liberation Mail's OAuth client ID." |
+| 3 | The consent screen: **Liberation Mail**, its logo, and the one Gmail permission (Google's wording for gmail.modify); language English. Pause, then **Continue/Allow** | "Mail asks for one permission at sign-in: gmail.modify, to read, send and organise this account's mail. It does not ask for permission to delete mail for good." |
+| 4 | The browser tab saying the sign-in finished; Liberation Mail filling with the mailbox | "Mail now copies the mailbox to this computer: the message list, labels and history. The mail stays on this computer; there is no Liberation Mail server." |
+
+### Part 2: using gmail.modify
+
+| # | Show | Say |
+|---|------|-----|
+| 5 | Open the conversation with the attachment; open the PDF | "Reading a conversation and its attachment, fetched from Gmail." |
+| 6 | Search for a word in that conversation; the result | "Search runs on the copy on this computer." |
+| 7 | Reply in the conversation; while typing, show **Drafts** in Gmail on the web holding the draft | "As I write, Mail keeps the draft in my Gmail Drafts, so it shows on my other devices." |
+| 8 | Send the reply; Gmail on the web: the reply in the same thread, the draft gone | "Sent with Gmail. Gmail removed the draft." |
+| 9 | Start a new message to test account B, type a line, then **Discard**; Gmail's Drafts: it's gone | "Discarding removes Mail's draft from Gmail. That draft is the only thing Mail ever deletes." |
+| 10 | Mark a conversation unread, then read; the same in Gmail | "Read and unread go back to Gmail." |
+| 11 | Flag a message; the star in Gmail; Unflag | "Flags are Gmail's stars." |
+| 12 | Archive a conversation; Gmail: out of the Inbox; Move to Inbox | "Archive and Inbox, the same in Gmail." |
+| 13 | Move to Trash; Gmail's Trash shows it; Undo, and it's back | "Trash, and back. Mail never deletes mail for good." |
+| 14 | **Quiet**: the newsletter there; Move to Inbox; Gmail shows it in Primary; Undo | "Quiet uses Gmail's own Promotions and Updates tabs." |
+| 15 | Move one message to a new conversation; mark the new conversation unread; in Gmail only those messages changed | "Splitting a conversation changes only the messages it holds." |
+| 16 | Add test account B (sign-in as in steps 1–3, quickly); reply from B into a conversation A is in; it arrives read in A. Settings › Accounts › **Mark my own replies from my other accounts as read** | "The one change Mail makes without a click: your own reply arrives read in your other account. Here is the switch to turn it off." |
+
+### Part 3: contacts (contacts.readonly)
+
+| # | Show | Say |
+|---|------|-----|
+| 17 | Settings › Accounts, test account A: **Suggest people from this account's contacts**, off; read its description; turn it on | "Mail can suggest people from Google contacts. It's off until I turn it on, and only then does it ask Google." |
+| 18 | The browser: Google's page again; **the address bar with `client_id`**; the consent screen now listing **both** permissions (Gmail, and see your contacts); pause; Allow | "Google's consent screen asks for the contacts permission, read only, beside the Gmail one Mail already has." |
+| 19 | Back in Mail: the switch on; a new message; type the first letters of the contact who is in no mail; Mail suggests them | "Names, organisations and email addresses from my contacts, kept on this computer, suggested as I type. Mail never changes my contacts." |
+| 20 | Turn the switch off; the suggestion is gone | "Turning it off deletes the copy here." |
+
+### Part 4: other settings, and signing out
+
+| # | Show | Say |
+|---|------|-----|
+| 21 | The HTML message: pictures held back; **Load images** | "Pictures from the web wait for me, since loading them tells the sender I opened it." |
+| 22 | Settings › Privacy › **Look up sender pictures**; Settings › Updates › **Check for new versions every day** | "The only other lookups Mail makes, which carry none of my mail, and the switches for them." |
+| 23 | Settings › Accounts › test account A › **Sign out**; its mail gone; then Google Account › Security › Your connections to third-party apps: Liberation Mail no longer listed | "Signing out deletes this account's mail and contacts from the computer and ends Mail's access at Google." |
+
+## After recording
+
+- Upload to YouTube as **Unlisted**; title "Liberation Mail: Google OAuth verification demo".
+- Watch it once through: the client ID is readable in steps 2 and 18, both consent screens are whole and in English, and
+  nothing of a real account shows.
+- Put the link in the Verification Center submission.
+- If Mail starts asking for another scope, or uses these for something new, record the affected part again and update
+  this script.
