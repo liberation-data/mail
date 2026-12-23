@@ -301,8 +301,10 @@ describe('a stray flick of two notches (#488)', () => {
     expect(movedBetween(3442500, 3443200)).toBeGreaterThanOrEqual(84)
   })
 
-  it('...and row 25’s swipe still sends its row away', { timeout: 30_000 }, () => {
+  it('...and row 25’s swipe still sends its row away, and the five presses before each send theirs', { timeout: 30_000 }, () => {
     const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash b', 'Trash a', 'Trash d', 'Trash e', 'Trash c', 'Trash z'])
+    expect(ran.done).toEqual(ran.recorded)
     expect(ran.done.filter((_, i) => ran.when[i]! >= at(log, 3482000))).toEqual([expect.stringMatching(/^Trash /)])
   })
 })

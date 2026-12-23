@@ -58,6 +58,12 @@ describe('lockAxis', () => {
     const t = newGesture()
     expect(lockAxis(t, 48, 0, 0, row)).toBeNull()
     expect(lockAxis(t, 30, 0, 11, row)).toBe('x')
+    // A scroll that starts with two sideways notches (42 px each after wheelStep) scrolls at its first notch down, the
+    // stray ones moving nothing.
+    const v = newGesture()
+    expect(lockAxis(v, 42, 0, 0, row, 48)).toBeNull()
+    expect(lockAxis(v, 42, 0, 11, row, 48)).toBeNull()
+    expect(lockAxis(v, 0, 48, 22, row, 0)).toBe('y')
   })
   it('a gesture that sent its row away moves no other row, through any pause, until a new swipe speeds up', () => {
     const row = {}
