@@ -487,7 +487,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
         else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles,
-            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, goneIn = kept?.goneAccounts() ?: left?.goneIn, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
@@ -505,12 +505,12 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Notes that draft [id]'s copy, made at [from], was found gone at [at] ([DraftNode.goneFrom], #179): on its tombstone once it
-     * is discarded, for an Undo. The earliest such copy's time stays. [sent]: its message is in Sent for certain.
+     * is discarded, for an Undo. The earliest such copy's time stays. [account]: whose Drafts it was in, after any others noted before. [sent]: its message is in Sent for certain.
      */
-    fun noteGone(id: String, from: Long, at: Long, sent: Boolean = false): Unit = transaction {
+    fun noteGone(id: String, account: String, from: Long, at: Long, sent: Boolean = false): Unit = transaction {
         val known = if (sent) DraftNode.SOMEWHERE else null
-        draft(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
-            ?: draftTombstone(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+        draft(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, goneIn = it.goneAccounts().orEmpty() - account + account, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, goneIn = it.goneIn.orEmpty() - account + account, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
     }
 
     /** Notes [message], in Sent, as what draft [id] was most likely sent as ([DraftNode.sentAs]). */
@@ -633,7 +633,7 @@ class MailStore(private val file: Path) : AutoCloseable {
                 at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
                 adopted = if (kept != null) kept.adopted else before?.adopted, changedTo = if (kept != null) kept.changedTo else before?.changedTo,
                 tookFiles = if (kept != null) kept.tookFiles else before?.tookFiles,
-                goneFrom = if (kept != null) kept.goneFrom else before?.goneFrom, goneAt = if (kept != null) kept.goneAt else before?.goneAt,
+                goneFrom = if (kept != null) kept.goneFrom else before?.goneFrom, goneAt = if (kept != null) kept.goneAt else before?.goneAt, goneIn = if (kept != null) kept.goneAccounts() else before?.goneIn,
                 sentAs = if (kept != null) kept.sentAs else before?.sentAs,
             ),
         )

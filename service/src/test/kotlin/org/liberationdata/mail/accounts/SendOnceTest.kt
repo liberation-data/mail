@@ -45,6 +45,8 @@ import java.util.Base64
 import java.util.Date
 import java.util.Properties
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import kotlin.concurrent.withLock
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.name
@@ -222,6 +224,14 @@ class SendOnceTest {
             if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = entry.provider, email = entry.email))
             if (entry.provider == "imap") secrets.put(entry.secretName, "made-up-app-password")
             else accounts.signIns.putToken(entry.email, json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z"))
+            accounts.startAll()
+        }
+
+        /** A second Gmail account, beside [entry]. */
+        fun alsoSignIn(other: AccountEntry) {
+            list.save(listOf(entry, other))
+            store.saveAccount(AccountNode(id = other.id, provider = other.provider, email = other.email))
+            accounts.signIns.putToken(other.email, json.createObjectNode().put("token", "t").put("refresh_token", "rt").put("expiry", "2999-01-01T00:00:00Z"))
             accounts.startAll()
         }
 
@@ -660,6 +670,68 @@ class SendOnceTest {
     }
 
     @Test
+    fun `Send of a draft whose From was changed asks the account it went from before, too (#434)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val account = Ids.account("bob@example.org")
+        val other = Ids.account("ann@example.org")
+        mail.compose()
+        mail.copyDrafts()
+        mail.store.saveAccount(AccountNode(id = other, provider = "gmail", email = "ann@example.org"))
+        mail.store.saveDraftIfNewer(mail.store.draft(draftId)!!.copy(rev = 2, account = other))
+        assertEquals(null, mail.accounts.draftSentElsewhere(other, draftId))
+        val at = System.currentTimeMillis()
+        mail.store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage("m7", "t7", listOf("SENT"), "s", at, 100, "text/plain", mapOf("from" to "bob@example.org", "to" to "tess@example.com", "subject" to "Lunch", "message-id" to "<m7@example.org>")))))
+        mail.store.noteGone(draftId, account, at - 60_000, at)
+        assertEquals(Ids.message(account, "m7"), mail.accounts.draftSentElsewhere(other, draftId)?.message)
+    }
+
+    @Test
+    fun `Send of a draft whose From was changed looks at its copy in the account it went from before, not known to be gone yet (#434)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val before = Ids.account("bob@example.org")
+        val now = Ids.account("ann@example.org")
+        mail.alsoSignIn(AccountEntry("ann@example.org"))
+        mail.compose()
+        mail.copyDrafts()
+        val at = System.currentTimeMillis()
+        // Its copy was made a while ago, and has been sent from another device since.
+        mail.store.updateDraftCopy(mail.store.draftCopy(draftId, before)!!) { it.copy(madeAt = at - 5 * 60_000) }
+        gmailDraft = null
+        mail.store.saveFetched(before, listOf(Mapping.parse(before, GmailMessage("m7", "t7", listOf("SENT"), "s", at, 100, "text/plain", mapOf("from" to "bob@example.org", "to" to "tess@example.com", "subject" to "Lunch", "message-id" to "<m7@example.org>")))))
+        mail.store.saveDraftIfNewer(mail.store.draft(draftId)!!.copy(rev = 2, account = now))
+        assertEquals(null, mail.store.draft(draftId)!!.goneAt)
+        assertEquals(Ids.message(before, "m7"), mail.accounts.draftSentElsewhere(now, draftId)?.message)
+    }
+
+    @Test
+    fun `Send of a draft whose From was changed doesn't wait for an account slow to answer once another says it was sent (#434)`() {
+        val gmail = gmail()
+        for (slowIsBefore in listOf(true, false)) {
+            val mail = Service(home(), AccountEntry("bob@example.org"), gmail)
+            val before = Ids.account("bob@example.org")
+            val now = Ids.account("ann@example.org")
+            mail.alsoSignIn(AccountEntry("ann@example.org"))
+            mail.compose()
+            mail.copyDrafts()
+            mail.store.saveDraftIfNewer(mail.store.draft(draftId)!!.copy(rev = 2, account = now))
+            val (slow, quick) = if (slowIsBefore) before to now else now to before
+            val at = System.currentTimeMillis()
+            mail.store.saveFetched(quick, listOf(Mapping.parse(quick, GmailMessage("m7", "t7", listOf("SENT"), "s", at, 100, "text/plain", mapOf("from" to "bob@example.org", "to" to "tess@example.com", "subject" to "Lunch", "message-id" to "<m7@example.org>")))))
+            mail.store.noteGone(draftId, quick, at - 60_000, at)
+            // An upload there holds its drafts, for longer than is waited (5 s).
+            val lock = org.liberationdata.mail.drafts.ServerDraftLocks.of(slow)
+            lock.lock()
+            try {
+                val began = System.nanoTime()
+                assertEquals(Ids.message(quick, "m7"), mail.accounts.draftSentElsewhere(now, draftId)?.message)
+                assertTrue(System.nanoTime() - began < 4_000_000_000, "waited for $slow")
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
+    @Test
     fun `before signing out, a server that can't say whether the copies are still there gives no count (#66)`() {
         val mail = Service(home(), AccountEntry("bob@example.org"), gmail(), copyDraftsWithin = java.time.Duration.ofSeconds(5))
         val id = Ids.account("bob@example.org")
@@ -668,6 +740,29 @@ class SendOnceTest {
         gmailAsked = { throw java.io.IOException("down") }
         mail.accounts.run(id)!!.drafts!!.start()
         assertEquals(502, mail.call("POST", "/api/accounts/$id/drafts").first)
+    }
+
+    @Test
+    fun `Send of a draft whose From was changed hears from one account though another's look fails (#434)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val before = Ids.account("bob@example.org")
+        val now = Ids.account("ann@example.org")
+        mail.alsoSignIn(AccountEntry("ann@example.org"))
+        mail.compose()
+        mail.store.saveDraftIfNewer(mail.store.draft(draftId)!!.copy(rev = 2, account = now))
+        val at = System.currentTimeMillis()
+        for (a in listOf(before, now)) {
+            mail.store.saveFetched(a, listOf(Mapping.parse(a, GmailMessage("m7", "t7", listOf("SENT"), "s", at, 100, "text/plain", mapOf("from" to "bob@example.org", "to" to "tess@example.com", "subject" to "Lunch", "message-id" to "<m7@example.org>")))))
+            mail.store.noteGone(draftId, a, at - 60_000, at)
+        }
+        // What is in Sent there can't be read.
+        mail.store.execForTest("MATCH (m:Message {account: \$a}) SET m.subject = 5", mapOf("a" to now))
+        // The other answers after that has failed: an upload there holds its drafts a moment.
+        val held = CountDownLatch(1)
+        Thread { org.liberationdata.mail.drafts.ServerDraftLocks.of(before).withLock { held.countDown(); Thread.sleep(1_000) } }.start()
+        held.await()
+        assertEquals(Ids.message(before, "m7"), mail.accounts.draftSentElsewhere(now, draftId)?.message)
+        assertTrue(logged.any { "couldn't be asked" in it }, "$logged")
     }
 
     @Test
