@@ -67,10 +67,9 @@ textarea {
 }
 
 /* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
-   macWindow). They keep their size when the page is zoomed, so the room for them is the page's pixels at its zoom. */
+   macWindow); the sidebar's part of it is theirs alone (.mail-side-head). */
 .mail-stage[data-host-frame] {
   --desk-host-bar-height: var(--mail-top-row);
-  --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
 }
 
 /* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
@@ -113,7 +112,6 @@ textarea {
    row is the top of the stage, which drags the window (Desk's host strip). */
 .mail-side-head {
   flex: none;
-  container-type: inline-size;
   padding: calc(var(--desk-space-2) + var(--desk-host-bar-height)) var(--desk-space-2) 0;
   font-size: var(--desk-text-body);
   display: flex;
@@ -128,31 +126,25 @@ textarea {
   min-inline-size: 0;
 }
 
-/* New invitation: its icon alone, from a square, until the row has room for "Invite" too. */
+/* New invitation: "Invite" beside its calendar while both buttons' words fit as drawn, in whatever font the machine has
+   (mailWindow, useFold), and its icon alone, from a square, where they don't. */
 .mail-side-head > .new-invite-button {
-  flex: 1 1 var(--desk-control-height);
+  flex: 1 1 auto;
   min-inline-size: var(--desk-control-height);
+}
+
+.mail-side-head[data-invite-icon] > .new-invite-button {
+  flex: 1 1 var(--desk-control-height);
   padding: 0;
 }
 
-.new-invite-label {
+.mail-side-head[data-invite-icon] .new-invite-label {
   display: none;
 }
 
-/* Room for both buttons' icons and words, and no more (#440): the words, measured at body size, and each button's
-   edges, padding, icon and the gap after it (49px), with the gap between them. The words are 9.36em in SF Pro (the Mac
-   look's font, and every look's on a Mac, where Cantarell and Segoe UI are missing) and Adwaita Sans (GNOME's where
-   Cantarell is missing), 8.69em in Cantarell: so one threshold, the widest, in every look, since the font is what the
-   machine has. In px, as a container query takes no var(). */
-@container (inline-size >= calc(9.36em + 102px)) {
-  .mail-side-head > .new-invite-button {
-    flex-basis: auto;
-    padding: 0 var(--desk-space-3);
-  }
-
-  .new-invite-label {
-    display: inline;
-  }
+/* Their icons are never squeezed: the words give way, and then the steps (useFold), which read the icons as drawn. */
+.mail-side-head .desk-button-icon {
+  flex: none;
 }
 
 .new-message-label {
@@ -161,27 +153,14 @@ textarea {
   text-overflow: ellipsis;
 }
 
-/* A sidebar too narrow for New message's icon and words (a small window, large text) keeps the words rather than the
-   icon, so they aren't cut at the narrowest the sidebar drags to: its words are 6.75em in Adwaita Sans (6.72em in SF
-   Pro), and the button's edges, padding and icon 49px, with New invitation's square and the gap before it 32px more. */
-@container (inline-size < calc(6.75em + 49px)) {
-  .mail-side-head > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+/* A sidebar too narrow for New message's icon and words too (a small window, large text) keeps the words rather than
+   the icon, so they aren't cut at the narrowest the sidebar drags to. */
+.mail-side-head[data-words] > .desk-button:first-child {
+  padding-inline: var(--desk-space-1);
 }
 
-@container (inline-size < calc(6.75em + 81px)) {
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+.mail-side-head[data-words] > .desk-button:first-child .desk-button-icon {
+  display: none;
 }
 
 /* A new version (updatesView.tsx), under the mailboxes, which scroll above it. */

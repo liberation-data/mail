@@ -30,7 +30,6 @@ describe('the main window on a Mac', () => {
   afterEach(() => {
     cleanup()
     delete native.mailNative
-    document.documentElement.style.removeProperty('--mail-zoom')
   })
 
   it('shares its first row with the window’s controls, and has it whole in full screen', async () => {
@@ -62,15 +61,5 @@ describe('the main window on a Mac', () => {
     expect(under.length).toBeGreaterThan(0)
     expect(under.filter(e => !e.matches(gives))).toEqual([])
     expect([...stage.querySelectorAll('.reader-tools button, .mail-side button, .list-pane input')].filter(e => e.matches(gives))).toEqual([])
-  })
-
-  it('keeps the controls’ room as the page is zoomed', async () => {
-    let zoom = 1
-    await app({ platform: 'darwin', menus, window: hostWindow().window, zoom: () => zoom })
-    const said = () => document.documentElement.style.getPropertyValue('--mail-zoom')
-    expect(said()).toBe('1')
-    zoom = 0.8
-    act(() => void window.dispatchEvent(new Event('resize')))
-    expect(said()).toBe('0.8')
   })
 })

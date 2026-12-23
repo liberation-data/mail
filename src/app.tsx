@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
@@ -661,22 +661,7 @@ const APP: DeskApp = {
 
 desk.open('mail')
 
-/** Says how far the page is zoomed (View ▸ Zoom In), for the room a Mac's own window controls take, which zoom leaves alone. */
-function useZoomUnderControls(): void {
-  useLayoutEffect(() => {
-    if (!macWindow) return
-    const zoom = (globalThis as { mailNative?: { zoom?: () => number } }).mailNative?.zoom
-    if (!zoom) return
-    // Zooming changes how many of the page's pixels the window holds, so it resizes the page.
-    const tell = () => document.documentElement.style.setProperty('--mail-zoom', String(zoom()))
-    tell()
-    addEventListener('resize', tell)
-    return () => removeEventListener('resize', tell)
-  }, [])
-}
-
 export function App() {
-  useZoomUnderControls()
   const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])
   return (
     <DeskShell desk={desk} app={APP}>
