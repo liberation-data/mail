@@ -657,6 +657,21 @@ describe('Mail opens where it was left', () => {
     expect([listedNow(), selected(), unread('in2'), unread('in4'), searches().length]).toEqual([['in2', 'in4'], ['in4'], false, false, 1])
   })
 
+  it('an unread search with words lets go of what was read in it once another kind is chosen, though the service is not asked again (#466)', async () => {
+    mail[2]!.unread = mail[4]!.unread = true
+    await start()
+    finds(2, 4)
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await settle()
+    fireEvent.click(row('in2'))
+    await settle()
+    expect([listedNow(), unread('in2')]).toEqual([['in2', 'in4'], false])
+    fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
+    await settle()
+    expect([listedNow(), unread('in4'), searches().length]).toEqual([['in4'], true, 1])
+  })
+
   it('an unread search with words: what was only found here goes when the service answers without it, read later or not (#466)', async () => {
     mail[2]!.unread = mail[4]!.unread = true
     await start()

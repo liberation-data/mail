@@ -291,13 +291,15 @@ export function MailWindow({
     // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
     // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
     const current = new Map(threads.map(t => [t.id, t]))
-    const served = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
-    if (!searchFilters.unread) return served
+    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
+    if (!searchFilters.unread) return inMail
+    // From All to Messages is another list, of the same answer: what was read in the one is let go of here.
+    const served = inMail.filter(h => h.thread.unread || foundStays.has(h.thread.id))
     // One read before it answered was no longer unread to the service: it stays, below what the service ranked. Not one
     // still unread that it leaves out: it doesn't match.
     const reading = (localHits ?? []).filter(h => remote.read.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
     return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
-  }, [searchesService, remote, searchFilters, localHits, threads])
+  }, [searchesService, remote, searchFilters, localHits, threads, foundStays])
   const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
   const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
   // As shown: Top hits, for a search with words, then every result: best first with words, newest first without (search.ts, `sections`).
