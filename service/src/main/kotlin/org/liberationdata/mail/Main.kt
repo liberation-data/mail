@@ -176,7 +176,9 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say)
+            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
+                // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
+                stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
             say("Mail service on http://127.0.0.1:$port/api/")
             // While the app opens its window: the Inbox's first page read once, so the window's own isn't the first.
@@ -257,7 +259,7 @@ fun main(args: Array<String>) {
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {
-                // Quitting (the app's SIGTERM, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
+                // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
                 runCatching { accounts.flushDrafts(3_000) }
                 watch.close()
                 modelWork.close()

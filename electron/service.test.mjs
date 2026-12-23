@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { MICROSOFT_CLIENT_FILE, OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInPage, signInQuestion, stopChild, waitForService } = svc
+const { MICROSOFT_CLIENT_FILE, OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInPage, signInQuestion, stopChild, stopRequest, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -513,8 +513,8 @@ describe('findRunning', () => {
 })
 
 describe('stopChild', () => {
-  const child = script => {
-    const c = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = (script, stdin = 'ignore') => {
+    const c = spawn(process.execPath, ['-e', script], { stdio: [stdin, 'pipe', 'inherit'] })
     return new Promise(resolve => c.stdout.once('data', () => resolve(c)))
   }
 
@@ -535,5 +535,47 @@ describe('stopChild', () => {
     const c = await child("process.stdout.write('up')")
     await new Promise(resolve => c.once('exit', resolve))
     await stopChild(c)
+  })
+
+  // Windows, where SIGTERM ends a process outright (#483).
+  it('lets one it can ask stop by itself, with no signal', async () => {
+    const c = await child("process.stdin.once('data', () => process.exit(7)); process.stdout.write('up')", 'pipe')
+    await stopChild(c, { graceMs: 5000, ask: async () => c.stdin.write('stop') })
+    expect([c.exitCode, c.signalCode]).toEqual([7, null])
+  })
+
+  it('ends one that can’t be asked, and one that was asked and stays', async () => {
+    const deaf = await child("process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(deaf, { graceMs: 30000, ask: () => Promise.reject(new Error('refused')) })
+    expect(deaf.signalCode).toBe('SIGTERM')
+    const stays = await child("process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(stays, { graceMs: 200, ask: async () => {} })
+    expect(stays.signalCode).toBe('SIGKILL')
+  })
+})
+
+describe('stopRequest', () => {
+  it('asks the service on Windows, with this run’s secret', async () => {
+    const got = []
+    const logged = []
+    let status = 202
+    const url = await listen((req, res) => {
+      got.push([req.method, req.url, req.headers['x-mail-secret']])
+      res.statusCode = status
+      res.end('{}')
+    })
+    const ask = stopRequest({ platform: 'win32', url, secret: 's3', log: (...said) => logged.push(said.join(' ')) })
+    await ask()
+    expect(logged).toEqual([])
+    expect(got).toEqual([['POST', '/api/stop', 's3']])
+    status = 403
+    await expect(ask()).rejects.toThrow('403')
+    expect(logged).toEqual(['The Mail service did not take the request to stop: it answered 403'])
+  })
+
+  it('is nothing elsewhere, where SIGTERM does it, or with no service answering yet', () => {
+    expect(stopRequest({ platform: 'linux', url: 'http://127.0.0.1:1', secret: 's' })).toBeNull()
+    expect(stopRequest({ platform: 'darwin', url: 'http://127.0.0.1:1', secret: 's' })).toBeNull()
+    expect(stopRequest({ platform: 'win32', url: null, secret: 's' })).toBeNull()
   })
 })

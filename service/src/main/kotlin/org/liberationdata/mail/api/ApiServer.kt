@@ -131,6 +131,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/sync/status[?light=1]      counts, progress, the last historyId; light=1 without the counts (stored,
  *                                       places and content.stored null): each account's state (signed-in, signed-out, refused or
  *                                       send-refused), lastError, lastSyncAt and the like, at once
+ *   POST /api/stop                      the service stops as on SIGTERM, drafts taken to their accounts first; 202 at once
  *   POST /api/sync                      Get new mail: every signed-in account's sync at once; answers once they are done,
  *                                       or after 45 s, with those not checked: {failed: [{account, problem}]}, problem
  *                                       being unreachable, sign-in, locked (the keyring: asked for first, once), limited or failed
@@ -376,6 +377,8 @@ class ApiServer(
     private val log: (String) -> Unit = ::println,
     /** The events a change or a cancellation is being sent of now. */
     private val changing: ConcurrentHashMap<String, Changing> = ConcurrentHashMap(),
+    /** Stops the whole service, its shutdown run (POST /api/stop); returns at once. Null: this one can't be asked to. */
+    private val stopService: (() -> Unit)? = null,
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -459,6 +462,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
@@ -818,6 +822,17 @@ class ApiServer(
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for the keyring."))
         accounts?.unlock()
         send(ex, 200, emptyMap<String, Any?>())
+    }
+
+    /**
+     * POST /api/stop: the service stops, as on SIGTERM, for the app where there is none (Windows, #483). Answered first,
+     * so the app knows it was heard. Needs the secret; no body.
+     */
+    private fun stopAsked(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can stop the service."))
+        val stop = stopService ?: return send(ex, 503, mapOf("error" to "This Mail service can't be asked to stop."))
+        send(ex, 202, emptyMap<String, Any?>())
+        stop()
     }
 
     /** POST /api/sync: Get new mail ([Accounts.checkNow]). Needs the secret, as a write does; no body. */

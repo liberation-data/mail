@@ -253,6 +253,8 @@ async function owned() {
   const deadline = Date.now() + 10000
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)
+  // By a shutdown of its own, which takes its drafts to their accounts, not ended outright: asked, as Windows has no SIGTERM (#483).
+  if (windows) assert.match(r.output, /The Mail service exited: code 0\b/, `the service shut itself down:\n${r.output}`)
   console.log(`ok - ${packaged ? `packaged app ${r.version}` : 'own service'}: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
   if (windows) {
     checkOwnerOnly(dir)

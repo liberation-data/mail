@@ -102,7 +102,7 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/keyring/unlock`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/threads', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(4)
