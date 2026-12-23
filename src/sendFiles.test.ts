@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
 import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, notAmong, pastedName, serviceFiles } from './sendFiles'
-import type { Row } from './sendFiles'
+import type { Kept, Row } from './sendFiles'
 import { pictureUrl, previewKind } from './attachments'
 import { pagesUrl } from './source'
 
@@ -108,6 +108,31 @@ describe('the service’s files to send', () => {
     list.again(list.rows[0]!.key)
     await vi.waitFor(() => expect(list.kept()).toEqual([id]))
   })
+})
+
+it('one removed while it is looked for, or as it couldn’t be, is put back, and looked for again; one gone isn’t (#158)', async () => {
+  const kept: Kept = { id: ID, bytes: 3, file: { id: `outgoing:${ID}`, name: 'plan.pdf', kind: 'pdf', size: '3 B', tags: [] } }
+  const backend = memoryFiles()
+  const answers: { ok(v: { files: Kept[]; missing: string[] }): void; no(e: Error): void }[] = []
+  const read = vi.spyOn(backend, 'read').mockImplementation(() => new Promise((ok, no) => void answers.push({ ok, no })))
+  const list = createSendFiles({ backend, drafts: createDrafts({ backend: memoryBackend() }) }).open('d1', [ID])
+  list.start()
+  let putBack = list.remove(list.rows[0]!.key)!
+  // Found while it was off: it is asked for again as it comes back.
+  answers[0]!.ok({ files: [kept], missing: [] })
+  await Promise.resolve()
+  putBack()
+  expect(list.rows).toMatchObject([{ state: 'coming', id: ID }])
+  expect(read).toHaveBeenCalledTimes(2)
+  answers[1]!.no(new Error('away'))
+  await vi.waitFor(() => expect(list.rows[0]!.state).toBe('failed'))
+  putBack = list.remove(list.rows[0]!.key)!
+  putBack()
+  expect(list.rows).toMatchObject([{ state: 'failed', again: true, id: ID }])
+  list.again(list.rows[0]!.key)
+  answers[2]!.ok({ files: [], missing: [ID] })
+  await vi.waitFor(() => expect(list.rows[0]!.state).toBe('gone'))
+  expect(list.remove(list.rows[0]!.key)).toBeNull()
 })
 
 it('quitting waits for a file on its way, but not for ever', async () => {
