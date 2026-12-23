@@ -797,7 +797,7 @@ class ServerDiscoveryTest {
         write(file(url = "http://127.0.0.1:54154"), folder = dir.resolve("hosts/other-box"))
         assertIs<Found.NotRunning>(discovery().find())
         assertIs<Found.Running>(discovery(host = "OTHER-BOX.lan").find())
-        assertEquals(dir.resolve("hosts/sidepiece").resolve("server.json"), discovery(host = "sidepiece.tail8c7b6f.ts.net").file())
+        assertEquals(dir.resolve("hosts/laptop").resolve("server.json"), discovery(host = "laptop.example.ts.net").file())
     }
 
     @Test
@@ -822,9 +822,9 @@ class ServerDiscoveryTest {
     @Test
     fun `host names are normalised as the contract says`() {
         val cases = listOf(
-            "sidepiece" to "sidepiece",
-            "Jaspers-Mac-mini.local" to "jaspers-mac-mini",
-            "sidepiece.tail8c7b6f.ts.net" to "sidepiece",
+            "laptop" to "laptop",
+            "Adas-Mac-mini.local" to "adas-mac-mini",
+            "laptop.example.ts.net" to "laptop",
             "BUILD-07" to "build-07",
             "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" to "abcdefghijklmnopqrstuvwxyz0123456789",
             "my_box 1" to "my-box-1",
