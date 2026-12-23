@@ -108,6 +108,14 @@ describe('preload: the sign-in dialog’s Open Settings', () => {
   })
 })
 
+describe('preload: what leaving would lose', () => {
+  it('tells the app how many messages wait, and how many drafts are too large to save', () => {
+    const { native, sent } = load()
+    native.outbox(2, 1)
+    expect(sent).toEqual([['mail:outbox', 2, 1]])
+  })
+})
+
 describe('preload: messages of a page that died, open again', () => {
   it('tells the app how many still are', () => {
     const { native, sent } = load()

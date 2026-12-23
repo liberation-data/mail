@@ -146,7 +146,8 @@ live.mailDrafts = (() => {
       unsaved = await drafts.flushAll()
     }
     await fields
-    return unsaved
+    // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
+    return unsaved.filter(id => !drafts.tooLarge(id))
   })
   const away = () => {
     void drafts.flushAll()

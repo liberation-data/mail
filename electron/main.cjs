@@ -504,13 +504,13 @@ function createWindow(url) {
     logError,
   });
   pageLife = life;
-  // Its Outbox lives in its page: closing it with messages waiting asks first. Then its drafts are saved (a few
+  // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes.
   let draftsSaved = false;
   win.on('close', event => {
     // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
     if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) {
-      // One sent as the drafts were saved, and the window stays: what is written from now on is saved at the next close.
+      // One sent, or found too large, as the drafts were saved, and the window stays: what is written from now on is saved at the next close.
       draftsSaved = false;
       return event.preventDefault();
     }
@@ -727,11 +727,12 @@ const tellUpdates = state => mainWindow && !mainWindow.webContents.isCrashed() &
 /** Quitting has had the page save its drafts: its window closes without asking again. */
 let quitSaved = false;
 
-// Messages still in the page's Outbox: closing the window or quitting asks first (outbox-guard.cjs).
+// Messages still in the page's Outbox, or drafts too large to save: closing the window or quitting asks first
+// (outbox-guard.cjs).
 const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options));
-ipcMain.on('mail:outbox', (event, count) => {
+ipcMain.on('mail:outbox', (event, count, drafts) => {
   if (!fromPage(event)) return;
-  outboxGuard.report(count);
+  outboxGuard.report(count, drafts);
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
   if (event.sender === mainWindow?.webContents) pageLife?.up();
 });

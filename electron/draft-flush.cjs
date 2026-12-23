@@ -13,7 +13,8 @@ const DRAFT_ID = /^[A-Za-z0-9-]{1,64}$/;
 /**
  * Asks pages to save their drafts. `flush(webContents)` sends 'mail:flush-drafts' with a number and resolves
  * `{ answered: true, unsaved }` once the page answers it (`done(number, unsaved)`, from 'mail:drafts-flushed': the ids
- * of drafts the service didn't take, kept in the page's own storage until it does), `{ answered: false }` after
+ * of drafts the service didn't take, kept in the page's own storage until it does; one too large to save is
+ * asked about instead, outbox-guard.cjs), `{ answered: false }` after
  * `timeoutMs`, or at once with no page, or one that has died (a page dying while it is asked: `gone()`).
  */
 function createDraftFlush({ timeoutMs = FLUSH_TIMEOUT_MS, timers = { setTimeout, clearTimeout } } = {}) {
