@@ -358,6 +358,8 @@ class ScaleBench {
             batched("start: reads kept (a store from before them, once) or checked (each start after)") { stop -> store.keepReads(stop = stop) }
             timed("start: reads checked (each start after)") { store.keepReads() }
             timed("start: resummarise, every account, once the reads are kept") { ids.forEach { store.resummarise(it) } }
+            timed("start: when each message and file is from kept (a store from before it, once) or checked (each start after)") { store.keepTimeSpans() }
+            timed("start: when each is from checked (each start after)") { store.keepTimeSpans() }
             port = ServerSocket(0).use { it.localPort }
             val server = ApiServer(store, null, port, files = files, search = index, accounts = accounts, firstPages = FirstPages.opened())
             server.start()

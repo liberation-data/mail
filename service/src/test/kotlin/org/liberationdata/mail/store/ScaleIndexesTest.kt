@@ -49,6 +49,19 @@ class ScaleIndexesTest {
     }
 
     @Test
+    fun `the newest mail and files, the unread and the flagged are found by indexes, never by all of an account's (#361)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L)
+            store.searchesBy("MessageaccounttimeSpan", MailStore.MESSAGES_IN_SPANS, within, equalities = 4)
+            store.searchesBy("AttachmentaccounttimeSpan", MailStore.FILES_IN_SPANS, within, equalities = 4)
+            store.searchesBy("Threadaccountunread", MailStore.markedThreadsCypher(unread = true, flagged = false), within, equalities = 4)
+            store.searchesBy("Threadaccountflagged", MailStore.markedThreadsCypher(unread = false, flagged = true), within, equalities = 4)
+            store.searchesBy("Threadaccountflagged", MailStore.markedThreadsCypher(unread = true, flagged = true), within, equalities = 4)
+            store.findsBy("drivine_uq2_Messageid_", MailStore.MESSAGES_TO_NARROW, mapOf("ids" to listOf("m1", "m2")))
+        }
+    }
+
+    @Test
     fun `a store from before the index on account and sender has it made as it opens`() {
         val file = dir.resolve("mail.db")
         MailStore(file).use { store ->
@@ -133,8 +146,8 @@ class ScaleIndexesTest {
             store.searchesBy("Listingthread", MailStore.LISTINGS_OF_THREADS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
             // The check at each start: a place's listings, and an account's threads.
             store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
-            // By account alone, SQLite takes either index that starts with it: the one on account and inConversation (#362), now.
-            store.searchesBy("ThreadaccountinConversation", MailStore.THREADS_TO_LIST, mapOf("a" to acct), equalities = 2)
+            // By any index that starts with the account: each finds the same threads.
+            store.findsBy("drivine_ix2_Threadaccount", MailStore.THREADS_TO_LIST, mapOf("a" to acct))
         }
     }
 
@@ -155,7 +168,8 @@ class ScaleIndexesTest {
             store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_READS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
             store.searchesBy("Messageaccount", MailStore.MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to acct), equalities = 2)
             store.searchesBy("ThreadReadsaccount", MailStore.THREAD_READS_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
-            store.searchesBy("ThreadaccountinConversation", MailStore.THREADS_FOR_READS, mapOf("a" to acct), equalities = 2)
+            // By any index that starts with the account, as THREADS_TO_LIST.
+            store.findsBy("drivine_ix2_Threadaccount", MailStore.THREADS_FOR_READS, mapOf("a" to acct))
         }
     }
 

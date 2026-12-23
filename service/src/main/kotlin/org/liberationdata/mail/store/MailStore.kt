@@ -35,7 +35,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val catalog = SchemaCatalog.fromFragments(
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
-            ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class,
+            ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
             ThreadReadsNode::class, AccountReadsNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
@@ -59,6 +59,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Whether every message and thread has its reads kept ([keepReads]), so the sync's reads use them ([Reads]); until then, every message. */
     @Volatile private var readsKept = false
 
+    /** Whether every message and file has its span ([TimeSpans]), so a search reads the newest by them; until then, all of an account's. */
+    @Volatile private var timeSpansKept = false
+
     init {
         val fresh = pm.query(QuerySpecification.withStatement("MATCH (t:Thread) RETURN t.id LIMIT 1").transform(String::class.java)).isEmpty()
         // A new store lists its threads from the first; one from before listings has them made once ([keepListings]).
@@ -70,6 +73,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         // And what the sync's own reads find ([keepReads]).
         readsKept = count("MATCH (k:ReadsKept {id: \$id}) RETURN count(k)", mapOf("id" to Reads.KEPT)) > 0 ||
             (fresh && transaction { gom.save(ReadsKeptNode(Reads.KEPT)); true })
+        // And for when each message and file is from ([keepTimeSpans]).
+        timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
+            (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
     }
 
     /**
@@ -973,7 +979,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(String::class.java)).sorted()
 
     /**
-     * A one-time pass's work ([keepListings], [keepPeople]): [each] of [ids], [batch] at a time, ending between batches
+     * A one-time pass's work ([keepListings], [keepPeople], [keepTimeSpans]): [each] of [ids], [batch] at a time, ending between batches
      * once [stop] says so. Gives how many were done, and whether all were (the pass's marker is saved then).
      */
     private fun inBatches(ids: List<String>, batch: Int, stop: () -> Boolean, each: (List<String>) -> Unit): Pair<Int, Boolean> {
@@ -2318,27 +2324,61 @@ class MailStore(private val file: Path) : AutoCloseable {
      * none: anyone's), from [since] and before [until] ([org.liberationdata.mail.search.MailSearch]).
      */
     fun newestMessageIds(accounts: Collection<String>, from: Collection<String>, since: Long?, until: Long?, limit: Int): List<Pair<String, String>> =
-        pairs(newestMessageIdsCypher(from.isNotEmpty()), within(accounts, since, until, limit) + ("from" to from.toList()))
+        pairs(newestMessageIdsCypher(from.isNotEmpty()), within(accounts, since, until) + mapOf("from" to from.toList(), "n" to limit))
 
-    /** [accounts]' newest listed files from [since] and before [until], as [newestMessageIds]: what names and kinds each, and no more. */
-    fun newestFiles(accounts: Collection<String>, since: Long?, until: Long?, limit: Int): List<AttachmentNode> =
+    /**
+     * [newestMessageIds] of anyone's, read as they are asked for: a few [TimeSpans] at a time, each found by index. Mail
+     * that comes meanwhile, in a span read already, isn't among them.
+     */
+    fun messageIdsBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis()): Sequence<Pair<String, String>> =
+        if (!timeSpansKept) sequence { yieldAll(newestMessageIds(accounts, emptyList(), since, until, limit)) }
+        else TimeSpans.newestFirst(since, until, now).flatMap { pairs(MESSAGES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
+
+    /** [accounts]' newest listed files, as [messageIdsBySpan]: what names and kinds each, and no more. */
+    fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis()): Sequence<AttachmentNode> =
+        if (!timeSpansKept) sequence { yieldAll(files(NEWEST_FILES, within(accounts, since, until) + ("n" to limit))) }
+        else TimeSpans.newestFirst(since, until, now).flatMap { files(FILES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
+
+    private fun files(cypher: String, params: Map<String, Any?>): List<AttachmentNode> =
         // Made here: thousands read as nodes by Drivine take several times as long.
-        pm.query(QuerySpecification.withStatement(NEWEST_FILES).bind(within(accounts, since, until, limit)).transform(Map::class.java))
+        rows(cypher, params)
             .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
 
-    private fun within(accounts: Collection<String>, since: Long?, until: Long?, limit: Int): Map<String, Any?> =
-        mapOf("accounts" to accounts.toList(), "since" to (since ?: Long.MIN_VALUE), "until" to (until ?: Long.MAX_VALUE), "n" to limit)
+    private fun within(accounts: Collection<String>, since: Long?, until: Long?): Map<String, Any?> =
+        mapOf("accounts" to accounts.toList(), "since" to (since ?: Long.MIN_VALUE), "until" to (until ?: Long.MAX_VALUE))
 
-    /** [accounts]' newest threads that are [unread], [flagged] or both, outside the Trash and Spam. */
-    fun markedThreads(accounts: Collection<String>, unread: Boolean, flagged: Boolean, limit: Int): List<ThreadNode> = pm.query(
-        QuerySpecification.withStatement(markedThreadsCypher(unread, flagged)).bind(mapOf("accounts" to accounts.toList(), "n" to limit))
-            .transform(ThreadNode::class.java),
+    /**
+     * Gives every message and file the span its time is in ([TimeSpans]), where it has none or another: at each start, in
+     * the background, [batch] at a time, each in its own transaction. The first time, for a store from before them; until
+     * it has finished, a search with no words reads all of an account's, as before. After that, for what a Mail from
+     * before them stored meanwhile. Gives how many it changed; ends between batches once [stop] says so, the rest left for the next start.
+     */
+    fun keepTimeSpans(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+        var n = 0
+        for (a in accounts().map { it.id }) for ((all, some, set) in listOf(MESSAGE_SPANS, FILE_SPANS)) {
+            if (stop()) return n
+            fun off(cypher: String, params: Map<String, Any?>) = rows(cypher, params).mapNotNull { r ->
+                val span = TimeSpans.of((r["at"] as Number).toLong())
+                if ((r["s"] as Number?)?.toLong() == span) null else mapOf("id" to r["id"] as String, "s" to span)
+            }
+            val (done, ended) = inBatches(off(all, mapOf("a" to a)).map { it.getValue("id") as String }, batch, stop) { ids ->
+                // Read again in the transaction: one stored meanwhile may be of another time.
+                transaction { off(some, mapOf("ids" to ids)).let { if (it.isNotEmpty()) exec(set, mapOf("rows" to it)) } }
+            }
+            n += done
+            if (!ended) return n
+        }
+        if (!timeSpansKept) {
+            transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)) }
+            timeSpansKept = true
+        }
+        return n
+    }
+
+    /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside the Trash and Spam, newest first. */
+    fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean): List<String> = pm.query(
+        QuerySpecification.withStatement(markedThreadsCypher(unread, flagged)).bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
     )
-
-    /** The ids of every one of [markedThreads]. */
-    fun markedThreadIds(accounts: Collection<String>, unread: Boolean, flagged: Boolean): Set<String> = pm.query(
-        QuerySpecification.withStatement("${markedCypher(unread, flagged)} RETURN t.id").bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
-    ).toSet()
 
     /** Messages from [email], as [name], with [labels]: how many, and when the last came. */
     data class Heard(val email: String, val name: String?, val labels: List<String>, val count: Int, val last: Long)
@@ -2425,6 +2465,17 @@ class MailStore(private val file: Path) : AutoCloseable {
             """.trimIndent(),
         ).bind(mapOf("account" to account, "limit" to limit)).transform(MessageNode::class.java),
     )
+
+    /**
+     * Messages by id with only what narrows a search ([org.liberationdata.mail.search.Narrow]): their thread, time, sender
+     * and labels. Read as plain rows, as thousands are looked through, and whole nodes take several times as long.
+     */
+    fun messagesToNarrow(ids: Collection<String>): List<MessageNode> = if (ids.isEmpty()) emptyList() else rows(MESSAGES_TO_NARROW, mapOf("ids" to ids.toList())).map { m ->
+        MessageNode(
+            id = m["id"] as String, account = m["a"] as String, providerId = "", threadId = m["t"] as String,
+            at = (m["at"] as Number?)?.toLong(), fromEmail = m["e"] as String?, labelIds = (m["l"] as List<*>?)?.map { it as String },
+        )
+    }
 
     fun messages(ids: Collection<String>): List<MessageNode> {
         if (ids.isEmpty()) return emptyList()
@@ -2797,18 +2848,37 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val SENT_BEFORE =
             "MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.at < \$b AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN count(m)"
 
-        /** [newestFiles]. */
-        internal const val NEWEST_FILES =
-            "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
-                "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC LIMIT \$n"
+        /** [messageIdsBySpan], of some [TimeSpans]: each account and span is its own row, found by the index on both. */
+        internal const val MESSAGES_IN_SPANS =
+            "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) " +
+                "WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC"
 
-        private fun markedCypher(unread: Boolean, flagged: Boolean) =
-            "UNWIND \$accounts AS account MATCH (t:Thread {account: account}) WHERE t.mailbox <> 'trash' AND t.mailbox <> 'spam'" +
-                "${if (unread) " AND t.unread = true" else ""}${if (flagged) " AND t.flagged = true" else ""}"
+        private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
+            "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"
 
-        /** [markedThreads]. */
+        /** [filesBySpan], in a store whose spans aren't kept yet. */
+        internal const val NEWEST_FILES = "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) $WHICH_FILES LIMIT \$n"
+
+        /** [filesBySpan], of some [TimeSpans]. */
+        internal const val FILES_IN_SPANS = "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (a:Attachment {account: account, timeSpan: span}) $WHICH_FILES"
+
+        /** [keepTimeSpans]: an account's messages or files, those of some ids, and the setting of theirs. */
+        private val MESSAGE_SPANS = spansOf("Message")
+        private val FILE_SPANS = spansOf("Attachment")
+
+        private fun spansOf(label: String): Triple<String, String, String> {
+            val rows = "WHERE n.at IS NOT NULL RETURN {id: n.id, at: n.at, s: n.timeSpan}"
+            return Triple("MATCH (n:$label {account: \$a}) $rows", "UNWIND \$ids AS id MATCH (n:$label {id: id}) $rows", "UNWIND \$rows AS r MATCH (n:$label {id: r.id}) SET n.timeSpan = r.s")
+        }
+
+        /** [messagesToNarrow]. */
+        internal const val MESSAGES_TO_NARROW =
+            "UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN {id: m.id, a: m.account, t: m.threadId, at: m.at, e: m.fromEmail, l: m.labelIds}"
+
+        /** [markedThreadIds], by the index on account and the mark (for both, the flag: fewer have it). */
         internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean) =
-            "${markedCypher(unread, flagged)} RETURN properties(t) ORDER BY t.lastAt DESC, t.id DESC LIMIT \$n"
+            "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE t.mailbox <> 'trash' AND t.mailbox <> 'spam'" +
+                "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
 
         /** [heardFrom]. */
         internal const val HEARD_FROM =

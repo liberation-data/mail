@@ -95,6 +95,8 @@ data class AccountNode(
 // What the content fetch and the threading headers' reading take next, found by an equality ([Reads], #362).
 @RangeIndex(properties = ["account", "unbodiedSpan"])
 @RangeIndex(properties = ["account", "threadingUnread"])
+// By when, for a search with a date and no words (#361).
+@RangeIndex(properties = ["account", "timeSpan"])
 data class MessageNode(
     @NodeId @Unique val id: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
@@ -168,6 +170,8 @@ data class MessageNode(
     val unbodiedSpan: Long? = null,
     /** Fetched, its threading headers not read ([MailStore.threadingUnread]): true, else null. Kept by the store ([Reads.threadingUnread]). */
     val threadingUnread: Boolean? = null,
+    /** The span [at] is in ([TimeSpans]), worked out from it here; null on mail stored before they were kept, until [MailStore.keepTimeSpans] has run. */
+    val timeSpan: Long? = at?.let(TimeSpans::of),
 )
 
 /**
@@ -185,6 +189,9 @@ data class MessageIdNode(
 @RangeIndex(properties = ["account", "mailbox", "lastAt"])
 // The threads of an account in a conversation with others, found by an equality ([MailStore.threadingComparison], #362).
 @RangeIndex(properties = ["account", "inConversation"])
+// The unread and the flagged, for a search for them (#361).
+@RangeIndex(properties = ["account", "unread"])
+@RangeIndex(properties = ["account", "flagged"])
 data class ThreadNode(
     @NodeId @Unique val id: String,
     val account: String,
@@ -291,6 +298,12 @@ data class CorrespondentNode(
     /** How many times sent mail went to it (To and Cc), and the newest's time. */
     val written: Long,
     val writtenLast: Long? = null,
+)
+
+/** That every message and file has its span, by the rules of [id] ([TimeSpans.KEPT]): in a store from before them not all have till [MailStore.keepTimeSpans] has run. */
+@NodeFragment(labels = ["TimeSpansKept"])
+data class TimeSpansKeptNode(
+    @NodeId @Unique val id: String,
 )
 
 /** That every thread has its [ThreadPeopleNode], by the rules of [id] ([People.KEPT]): a store from before them has none till [MailStore.keepPeople] has run. */
@@ -404,6 +417,8 @@ data class LabelNode(
  * directory ([ContentFiles]).
  */
 @NodeFragment(labels = ["Attachment"])
+// By when, for a search for a kind of file with no words (#361).
+@RangeIndex(properties = ["account", "timeSpan"])
 data class AttachmentNode(
     @NodeId @Unique val id: String,
     @RangeIndex val messageId: String,
@@ -437,6 +452,8 @@ data class AttachmentNode(
      * that again. Null until then, and on every part an older Mail kept, so those are read once too.
      */
     val replyRead: Boolean? = null,
+    /** The span [at] is in, as [MessageNode.timeSpan]. */
+    val timeSpan: Long? = at?.let(TimeSpans::of),
 )
 
 /**

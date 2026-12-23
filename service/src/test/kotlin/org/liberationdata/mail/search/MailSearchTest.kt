@@ -186,6 +186,76 @@ class MailSearchTest {
     }
 
     @Test
+    fun `a page whose read failed is read from the start when asked again, none left out (#361)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L + i, bo, "heron")
+        var fails = false
+        val failing = object : Search by index {
+            override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking {
+                val all = index.ranking(query, now, since, until)
+                return Ranking { n -> all.next(n).also { if (fails) throw IllegalStateException("the disk") } }
+            }
+        }
+        val by = MailSearch(store, failing, batch = 2)
+        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000).map { it.thread.id }
+        assertEquals(all.take(2), by.find(setOf(acct), "heron", Narrow(), 2, now = 20_000).map { it.thread.id })
+        fails = true
+        assertFailsWith<IllegalStateException> { by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000) }
+        fails = false
+        assertEquals(all.drop(2), by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000).map { it.thread.id })
+    }
+
+    @Test
+    fun `a page after the first gives its threads as they are now, without those gone or that no longer match (#361)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = listOf("INBOX", "UNREAD"))
+        val cases = listOf("" to Narrow(unread = true), "" to Narrow(from = setOf(bo), unread = true), "" to Narrow(since = 9000, unread = true), "heron" to Narrow(unread = true))
+        // All nine are read for the first page, or two at a time, so the others not yet when they change.
+        val searches = listOf(search, MailSearch(store, index, batch = 2))
+        for (by in searches) {
+            val firsts = cases.map { (words, narrow) -> by.find(setOf(acct), words, narrow, 2, now = 20_000).map { it.thread.id } }
+            assertEquals(List(cases.size) { listOf("heron1", "heron2").map { Ids.thread(acct, it) } }, firsts)
+        }
+        // Since then: one read, one deleted, one flagged.
+        store.setLabels(acct, mapOf(Ids.message(acct, "d3") to setOf("INBOX"), Ids.message(acct, "d6") to setOf("INBOX", "UNREAD", "STARRED")))
+        store.deleteMessages(listOf(Ids.message(acct, "d4")))
+        for (by in searches) for ((words, narrow) in cases) {
+            fun page(offset: Int) = by.find(setOf(acct), words, narrow, 3, offset = offset, now = 20_000).map { it.thread.id.substringAfterLast(':') to it.thread.flagged }
+            // Asked for twice, it is the same page, and the next follows on from it.
+            repeat(2) { assertEquals(listOf("heron5" to false, "heron6" to true, "heron7" to false), page(2), "'$words' $narrow") }
+            assertEquals(listOf("heron8", "heron9"), page(5).map { it.first }.filter { it.startsWith("heron") }, "'$words' $narrow")
+        }
+    }
+
+    @Test
+    fun `pages of one search asked for at the same time are each as they are one after another (#361)`() {
+        for (i in 1..60) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = listOf("INBOX", "UNREAD"))
+        for ((words, narrow) in listOf("" to Narrow(unread = true), "" to Narrow(since = 9000), "heron" to Narrow())) {
+            val by = MailSearch(store, index, batch = 3)
+            val all = search.find(setOf(acct), words, narrow, 1000, now = 20_000).map { it.thread.id }
+            by.find(setOf(acct), words, narrow, 5, now = 20_000)
+            val pages = (5 until 60 step 5).toList().parallelStream().map { by.find(setOf(acct), words, narrow, 5, offset = it, now = 20_000).map { f -> f.thread.id } }.toList()
+            assertEquals(all.drop(5).take(55), pages.flatten(), "'$words' $narrow")
+        }
+    }
+
+    @Test
+    fun `a sender with more mail than is read at once still narrows the words, without their ids (#361)`() {
+        for (files in listOf(false, true)) for (by in listOf(search, MailSearch(store, index, scan = 1))) {
+            assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(from = setOf(ada)), by = by, files = files).toSet(), "$files")
+        }
+    }
+
+    @Test
+    fun `a thread's older matches are named with its newest, though a page of threads comes between (#361)`() {
+        mail("old", "album", 10_000, bo, "The first", "first.jpg" to "image/jpeg")
+        for (i in 1..70) mail("e$i", "each$i", 10_000L + i, bo, "One", "one.jpg" to "image/jpeg")
+        mail("new", "album", 20_000, bo, "The last", "last.jpg" to "image/jpeg")
+        for (narrow in listOf(Narrow(kind = HasFile.PHOTO), Narrow(since = 9000), Narrow(from = setOf(bo), since = 9000))) {
+            val album = search.find(setOf(acct), "", narrow, 2).first()
+            assertEquals(listOf("new", "old").map { Ids.message(acct, it) }, album.messages.toList(), "$narrow")
+        }
+    }
+
+    @Test
     fun `words with no letter or digit find nothing, narrowed or not`() {
         for (narrow in listOf(Narrow(), Narrow(since = 1), Narrow(kind = HasFile.PDF))) assertEquals(emptyList(), found("?!", narrow))
     }
@@ -366,16 +436,17 @@ class MailSearchTest {
 
     @Test
     fun `with no words each read finds an account's nodes by index, never by a scan of every node of the label`() {
-        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10)
+        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10, "spans" to listOf(0L, 1L))
         val reads = listOf(
             MailStore.LISTED_FILES to "Attachmentaccount",
             MailStore.NEWEST_FILES to "Attachmentaccount",
             MailStore.newestMessageIdsCypher(false) to "Messageaccount",
             MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",
-            // By account: SQLite takes either index on Thread that starts with it (the one on account and inConversation, #362).
-            MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccount",
-            MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccount",
-            MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccount",
+            MailStore.MESSAGES_IN_SPANS to "MessageaccounttimeSpan",
+            MailStore.FILES_IN_SPANS to "AttachmentaccounttimeSpan",
+            MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
+            MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
+            MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",
         )
         for ((q, name) in reads) {
             val plan = store.planOf(q, params)

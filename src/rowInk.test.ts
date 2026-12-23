@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { contrast, deskCap, holdLightness, mailAccent, mailCss } from './contrastTesting'
+import { contrast, deskCap, deskDarkToken, deskToken, hex, holdLightness, mailAccent, mailCss } from './contrastTesting'
 
 /* #303: the selected row's text is ink, never muted, and holds 4.5:1 on the focused fill (HIG §2 Colour). */
 
@@ -29,6 +29,24 @@ describe('the selected row', () => {
   it('reads ink for muted, focused or not', () => {
     expect(css).toMatch(/\n\.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-ink\);/)
     expect(css).toMatch(/\n\.list:focus-visible \.row\[aria-selected="true"\] \.swipe-content \{[^}]*--desk-muted: var\(--desk-on-accent\);/)
+  })
+})
+
+describe('a row’s flag', () => {
+  const colour = (name: string) => hex(new RegExp(`--${name}: (#[0-9a-f]{6});`).exec(css)![1]!)
+
+  it('stands out 3:1 or more on the row, in light and in dark (HIG §2 Colour, #384)', () => {
+    expect(css).toMatch(/\n\.flag-mark \{\s*color: var\(--mail-flag-mark\);/)
+    expect(contrast(colour('mail-flag-mark'), deskToken('surface'))).toBeGreaterThanOrEqual(3)
+    // Dark, the system's or chosen, has the flag's own colour.
+    const own = '--mail-flag-mark: var\\(--mail-flag\\);'
+    expect(css).toMatch(new RegExp(`@media \\(prefers-color-scheme: dark\\) \\{\\s*:root:not\\(\\[data-theme="light"\\]\\) \\{\\s*${own}`))
+    expect(css).toMatch(new RegExp(`\\n:root\\[data-theme="dark"\\] \\{\\s*${own}`))
+    expect(contrast(colour('mail-flag'), deskDarkToken('surface'))).toBeGreaterThanOrEqual(3)
+  })
+
+  it('is drawn in the row’s ink on the selection', () => {
+    expect(css).toMatch(/\n\.row\[aria-selected="true"\] :is\(\.flag-mark, \.link\) \{\s*color: inherit;/)
   })
 })
 
