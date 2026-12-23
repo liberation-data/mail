@@ -77,6 +77,9 @@ export async function launch(dir, more = {}) {
   const app = spawn(process.execPath, [XVFB_RUN, '-s', '-screen 0 1600x1000x24', require('electron'), '-r', profile, '--inspect=0', '--no-sandbox', '--ozone-platform=x11', '--password-store=basic', '--mute-audio', root], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   const it = { app, output: '', kill: () => { try { process.kill(-app.pid, 'SIGKILL') } catch { /* gone already */ } } }
   for (const stream of [app.stdout, app.stderr]) stream.on('data', d => (it.output += d))
+  // Detached, so a signal to this script doesn't reach it: killed as this process exits, if still running then.
+  process.on('exit', it.kill)
+  app.on('exit', () => process.off('exit', it.kill))
   it.exited = new Promise(resolve => app.on('exit', resolve))
   it.said = text => it.output.split(text).length - 1
   /** How long it takes to quit from now, its process gone too. */

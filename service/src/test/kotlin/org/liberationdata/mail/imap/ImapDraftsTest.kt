@@ -118,7 +118,7 @@ class ImapDraftsTest {
     private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
 
     /** A draft another app put in Drafts, its Message-ID [messageId]. */
-    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null) {
+    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null, without: Boolean = false) {
         val m = MimeMessage(session).apply {
             setFrom(InternetAddress(email))
             setRecipients(Message.RecipientType.TO, "tess@example.com")
@@ -136,7 +136,7 @@ class ImapDraftsTest {
                 setText("written on the phone")
             }
             saveChanges()
-            setHeader("Message-ID", messageId)
+            if (without) removeHeader("Message-ID") else setHeader("Message-ID", messageId)
         }
         folder("Drafts").appendMessage(m, flags, Date())
     }
@@ -737,6 +737,207 @@ class ImapDraftsTest {
                     done.countDown()
                     round.join(20_000)
                 }
+            }
+        }
+    }
+
+    /** A relay before GreenMail, and an uploader through it, its draft's first copy made; [then], given how to keep the draft again. */
+    private fun losing(files: Boolean, lacking: Set<String> = emptySet(), then: (ImapProxy, DraftUploader, (Long) -> Unit) -> Unit) {
+        filing()
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }, lacking = lacking), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    retryMillis = listOf(0), checkEveryMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                val keep = { rev: Long -> if (files) saveWithFile(rev) else save(rev); Unit }
+                keep(1)
+                up.round()
+                assertEquals(1, drafts().size)
+                then(proxy, up, keep)
+            }
+        }
+        store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+        for (name in listOf("Drafts", "Sent")) folder(name).deleteAllMessages()
+        sync()
+    }
+
+    private fun listed() = store.threads(acct, Place.DRAFTS, 10, null).size
+
+    @Test
+    fun `a new version whose answer was lost is one draft in the end, whichever answer it was (#388)`() {
+        for (files in listOf(false, true)) for (lacking in listOf(emptySet(), setOf("UIDPLUS"))) for (what in listOf("APPEND", "STORE", "EXPUNGE")) losing(files, lacking) { proxy, up, keep ->
+            proxy.losesAnswerTo = what
+            keep(2)
+            up.round()
+            assertNull(proxy.losesAnswerTo, "$what wasn't sent")
+            assertNotNull(copy()!!.making, "$what, files: $files")
+            // Seen by a sync before it is settled.
+            sync()
+            val messageId = copy()!!.messageId
+            up.round(all = true)
+            val told = "$what, files: $files, lacking: $lacking, $logged"
+            assertEquals(1, drafts().size, told)
+            assertEquals(2, copy()!!.rev, told)
+            assertNull(copy()!!.making, told)
+            assertEquals(messageId, copy()!!.messageId, told)
+            // Nor is one left marked deleted: without UIDPLUS, none after it could be expunged either.
+            assertEquals(1, folder("Drafts").messages.size, told)
+            sync()
+            assertEquals(0, listed(), told)
+        }
+    }
+
+    @Test
+    fun `words put back as the older version had them, the newer one's lost answer looked for since - the copy says them again (#388)`() = losing(files = true) { proxy, up, _ ->
+        proxy.losesAnswerTo = "EXPUNGE"
+        saveWithFile(2, "Other words")
+        up.round()
+        saveWithFile(3, "Draft 1")
+        up.round(all = true)
+        fun words(p: jakarta.mail.Part): String = when (val c = p.content) {
+            is jakarta.mail.Multipart -> (0 until c.count).joinToString { words(c.getBodyPart(it)) }
+            else -> c.toString()
+        }
+        val there = words(MimeMessage(session, java.io.ByteArrayInputStream(java.io.ByteArrayOutputStream().also { drafts().single().mimeMessage.writeTo(it) }.toByteArray())))
+        assertTrue("Draft 1" in there && "Other words" !in there, there)
+        assertEquals(3, copy()!!.rev)
+    }
+
+    @Test
+    fun `a draft taken from another app is as it was opened, a new version's answer lost - also one with no Message-ID, or taken before that was noted (#388)`() {
+        for (messageId in listOf("<phone-1@example.com>", null)) for (noted in listOf(true, false)) for (what in listOf("APPEND", "EXPUNGE")) losing(files = false) { proxy, up, _ ->
+            val told = "$what, $messageId, noted: $noted"
+            elsewhere("From the phone", messageId ?: "<none@example.com>", without = messageId == null)
+            sync()
+            val phone = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+            val other = "d0000000-0000-4000-8000-000000000002"
+            fun edit(rev: Long) = store.saveDraftIfNewer(DraftNode(id = other, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Edited $rev", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = phone.id))
+            proxy.losesAnswerTo = what
+            edit(1)
+            up.round(all = true)
+            assertNotNull(copy(other)!!.making, told)
+            if (!noted) store.execForTest("MATCH (d:Draft {id: '$other'}) SET d.adopted = NULL")
+            // A draft taken before that was noted is told from Mail's own by its Message-ID, so one with none can't be.
+            if (noted || messageId != null) assertTrue(up.asOpened(other, phone.id, phone.messageId).same, told)
+            up.round(all = true)
+            assertEquals(setOf("Plans", "Edited 1"), drafts().map { it.mimeMessage.subject }.toSet(), told)
+            assertEquals(2, drafts().size, told)
+        }
+    }
+
+    @Test
+    fun `a new version whose answer was lost goes with its draft, discarded before it was looked for (#388)`() {
+        for (files in listOf(false, true)) losing(files) { proxy, up, keep ->
+            proxy.losesAnswerTo = "APPEND"
+            keep(2)
+            up.round()
+            assertEquals(2, drafts().size)
+            store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+            up.round(all = true)
+            assertEquals(0, drafts().size)
+            assertNull(copy())
+        }
+    }
+
+    @Test
+    fun `a new version whose answer was lost goes, and another app's edit of the draft with its Message-ID stays (#388)`() = losing(files = false) { proxy, up, keep ->
+        val before = copy()!!
+        proxy.losesAnswerTo = "APPEND"
+        keep(2)
+        up.round()
+        elsewhere("From the phone", before.messageId!!)
+        expunge(ImapFolders.parse(before.serverId!!)!!.third)
+        up.round(all = true)
+        assertEquals(setOf("From the phone", "Plans"), drafts().map { it.mimeMessage.subject }.toSet())
+        assertEquals(2, drafts().size)
+        assertNotEquals(before.messageId, copy()!!.messageId)
+        sync()
+        assertEquals(1, listed())
+    }
+
+    @Test
+    fun `the older version sent by another app before the newer one's lost answer is looked for - known as sent (#388)`() = losing(files = false) { proxy, up, keep ->
+        val before = copy()!!
+        proxy.losesAnswerTo = "APPEND"
+        keep(2)
+        up.round()
+        folder("Sent").appendMessage(MimeMessage(session, java.io.ByteArrayInputStream("Message-ID: ${before.messageId}\r\nSubject: Plans\r\n\r\nHi\r\n".toByteArray())), Flags(Flags.Flag.SEEN), Date())
+        expunge(ImapFolders.parse(before.serverId!!)!!.third)
+        up.round(all = true)
+        // What was written here since is kept, as a draft of its own: one there, not carrying what was sent.
+        assertEquals(1, drafts().size)
+        assertNotEquals(before.messageId, copy()!!.messageId)
+        assertEquals(2, copy()!!.rev)
+    }
+
+    @Test
+    fun `signed out of as a new version with a file goes up, one draft is left there (#388)`() = listOf(emptySet(), setOf("UIDPLUS")).forEach { lacking ->
+        store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+        folder("Drafts").deleteAllMessages()
+        val up = filing()
+        saveWithFile(1)
+        up.round()
+        val signedOut = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            val going = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            val server = ImapDrafts(going, store, acct, lacking = lacking)
+            val m = org.liberationdata.mail.gmail.Outgoing.written(
+                org.liberationdata.mail.gmail.OutgoingMessage(
+                    from = Address(email, null), to = emptyList(), subject = "Plans, again", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true,
+                    files = store.outgoing(listOf("plan.pdf")).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) },
+                ),
+            )
+            proxy.onAppend = { going.end(); signedOut.countDown() }
+            server.replace(copy()!!.let { org.liberationdata.mail.drafts.CopyHandle(it.serverId, null, it.messageId!!) }, org.liberationdata.mail.drafts.CopyMessage(m, null))
+            assertEquals(0, signedOut.count)
+        }
+        assertEquals(1, drafts().size)
+        assertEquals("Plans, again", drafts().single().mimeMessage.subject)
+    }
+
+    @Test
+    fun `signed out of as a new version without files goes over the account's own connection, one draft is left there (#388)`() = losing(files = false) { proxy, _, _ ->
+        ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { going ->
+            val m = org.liberationdata.mail.gmail.Outgoing.written(
+                org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans, again", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true),
+            )
+            val signOut = Thread { going.end() }.apply { isDaemon = true }
+            // The sign-out waits for the APPEND before the server has it, so it is next when that is answered.
+            proxy.onAppend = {
+                signOut.start()
+                val until = System.nanoTime() + 20_000_000_000
+                while (signOut.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(5)
+            }
+            ImapDrafts(going, store, acct).replace(copy()!!.let { org.liberationdata.mail.drafts.CopyHandle(it.serverId, null, it.messageId!!) }, org.liberationdata.mail.drafts.CopyMessage(m, null))
+            signOut.join(20_000)
+            assertTrue(!signOut.isAlive && going.ended)
+        }
+        assertEquals(listOf("Plans, again"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `signed out of as the folder is opened for a new version, one draft is left there, whichever comes first (#388)`() = losing(files = false) { proxy, _, _ ->
+        repeat(20) { n ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { going ->
+                val m = org.liberationdata.mail.gmail.Outgoing.written(
+                    org.liberationdata.mail.gmail.OutgoingMessage(from = Address(email, null), to = emptyList(), subject = "Plans $n", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true),
+                )
+                val signOut = Thread { going.end() }.apply { isDaemon = true }
+                proxy.onSelect = {
+                    proxy.onSelect = {}
+                    signOut.start()
+                    val until = System.nanoTime() + 20_000_000_000
+                    while (signOut.state != Thread.State.BLOCKED && System.nanoTime() < until) Thread.sleep(5)
+                }
+                val there = drafts().single()
+                val h = org.liberationdata.mail.drafts.CopyHandle(ImapFolders.providerId(org.liberationdata.mail.store.FolderRole.DRAFTS, folder("Drafts").uidValidity, there.uid), null, copy()!!.messageId!!)
+                // Signed out first, nothing is sent: the older one stays.
+                val put = runCatching { ImapDrafts(going, store, acct).replace(h, org.liberationdata.mail.drafts.CopyMessage(m, null)) }
+                signOut.join(20_000)
+                assertTrue(!signOut.isAlive && going.ended)
+                assertEquals(listOf(if (put.isSuccess) "Plans $n" else there.mimeMessage.subject), drafts().map { it.mimeMessage.subject }, "${put.exceptionOrNull()}")
             }
         }
     }

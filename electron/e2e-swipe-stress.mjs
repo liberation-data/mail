@@ -97,6 +97,9 @@ export async function swipeStress() {
   const test = async body => (await fetch(`${url}/test`, body ? { method: 'POST', body: JSON.stringify(body) } : {})).json()
   const table = {}
   let mail = null
+  // Stopped on a signal too, which `finally` doesn't see: exiting kills the app (launch) and the service.
+  process.on('exit', () => service.kill())
+  for (const [signal, number] of [['SIGINT', 2], ['SIGTERM', 15], ['SIGHUP', 1]]) process.once(signal, () => process.exit(128 + number))
   try {
     await svc.waitForService(url)
     // A fresh app for each play: after a long one slowed down, DevTools' input to the page stopped arriving...
@@ -106,7 +109,9 @@ export async function swipeStress() {
         await mail.exited
       }
       // ...and a profile of its own: one kept from the last play kept what that play had done to the list (a short path: Chromium's socket in it has a limit).
-      mail = await launch(mkdtempSync(join(e2eFolder(), 'p-')), { MAIL_SWIPE_LOG: '1', MAIL_DB: join(dir, 'mail.db') })
+      const profile = mkdtempSync(join(e2eFolder(), 'p-'))
+      const homes = { HOME: profile, XDG_DATA_HOME: join(profile, 'data'), XDG_CACHE_HOME: join(profile, 'cache'), XDG_STATE_HOME: join(profile, 'state') }
+      mail = await launch(profile, { ...homes, MAIL_SWIPE_LOG: '1', MAIL_DB: join(dir, 'mail.db') })
       await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN}`), 'Mail’s list')
       await new Promise(r => setTimeout(r, 1000))
       await mail.main(`{

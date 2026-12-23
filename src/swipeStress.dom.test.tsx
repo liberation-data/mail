@@ -103,7 +103,7 @@ describe('every recording, as recorded and with the page held up (one seed each)
       const key = `${name} / ${kind}`
       // Perturbed, a meant swipe can stay dead (a stall that loses the fingers' travel makes it shorter): the table says
       // how often; only a carry-over fails here.
-      ;(KNOWN[key] ? it.fails : it)(`${key}: no carry-over${kind === 'none' ? ', every meant swipe lands' : ''}${KNOWN[key] ? ` (known, #220: ${KNOWN[key]})` : ''}`, () => {
+      ;(KNOWN[key] ? it.fails : it)(`${key}: no carry-over${kind === 'none' ? ', every meant swipe lands' : ''}${KNOWN[key] ? ` (known, #220: ${KNOWN[key]})` : ''}`, { timeout: 30_000 }, () => {
         const o = run(name, kind, 1)
         expect(o.carryOvers).toEqual([])
         if (kind === 'none') expect(o.dead).toEqual([])

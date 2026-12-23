@@ -391,12 +391,13 @@ class ImapOutbox(
     }
 
     /**
-     * APPENDs [mime] to [name], \Seen: its UID from APPENDUID (UIDPLUS), else found by its Message-ID. On the open folder's
-     * own connection: on the store's, which is asked whether it still works before any use, all the account's reading would wait for it.
+     * APPENDs [mime] to [name], \Seen: its UID from APPENDUID (UIDPLUS), else found by its Message-ID. One with files, which can
+     * take minutes, on a connection of its own ([ImapConnection.upload]), so the account's reading never waits for it.
      */
     private fun append(name: String, mime: MimeMessage, messageId: String): Long? {
         mime.setFlags(Flags(Flags.Flag.SEEN), true)
-        val appended = connection.folder(name) { f -> f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 } }
+        fun put(f: IMAPFolder) = f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 }
+        val appended = if (mime is FilesMime) connection.upload(name, block = ::put) else connection.folder(name, ::put)
         return appended ?: connection.folder(name) { f -> find(f, messageId) }
     }
 

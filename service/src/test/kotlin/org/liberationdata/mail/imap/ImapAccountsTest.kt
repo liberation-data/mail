@@ -229,9 +229,11 @@ class ImapAccountsTest {
             }
             // Many asking at once (a batch of bodies): one sign-in, not one each.
             answer = "[UNAVAILABLE] Temporary authentication failure"
-            asked.set(0)
-            ImapConnection(settings, { password }).use { c -> repeat(20) { assertFalse(assertFailsWith<ImapSignInException> { c.store() }.refused) } }
-            assertEquals(1, asked.get())
+            for (use in listOf<(ImapConnection) -> Unit>({ it.store() }, { c -> c.withFolder("INBOX") { } }, { c -> c.upload("INBOX") { } })) {
+                asked.set(0)
+                ImapConnection(settings, { password }).use { c -> repeat(20) { assertFalse(assertFailsWith<ImapSignInException> { use(c) }.refused) } }
+                assertEquals(1, asked.get())
+            }
         }
     }
 
