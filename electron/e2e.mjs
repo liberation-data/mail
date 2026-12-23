@@ -140,6 +140,10 @@ const alive = pid => {
 /** Runs the app once, to its own quit, and answers what it reported (main.cjs runE2E). */
 async function runApp(dir, name, extraEnv = {}) {
   const result = join(dir, `${name}.json`)
+  // The app's log (main.cjs), in case its output doesn't reach this script, or not all of it before the app's exit is
+  // told: only what this run adds to it.
+  const appLog = join(tmpdir(), `liberation-mail-${userInfo().username}.log`)
+  const logFrom = existsSync(appLog) ? statSync(appLog).size : 0
   const env = {
     ...process.env,
     MAIL_DB: join(dir, 'mail.db'),
@@ -195,7 +199,7 @@ async function runApp(dir, name, extraEnv = {}) {
   if (!existsSync(result)) throw new Error(`The app (exit ${code}) wrote no result:\n${output}`)
   const json = JSON.parse(readFileSync(result, 'utf8'))
   if (!json.ok) throw new Error(`The app failed: ${json.error}\n${output}`)
-  return { ...json, output }
+  return { ...json, output, log: existsSync(appLog) ? readFileSync(appLog).subarray(logFrom).toString('utf8') : '' }
 }
 
 /**
@@ -254,7 +258,7 @@ async function owned() {
   while (alive(r.servicePid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200))
   assert.equal(alive(r.servicePid), false, `the service (pid ${r.servicePid}) stopped when the app quit`)
   // By a shutdown of its own, which takes its drafts to their accounts, not ended outright: asked, as Windows has no SIGTERM (#483).
-  if (windows) assert.match(r.output, /The Mail service exited: code 0\b/, `the service shut itself down:\n${r.output}`)
+  if (windows) assert.match(r.output + r.log, /The Mail service exited: code 0\b/, `the service shut itself down:\n${r.output}\n${r.log}`)
   console.log(`ok - ${packaged ? `packaged app ${r.version}` : 'own service'}: started on port ${r.service.port}, window "${r.windowTitle}" (page "${r.title}"), stopped at quit`)
   if (windows) {
     checkOwnerOnly(dir)
@@ -307,9 +311,6 @@ async function bundledClient() {
   // The JVM takes user.home from the system's user account, not $HOME: a temp one keeps a client of the person's own
   // (~/.config/mail/client_secret.json) out of it. MAIL_JAVA_OPTS is split on spaces (service.cjs jvmOptions).
   assert.doesNotMatch(dir, /\s/, `the temp folder for user.home has no spaces: ${dir}`)
-  // The app's log (main.cjs), in case its output doesn't reach this script: only what this run adds to it.
-  const appLog = join(tmpdir(), `liberation-mail-${userInfo().username}.log`)
-  const logFrom = existsSync(appLog) ? statSync(appLog).size : 0
   const r = await runApp(dir, 'bundled-client', {
     MAIL_OAUTH_CLIENT: undefined,
     MAIL_JAVA_OPTS: [process.env.MAIL_JAVA_OPTS, `-Duser.home=${dir}`].filter(Boolean).join(' '),
@@ -317,7 +318,7 @@ async function bundledClient() {
   // Lines about the client file only: its path, never what is in it (GoogleSignIn.kt findOAuthClient).
   const about = text => text.split(/\r?\n/).filter(line => /Google client file|OAuth client in/.test(line))
   let said = about(r.output)
-  if (!said.length && existsSync(appLog)) said = about(readFileSync(appLog).subarray(logFrom).toString('utf8'))
+  if (!said.length) said = about(r.log)
   const using = said.map(line => / OAuth client in (.+)$/.exec(line.trim())?.[1]).find(Boolean)
   assert.ok(using, `the service says which OAuth client it signs in with: ${JSON.stringify(said)}`)
   assert.equal(realpathSync(using), realpathSync(file), `the service signs in with the bundled client: ${JSON.stringify(said)}`)
