@@ -147,7 +147,8 @@ const REST_MS = 250
  * that travel, so a swipe loses none of it. Two stray notches, 11 ms apart, a while after a scroll, opened a row to
  * Flag (#488, swipe-capture-53): in the recordings (src/fixtures) every swipe a person made went three notches (144 px)
  * or more before it ended, the shortest exactly three (two in capture 53), and a sideways run inside a scroll was two
- * notches at most bar one. A gesture after a commit that `startsAgain` has passed is past it already; a step that
+ * notches at most bar one. A gesture that `startsAgain` starts while the commit's glide could still be
+ * going (SPENT_MAX_MS) is past it already, but not one long after, when two notches are as stray as ever; a step that
  * isn't a notch (a trackpad's) ends the wait.
  */
 const MOVE_NOTCHES = 3
@@ -208,7 +209,7 @@ export interface Gesture {
   dx: number
   n: number
   last: number
-  /** Travel across so far, px before wheelStep, for MOVE_NOTCHES: Infinity once a swipe after a commit `startsAgain`. */
+  /** Travel across so far, px before wheelStep, for MOVE_NOTCHES: Infinity in one begun soon after a commit (see MOVE_NOTCHES). */
   across: number
   /** The row the gesture began on: only it swipes. */
   row: object | null
@@ -401,7 +402,7 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     // `tail` that shows it.
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     const same = g.notched === true && now - g.last <= SPENT_MAX_MS
-    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
+    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent && now - g.spent.at <= SPENT_MAX_MS ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
   }
   if (raw && g.notched === null && dt >= MIN_DT) {
     if (!isNotch(raw)) g.notched = false

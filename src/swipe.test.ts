@@ -65,6 +65,23 @@ describe('lockAxis', () => {
     expect(lockAxis(v, 42, 0, 11, row, 48)).toBeNull()
     expect(lockAxis(v, 0, 48, 22, row, 0)).toBe('y')
   })
+  it('after a commit, only a new gesture within the glide’s time is past the three notches: long after, two are stray still (#488)', () => {
+    const committed = () => {
+      const g = newGesture()
+      lockAxis(g, -48, 0, 0, row)
+      lockAxis(g, -96, 0, 11, row)
+      spend(g, -1)
+      return g
+    }
+    // Turned back at once: fingers, and two notches of them decide.
+    const back = committed()
+    lockAxis(back, 48, 0, 100, row)
+    expect(lockAxis(back, 48, 0, 111, row)).toBe('x')
+    const later = committed()
+    expect(lockAxis(later, 48, 0, 10_000, row)).toBeNull()
+    expect(lockAxis(later, 48, 0, 10_011, row)).toBeNull()
+    expect(lockAxis(later, 48, 0, 10_022, row)).toBe('x')
+  })
   it('a gesture that sent its row away moves no other row, through any pause, until a new swipe speeds up', () => {
     const row = {}
     const next = {}
