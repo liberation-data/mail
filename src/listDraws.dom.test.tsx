@@ -142,9 +142,12 @@ describe('the list draws', () => {
   it('in Sent, the picture of who it went to, from their own newest message in it; theirs on their page too (#34)', async () => {
     const sent = thread('sent', { mailbox: 'sent', messages: [message('a', { from: 'bank', picture: '/api/pictures/x' }), message('b', { from: 'me', to: ['bank'], at: '2026-12-14T03:00:00.000Z' })] })
     const alone = thread('alone', { mailbox: 'sent' }, { from: 'me', to: ['bank'] })
-    render(list([sent, alone]))
+    const { rerender } = render(list([sent, alone]))
     expect(option('sent').querySelector('.avatar img')?.getAttribute('src')).toBe('/api/pictures/x')
     expect(option('alone').querySelector('.avatar img')).toBeNull()
+    // Another in the conversation that only claims to be from there: the row is drawn again, without it.
+    rerender(list([{ ...sent, messages: [sent.messages[0]!, message('c', { from: 'bank', at: '2026-12-14T02:30:00.000Z' }), sent.messages[1]!] }, alone]))
+    expect(option('sent').querySelector('.avatar img')).toBeNull()
     cleanup()
 
     replaceThreads([sent])
@@ -152,6 +155,10 @@ describe('the list draws', () => {
       render(<App />)
       act(() => void desk.open('person', { route: 'bank' }))
       await waitFor(() => expect(document.querySelector('.person-head .avatar img')?.getAttribute('src')).toBe('/api/pictures/x'))
+      // A newer one that only claims to be from there takes it away, though it is in the Trash, which the page doesn't list.
+      act(() => replaceThreads([sent, thread('claimed', { mailbox: 'trash' }, { from: 'bank', at: '2026-12-14T04:00:00.000Z' })]))
+      expect(document.querySelector('.person-head .avatar')).not.toBeNull()
+      expect(document.querySelector('.person-head .avatar img')).toBeNull()
     } finally {
       act(() => desk.close('person'))
       replaceThreads(THREADS)

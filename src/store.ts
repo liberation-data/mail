@@ -691,11 +691,12 @@ export const latest = (t: Thread): string => t.messages.at(-1)!.at
 
 /**
  * The picture for the address [id], where it stands for no one message: its newest message's in [threads]. Never an older
- * one's instead, as the newest may only claim to be from there (`Message.picture`: a message's own, once it is proven).
+ * one's instead, as the newest may only claim to be from there (`Message.picture`: a message's own, once it is proven). Of one
+ * time, one without a picture counts as the newest.
  */
 export function pictureOf(threads: readonly Thread[], id: string): string | undefined {
   let newest: Message | undefined
-  for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at >= newest.at)) newest = m
+  for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at > newest.at || (m.at === newest.at && !m.picture))) newest = m
   return newest?.picture
 }
 

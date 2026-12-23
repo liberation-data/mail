@@ -23,6 +23,11 @@ describe('the picture for an address', () => {
   it('is none when the newest has none, never an older one’s: the newest may only claim to be from there', () => {
     expect(pictureOf([thread(said('a', 1, 'old'), said('a', 2)), thread(said('b', 3, 'b'))], 'a')).toBeUndefined()
   })
+
+  it('is none when one of the same time has none, in whichever order they come', () => {
+    const [proven, claimed] = [said('a', 2, 'a'), { ...said('a', 2), id: 'claimed' }]
+    expect([[proven, claimed], [claimed, proven]].flatMap(([x, y]) => [pictureOf([thread(x!, y!)], 'a'), pictureOf([thread(x!), thread(y!)], 'a')])).toEqual([undefined, undefined, undefined, undefined])
+  })
 })
 
 describe('avatars', () => {

@@ -217,7 +217,8 @@ export function PersonPage() {
   return (
     <div className="person">
       <header className="person-head">
-        <Avatar id={p.id} size={64} picture={pictureOf(theirs, p.id)} />
+        {/* Of all their mail, the Trash's too: one there may be what only claims to be from them. */}
+        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} />
         <div>
           <h1>{p.name}</h1>
           <p>{[p.role, p.org].filter(Boolean).join(' · ')}</p>
