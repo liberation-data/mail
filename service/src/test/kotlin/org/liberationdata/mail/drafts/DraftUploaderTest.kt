@@ -1419,6 +1419,41 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `sent from another device while it is written on here, its new copy made since is no reason not to ask (#179)`() {
+        save(1)
+        filing.round(all = true)
+        now += 5 * 60_000
+        copies.clear()
+        save(2)
+        filing.round(all = true)
+        assertEquals(1, copies.size)
+        sentThere("phone")
+        // Asked while an upload holds the drafts, too: what is known is said without its copy looked at.
+        var busy: DraftUploader.SentElsewhere? = null
+        meanwhile = { kotlin.concurrent.thread { busy = filing.sentElsewhere(id) }.join(10_000) }
+        save(3)
+        filing.round(all = true)
+        assertEquals("replace", calls.last())
+        assertEquals(Ids.message(acct, "phone"), busy?.message)
+    }
+
+    @Test
+    fun `a day after its copy was found gone, Sent is no longer looked through by itself, but still at Send (#179)`() {
+        save(1, open = false)
+        uploader.round()
+        now += 5 * 60_000
+        copies.clear()
+        uploader.round()
+        val gone = now
+        assertEquals(gone, store.draft(id)!!.goneAt)
+        now += 24 * 60 * 60_000L
+        sentThere("phone", at = gone)
+        uploader.round()
+        assertNull(store.draft(id)!!.sentAs)
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
     fun `asked before a send with its server not reached, it throws (#347)`() {
         val m = elsewheres()
         whileAsked = { throw IOException("offline") }
