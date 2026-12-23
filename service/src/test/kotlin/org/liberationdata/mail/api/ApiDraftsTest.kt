@@ -100,6 +100,7 @@ class ApiDraftsTest {
         assertEquals(web, store.draft(draftId)!!.adopt)
         // Given back as the one it is still to adopt, listed too (after a restart, the page's one link to it: #260).
         assertEquals(web, saved["adopt"])
+        assertEquals(false, saved["apart"])
         assertEquals(web, listed(port).single()["adopt"])
         val other = "7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c90"
         val (_, notOne) = call(port, "PUT", "/api/drafts/$other", draft(id = other).dropLast(1) + ""","server":"${Ids.message(acct, "in1")}"}""")
@@ -122,6 +123,8 @@ class ApiDraftsTest {
             val (_, named) = call(port, "PUT", "/api/drafts/$apart", draft(id = apart, rev = rev).dropLast(1) + ""","server":null,"openedFrom":"$web"}""")
             assertEquals(web, named["openedFrom"])
             assertNull(named["adopt"])
+            // Compose says so (#67).
+            assertEquals(true, named["apart"])
         }
         assertEquals("apart", store.draft(apart)!!.adopted)
         // That Compose put its files on this one is kept from the save that names it (#157), and means nothing for one only named.

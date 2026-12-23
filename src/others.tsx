@@ -609,7 +609,11 @@ export function Compose() {
   const theirFiles = thread?.messages[upTo]?.attachments ?? []
   const theirs = theirFiles.length
   const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
-  const leftOut = mode === 'forward' && textIn ? [
+  // A draft made elsewhere that says more than Compose can hold: it stays as it is, and this is a second one.
+  // As its draft was kept when this window opened: one taken back from the Outbox has it too.
+  const [draftThen] = useState(() => kept ?? drafts.get(draftId.current))
+  const apart = (elsewhere ?? draftThen)?.apart === true
+  const leftOut = apart ? 'Some of this draft’s pictures or formatting can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
   ].join(' ') : ''
@@ -724,8 +728,7 @@ export function Compose() {
    */
   const [madeElsewhere] = useState(() => {
     if (SOURCE !== 'service') return null
-    const before = kept ?? drafts.get(draftId.current)
-    return (elsewhere ? serverDraftOf(route) : (before?.openedFrom ?? before?.server)) ?? bccFrom
+    return (elsewhere ? serverDraftOf(route) : (draftThen?.openedFrom ?? draftThen?.server)) ?? bccFrom
   })
   // Its Message-ID as it was read: the sync puts its newer version in its place, found by this.
   const [madeAs] = useState(() => (elsewhere && madeElsewhere ? messageHolding(madeElsewhere)?.message.messageId : undefined))
@@ -744,9 +747,10 @@ export function Compose() {
     subject,
     open: true,
     modifiedAt: 0,
-    server: kept?.server ?? elsewhere?.server ?? null,
-    ...(kept?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
+    server: draftThen?.server ?? elsewhere?.server ?? null,
+    ...(draftThen?.serverFiles || elsewhere?.serverFiles ? { serverFiles: true } : {}),
     ...(madeElsewhere ? { openedFrom: madeElsewhere } : {}),
+    ...(apart ? { apart } : {}),
     bccFrom: bccDone.current ? '' : (bccFrom ?? ''),
   }
   // Read when saved: the body as the editor holds it then (typing in it doesn't re-render), else as it last changed,

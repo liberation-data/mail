@@ -305,6 +305,8 @@ data class DraftJson(
     val adopt: String? = null,
     /** The draft made elsewhere it was opened from, taken over or not: Compose asks after it before it sends (#347). A save's counts only as the first to name one: without [server], it is never adopted. */
     val openedFrom: String? = null,
+    /** Given back only: Compose can't hold all [openedFrom] says ([DraftNode.APART]), so this is a second draft, without that. Compose says so (#67). */
+    val apart: Boolean = false,
     /** Given back only: why it has no copy in its account's Drafts, in words to show, when its files are too large for one (#157). */
     val keptHere: String? = null,
     /** Given back only: another device may have sent it (#179, [DraftNode.sentAs]). Its row says so, and Send asks first. */
@@ -1015,7 +1017,7 @@ class ApiServer(
         id = id, rev = rev, account = account?.let(Ids::emailOf), kind = kind, route = route, threadId = threadId, inReplyTo = inReplyTo,
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
-        adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt,
+        adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt, apart = adopted == DraftNode.APART,
         keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) }, maybeSent = sentAs != null,
     )
 

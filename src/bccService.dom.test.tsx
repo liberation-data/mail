@@ -116,7 +116,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
         const { server: _, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, modifiedAt: Date.now() }
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, apart: kept[String(d.id)]?.openedFrom ? kept[String(d.id)]!.apart : !d.server && Boolean(d.openedFrom), modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -514,6 +514,9 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   it('one Compose can’t hold all of (a table), so kept as a second draft: opened again, it is asked about still (#347)', async () => {
     draftHtml = '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>'
     const { form, outbox, open, close } = await openDraft(true)
+    // Said, so nothing goes missing unseen (#67): as it opens, and as the draft here opens again.
+    const said = () => within(form()).queryByText(/^Some of this draft’s pictures or formatting can’t be shown here/)
+    expect(said()).not.toBeNull()
     fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
     close()
     await settle()
@@ -521,9 +524,34 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { same: false, changed: false, latest: null }
     open(`draft:${String(saved.at(-1)!.id)}`)
     await settle()
+    expect(said()).not.toBeNull()
     fireEvent.submit(form())
     await sheet()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it.each([['a table', true], ['words alone', false]])('taken back from the Outbox before the service has kept it, one with %s: said to lack some of it only if it does, then and opened again (#67)', async (_, lacks) => {
+    draftHtml = lacks ? '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>' : '<p>Hi Tess</p>'
+    withFile = !lacks
+    const { form, outbox, open, close } = await openDraft(true)
+    const said = () => within(form()).queryByText(/can’t be shown here/) !== null
+    draftsDown = true
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { reopen } = await import('./outbox')
+    act(() => reopen(outbox.items[0]!.message.sendId))
+    await waitFor(() => expect(form()).not.toBeNull())
+    expect(said()).toBe(lacks)
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    draftsDown = false
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: lacks ? null : DRAFT, openedFrom: DRAFT, to: 'ana@example.org', open: false })
+    // Its file, on this one as it was opened, still said to be: else that one isn't taken over (#157).
+    expect([saved.at(-1)!.serverFiles, saved.at(-1)!.attachments]).toEqual(lacks ? [undefined, []] : [true, [file.id]])
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    expect(said()).toBe(lacks)
   })
 
   it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {
@@ -612,6 +640,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
 
   it('a kept draft opened from one is asked about too, as the service names it; one begun here isn’t (#347)', async () => {
     const { form, outbox } = await openKept({ ...keptDraft(''), openedFrom: DRAFT })
+    // All of that one is in it: nothing to say (#67).
+    expect(within(form()).queryByText(/can’t be shown here/)).toBeNull()
     opened = { same: false, changed: false, latest: null }
     fireEvent.submit(form())
     await sheet()
