@@ -10,6 +10,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { archiveFlags } = require('./class-archive.cjs');
 
 /** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
 const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
@@ -435,11 +436,15 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * where it would sit beside the code) nor the shared temp folder. It names the account in a thread's name, so the folder
  * is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
  *
+ * archiveDir, when given, is where the JVM keeps its archive of the service's classes, which it starts faster with
+ * (class-archive.cjs): with the app's own runtime only, as that one is built with the base archive it needs, and is 25 or
+ * later.
+ *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
  * own runs (e2e.mjs, which sets both) and a service started from source keep it.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, archiveDir = null, logError, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
@@ -447,12 +452,15 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   const java = env.MAIL_JAVA || files.java || (env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', 'java') : 'java');
   const found = version(java, { env, readFile });
   if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
+  const options = jvmOptions({ env, version: found });
+  const archive = archiveDir && java === files.java && found >= 25 ? archiveFlags({ dir: archiveDir, java, classpath: files.classpath, options, logError }) : [];
   const main = files.watch.kind === 'source' ? [files.watch.file] : [WATCH_CLASS];
   return {
     command: java,
     args: [
       ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
-      ...jvmOptions({ env, version: found }),
+      ...archive,
+      ...options,
       '--enable-native-access=ALL-UNNAMED',
       '-Djava.awt.headless=true',
       '-cp', files.classpath.join(path.delimiter),

@@ -252,7 +252,7 @@ async function startService() {
     const port = fixed ?? (await svc.freePort());
     // Quit while it started (the window closed), the port's wait included: no other JVM.
     if (quitting) throw new Error('Mail quit while its service started');
-    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir() });
+    const { command, args, env } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir(), archiveDir: path.join(app.getPath('userData'), 'service-classes'), logError });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
     // Until it answers, quitting stops it too (before-quit).
