@@ -134,6 +134,19 @@ describe('a key pressed with a conversation’s right-click menu open (Linux)', 
     expect(placeOf(threadById(chosen)!)).toBe('quiet')
   })
 
+  it('Move to Inbox moves the menu’s Quiet conversation, not the one selected', async () => {
+    await mail({ platform: 'linux' }, 'Linux x86_64')
+    const { placeOf, threadById } = await import('./store')
+    fireEvent.click(document.querySelector('[data-item="quiet"]')!)
+    const ids = () => screen.getAllByRole('option').map(o => o.dataset.thread!)
+    const [chosen, , other] = ids() as [string, string, string]
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    fireEvent.contextMenu(screen.getAllByRole('option')[2]!)
+    press({ key: 'J', code: 'KeyJ', shiftKey: true })
+    expect(placeOf(threadById(other)!)).toBe('inbox')
+    expect(placeOf(threadById(chosen)!)).toBe('quiet')
+  })
+
   it('Flag changes one, once', async () => {
     const { flagged, changes } = await mail({ platform: 'linux' }, 'Linux x86_64')
     const before = flagged()
@@ -178,6 +191,19 @@ describe('keys with a Mac’s own menu bar', () => {
     expect(rows()).toBe(before)
     choose(label)
     expect(rows()).toBe(before - 1)
+  })
+
+  it('Move to Inbox is the bar’s too: the page leaves ⇧⌘J, and choosing it moves the Quiet one selected', async () => {
+    const { choose } = await onMac()
+    const { placeOf, threadById } = await import('./store')
+    fireEvent.click(document.querySelector('[data-item="quiet"]')!)
+    const chosen = screen.getAllByRole('option')[0]!
+    fireEvent.click(chosen)
+    act(() => (document.activeElement as HTMLElement).blur())
+    expect(left({ key: 'J', code: 'KeyJ', shiftKey: true })).toBe(true)
+    expect(placeOf(threadById(chosen.dataset.thread!)!)).toBe('quiet')
+    choose('Move to Inbox')
+    expect(placeOf(threadById(chosen.dataset.thread!)!)).toBe('inbox')
   })
 
   it('no item has a key both would answer: an action’s (showOnly) is the page’s, and the bar has it too', async () => {

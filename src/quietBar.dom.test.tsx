@@ -117,6 +117,24 @@ describe('the reader’s Quiet bar', () => {
     expect(allThreads().find(t => t.id === 'x')!.mailbox).toBe('inbox')
   })
 
+  it('Ctrl+Shift+J in the search field still moves the conversation selected, as Archive’s key does there', () => {
+    open([thread('q', { quiet: 'newsletter' }), thread('r', { quiet: 'notification' })])
+    mailbox(/^Quiet/)
+    fireEvent.click(option('q'))
+    act(() => screen.getByLabelText<HTMLInputElement>('Search mail').focus())
+    for (const repeat of [false, true]) key({ key: 'J', code: 'KeyJ', shiftKey: true, repeat })
+    expect(['q', 'r'].map(quietOf)).toEqual([undefined, 'notification'])
+  })
+
+  it('Ctrl+Shift+J does nothing with nothing selected, as Archive’s key', () => {
+    open([thread('q', { quiet: 'newsletter', unread: false })])
+    mailbox(/^Quiet/)
+    fireEvent.click(screen.getByRole('radio', { name: 'Unread' }))
+    expect(screen.queryByRole('option', { selected: true })).toBeNull()
+    key({ key: 'J', code: 'KeyJ', shiftKey: true })
+    expect(quietOf('q')).toBe('newsletter')
+  })
+
   it('Ctrl+Shift+J held moves one conversation, not the next ones too (#88)', () => {
     open([thread('q', { quiet: 'newsletter' }), thread('r', { quiet: 'notification' }), thread('s', { quiet: 'notification' })])
     mailbox(/^Quiet/)
