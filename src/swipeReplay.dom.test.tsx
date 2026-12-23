@@ -276,3 +276,35 @@ describe('a press on the button a half swipe left open (#465)', () => {
     expect(ran.done).toEqual(['Trash a'])
   })
 })
+
+/*
+ * A stray flick (#488), recorded on a Magic Mouse (capture 53): a vertical scroll on row 23 ends at 3435523, and at
+ * 3438066 row 24 gets two sideways notches 11 ms apart (96 px), nothing more. Two clearly sideways steps decided a
+ * swipe, and 84 px of finger travel opened the row to Flag. The swipes on row 24 after it (three steps, then sixteen)
+ * and row 25's (sent away) were meant.
+ */
+describe('a stray flick of two notches (#488)', () => {
+  const log = capture(53)
+  /** The furthest any row was drawn from rest between these two times (the app's clock), the recording played to the second. */
+  const movedBetween = (from: number, to: number) => {
+    const text = upTo(log, to)
+    return Math.max(...Object.values(replay(text, { from: at(text, from) }).moved))
+  }
+
+  it('opens no row', { timeout: 30_000 }, () => {
+    expect(movedBetween(3438000, 3438300)).toBe(0)
+  })
+
+  it('...while the swipes after it, of three notches and of sixteen, each open row 24 to its button', { timeout: 30_000 }, () => {
+    expect(movedBetween(3440100, 3440400)).toBeGreaterThanOrEqual(84)
+    cleanup()
+    expect(movedBetween(3442500, 3443200)).toBeGreaterThanOrEqual(84)
+  })
+
+  it('...and row 25’s swipe still sends its row away, and the five presses before each send theirs', { timeout: 30_000 }, () => {
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash b', 'Trash a', 'Trash d', 'Trash e', 'Trash c', 'Trash z'])
+    expect(ran.done).toEqual(ran.recorded)
+    expect(ran.done.filter((_, i) => ran.when[i]! >= at(log, 3482000))).toEqual([expect.stringMatching(/^Trash /)])
+  })
+})

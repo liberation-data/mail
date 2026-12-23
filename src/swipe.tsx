@@ -141,6 +141,17 @@ const NOTCHED_STEPS = 3
  * run, at 160, 7, at 100, 13 (plays of each are in the fast suite, swipeStress.dom.test.tsx).
  */
 const REST_MS = 250
+/**
+ * A gesture begun in notches (each step a whole notch so far, or soon after a notched gesture) decides it is a swipe
+ * only once its steps across add up to MOVE_NOTCHES notches, give or take NOTCH_SLACK; the row then chases all of
+ * that travel, so a swipe loses none of it. Two stray notches, 11 ms apart, a while after a scroll, opened a row to
+ * Flag (#488, swipe-capture-53): in the recordings (src/fixtures) every swipe a person made went three notches (144 px)
+ * or more before it ended, the shortest exactly three (two in capture 53), and a sideways run inside a scroll was two
+ * notches at most bar one. A gesture that `startsAgain` starts while the commit's glide could still be
+ * going (SPENT_MAX_MS) the same way is past it already, but not one long after or the other way, when two notches are as stray as ever; a step that
+ * isn't a notch (a trackpad's) ends the wait.
+ */
+const MOVE_NOTCHES = 3
 const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's smaller whole-px steps (8, 16, 8) are often whole multiples too
 /**
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
@@ -187,7 +198,8 @@ export const wheelStep = (delta: number, unit: number) => {
  * the pointer as a list scrolls, so this is kept for the list, not a row. A Magic Mouse often starts a vertical
  * scroll with one small sideways step (48 px across, none down): taken alone, that started a swipe, which then
  * swallowed the scroll and dragged the row (the hair trigger). Now a swipe needs two steps that are clearly
- * sideways; anything clearly vertical first makes the whole gesture a scroll.
+ * sideways (and in whole notches, three notches of travel: MOVE_NOTCHES); anything clearly vertical first makes the
+ * whole gesture a scroll.
  */
 export interface Gesture {
   axis: 'x' | 'y' | null
@@ -197,6 +209,8 @@ export interface Gesture {
   dx: number
   n: number
   last: number
+  /** Travel across so far, px before wheelStep, for MOVE_NOTCHES: Infinity in one begun soon after a commit (see MOVE_NOTCHES). */
+  across: number
   /** The row the gesture began on: only it swipes. */
   row: object | null
   /** The last step across, px (before wheelStep), and the time it covered: for the speed `startsAgain` reads. */
@@ -246,7 +260,7 @@ interface Spent {
   fresh: { steps: number; notches: number; sure: boolean } | null
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, across: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
 
 /** The gesture committed its row, going `dir` (the sign of its steps across): the rest of it is spent. */
 export function spend(g: Gesture, dir: number) {
@@ -385,10 +399,11 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     // A swipe that started on the slow steps before it counts them. Soon after a notched gesture (within SPENT_MAX_MS,
     // as long as its glide can last), it is the same mouse: notched, though its first steps can be a glide's (fingers
     // that sent three notches, then lifted; a glide back after a stall). `smooth` is the mouse's: kept, and so is the
-    // `tail` that shows it.
+    // `tail` that shows it. Past MOVE_NOTCHES only going on the same way: the other way, two notches can be the
+    // fingers drifting back as they lift, as stray as any (#488).
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     const same = g.notched === true && now - g.last <= SPENT_MAX_MS
-    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
+    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent && now - g.spent.at <= SPENT_MAX_MS && raw * g.spent.dir > 0 ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
   }
   if (raw && g.notched === null && dt >= MIN_DT) {
     if (!isNotch(raw)) g.notched = false
@@ -408,12 +423,13 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     g.lastDt = dt
   }
   g.n++
+  g.across += Math.abs(raw)
   g.ax += Math.abs(dx)
   g.ay += Math.abs(dy)
   g.dx += dx
   if (g.axis) return g.axis
   if (g.ay >= 8 && g.ay * 2 > g.ax) g.axis = 'y'
-  else if (g.n >= 2 && g.ax >= 16 && g.ax >= 2 * g.ay) g.axis = 'x'
+  else if (g.n >= 2 && g.ax >= 16 && g.ax >= 2 * g.ay && (g.notched === false || g.across >= MOVE_NOTCHES * NOTCH - NOTCH_SLACK)) g.axis = 'x'
   return g.axis
 }
 

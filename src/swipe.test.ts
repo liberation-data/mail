@@ -35,9 +35,54 @@ describe('lockAxis', () => {
   })
   it('two clearly sideways steps are a swipe, and the first step counts', () => {
     const g = newGesture()
+    expect(lockAxis(g, 40, 0, 0, row)).toBeNull()
+    expect(lockAxis(g, 40, 0, 11, row)).toBe('x')
+    expect(g.dx).toBe(80)
+  })
+  it('in whole notches, a swipe only from three notches on, all of them counting: two are a stray flick (#488)', () => {
+    const g = newGesture()
     expect(lockAxis(g, 48, 0, 0, row)).toBeNull()
-    expect(lockAxis(g, 48, 0, 11, row)).toBe('x')
-    expect(g.dx).toBe(96)
+    expect(lockAxis(g, 48, 0, 11, row)).toBeNull()
+    expect(lockAxis(g, 48, 0, 22, row)).toBe('x')
+    expect(g.dx).toBe(144)
+    // Three notches' travel in two steps (one of two notches, give or take NOTCH_SLACK) is a swipe at the second.
+    const h = newGesture()
+    expect(lockAxis(h, 48, 0, 1000, row)).toBeNull()
+    expect(lockAxis(h, 94, 0, 1011, row)).toBe('x')
+    // Two stray notches, then nothing: a pause, and the next gesture starts afresh.
+    const s = newGesture()
+    lockAxis(s, 48, 0, 0, row)
+    lockAxis(s, 48, 0, 11, row)
+    expect(lockAxis(s, 48, 0, 500, row)).toBeNull()
+    // A step that isn't a notch never waits: the gesture isn't in notches.
+    const t = newGesture()
+    expect(lockAxis(t, 48, 0, 0, row)).toBeNull()
+    expect(lockAxis(t, 30, 0, 11, row)).toBe('x')
+    // A scroll that starts with two sideways notches (42 px each after wheelStep) scrolls at its first notch down, the
+    // stray ones moving nothing.
+    const v = newGesture()
+    expect(lockAxis(v, 42, 0, 0, row, 48)).toBeNull()
+    expect(lockAxis(v, 42, 0, 11, row, 48)).toBeNull()
+    expect(lockAxis(v, 0, 48, 22, row, 0)).toBe('y')
+  })
+  it('after a commit, only a new gesture the same way within the glide’s time is past the three notches: turned back, or long after, two are stray still (#488)', () => {
+    const committed = () => {
+      const g = newGesture()
+      lockAxis(g, -48, 0, 0, row)
+      lockAxis(g, -96, 0, 11, row)
+      spend(g, -1)
+      return g
+    }
+    // Turned back at once: a new gesture, but two notches the other way are as stray as any; three decide.
+    const back = committed()
+    expect(lockAxis(back, 48, 0, 100, row)).toBeNull()
+    expect(lockAxis(back, 48, 0, 111, row)).toBeNull()
+    expect(lockAxis(back, 48, 0, 122, row)).toBe('x')
+    expect(back.dx).toBe(144)
+    const later = committed()
+    expect(lockAxis(later, 48, 0, 10_000, row)).toBeNull()
+    expect(lockAxis(later, 48, 0, 10_011, row)).toBeNull()
+    expect(lockAxis(later, 48, 0, 10_022, row)).toBe('x')
   })
   it('a gesture that sent its row away moves no other row, through any pause, until a new swipe speeds up', () => {
     const row = {}
@@ -261,6 +306,8 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     expect(g.spent).toBeNull()
     expect(g.row).toBe(next)
     expect(g.notched).toBe(true)
+    // The same way within the glide's time: past MOVE_NOTCHES, so 126 px decide (#488).
+    expect(lockAxis(g, 30, 0, (t += 11), next)).toBe('x')
   })
   // Committed, then px at a time: [ms since the step before, px].
   const after = (steps: readonly (readonly [number, number])[], played = swipe()) => {
