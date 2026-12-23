@@ -14,8 +14,11 @@ const path = require('path');
 
 const NAME = /^service-[0-9a-f]{16}\./;
 
-/** Flags in MAIL_JAVA_OPTS for classes of the person's own: most stop the JVM starting beside these. */
+/** Flags in MAIL_JAVA_OPTS, or in the variables the JVM reads itself (JVM_ENV), for classes of the person's own: most stop the JVM starting beside these. */
 const OWN_CLASSES = /^-Xshare|^-XX:(AOT|ArchiveClassesAtExit|SharedArchiveFile|SharedClassListFile|DumpLoadedClassList|[+-]AutoCreateSharedArchive)/;
+
+/** Where the JVM takes flags from by itself, beside its command line. */
+const JVM_ENV = ['JDK_JAVA_OPTIONS', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS'];
 
 /** How long after the service answers the archive is made: its start and the first look at the mail are over. */
 const MAKE_AFTER_MS = 60_000;
@@ -41,15 +44,16 @@ function archiveName({ java, classpath, options }) {
 
 /**
  * The service's class archive in [dir] (made owner-only), what is left there of others deleted: `flags` for the JVM, and
- * `make`, what makeArchive needs when there is none yet. No flags when it can't be kept, or [options] have some of their
- * own: the service then starts as it would without one.
+ * `make`, what makeArchive needs when there is none yet. No flags when it can't be kept, or [options] or [env] have some of
+ * their own: the service then starts as it would without one.
  *
  * -XX:+VerifySharedSpaces has the JVM check the archive's checksums before it uses it: a damaged one, which would
  * otherwise crash it at every start, is passed over.
  */
-function classArchive({ dir, java, classpath, options, logError = () => {} }) {
+function classArchive({ dir, java, classpath, options, env = {}, logError = () => {} }) {
   const none = { flags: [], make: null };
-  if (options.some(flag => OWN_CLASSES.test(flag))) return none;
+  const given = [...options, ...JVM_ENV.flatMap(name => (env[name] ?? '').split(/\s+/))];
+  if (given.some(flag => OWN_CLASSES.test(flag))) return none;
   try {
     const name = archiveName({ java, classpath, options });
     const file = path.join(dir, `${name}.jsa`);
@@ -85,9 +89,9 @@ function makeArchive({ file, list, java, classpath, options }, { log = () => {},
     const code = await new Promise((resolve, reject) => {
       // Its own flags after the service's, and with the service's class path: the JVM uses an archive only with the same.
       child = spawn(java, [...options, '-Xshare:dump', `-XX:SharedClassListFile=${classes}`, `-XX:SharedArchiveFile=${part}`, '-cp', classpath.join(path.delimiter)], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      child.once('error', reject); // First: with no file handles left it comes with no output to read, below.
       const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
       for (const out of [child.stdout, child.stderr]) out.on('data', data => (said = (said + data).slice(-2000)));
-      child.once('error', reject);
       child.once('close', (exit, signal) => {
         clearTimeout(timer);
         resolve(exit ?? signal);

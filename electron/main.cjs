@@ -298,7 +298,8 @@ let archiving = null;
 
 /** Makes the class archive of the service [child] runs once its start is well over, if it still runs then (#471). */
 function makeArchiveLater(make, child) {
-  setTimeout(() => {
+  setTimeout(async () => {
+    await archiving?.done; // One for a service that stopped meanwhile writes the same files.
     if (!quitting && service.child === child) archiving = classArchive.makeArchive(make, { log, logError });
   }, classArchive.MAKE_AFTER_MS).unref();
 }
@@ -994,7 +995,8 @@ const quit = createQuit({
     archiving?.stop();
     const child = (service.owned ? service.child : null) ?? starting;
     if (child) log('Stopping the Mail service', `(pid ${child.pid})`);
-    return svc.stopChild(child);
+    // The archive's JVM too: on Windows an installer can't replace a java.exe that runs.
+    return Promise.all([svc.stopChild(child), archiving?.done]);
   },
   stopped: () => {
     log(quit.installing ? 'Mail stopped, to be updated' : 'Mail quit');
@@ -1013,6 +1015,7 @@ app.on('before-quit', event => quit.beforeQuit(event));
 
 // Last resort, as the process goes: nothing this app started outlives it.
 process.on('exit', () => {
+  archiving?.stop();
   for (const child of [service.owned ? service.child : null, starting, devServer]) {
     if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }

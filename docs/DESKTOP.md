@@ -39,7 +39,7 @@ Much of the service's start is the JVM reading and checking its classes. With an
 - **Never by the service's own JVM.** `-XX:+AutoCreateSharedArchive` would write it as the service stops, but a JVM stopped while its threads still ran crashed as it wrote (5 of 6 stopped 0.4 s into their start). It would also need a clean stop, which Windows doesn't give (#483).
 - **Its name** is a hash of the runtime's `release` file, the JVM's flags and each jar's name, size and date. The JVM passes over an archive that doesn't match these and keeps it, so an update makes a new one, and the old one is deleted at that start. The app's folder isn't part of it, as an AppImage's differs at each start.
 - **Damage.** It has another name until it is whole, and `-XX:+VerifySharedSpaces` has the JVM check its checksums first. Without that a damaged archive crashes the JVM at every start; with it the service starts as without one, until the next update or until the file is deleted.
-- **Only with the app's own runtime**, not `MAIL_JAVA`'s nor the one on the PATH, and not when `MAIL_JAVA_OPTS` has class archive flags of its own.
+- **Only with the app's own runtime**, not `MAIL_JAVA`'s nor the one on the PATH, and not when `MAIL_JAVA_OPTS`, or a variable the JVM reads itself (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`), has class archive flags of its own: beside some of them the JVM wouldn't start.
 
 Measured on a desktop with the packaged service and an empty store: ready in 0.7–0.8 s with the archive, 1.3–1.8 s without, and about 25 MB less memory (PSS) three seconds later.
 

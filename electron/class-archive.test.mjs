@@ -85,6 +85,11 @@ describe('the service’s class archive (#471)', () => {
     for (const flag of ['-XX:SharedArchiveFile=/mine.jsa', '-XX:ArchiveClassesAtExit=/mine.jsa', '-XX:DumpLoadedClassList=/mine', '-XX:AOTCache=/mine.aot', '-XX:AOTMode=off', '-Xshare:off']) {
       expect(classArchive({ dir: scratch(), ...app, options: [...app.options, flag] }).flags, flag).toEqual([])
     }
+    // The JVM reads these itself: with -XX:AOTMode=off in one, it wouldn't start beside an archive.
+    for (const name of ['JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS']) {
+      expect(classArchive({ dir: scratch(), ...app, env: { [name]: '-Dx=y -XX:AOTMode=off' } }).flags, name).toEqual([])
+      expect(classArchive({ dir: scratch(), ...app, env: { [name]: '-Dx=y' } }).flags, name).toHaveLength(1)
+    }
   })
 
   it('is for the app’s own runtime: not MAIL_JAVA’s, nor when no folder is given', () => {
@@ -95,6 +100,9 @@ describe('the service’s class archive (#471)', () => {
     // Made with the service's own flags and class path, all of them: the JVM uses it with no others.
     expect(args.slice(1, args.indexOf('-cp'))).toEqual(make.options)
     expect(args[args.indexOf('-cp') + 1]).toBe(make.classpath.join(delimiter))
+    // The JVM that makes it writes a crash report where the service's does, not in the working directory.
+    expect(svc.serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, archiveDir: scratch(), crashDir: '/logs', version: () => 25 }).makeArchive.options[0]).toMatch(/^-XX:ErrorFile=.*logs/)
+    expect(command({ JAVA_TOOL_OPTIONS: '-XX:AOTMode=off' }).makeArchive).toBeNull()
     for (const { args, makeArchive: make } of [command({ MAIL_JAVA: '/opt/jdk/bin/java' }), command({}, null)]) {
       expect(make).toBeNull()
       expect(args.some(a => /DumpLoadedClassList|SharedArchiveFile/.test(a))).toBe(false)

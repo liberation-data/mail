@@ -431,10 +431,10 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
  * mallocs (SQLite's, the JVM's own), most of it never given back.
  *
- * crashDir, when given, is where the JVM writes its crash report (hs_err_pid<pid>.log, -XX:ErrorFile) if the service
- * dies in native code (a SIGBUS in SQLite, #297): the app's own logs folder, never the working directory (a checkout,
- * where it would sit beside the code) nor the shared temp folder. It names the account in a thread's name, so the folder
- * is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
+ * crashDir, when given, is where the JVM (and the one making its class archive) writes its crash report
+ * (hs_err_pid<pid>.log, -XX:ErrorFile) if it dies in native code (a SIGBUS in SQLite, #297): the app's own logs folder,
+ * never the working directory (a checkout, where it would sit beside the code) nor the shared temp folder. It names the
+ * account in a thread's name, so the folder is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
  *
  * archiveDir, when given, is where the archive of the service's classes is kept, which the JVM starts faster with
  * (class-archive.cjs): with the app's own runtime only. `makeArchive` is what is needed to make it when there is none.
@@ -451,14 +451,18 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   const java = env.MAIL_JAVA || files.java || (env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', 'java') : 'java');
   const found = version(java, { env, readFile });
   if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
-  const jvm = [...jvmOptions({ env, version: found }), '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true'];
-  const archive = archiveDir && java === files.java ? classArchive({ dir: archiveDir, java, classpath: files.classpath, options: jvm, logError }) : null;
+  const jvm = [
+    ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
+    ...jvmOptions({ env, version: found }),
+    '--enable-native-access=ALL-UNNAMED',
+    '-Djava.awt.headless=true',
+  ];
+  const archive = archiveDir && java === files.java ? classArchive({ dir: archiveDir, java, classpath: files.classpath, options: jvm, env, logError }) : null;
   const main = files.watch.kind === 'source' ? [files.watch.file] : [WATCH_CLASS];
   return {
     command: java,
     makeArchive: archive?.make ?? null,
     args: [
-      ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
       ...(archive?.flags ?? []),
       ...jvm,
       '-cp', files.classpath.join(path.delimiter),
