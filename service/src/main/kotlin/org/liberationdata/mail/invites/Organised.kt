@@ -201,16 +201,27 @@ class Organised(
         }
     }
 
-    /** [p] surely didn't go: forgotten, unless an earlier try of the same may have. */
-    fun notSent(p: Plan) {
-        if (p.fresh) runCatching { store.dropEventTry(p.attempt.id) }
+    /** The versions another try of which may have gone, in this run: never forgotten by one that surely didn't ([notSent]), whichever is told of first. */
+    private val maybeGone = HashSet<String>()
+
+    /** [p] surely didn't go: forgotten, unless another try of the same went, or may have, meanwhile (#314). */
+    fun notSent(p: Plan): Unit = synchronized(counting) {
+        if (!p.fresh || p.attempt.id in maybeGone) return
+        runCatching { if ((store.organisedEvent(p.event.id)?.sequence ?: -1) < p.attempt.sequence) store.dropEventTry(p.attempt.id) }
     }
 
-    /** [p] may have gone: kept still, though another try of the same, over since, surely didn't and dropped it ([notSent]). */
+    /**
+     * [p] may have gone: kept still, though another try of the same, over since, surely didn't and dropped it ([notSent]).
+     * The banners of the version before it are told, since a change made there goes by that ([unsure], #314).
+     */
     fun mayHaveGone(p: Plan): Unit = synchronized(counting) {
         runCatching {
+            val kept = store.organisedEvent(p.event.id)
+            if ((kept?.sequence ?: -1) >= p.attempt.sequence) return
+            maybeGone += p.attempt.id
             // Never in place of another that has its SEQUENCE by now, which may have gone too.
-            if ((store.organisedEvent(p.event.id)?.sequence ?: -1) < p.attempt.sequence && store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
+            if (store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
+            if (kept != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id))
         }
     }
 
@@ -295,6 +306,7 @@ class Organised(
             store.saveEventTry(p.attempt)
             store.dropEventTriesBefore(e.id, e.sequence)
         }
+        maybeGone -= p.attempt.id
         if (now != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(next.id))
         next
     }
@@ -356,6 +368,8 @@ class Organised(
         }
         if (e.allDay && last < first) throw SendRefusedException("The last day is before the first, so nothing was sent.")
         if (!e.allDay && !end!!.isAfter(start)) throw SendRefusedException("The meeting ends before it starts, so nothing was sent.")
+        // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
+        if (!e.allDay && !end!!.atZone(zone).toInstant().isAfter(start!!.atZone(zone).toInstant())) throw SendRefusedException("The clocks go forward then, which leaves no time between the meeting’s start and its end, so nothing was sent. Choose other times.")
         val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")

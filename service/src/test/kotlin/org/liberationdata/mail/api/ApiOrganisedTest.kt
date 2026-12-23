@@ -547,13 +547,13 @@ class ApiOrganisedTest {
         assertEquals(502, again().first)
         lose = { false }
         assertEquals(200, again(""","retry":true,"anyway":true""").first)
-        // From a time the clocks skip (Sydney, 4 October 2026, 2:00 to 3:00): read back, it would end before it starts.
-        val skipped = meeting.replace("2026-12-22", "2026-10-04").replace("08:00", "02:30").replace("09:00", "03:00")
+        // From a time the clocks skip (Sydney, 4 October 2026, 2:00 to 3:00).
+        val skipped = meeting.replace("2026-12-22", "2026-10-04").replace("08:00", "02:30").replace("09:00", "04:00")
         lose = { true }
         assertEquals(502 to true, invite("asset-00000000-2", event = skipped).let { it.first to it.second["uncertain"] })
         lose = { false }
         assertEquals(200, invite("asset-00000000-2", event = skipped, extra = ""","retry":true,"anyway":true""").first)
-        assertEquals(listOf("Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (GMT)", "Invitation: Planning @ Sun 4 Oct 2026 2:30 - 3:00 (AEDT)"), sent.map { it.second.subject })
+        assertEquals(listOf("Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (GMT)", "Invitation: Planning @ Sun 4 Oct 2026 2:30 - 4:00 (AEDT)"), sent.map { it.second.subject })
         assertTrue("Bo \"Bee\" Lee" in sent.first().second.text, sent.first().second.text)
     }
 
@@ -759,6 +759,58 @@ class ApiOrganisedTest {
         assertNull(first.get(30, TimeUnit.SECONDS).second["uncertain"])
         assertEquals(true, second.get(30, TimeUnit.SECONDS).second["uncertain"])
         assertEquals(listOf(0L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `asked twice at once, the second gone or maybe before the first is known not to have - its version stays (#314)`() {
+        fun asked(sendId: String) = SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = sendId)
+        val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney")
+        val organised = Organised(store, { null })
+        fun plan(sendId: String) = organised.plan(asked(sendId), event, acct, null, emptySet())
+        for ((sendId, ends) in listOf<Pair<String, (Organised.Plan) -> Unit>>("stalled-00000-1" to { organised.keep(it) }, "stalled-00000-2" to { organised.mayHaveGone(it) })) {
+            val first = plan(sendId)
+            organised.begin(first)
+            ends(plan(sendId))
+            organised.notSent(first)
+            assertEquals(listOf(first.attempt), store.eventTries(first.event.id), sendId)
+            // Asked once more, it is the same version: no update that changes nothing.
+            assertEquals(0L to false, plan(sendId).let { it.event.sequence to it.fresh })
+        }
+        val alone = plan("stalled-00000-3")
+        organised.begin(alone)
+        organised.notSent(alone)
+        assertTrue(store.eventTries(alone.event.id).isEmpty())
+    }
+
+    @Test
+    fun `an invitation that went, edited, and may have gone - its banners are told, for the next change (#314)`() {
+        val sendId = "retold-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val copy = message("s1", 2_000_000_000_000, "ada.lovelace@example.org", sent.single().second.calendar!!, listOf("SENT"))
+        assertEquals(false, banner(copy)!!["unsure"])
+        val told = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+        store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ANSWERS) told += ids }.use {
+            lose = { true }
+            assertEquals(502, invite(sendId, to = "sushila.rao@example.com", extra = ""","retry":true""").first)
+        }
+        assertEquals(listOf(setOf(eventId)), told.toList())
+        assertEquals(true, banner(copy)!!["unsure"])
+    }
+
+    @Test
+    fun `times the clocks skip that leave a meeting no length are refused, and never sent as one no calendar can read (#314)`() {
+        fun at(start: String, end: String, zone: String = "Australia/Sydney", sendId: String) =
+            invite(sendId, event = meeting.replace("Australia/Sydney", zone).replace("2026-12-22", "2026-10-04").replace("08:00", start).replace("09:00", end))
+        val why = "The clocks go forward then, which leaves no time between the meeting’s start and its end, so nothing was sent. Choose other times."
+        assertEquals(400 to why, at("02:30", "03:00", sendId = "skipped-000000-1").let { it.first to it.second["error"] })
+        assertEquals(400 to why, at("02:30", "03:30", sendId = "skipped-000000-2").let { it.first to it.second["error"] })
+        assertTrue(sent.isEmpty())
+        assertEquals(200, at("02:30", "03:45", sendId = "skipped-000000-3").first)
+        assertEquals(200, at("02:30", "03:00", "Asia/Tokyo", sendId = "skipped-000000-4").first)
+        assertEquals(200, at("01:30", "03:00", sendId = "skipped-000000-5").first)
+        // Each can be read back, so changed and cancelled from its copy in Sent.
+        sent.forEach { assertNotNull(org.liberationdata.mail.invites.Planned.of(it.second.calendar!!)) }
     }
 
     @Test
