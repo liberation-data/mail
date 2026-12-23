@@ -12,6 +12,8 @@ import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import jakarta.mail.util.ByteArrayDataSource
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FolderRole
@@ -28,6 +30,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -607,8 +610,85 @@ class ImapSyncTest {
             live(1)
             c.upload("Sent") { live(2) }
             live(1)
+            // Nor does an upload that fails.
+            assertTrue(runCatching { c.upload("Nowhere") { } }.isFailure)
+            assertTrue(runCatching { c.upload("Sent") { error("cut off") } }.isFailure)
+            live(1)
             c.close()
             live(0)
+        }
+    }
+
+    @Test
+    fun `a password turned down for a folder kept open isn't tried again at once, but is later, the account's own connection still working (#386)`() {
+        append("INBOX", message("In"))
+        fun read(c: ImapConnection) = c.withFolder("INBOX") { it.messageCount }
+        for (later in listOf(false, true)) (if (later) ImapConnection(settings, { password }, refusedMillis = 0) else ImapConnection(settings, { password })).use { c ->
+            c.store()
+            user.password = "another"
+            assertTrue(assertFailsWith<ImapSignInException> { read(c) }.refused)
+            user.password = password
+            if (later) assertEquals(1, read(c)) else assertTrue(assertFailsWith<ImapSignInException> { read(c) }.refused)
+            assertFalse(c.refused)
+            c.store()
+        }
+    }
+
+    @Test
+    fun `a password the account's own connection was turned down with isn't tried for a folder or an upload (#386)`() {
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { "wrong" }, refusedMillis = 0).use { c ->
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                assertTrue(assertFailsWith<ImapSignInException> { c.withFolder("INBOX") { } }.refused)
+                assertTrue(assertFailsWith<ImapSignInException> { c.upload("INBOX") { } }.refused)
+                assertEquals(1, proxy.accepted.get())
+            }
+        }
+    }
+
+    @Test
+    fun `mail is still opened once the keyring is locked again, while the account's own connection is held (#386)`() {
+        append("INBOX", message("In"))
+        var locked = false
+        ImapConnection(settings, { if (locked) throw KeyringNotOpenException(KeyringState.LOCKED) else password }).use { c ->
+            c.store()
+            locked = true
+            assertEquals(1, c.withFolder("INBOX") { it.messageCount })
+            // Held no longer than the connection.
+            c.close()
+            assertFailsWith<KeyringNotOpenException> { c.withFolder("INBOX") { it.messageCount } }
+        }
+    }
+
+    @Test
+    fun `an account signed out of while a file is read makes no connection after (#386)`() {
+        append("INBOX", message("In"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            c.store()
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val end = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { runCatching { c.withFolder("INBOX") { reading.countDown(); end.await() } } }
+            assertTrue(reading.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            var next: Result<Int>? = null
+            val waiting = kotlin.concurrent.thread { next = runCatching { c.withFolder("INBOX") { it.messageCount } } }
+            val ending = kotlin.concurrent.thread { c.end() }
+            try {
+                val until = System.nanoTime() + 10_000_000_000
+                while (!c.ended && System.nanoTime() < until) Thread.sleep(5)
+                assertTrue(c.ended)
+                for (use in listOf<() -> Unit>({ c.store() }, { c.withFolder("Sent") { } }, { c.upload("Sent") { } })) assertFalse(assertFailsWith<ImapSignInException> { use() }.refused)
+            } finally {
+                end.countDown()
+            }
+            for (t in listOf(file, waiting, ending)) t.join(10_000)
+            assertFalse(ending.isAlive)
+            // It had its turn before the folder closed, or was told it is signed out of: it never connects again.
+            next!!.onFailure { assertTrue(it is ImapSignInException, "$it") }
+            assertEquals(2, proxy.accepted.get())
+            val until = System.nanoTime() + 10_000_000_000
+            while (proxy.live != 0 && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(0, proxy.live)
         }
     }
 

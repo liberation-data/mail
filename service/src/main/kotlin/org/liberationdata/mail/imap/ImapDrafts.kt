@@ -154,7 +154,7 @@ class ImapDrafts(
     private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }
 
     /**
-     * [append] of one with files, which can take minutes: not under the changes' lock, and and on a connection of its own
+     * [append] of one with files, which can take minutes: not under the changes' lock, and on a connection of its own
      * ([ImapConnection.upload]), so the account's sync and changes never wait for it. A sync that sees
      * it first may store it as another app's; the uploader takes that away once the copy's id is kept.
      */
