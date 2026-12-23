@@ -141,6 +141,9 @@ class HttpsMarkFetcherTest {
         keepsOpen = true
         reply("200 OK", "Content-Length: 3\r\n", "pem")
         assertEquals("pem", text(fetcher(timeout = Duration.ofSeconds(3)).fetch(URI("https://bimi.example.org/vmc.pem"))))
+        // No length given: cut at the time given, what came so far isn't taken for the whole.
+        reply("200 OK", "", "pem")
+        assertEquals(Fetched.Failed, fetcher(timeout = Duration.ofSeconds(1)).fetch(URI("https://bimi.example.org/vmc.pem")))
     }
 
     @Test
@@ -184,6 +187,29 @@ class HttpsMarkFetcherTest {
             assertEquals(Fetched.Failed, fetcher.fetch(URI("https://bimi.example.org/vmc.pem")))
         }
         assertTrue(Duration.ofNanos(System.nanoTime() - started) < Duration.ofSeconds(20))
+    }
+
+    @Test
+    fun `a server that sends its handshake a byte at a time is let go of at the time given`() {
+        java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { slow ->
+            // The start of a 16 KB handshake record, then a byte every 50 ms for 30 s: no single read waits long.
+            thread(isDaemon = true) {
+                runCatching {
+                    slow.accept().use {
+                        val out = it.getOutputStream()
+                        out.write(byteArrayOf(0x16, 3, 3, 0x40, 0))
+                        repeat(600) { out.write(0); Thread.sleep(50) }
+                    }
+                }
+            }
+            val fetcher = HttpsMarkFetcher(
+                timeout = Duration.ofMillis(700), addresses = { listOf(public) }, tls = context.socketFactory,
+                connect = { _, ms -> Socket().also { it.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), slow.localPort), ms) } },
+            )
+            val started = System.nanoTime()
+            assertEquals(Fetched.Failed, fetcher.fetch(URI("https://bimi.example.org/vmc.pem")))
+            assertTrue(Duration.ofNanos(System.nanoTime() - started) < Duration.ofSeconds(15))
+        }
     }
 
     companion object {
