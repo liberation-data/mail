@@ -937,8 +937,9 @@ class ApiOrganisedTest {
         assertEquals(200, invite(sendId).first)
         val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
         // Letting it go fails: answered before that, it would be told as sent all the same.
-        val stuck = object : ConcurrentHashMap<String, String>() {
-            override fun remove(key: String): String? = throw IllegalArgumentException("not let go")
+        val stuck = object : ConcurrentHashMap<String, ApiServer.Changing>() {
+            override fun computeIfPresent(key: String, f: java.util.function.BiFunction<in String, in ApiServer.Changing, out ApiServer.Changing?>): ApiServer.Changing? =
+                throw IllegalArgumentException("not let go")
         }
         val port = ServerSocket(0).use { it.localPort }
         val other = ApiServer(store, null, port, files = files, outbox = OnceOutbox(inner, find = { _, _, _ -> Look() }), secret = secret, changing = stuck)
@@ -947,6 +948,45 @@ class ApiOrganisedTest {
             assertEquals(500, post("""{"to":"","subject":"","text":"","html":"","sendId":"letgo-00000000-2","cancel":{"event":"$eventId","sequence":0}}""", port).first)
             assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
         } finally {
+            other.stop()
+        }
+    }
+
+    @Test
+    fun `an event is held until the last try of its change has ended (#398)`() {
+        val sendId = "twotries-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val turns = List(3) { CountDownLatch(1) to CountDownLatch(1) }
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        // Each try goes in here by itself, and ends when told to.
+        val slow = object : Outbox {
+            override fun send(account: String, request: SendRequest): String {
+                val (going, go) = turns[tries.getAndIncrement()]
+                going.countDown()
+                go.await(20, TimeUnit.SECONDS)
+                throw NotSentException("Turned down.")
+            }
+        }
+        val port = ServerSocket(0).use { it.localPort }
+        val other = ApiServer(store, null, port, files = files, outbox = slow, secret = secret)
+        fun cancelling(id: String) = post("""{"to":"","subject":"","text":"","html":"","sendId":"$id","cancel":{"event":"$eventId","sequence":0}}""", port)
+        val held = "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."
+        try {
+            other.start()
+            val both = turns.take(2).map { (going, _) -> aside { cancelling("twotries-000000-2") }.also { assertTrue(going.await(20, TimeUnit.SECONDS)) } }
+            turns[0].second.countDown()
+            assertEquals(502, both[0].get(20, TimeUnit.SECONDS).first)
+            assertEquals(held, cancelling("twotries-000000-3").second["error"])
+            assertEquals(2, tries.get())
+            turns[1].second.countDown()
+            assertEquals(502, both[1].get(20, TimeUnit.SECONDS).first)
+            // Let go: another goes to be sent.
+            turns[2].second.countDown()
+            assertEquals("Turned down.", cancelling("twotries-000000-4").second["error"])
+            assertEquals(3, tries.get())
+        } finally {
+            turns.forEach { it.second.countDown() }
             other.stop()
         }
     }
