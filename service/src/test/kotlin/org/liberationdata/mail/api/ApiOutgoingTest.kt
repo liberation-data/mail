@@ -151,6 +151,15 @@ class ApiOutgoingTest {
     }
 
     @Test
+    fun `a PDF to send that is gone has no picture or pages, though they were drawn (#148)`() {
+        val pdf = ask("POST", "/api/outgoing?name=plan.pdf", Samples.pdf(pages = 1)).json()["id"].asText()
+        val drawn = listOf("thumb", "pages", "pages/0")
+        for (what in drawn) assertEquals(200, ask("GET", "/api/outgoing/$pdf/$what").statusCode(), what)
+        Files.delete(dir.resolve("outgoing/$pdf"))
+        for (what in drawn) assertEquals(404 to "no such file", ask("GET", "/api/outgoing/$pdf/$what").said(), what)
+    }
+
+    @Test
     fun `no path and no other address gives anything`() {
         for (path in listOf("..%2Fmail.db/content", "%2e%2e/mail.db/content", "../mail.db", "x/content", "x/thumb", "..%2Fmail.db/pages", "x/pages/0", "${"0".repeat(8)}-0000-0000-0000-000000000000/content", "content")) {
             assertEquals(404, ask("GET", "/api/outgoing/$path").statusCode(), path)
