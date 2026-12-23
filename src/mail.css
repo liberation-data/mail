@@ -139,27 +139,18 @@ textarea {
   display: none;
 }
 
-/* Room for both buttons' icons and words, and no more (#440): the words, measured at body size in the look's font, and
-   each button's edges, padding, icon and the gap after it (49px), with the gap between them. In SF Pro, the Mac look's
-   font, and Windows' where Segoe UI is missing, the words are 9.36em; in GNOME's Cantarell, 8.69em. */
+/* Room for both buttons' icons and words, and no more (#440): the words, measured at body size, and each button's
+   edges, padding, icon and the gap after it (49px), with the gap between them. The words are 9.36em in SF Pro (the Mac
+   look's font, and every look's on a Mac, where Cantarell and Segoe UI are missing) and Adwaita Sans (GNOME's where
+   Cantarell is missing), 8.69em in Cantarell: so one threshold, the widest, in every look, since the font is what the
+   machine has. In px, as a container query takes no var(). */
 @container (inline-size >= calc(9.36em + 102px)) {
-  :root:not([data-look="gnome"]) .mail-side-head > .new-invite-button {
+  .mail-side-head > .new-invite-button {
     flex-basis: auto;
     padding: 0 var(--desk-space-3);
   }
 
-  :root:not([data-look="gnome"]) .new-invite-label {
-    display: inline;
-  }
-}
-
-@container (inline-size >= calc(8.69em + 102px)) {
-  :root[data-look="gnome"] .mail-side-head > .new-invite-button {
-    flex-basis: auto;
-    padding: 0 var(--desk-space-3);
-  }
-
-  :root[data-look="gnome"] .new-invite-label {
+  .new-invite-label {
     display: inline;
   }
 }
@@ -171,9 +162,9 @@ textarea {
 }
 
 /* A sidebar too narrow for New message's icon and words (a small window, large text) keeps the words rather than the
-   icon, so they aren't cut at the narrowest the sidebar drags to: its words are 6.72em in SF Pro, and the button's
-   edges, padding and icon 49px, with New invitation's square and the gap before it 32px more. */
-@container (inline-size < calc(6.72em + 49px)) {
+   icon, so they aren't cut at the narrowest the sidebar drags to: its words are 6.75em in Adwaita Sans (6.72em in SF
+   Pro), and the button's edges, padding and icon 49px, with New invitation's square and the gap before it 32px more. */
+@container (inline-size < calc(6.75em + 49px)) {
   .mail-side-head > .desk-button:first-child {
     padding-inline: var(--desk-space-1);
   }
@@ -183,7 +174,7 @@ textarea {
   }
 }
 
-@container (inline-size < calc(6.72em + 81px)) {
+@container (inline-size < calc(6.75em + 81px)) {
   .mail-side-head:has(> .new-invite-button) > .desk-button:first-child {
     padding-inline: var(--desk-space-1);
   }
