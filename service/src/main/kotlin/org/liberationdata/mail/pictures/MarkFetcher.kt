@@ -53,6 +53,10 @@ class HttpsMarkFetcher(
         const val MAX_BYTES = 64 * 1024
         private val NAT64 = byteArrayOf(0, 0x64, 0xff.toByte(), 0x9b.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)
 
+        private val TRANSLATED = byteArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0xff.toByte(), 0xff.toByte(), 0, 0)
+        private val LOCAL_NAT64 = byteArrayOf(0, 0x64, 0xff.toByte(), 0x9b.toByte(), 0, 1)
+        private val TEREDO = byteArrayOf(0x20, 0x01, 0, 0)
+
         /** [input]'s bytes, or null when there are more than [max]. */
         fun readCapped(input: InputStream, max: Int): ByteArray? {
             val bytes = input.readNBytes(max + 1)
@@ -71,17 +75,17 @@ class HttpsMarkFetcher(
                     (o0 == 100 && o1 in 64..127) || o0 == 0 || (o0 == 192 && o1 == 0 && (b[2].toInt() and 0xff) == 0) ||
                         (o0 == 198 && o1 in 18..19) || o0 >= 240
                 }
-                // fc00::/7, unique local. An address that carries an IPv4 one is judged as that IPv4 address:
-                // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96), NAT64 (64:ff9b::/96), 6to4 (2002::/16).
+                // fc00::/7, unique local; 64:ff9b:1::/48, a network's own NAT64; 2001::/32, Teredo, which hides an IPv4 one. An address that carries an IPv4 one is judged as that IPv4 address:
+                // IPv4-mapped (::ffff:0:0/96), IPv4-translated (::ffff:0:0:0/96) and IPv4-compatible (::/96), NAT64 (64:ff9b::/96), 6to4 (2002::/16).
                 is Inet6Address -> {
                     val v4 = when {
                         b.take(10).all { it == 0.toByte() } && b[10] == 0xff.toByte() && b[11] == 0xff.toByte() -> b.copyOfRange(12, 16)
                         b.take(12).all { it == 0.toByte() } -> b.copyOfRange(12, 16)
-                        b.take(12) == NAT64.toList() -> b.copyOfRange(12, 16)
+                        b.take(12) == NAT64.toList() || b.take(12) == TRANSLATED.toList() -> b.copyOfRange(12, 16)
                         b[0] == 0x20.toByte() && b[1] == 0x02.toByte() -> b.copyOfRange(2, 6)
                         else -> null
                     }
-                    (b[0].toInt() and 0xfe) == 0xfc || (v4 != null && local(InetAddress.getByAddress(v4)))
+                    (b[0].toInt() and 0xfe) == 0xfc || b.take(6) == LOCAL_NAT64.toList() || b.take(4) == TEREDO.toList() || (v4 != null && local(InetAddress.getByAddress(v4)))
                 }
                 else -> false
             }

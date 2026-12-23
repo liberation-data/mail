@@ -10,9 +10,12 @@ import java.security.KeyStore
 import java.time.Duration
 import java.util.Collections
 import java.util.concurrent.LinkedBlockingQueue
+import javax.net.ssl.ExtendedSSLSession
 import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -32,6 +35,9 @@ class HttpsMarkFetcherTest {
     private val requests = Collections.synchronizedList(mutableListOf<String>())
     private val connectedTo = Collections.synchronizedList(mutableListOf<InetSocketAddress>())
     private val asked = Collections.synchronizedList(mutableListOf<String>())
+    private val namesAsked = Collections.synchronizedList(mutableListOf<String>())
+    /** Whether the server leaves its connection open after answering, as one that ignores `Connection: close` does. */
+    @Volatile private var keepsOpen = false
     private val public = InetAddress.getByName("203.0.113.7")
 
     init {
@@ -44,7 +50,9 @@ class HttpsMarkFetcherTest {
                         val input = it.getInputStream()
                         while (!head.endsWith("\r\n\r\n")) head.append(input.read().takeIf { b -> b >= 0 }?.toChar() ?: return@runCatching)
                         requests += head.toString()
+                        namesAsked += ((it as SSLSocket).session as ExtendedSSLSession).requestedServerNames.map { n -> (n as SNIHostName).asciiName }
                         it.getOutputStream().write(replies.take())
+                        if (keepsOpen) input.read()
                     }
                 }
             }
@@ -77,6 +85,8 @@ class HttpsMarkFetcherTest {
         assertEquals(listOf(InetSocketAddress(public, 443)), connectedTo)
         val request = requests.single()
         assertTrue(request.startsWith("GET /vmc.pem?x=1 HTTP/1.1\r\n") && "\r\nHost: bimi.example.org\r\n" in request, request)
+        // The TLS handshake names the host too (SNI): a server of many hosts needs it to pick the certificate.
+        assertEquals(listOf("bimi.example.org"), namesAsked)
     }
 
     @Test
@@ -117,11 +127,34 @@ class HttpsMarkFetcherTest {
             return fetcher(maxBytes).fetch(URI("https://bimi.example.org/vmc.pem"))
         }
         assertEquals("abcdefghijkl", text(chunked("3\r\nabc\r\n9;x=y\r\ndefghijkl\r\n0\r\n\r\n")))
+        assertEquals("abc", text(chunked("00000003\r\nabc\r\n00000000\r\n\r\n")))
         assertEquals(Fetched.Refused, chunked("3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n", maxBytes = 5))
         for (bad in listOf("-1\r\n", "7fffffffff\r\n", "\r\n", "2\r\nabc\r\n0\r\n\r\n")) assertEquals(Fetched.Refused, chunked(bad), bad)
         assertEquals(Fetched.Failed, chunked("9\r\nabc"))
         assertEquals(Fetched.Failed, chunked("3\r\nabc\r\n"))
         reply("200 OK", "Transfer-Encoding: gzip, chunked\r\n", "0\r\n\r\n")
+        assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
+    }
+
+    @Test
+    fun `an answer is whole at its length, though the server keeps the connection open`() {
+        keepsOpen = true
+        reply("200 OK", "Content-Length: 3\r\n", "pem")
+        assertEquals("pem", text(fetcher(timeout = Duration.ofSeconds(3)).fetch(URI("https://bimi.example.org/vmc.pem"))))
+    }
+
+    @Test
+    fun `a connection closed before the answer's headers end is failed, so tried again sooner, and headers that make no sense or never end are refused`() {
+        for (cut in listOf("", "HTTP/1.1 20", "HTTP/1.1 200 OK\r\nContent-Le")) {
+            replies.put(cut.toByteArray())
+            assertEquals(Fetched.Failed, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")), cut)
+        }
+        reply("200 OK", "Content-Length: -1\r\n", "pem")
+        assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
+        // Headers without end: refused.
+        reply("200 OK", "X: ${"x".repeat(20_000)}\r\n")
+        assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
+        reply("200 OK", "X: y\r\n".repeat(5_000))
         assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
     }
 

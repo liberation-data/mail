@@ -112,11 +112,13 @@ internal class PinnedGet(
             headers = headers(input) ?: return null
         } while (status in 100..199 && ++interim <= MAX_INTERIM)
         if (status != 200) return Response(status, headers["location"], null)
-        val length = headers["content-length"]?.let { it.toLongOrNull() ?: return null }
+        val length = headers["content-length"]?.let { it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: return null }
         val body = when (headers["transfer-encoding"]?.lowercase(Locale.ROOT)) {
-            null -> {
-                if (length != null && length > maxBytes) return null
-                HttpsMarkFetcher.readCapped(input, maxBytes)?.also { if (length != null && it.size.toLong() != length) throw IOException("cut short") }
+            null -> when {
+                length == null -> HttpsMarkFetcher.readCapped(input, maxBytes)
+                length > maxBytes -> null
+                // No further than its length: a server may keep the connection open, though asked to close it.
+                else -> input.readNBytes(length.toInt()).also { if (it.size < length) throw IOException("cut short") }
             }
             "chunked" -> chunks(input)
             else -> null
@@ -124,7 +126,7 @@ internal class PinnedGet(
         return Response(status, null, body)
     }
 
-    /** The headers up to the empty line, by lower-case name; null when cut short or past [MAX_HEADER_BYTES]. */
+    /** The headers up to the empty line, by lower-case name; null when past [MAX_HEADER_BYTES]. */
     private fun headers(input: InputStream): Map<String, String>? {
         val headers = HashMap<String, String>()
         var bytes = 0
@@ -142,7 +144,7 @@ internal class PinnedGet(
     private fun chunks(input: InputStream): ByteArray? {
         val out = ByteArrayOutputStream()
         while (true) {
-            val size = (line(input) ?: throw IOException("cut short")).substringBefore(';').trim().takeIf(CHUNK_SIZE::matches)?.toInt(16) ?: return null
+            val size = line(input)?.substringBefore(';')?.trim()?.takeIf(CHUNK_SIZE::matches)?.toInt(16) ?: return null
             if (size == 0) return out.toByteArray()
             if (size > maxBytes - out.size()) return null
             val chunk = input.readNBytes(size)
@@ -152,12 +154,12 @@ internal class PinnedGet(
         }
     }
 
-    /** A line, CRLF or LF ended; null at the end of the stream or past [MAX_HEADER_BYTES]. */
+    /** A line, CRLF or LF ended; null when past [MAX_HEADER_BYTES]. Throws when the stream ends first: no answer, not a refused one. */
     private fun line(input: InputStream): String? {
         val out = ByteArrayOutputStream()
         while (true) {
             val b = input.read()
-            if (b < 0) return null
+            if (b < 0) throw IOException("cut short")
             if (b == '\n'.code) break
             out.write(b)
             if (out.size() > MAX_HEADER_BYTES) return null
@@ -174,7 +176,7 @@ internal class PinnedGet(
         /** Says nothing of Mail or its user; some servers refuse a request with none. */
         private const val USER_AGENT = "Java-http-client"
         private val STATUS = Regex("^HTTP/1\\.[01] (\\d{3})(?: .*)?$")
-        private val CHUNK_SIZE = Regex("[0-9a-fA-F]{1,7}")
+        private val CHUNK_SIZE = Regex("0*[0-9a-fA-F]{1,7}")
 
         /** Opens a connection to an address, never through a proxy (the system's or Java's). */
         val DIRECT: (InetSocketAddress, Int) -> Socket = { to, ms ->
