@@ -657,6 +657,9 @@ class ApiServer(
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
      *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
      *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
+     *   POST /api/accounts/<id>/drafts  before signing out: copies its drafts to its own Drafts, seconds at most, and gives
+     *                                   {notCopied, maybeSent}, how many aren't there as they are here (#66), and how many of
+     *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -716,6 +719,12 @@ class ApiServer(
                 val done = accounts.rename(rest, name) ?: return send(ex, 404, mapOf("error" to "no such account"))
                 send(ex, 200, done)
             }
+            ex.requestMethod == "POST" && rest.endsWith("/drafts") ->
+                try {
+                    accounts.draftsNotCopied(rest.removeSuffix("/drafts"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                } catch (e: IOException) {
+                    notAsked(ex, rest.removeSuffix("/drafts"), e)
+                }
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
@@ -1007,7 +1016,7 @@ class ApiServer(
         send(ex, 200, mapOf("sent" to (found != null), "message" to found?.message?.let { store.messages(listOf(it)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
     }
 
-    /** 502: [account]'s server couldn't be asked about a draft made elsewhere, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
+    /** 502: [account]'s server couldn't be asked about a draft, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
     private fun notAsked(ex: HttpExchange, account: String, e: Exception) {
         val service = accounts?.serviceOf(account) ?: "the mail server"
         // As Settings shows it: with no sign-in kept there may be no work to ask at all.

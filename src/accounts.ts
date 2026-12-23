@@ -328,6 +328,40 @@ export async function addGnomeAccount(id: string, fetcher: typeof fetch = fetch)
   return null
 }
 
+/** Drafts that signing out would delete for good, and how many of them may have been sent from another device. */
+export interface DraftsLeft {
+  readonly notCopied: number
+  readonly maybeSent: number
+}
+
+/** The longest signing out waits to hear of an account's drafts, saving them here included (ms): the service gives copying them 10 s. */
+const DRAFTS_WAIT_MS = 15_000
+
+/**
+ * Before signing out of an account: what is being written is saved (`save`: whether the service took all of the account's), its
+ * drafts are copied to its own Drafts, and how many still aren't there is given, and how many of those another device may have sent (#179). Null when that isn't known: the service
+ * can't count what it doesn't have. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
+ */
+export async function draftsNotCopied(id: string, save: () => Promise<boolean>, fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
+  const ask = async () => {
+    const saved = await save()
+    const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`)
+    if (!saved || typeof res === 'string') return null
+    const left = (await res.json()) as Partial<DraftsLeft>
+    return typeof left.notCopied === 'number' ? { notCopied: left.notCopied, maybeSent: left.maybeSent ?? 0 } : null
+  }
+  return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])
+}
+
+/** What signing out would do to an account's drafts not in its own Drafts, as they are here ([left]; null: not known), to say before it is done; none when each is there. */
+export const draftsLost = (left: DraftsLeft | null): string => {
+  if (!left) return 'Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. '
+  const { notCopied: n, maybeSent } = left
+  if (n === 0) return ''
+  const sent = maybeSent === 0 ? '' : `${n === 1 ? 'It' : `${maybeSent} of them`} may have been sent from another device. `
+  return `${n === 1 ? '1 draft isn’t' : `${n} drafts aren’t`} in the account’s Drafts yet, and will be deleted. ${sent}`
+}
+
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
 export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
   const res = await write(fetcher, 'DELETE', accountPath(id))

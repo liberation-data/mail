@@ -11,6 +11,7 @@ import org.liberationdata.mail.contacts.GoogleContacts
 import org.liberationdata.mail.contacts.PeopleHttp
 import org.liberationdata.mail.gmail.FileTokenStore
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.drafts.CopyState
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.gmail.GmailDrafts
 import org.liberationdata.mail.gmail.GmailOutbox
@@ -528,6 +529,8 @@ class Accounts(
     private val startWithin: Duration = Duration.ofSeconds(10),
     /** The accounts in GNOME's Settings; null: none looked for (another desktop's computer, tests). */
     private val gnome: OnlineAccounts? = null,
+    /** The longest [draftsNotCopied] gives copying drafts, as the person waits to be asked; tests make it short. */
+    private val copyDraftsWithin: Duration = Duration.ofSeconds(10),
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
     private val json = jacksonObjectMapper()
@@ -1499,6 +1502,25 @@ class Accounts(
      * there (locked, say): Mail removes it once it can ([removeLeft]).
      */
     data class SignedOut(val revoked: Boolean, val left: String? = null)
+
+    /** The drafts signing out would delete for good ([draftsNotCopied]): how many, and how many of them another device may have sent (#179). */
+    data class DraftsLeft(val notCopied: Int, val maybeSent: Int)
+
+    /**
+     * Before signing out of [id]: its drafts copied to its own Drafts now, [copyDraftsWithin] at most, and how many still
+     * aren't there as they are here (too large, just written, deleted, changed or sent there since), which signing out would delete for good (#66).
+     * Null: no such account. Only a copy its server just said is there counts as one: throws an IOException when it didn't say of
+     * each (offline, too slow, its sign-in refused), as the count could be too low.
+     */
+    fun draftsNotCopied(id: String): DraftsLeft? {
+        if (id !in ids()) return null
+        val seen = runs[id]?.drafts?.flush(copyDraftsWithin.toMillis(), look = true).orEmpty()
+        val (copied, not) = store.draftsCopied(id)
+        if (!seen.keys.containsAll(copied)) throw java.io.IOException("not every draft's copy could be looked at")
+        // Changed or sent there since, the server's may not say what the one here does.
+        val left = not + copied.filter { seen[it] != CopyState.SAME }
+        return DraftsLeft(left.size, left.count { seen[it] == CopyState.SENT || store.draft(it)?.sentAs != null })
+    }
 
     /**
      * Signs out of [id]: its work stopped, its sign-in and its mail on this computer gone, then Mail's access at Google

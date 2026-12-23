@@ -43,7 +43,7 @@ import kotlin.concurrent.withLock
  *  - A draft opened from one made elsewhere ([DraftNode.adopt]) takes that one as its copy.
  *  - Before a copy is replaced it is checked; changed or gone elsewhere, the conflict rule decides (ARCHITECTURE).
  *    Every [checkEveryMillis] each closed draft whose copy is up to date is checked the same way (never on a flush:
- *    quitting removes nothing here).
+ *    quitting removes nothing here; before signing out, only for copies no longer there).
  *  - A draft whose copy has gone may have been sent on another device, under another Message-ID (#179): a message like it is
  *    looked for in Sent ([likelySent]). Found, the draft stays, and says so; Send asks first ([sentElsewhere]).
  *
@@ -72,7 +72,13 @@ class DraftUploader(
     private val email = Ids.emailOf(account)
     private val lock get() = ServerDraftLocks.of(account)
     private val wake = LinkedBlockingQueue<Unit>()
-    private val flushes = LinkedBlockingQueue<CompletableFuture<Unit>>()
+    private val flushes = LinkedBlockingQueue<Flush>()
+
+    /** A [flush] asked for, done once its round is over, with what it saw ([seen]). */
+    private class Flush(val look: Boolean) : CompletableFuture<Map<String, CopyState>>()
+
+    /** The drafts whose copy the last look before signing out found on the server, and as what: only [CopyState.SAME] says what the draft here does ([check]). */
+    private var seen = emptyMap<String, CopyState>()
 
     /** When each draft's oldest revision not yet uploaded was first seen. */
     private val firstPending = HashMap<String, Long>()
@@ -126,13 +132,16 @@ class DraftUploader(
         wake.offer(Unit)
     }
 
-    /** Uploads every draft not yet uploaded and removes the copies no longer wanted, now; waits [millis] at most. */
-    fun flush(millis: Long) {
-        if (thread == null || stopped || refused) return
-        val done = CompletableFuture<Unit>()
+    /**
+     * Uploads every draft not yet uploaded and removes the copies no longer wanted, now; waits [millis] at most. [look]: then looks whether the copies up to date are still there ([check]),
+     * and gives the drafts whose copy is, and as what ([seen]): none when that wasn't over in time, or nothing could be asked (stopped, its sign-in refused).
+     */
+    fun flush(millis: Long, look: Boolean = false): Map<String, CopyState> {
+        if (thread == null || stopped || refused) return emptyMap()
+        val done = Flush(look)
         flushes.offer(done)
         wake.offer(Unit)
-        runCatching { done.get(millis, TimeUnit.MILLISECONDS) }
+        return runCatching { done.get(millis, TimeUnit.MILLISECONDS) }.getOrDefault(emptyMap())
     }
 
     /** Stops it: nothing more is uploaded (signing out, a new run). */
@@ -144,28 +153,30 @@ class DraftUploader(
 
     private fun loop() {
         while (!stopped) {
+            // Before looking whether it is refused: one asked for once the sign-in works again is never answered without a round (#444).
+            val asked = generateSequence { flushes.poll() }.toList()
             if (refused) {
-                generateSequence { flushes.poll() }.forEach { it.complete(Unit) }
+                asked.forEach { it.complete(emptyMap()) }
                 wake.take()
                 continue
             }
-            val asked = generateSequence { flushes.poll() }.toList()
+            seen = emptyMap()
             val next = try {
-                round(all = asked.isNotEmpty())
+                round(all = asked.isNotEmpty(), look = asked.any { it.look })
             } catch (e: Exception) {
                 log("Drafts: a round stopped (${e.javaClass.simpleName})")
                 clock() + retryMillis.first()
             }
-            asked.forEach { it.complete(Unit) }
+            asked.forEach { it.complete(seen) }
             if (stopped || refused) continue
             wake.poll(maxOf(1, next - clock()), TimeUnit.MILLISECONDS)
             wake.clear()
         }
-        generateSequence { flushes.poll() }.forEach { it.complete(Unit) }
+        generateSequence { flushes.poll() }.forEach { it.complete(emptyMap()) }
     }
 
-    /** One look at the store: what is due is done. Gives when to look again. [all]: due or not (a flush). */
-    internal fun round(all: Boolean = false): Long {
+    /** One look at the store: what is due is done. Gives when to look again. [all]: due or not (a flush). [look]: as [flush]'s. */
+    internal fun round(all: Boolean = false, look: Boolean = false): Long {
         val now = clock()
         var next = now + checkEveryMillis
         fun later(at: Long) {
@@ -240,6 +251,7 @@ class DraftUploader(
             check()
             if (copyAgain) later(now)
         }
+        if (look) check(missingOnly = true)
         return next
     }
 
@@ -709,21 +721,31 @@ class DraftUploader(
      * from here (rule 3), but for one changed there that holds more here than its copy could ([finishedElsewhere]). One
      * whose copy is only missing (nothing says why: deleted elsewhere, or a renamed or another Drafts folder, a new UIDVALIDITY) is kept and unlinked: it makes a new copy once it changes. An open one is
      * never checked here.
+     *
+     * [missingOnly], before signing out (#66): open ones too, and only a missing copy is acted on, so its draft is counted as
+     * one that would be lost ([MailStore.draftsCopied]) and none is removed here. The others are [seen], changed or sent there as well.
      */
-    private fun check() {
+    private fun check(missingOnly: Boolean = false) {
         // What was sent elsewhere may come here after its copy was found gone.
-        for (d in store.drafts()) if (d.account == account && d.goneAt != null && d.sentAs.isNullOrEmpty() && clock() - d.goneAt < DAY_MILLIS) lookFor(d.id)
+        if (!missingOnly) for (d in store.drafts()) if (d.account == account && d.goneAt != null && d.sentAs.isNullOrEmpty() && clock() - d.goneAt < DAY_MILLIS) lookFor(d.id)
+        // Before signing out, one not copied again (no Drafts folder, say) but whose copy says the same too: it may be there.
+        fun checked(d: DraftNode, c: DraftCopyNode) = if (missingOnly) !due(d, c) || c.says == d.says() else !d.open && !due(d, c)
         for (listed in store.draftCopiesIn(account)) {
             if (stopped || refused) return
             if (listed.serverId == null) continue
             // Nothing to ask of one open or still to be uploaded; and done with nothing asked, it would end that one's wait after a failure.
-            if (mine(listed.draftId)?.takeIf { !it.open && !due(it, listed) } == null) continue
+            if (mine(listed.draftId)?.takeIf { checked(it, listed) } == null) continue
             attempt(listed.draftId, "checked in") {
                 lock.withLock {
                     val c = store.draftCopy(listed.draftId, account) ?: return@withLock
-                    if (mine(c.draftId)?.takeIf { !it.open && !due(it, c) } == null) return@withLock
+                    if (mine(c.draftId)?.takeIf { checked(it, c) } == null) return@withLock
                     val h = c.handle()?.takeIf { it.id != null } ?: return@withLock
-                    val state = server.state(h)
+                    // Asked, and it has no Drafts any more: nor the copy.
+                    val state = try { server.state(h) } catch (e: NoDraftsFolder) { if (missingOnly) CopyState.MISSING else throw e }
+                    if (missingOnly && state != CopyState.MISSING) {
+                        seen = seen + (c.draftId to state)
+                        return@withLock
+                    }
                     noteAdopted(c.draftId, h, state)
                     noteGone(c, mine(c.draftId), state)
                     when (state) {

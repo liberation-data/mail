@@ -19,6 +19,7 @@ describe('Microsoft accounts in Settings', () => {
       },
     }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/drafts')) return Response.json({ notCopied: 0 })
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, canSignInMicrosoft: true, signIn: { state: 'waiting' } })
       return Response.json({ ownRepliesRead: true, name: null })
     }))

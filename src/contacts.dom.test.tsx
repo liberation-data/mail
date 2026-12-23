@@ -17,6 +17,7 @@ describe('an account’s contacts', () => {
     puts = []
     refuse = false
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/drafts') && init?.method === 'POST') return Response.json({ notCopied: 0 })
       if (init?.method === 'PUT') {
         puts.push({ url, body: JSON.parse(init.body as string) })
         if (refuse) return Response.json({ error: 'Something went wrong in Mail. Try again in a moment.' }, { status: 500 })
@@ -124,6 +125,7 @@ describe('an account’s contacts', () => {
       startSignIn.mockClear()
       vi.stubGlobal('mailNative', { startSignIn, accountsChanged() {} })
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/drafts')) return Response.json({ notCopied: 0 })
         if (init?.method === 'DELETE') {
           deletes.push(url)
           await hold
