@@ -7,7 +7,7 @@ import { calledIn } from './data'
 import type { Attachment, Thread } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
-import { latest } from './store'
+import { latest, pictureOf } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { archiveKey, Avatar, snippet, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
@@ -371,7 +371,7 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
             {t.unread && <span className="dot" title="Unread" />}
             {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
           </div>
-          <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? undefined : senderLatest?.picture} />
+          <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? pictureOf([t], last.to[0]!) : senderLatest?.picture} />
           <div className="row-text">
             <div className="row-top">
               <span className="row-from">

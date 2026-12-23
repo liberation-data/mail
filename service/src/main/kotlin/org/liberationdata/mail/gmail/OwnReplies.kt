@@ -37,14 +37,17 @@ class OwnReplies(
         }
         if (candidates.isEmpty()) return emptyList()
         val threads = candidates.map { it.node.threadId }.toSet()
-        val byThread = store.messagesOf(threads).groupBy { it.threadId }
+        // Gmail's own thread, with what was moved out of it to new conversations: a reply is one all the same.
+        val parts = store.withParts(threads)
+        val held = store.messagesOf(parts.values.flatten().toSet()).groupBy { it.threadId }
         // During a first sync, threads with a message listed and not fetched yet. That may be one from after this one (both
         // came as the listing began), so only for a message whose own headers say it answers another.
-        val toCome = store.threadsToCome(threads)
+        val coming = store.threadsToCome(parts.values.flatten().toSet())
         // A reply: its thread already held a message from before it, or has one to come.
         return candidates.filter { p ->
             val at = p.node.at ?: return@filter false
-            (p.node.inReplyTo != null && p.node.threadId in toCome) || byThread[p.node.threadId].orEmpty().any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
+            val thread = parts.getValue(p.node.threadId)
+            (p.node.inReplyTo != null && thread.any(coming::contains)) || thread.flatMap { held[it].orEmpty() }.any { it.id != p.node.id && (it.at ?: Long.MAX_VALUE) < at }
         }
     }
 

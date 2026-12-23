@@ -381,13 +381,15 @@ val ThreadNode.conversationOf: String get() = conversation ?: id
  */
 @NodeFragment(labels = ["Split"])
 data class SplitNode(
-    /** The message's node id, which stays the same through a resync (and an IMAP move). */
+    /** The message's node id, which stays the same through a resync (and an IMAP move made in Mail); a new one after another app's move ([MailStore.settleSplits]). */
     @NodeId @Unique val id: String,
     @RangeIndex val account: String,
-    /** The message's Message-ID header, for reading the graph; the split goes by [id]. */
+    /** The message's Message-ID header: its copies are split with it, and it is found by it under a new [id] ([MailStore.settleSplits]). */
     val messageId: String? = null,
     /** When it was made, epoch millis. */
     val at: Long,
+    /** IMAP: a whole round of the sync found neither the message nor a copy of it ([MailStore.settleSplits]). */
+    val missing: Boolean? = null,
 )
 
 /** Someone mail is from or to, by email address (lowercased). */

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
@@ -137,6 +137,32 @@ describe('the list draws', () => {
     expect(option('a').querySelector('.row-from')!.textContent).toBe('Ada Lindqvist')
     expect(option('a').querySelector('.avatar')!.textContent).toBe('AL')
     expect(option('sent').querySelector('.row-from')!.textContent).toBe('To Ada Lindqvist')
+  })
+
+  it('in Sent, the picture of who it went to, from their own newest message in it; theirs on their page too (#34)', async () => {
+    const sent = thread('sent', { mailbox: 'sent', messages: [message('a', { from: 'bank', picture: '/api/pictures/x' }), message('b', { from: 'me', to: ['bank'], at: '2026-12-14T03:00:00.000Z' })] })
+    const alone = thread('alone', { mailbox: 'sent' }, { from: 'me', to: ['bank'] })
+    const { rerender } = render(list([sent, alone]))
+    expect(option('sent').querySelector('.avatar img')?.getAttribute('src')).toBe('/api/pictures/x')
+    expect(option('alone').querySelector('.avatar img')).toBeNull()
+    // Another in the conversation that only claims to be from there: the row is drawn again, without it.
+    rerender(list([{ ...sent, messages: [sent.messages[0]!, message('c', { from: 'bank', at: '2026-12-14T02:30:00.000Z' }), sent.messages[1]!] }, alone]))
+    expect(option('sent').querySelector('.avatar img')).toBeNull()
+    cleanup()
+
+    replaceThreads([sent])
+    try {
+      render(<App />)
+      act(() => void desk.open('person', { route: 'bank' }))
+      await waitFor(() => expect(document.querySelector('.person-head .avatar img')?.getAttribute('src')).toBe('/api/pictures/x'))
+      // A newer one that only claims to be from there takes it away, though it is in the Trash, which the page doesn't list.
+      act(() => replaceThreads([sent, thread('claimed', { mailbox: 'trash' }, { from: 'bank', at: '2026-12-14T04:00:00.000Z' })]))
+      expect(document.querySelector('.person-head .avatar')).not.toBeNull()
+      expect(document.querySelector('.person-head .avatar img')).toBeNull()
+    } finally {
+      act(() => desk.close('person'))
+      replaceThreads(THREADS)
+    }
   })
 
   it('settings: Look up sender pictures and Download attachments, at once', () => {

@@ -15,7 +15,9 @@ import jakarta.mail.util.ByteArrayDataSource
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
@@ -37,6 +39,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /** An IMAP account synced from GreenMail, an IMAP server inside the test: never a real mailbox. */
@@ -227,6 +230,200 @@ class ImapSyncTest {
         assertTrue(inbox(Place.ARCHIVE).isEmpty())
         assertTrue(store.held(acct).none { it.providerId.startsWith("archive.") })
         assertEquals(setOf("inbox"), store.folders(acct).map { it.role }.toSet())
+    }
+
+    /** A plan, a reply to it, and a reply to that, in INBOX; the first reply is moved to a new conversation. Gives its UID. */
+    private fun splitPlan(): Long {
+        append("INBOX", message("Plan", id = "plan@example.com"), at = 1_700_000_000_000)
+        val uid = append("INBOX", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        append("INBOX", message("Re: Plan", id = "two@example.com", inReplyTo = "one@example.com"), at = 1_700_000_002_000)
+        append("Archive", message("Kept", id = "kept@example.com"), Flags.Flag.SEEN)
+        sync()
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(held("one").id))
+        assertSplit()
+        return uid
+    }
+
+    private fun held(name: String) = store.messages(store.copiesOf("$name@example.com")).single()
+    private fun conv(name: String) = store.thread(held(name).threadId)!!.conversationOf
+
+    private fun assertSplit() {
+        assertEquals(conv("one"), conv("two"), "the reply is with what it answers")
+        assertNotEquals(conv("plan"), conv("one"), "and both apart from the plan")
+        assertEquals(listOf(held("one").id), store.splitsOf(listOf(acct)).map { it.id }, "one split, by the id its message has now")
+        assertEquals(setOf(held("one").id), setOf("one", "two").mapNotNull { store.thread(held(it).threadId)!!.split }.toSet(), "which its threads name")
+    }
+
+    private fun expunge(uid: Long) {
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+    }
+
+    @Test
+    fun `a split stays when another app moves its message, and can still be undone (#35)`() {
+        val uid = splitPlan()
+        val before = held("one").id
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        expunge(uid)
+        sync()
+        assertNotEquals(before, held("one").id)
+        assertSplit()
+        sync()
+        assertSplit()
+        store.rejoin(held("one").id)
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+    }
+
+    @Test
+    fun `a split stays when its message is found only a round after it left (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        sync()
+        assertNotEquals(conv("plan"), conv("two"), "its reply waits apart")
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+    }
+
+    @Test
+    fun `a split stays when its folder's UIDVALIDITY changes and it is read again (#35)`() {
+        splitPlan()
+        store.saveFolder(store.folders(acct).single { it.role == "inbox" }.copy(uidValidity = 1))
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `replies read before the split's message is back are still put with it (#35)`() {
+        splitPlan()
+        // With two to a batch, newest first, this and the reply before it are read again a batch before their message.
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        sync()
+        assertEquals(conv("one"), conv("three"))
+        store.saveFolder(store.folders(acct).single { it.role == "inbox" }.copy(uidValidity = 1))
+        sync()
+        assertSplit()
+        assertEquals(conv("one"), conv("three"))
+    }
+
+    @Test
+    fun `a reply that comes while the split's message is away waits with the split (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+        assertEquals(conv("one"), conv("three"))
+    }
+
+    @Test
+    fun `a split's message back under the id it had is its message again, and may leave again (#35)`() {
+        val uid = splitPlan()
+        val before = held("one").id
+        fun linked() = store.rowsForTest("MATCH (s:Split)-[:SPLITS]->(m:Message) RETURN {m: m.id}").map { it["m"] }
+        // Marked \Deleted by another app, and then not.
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        sync()
+        assertEquals(true, store.splitsOf(listOf(acct)).single().missing)
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), false, uid, null, false)
+        sync()
+        assertEquals(before, held("one").id)
+        assertSplit()
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+        assertEquals(listOf<Any?>(before), linked())
+        expunge(uid)
+        sync()
+        assertEquals(1, store.splitsOf(listOf(acct)).size, "one round without it is not two")
+    }
+
+    @Test
+    fun `a split undone while its message is away stays undone when it is back (#35)`() {
+        val uid = splitPlan()
+        val split = held("one").id
+        expunge(uid)
+        sync()
+        assertNotNull(store.rejoin(split))
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertTrue(store.splitsOf(listOf(acct)).isEmpty())
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+    }
+
+    @Test
+    fun `a split goes on by a copy of its message in another folder when its own is deleted (#35)`() {
+        val uid = splitPlan()
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertEquals(2, store.copiesOf("one@example.com").size)
+        expunge(uid)
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `rounds that end early don't count towards forgetting a split (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        repeat(2) {
+            assertFailsWith<SyncStoppedException> { ImapSync(connection, store, email, batchSize = 2, log = {}, stop = { store.copiesOf("one@example.com").isEmpty() }).run() }
+        }
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `a split whose message is deleted for good is forgotten once two rounds don't find it, its reply back with the rest (#35)`() {
+        val uid = splitPlan()
+        // Another account's copy is not this one's message come back.
+        val other = Ids.account("ben@example.org", "imap")
+        store.saveFetched(other, listOf(Mapping.parse(other, GmailMessage("inbox.1.1", "inbox.1.1", listOf("INBOX"), null, 1_700_000_001_000, 10, "text/plain",
+            mapOf("from" to "Tess <tess@example.com>", "to" to email, "subject" to "Re: Plan", "message-id" to "<one@example.com>", "in-reply-to" to "<plan@example.com>")))))
+        expunge(uid)
+        // Comes while the message is away, naming the plan too.
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        sync()
+        assertEquals(1, store.splitsOf(listOf(acct)).size)
+        assertNotEquals(conv("plan"), conv("three"))
+        sync()
+        assertTrue(store.splitsOf(listOf(acct)).isEmpty())
+        assertEquals(null, store.thread(held("two").threadId)!!.split)
+        assertEquals(conv("plan"), conv("three"), "the reply that waited is back too")
+        assertEquals(null, store.thread(held("three").threadId)!!.split)
+    }
+
+    @Test
+    fun `two splits, one inside the other, both stay when their folder comes back with new ids, and can be undone (#35)`() {
+        fun fill() {
+            append("Archive", message("Plan", id = "plan@example.com"), at = 1_700_000_000_000)
+            for ((i, m) in listOf("one" to "plan", "two" to "one", "three" to "two").withIndex()) {
+                val references = listOf("plan", "one", "two").take(i + 1).joinToString(" ") { "<$it@example.com>" }
+                append("Archive", message("Re: Plan", id = "${m.first}@example.com", inReplyTo = "${m.second}@example.com").apply { setHeader("References", references) }, at = 1_700_000_001_000 + i * 1000L)
+            }
+        }
+        fun assertBoth() {
+            assertEquals(3, setOf(conv("plan"), conv("one"), conv("two")).size)
+            assertEquals(conv("two"), conv("three"))
+            assertEquals(setOf(held("one").id, held("two").id), store.splitsOf(listOf(acct)).map { it.id }.toSet())
+            assertEquals(listOf(null, held("one").id, held("two").id, held("two").id), listOf("plan", "one", "two", "three").map { store.thread(held(it).threadId)!!.split })
+        }
+        fill()
+        sync()
+        for (n in listOf("one", "two")) assertIs<MailStore.SplitResult.Done>(store.splitOff(held(n).id))
+        assertBoth()
+        val before = held("one").id
+        hosts.deleteMailbox(user, "Archive")
+        Thread.sleep(1100) // A new UIDVALIDITY, as above.
+        fill()
+        sync()
+        assertNotEquals(before, held("one").id)
+        assertBoth()
+        for (n in listOf("one", "two")) store.rejoin(held(n).id)
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two"), conv("three")).size)
     }
 
     @Test

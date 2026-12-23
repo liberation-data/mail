@@ -135,6 +135,8 @@ class ImapSync(
                 log("${Presets.label(connection.settings)}: joined $joined stored replies without threading headers by their subjects")
                 acct = acct.copy(subjectsJoined = true).also { write { store.saveAccount(it) } }
             }
+            // Every folder read: a split whose message another app moved finds it again, or goes with it.
+            if (complete) write { store.settleSplits(account) }
             // Mail stored before replies to a message not held were joined with each other (#286): once, a batch of
             // messages to a transaction. It only joins threads' conversations: no message moves, and none is lost.
             if (acct.siblingsJoined != true) {
