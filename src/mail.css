@@ -67,10 +67,9 @@ textarea {
 }
 
 /* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
-   macWindow). They keep their size when the page is zoomed, so the room for them is the page's pixels at its zoom. */
+   macWindow); the sidebar's part of it is theirs alone (.mail-side-head). */
 .mail-stage[data-host-frame] {
   --desk-host-bar-height: var(--mail-top-row);
-  --desk-host-controls-width: calc(84px / var(--mail-zoom, 1));
 }
 
 /* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
@@ -108,52 +107,44 @@ textarea {
 }
 
 /* New message, on the row of the search field and the reader's buttons: the padding a Desk toolbar has, above a control
-   of its height. The mailboxes scroll under it. */
+   of its height. The mailboxes scroll under it. On a Mac the window's own controls are over the first row (app.tsx,
+   macWindow), so there it is theirs alone, as in Apple Mail, and New message is on the row under it (#440): the empty
+   row is the top of the stage, which drags the window (Desk's host strip). */
 .mail-side-head {
   flex: none;
-  container-type: inline-size;
-  padding: var(--desk-space-2) var(--desk-space-2) 0;
-  /* On a Mac the window's own controls are over this row's start (app.tsx, macWindow). */
-  padding-inline-start: max(var(--desk-space-2), var(--desk-host-controls-width));
+  padding: calc(var(--desk-space-2) + var(--desk-host-bar-height)) var(--desk-space-2) 0;
   font-size: var(--desk-text-body);
-}
-
-.mail-side-head {
   display: flex;
   gap: var(--desk-space-1);
 }
 
+/* New message and New invitation (#238, #268) share the row's slack evenly, from each one's own width (#440): the pair
+   runs edge to edge as the mailboxes under them do, and the calendar is a button beside New message, not a speck at its
+   end. Neither is pushed narrower than its words. */
 .mail-side-head > .desk-button:first-child {
-  flex: 1;
+  flex: 1 1 auto;
   min-inline-size: 0;
 }
 
-/* New invitation (#238, #268): a button of New message's height and edge, never pushing it narrower than its words. Its
-   icon alone, square, until the row has room for "Invite" too (GNOME and Windows only; on a Mac it has no word). */
+/* New invitation: "Invite" beside its calendar while both buttons' words fit as drawn, in whatever font the machine has
+   (mailWindow, useFold), and its icon alone, from a square, where they don't. */
 .mail-side-head > .new-invite-button {
-  flex: none;
+  flex: 1 1 auto;
+  min-inline-size: var(--desk-control-height);
 }
 
-.mail-side-head > .new-invite-button:not([data-icon-only]) {
+.mail-side-head[data-invite-icon] > .new-invite-button {
+  flex: 1 1 var(--desk-control-height);
   padding: 0;
-  inline-size: var(--desk-control-height);
 }
 
-.new-invite-label {
+.mail-side-head[data-invite-icon] .new-invite-label {
   display: none;
 }
 
-/* Room for New message's icon and words, and the calendar's with "Invite" (about 15.5em of them at body size), with some
-   to spare so neither crowds the other. */
-@container (inline-size >= 17em) {
-  .mail-side-head > .new-invite-button:not([data-icon-only]) {
-    padding: 0 var(--desk-space-3);
-    inline-size: auto;
-  }
-
-  .new-invite-label {
-    display: inline;
-  }
+/* Their icons are never squeezed: the words give way, and then the steps (useFold), which read the icons as drawn. */
+.mail-side-head .desk-button-icon {
+  flex: none;
 }
 
 .new-message-label {
@@ -162,26 +153,14 @@ textarea {
   text-overflow: ellipsis;
 }
 
-/* A sidebar too narrow for both (a small window, large text) keeps the words rather than the icon: below 9.7em alone, and
-   below 12.5em with New invitation's square beside it, so its words aren't cut at the narrowest the sidebar drags to. */
-@container (inline-size < 9.7em) {
-  .mail-side-head > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+/* A sidebar too narrow for New message's icon and words too (a small window, large text) keeps the words rather than
+   the icon, so they aren't cut at the narrowest the sidebar drags to. */
+.mail-side-head[data-words] > .desk-button:first-child {
+  padding-inline: var(--desk-space-1);
 }
 
-@container (inline-size < 12.5em) {
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child {
-    padding-inline: var(--desk-space-1);
-  }
-
-  .mail-side-head:has(> .new-invite-button) > .desk-button:first-child .desk-button-icon {
-    display: none;
-  }
+.mail-side-head[data-words] > .desk-button:first-child .desk-button-icon {
+  display: none;
 }
 
 /* A new version (updatesView.tsx), under the mailboxes, which scroll above it. */

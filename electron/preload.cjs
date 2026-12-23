@@ -30,9 +30,7 @@
 //                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
-//   zoom()          how far the page is zoomed (View ▸ Zoom In), 1 when it isn't: a Mac's own window controls are not
-//                   scaled by it, so the page needs it to leave them room (--mail-zoom)
-const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 // What the app sends, alone: the event that carries it carries ipcRenderer.
 function hear(channel, listener) {
@@ -115,7 +113,6 @@ contextBridge.exposeInMainWorld('mailNative', {
         .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
     }),
   swipeLog: process.argv.includes('--mail-swipe-log'),
-  zoom: () => webFrame.getZoomFactor(),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),
     zoom: () => ipcRenderer.send('mail:window', 'zoom'),
