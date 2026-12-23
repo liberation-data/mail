@@ -89,6 +89,8 @@ export interface Message {
   /** Real mail only: false until its body has come from the service (`body` is the snippet till then). */
   readonly loaded?: boolean
   readonly attachments?: readonly Attachment[]
+  /** Real mail, once its body has come: the pictures in its text too small to be among its files (a logo, or a small photo). */
+  readonly pictures?: readonly Attachment[]
   /** Its mail server no longer gives its text (gone, or refused): `body` is its first words only, all there is. */
   readonly bodyless?: boolean
   /** Real mail: its Message-ID header. Copies of one message in two accounts share it, and a conversation shows it once. */

@@ -290,7 +290,7 @@ function keepLocal(old: Thread, next: Thread): Thread {
   const bodies = new Map(old.messages.filter(m => m.loaded !== false).map(m => [m.id, m]))
   const messages = next.messages.map(m => {
     const had = bodies.get(m.id)
-    return had && m.loaded === false ? { ...m, body: had.body, html: had.html, remoteImages: had.remoteImages, loaded: had.loaded, ...(had.bodyless ? { bodyless: true } : {}) } : m
+    return had && m.loaded === false ? { ...m, body: had.body, html: had.html, remoteImages: had.remoteImages, loaded: had.loaded, ...(had.pictures ? { pictures: had.pictures } : {}), ...(had.bodyless ? { bodyless: true } : {}) } : m
   })
   const local = touched.has(old.id) ? { mailbox: old.mailbox, flagged: old.flagged, unread: old.unread, quiet: old.quiet, also: old.also } : {}
   return { ...next, ...local, messages }

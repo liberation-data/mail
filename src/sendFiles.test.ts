@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
-import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
+import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, notAmong, pastedName, serviceFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { pictureUrl, previewKind } from './attachments'
 import { pagesUrl } from './source'
@@ -125,6 +125,39 @@ it('quitting waits for a file on its way, but not for ever', async () => {
   // Cancelled, nothing is waited for.
   list.remove(list.rows[0]!.key)
   expect(files.coming).toBe(false)
+})
+
+it('a forwarded message’s file is known among a draft’s by its name as the service keeps it', () => {
+  const file = (name: string) => ({ id: `a:${name}`, name, kind: 'photo' as const, size: '', tags: [] })
+  const row = (name: string): Row => ({ key: name, name, state: 'kept' })
+  const written = ['Cafe\u0301.png', 'at  9\u202fam.png', 'C:\\pics\\plan.png', 'a\u200eb.png'].map(file)
+  expect(notAmong(written, ['Caf\u00e9.png', 'at 9 am.png', 'plan.png', 'ab.png'].map(row))).toEqual([])
+  expect(notAmong(written, [row('other.png')])).toEqual(written)
+})
+
+it('Undo of removing a forwarded message’s file, attached again from it since, puts it on once (#149)', async () => {
+  const picture = { id: 'a:1', name: 'plan.png', kind: 'photo' as const, size: '4 KB', tags: [] }
+  const lists = createSendFiles({ backend: memoryFiles(), drafts: createDrafts({ backend: memoryBackend() }) })
+  const list = lists.open('d1', [])
+  const attached = async () => {
+    list.addReceived([picture])
+    await vi.waitFor(() => expect(list.coming).toBe(false))
+  }
+  await attached()
+  let putBack = list.remove(list.rows[0]!.key)!
+  putBack()
+  expect(list.rows).toHaveLength(1)
+  putBack = list.remove(list.rows[0]!.key)!
+  await attached()
+  putBack()
+  expect(list.rows).toHaveLength(1)
+  // In a draft opened again it is known by its name only.
+  const again = lists.open('d2', list.ids())
+  again.start()
+  putBack = again.remove(again.rows[0]!.key)!
+  again.addReceived([picture])
+  putBack()
+  expect(again.rows).toHaveLength(1)
 })
 
 it('a file just over the limit is never said to be at it; one gone or refused isn’t counted', () => {

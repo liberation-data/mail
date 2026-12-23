@@ -124,6 +124,9 @@ describe('Quick Look', () => {
     const m = t.messages.find(x => (x.attachments?.length ?? 0) > 1)!
     expect(filesWith(m.attachments![1]!.id, THREADS)).toBe(m.attachments)
     expect(filesWith('nowhere', THREADS)).toEqual([])
+    // One only in its message's text (#149).
+    const small = { ...a, id: 'small' }
+    expect(filesWith('small', [{ ...t, messages: [{ ...m, pictures: [small] }] }])).toEqual([small])
   })
 })
 
