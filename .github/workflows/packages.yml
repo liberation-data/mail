@@ -1,0 +1,73 @@
+# Hands a release's .deb and .rpm to Liberation Data's package repository (packages.liberation-data.com, the repository
+# liberation-data/packages), so that `dnf upgrade` and `apt upgrade` bring new versions (#490). It sends that repository a
+# repository_dispatch; its own workflow downloads the two packages from this release, checks them, signs them, rebuilds
+# its dnf and apt indexes and publishes. Nothing is built or signed here, and no signing key is in this repository.
+# After Fornax4j Studio's packages.yml.
+#
+# - When a release is published as a full release: the `released` event. release.yml attaches every file to the DRAFT
+#   it makes, the packages among them, and a person publishes it ("Releases" in docs/DESKTOP.md), so the packages are
+#   there by then. A draft or a pre-release is never handed over (`released` doesn't fire for them, and the first step
+#   checks again); a pre-release promoted to a full release fires it then.
+# - By hand, for a tag, to hand over a release again (the package repository keeps the same version's files as they are).
+# - Off until the package repository takes Mail: the repository variable PACKAGES_PUBLISH must be 'true', and the
+#   `release` environment's secret PACKAGES_DISPATCH_TOKEN a fine-grained token, owned by liberation-data, for
+#   liberation-data/packages only, with Contents: Read and write (what repository_dispatch needs) and nothing else.
+#
+# The package repository takes x86_64 only: liberation-mail-linux-amd64.deb and liberation-mail-linux-x86_64.rpm, the
+# asset names its products.toml lists. It refuses a package without the installed-by-package marker, or one outside its
+# policy (name, version, arch, Obsoletes and the like, Provides): release.yml's Linux legs check both before a release.
+name: Package repository
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, such as v0.2.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    name: Hand ${{ github.event.release.tag_name || inputs.tag }} to the package repository
+    if: vars.PACKAGES_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      # The release must be a full release, not a draft or a pre-release, with both packages the package repository
+      # reads attached and uploaded: it takes whatever it is handed.
+      - name: The release and its packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG isn't a release tag (vX.Y.Z)"; exit 1; }
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          jq -e '.draft == false and .prerelease == false' <<< "$release" > /dev/null \
+            || { echo "::error::$TAG is a draft or a pre-release: only a full release is handed to the package repository"; exit 1; }
+          for name in liberation-mail-linux-amd64.deb liberation-mail-linux-x86_64.rpm; do
+            n=$(jq --arg n "$name" '[.assets[] | select(.state == "uploaded" and .name == $n)] | length' <<< "$release")
+            [ "$n" = 1 ] || { echo "::error::$TAG has $n uploaded $name, not one"; exit 1; }
+          done
+          jq -r '.assets[] | select(.name | test("\\.(deb|rpm)$")) | "\(.name)  \(.digest // "no digest")"' <<< "$release"
+
+      - name: Dispatch to liberation-data/packages
+        env:
+          GH_TOKEN: ${{ secrets.PACKAGES_DISPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$GH_TOKEN" ] || { echo "::error::PACKAGES_DISPATCH_TOKEN isn't set in the release environment"; exit 1; }
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg tag "$TAG" \
+              '{event_type: "publish-packages", client_payload: {repo: $repo, tag: $tag, package: "liberation-mail"}}' \
+            | gh api repos/liberation-data/packages/dispatches --input -
+          echo "Handed $TAG's .deb and .rpm to liberation-data/packages."

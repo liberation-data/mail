@@ -160,13 +160,17 @@
       ]
     },
     "deb": {
-      "packageName": "liberation-mail"
+      "packageName": "liberation-mail",
+      "fpm": [
+        "electron/build/linux/installed-by-package.deb=/usr/share/liberation-mail/installed-by-package"
+      ]
     },
     "rpm": {
       "packageName": "liberation-mail",
       "fpm": [
         "--rpm-rpmbuild-define",
-        "_build_id_links none"
+        "_build_id_links none",
+        "electron/build/linux/installed-by-package.rpm=/usr/share/liberation-mail/installed-by-package"
       ]
     },
     "mac": {

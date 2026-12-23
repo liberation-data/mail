@@ -441,6 +441,80 @@ jobs:
           npx electron-builder $BUILDER_ARGS --publish never "${mac[@]}"
           ls -l release
 
+      # Liberation Data's package repository (packages.liberation-data.com; .github/workflows/packages.yml hands it each
+      # release) refuses a package that doesn't keep to its policy, so each leg checks its two here, before the release:
+      # - the installed-by-package marker (electron/build/linux/installed-by-package.*, put in by package.json's fpm
+      #   arguments): manager, package and setup lines, and a prefix where the package installs Mail's executable.
+      #   electron/updates.cjs reads it, so a packaged copy leaves updates to dnf or apt;
+      # - the package's name, the tag's version (epoch none), and this leg's arch;
+      # - no Obsoletes, Conflicts, Breaks or Replaces, each of which acts on packages a computer got elsewhere;
+      # - Provides only its own name (and the arch-qualified name rpm adds), at its own version;
+      # - rpm Requires naming no file but the shells rpm adds; deb relations of package names only, no [arch] or :arch.
+      - name: Check the Linux packages against the package repository's policy
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          rpm_file=(release/*.rpm) deb_file=(release/*.deb)
+          [ ${#rpm_file[@]} = 1 ] && [ ${#deb_file[@]} = 1 ] || { echo "::error::Not one .rpm and one .deb: ${rpm_file[*]} ${deb_file[*]}"; exit 1; }
+          rpm_file=${rpm_file[0]} deb_file=${deb_file[0]}
+          case "$RUNNER_ARCH" in X64) rpm_arch=x86_64 deb_arch=amd64 ;; ARM64) rpm_arch=aarch64 deb_arch=arm64 ;; *) echo "::error::No arch for $RUNNER_ARCH"; exit 1 ;; esac
+          fail() { echo "::error::$1"; exit 1; }
+
+          marker=usr/share/liberation-mail/installed-by-package
+          check_marker() { # <package> <manager> <the marker> <the package's files, without a leading slash>
+            for line in "manager=$2" package=liberation-mail setup=https://packages.liberation-data.com; do
+              grep -qxF "$line" <<< "$3" || fail "the $1's marker has no line $line"
+            done
+            prefix=$(sed -n 's/^prefix=//p' <<< "$3")
+            grep -qxF "${prefix#/}/liberation-mail" <<< "$4" \
+              || fail "the $1's marker says prefix=$prefix, but the package has no $prefix/liberation-mail"
+            grep -qxF "$marker" <<< "$4" || fail "the $1 doesn't own /$marker"
+            echo "The $1 carries the marker: $2, $prefix."
+          }
+          check_marker .deb apt "$(dpkg-deb --fsys-tarfile "$deb_file" | tar -xO "./$marker")" \
+            "$(dpkg-deb --fsys-tarfile "$deb_file" | tar -t | sed 's|^\./||')"
+          check_marker .rpm dnf "$(rpm2cpio "$rpm_file" | cpio -i --to-stdout --quiet "./$marker")" \
+            "$(rpm -qlp "$rpm_file" 2>/dev/null | sed 's|^/||')"
+
+          # The .rpm. Each list is read whole first, so a failing rpm fails the step rather than reading as empty.
+          header=$(rpm -qp --qf '%{NAME} %{EPOCH} %{VERSION} %{ARCH}' "$rpm_file" 2>/dev/null)
+          [ "$header" = "liberation-mail (none) $VERSION $rpm_arch" ] \
+            || fail "the .rpm is '$header', not 'liberation-mail (none) $VERSION $rpm_arch' (name, epoch, version, arch)"
+          release=$(rpm -qp --qf '%{RELEASE}' "$rpm_file" 2>/dev/null)
+          for kind in obsoletes conflicts; do
+            list=$(rpm -qp --"$kind" "$rpm_file" 2>/dev/null)
+            [ -z "$list" ] || fail "the .rpm $kind: $list"
+          done
+          provides=$(rpm -qp --provides "$rpm_file" 2>/dev/null)
+          while IFS= read -r p; do
+            [[ "$p" =~ ^liberation-mail(\([a-z0-9_-]+\))?\ =\ $VERSION(-$release)?$ ]] || fail "the .rpm provides $p: only its own name, at its own version"
+          done <<< "$provides"
+          requires=$(rpm -qp --requires "$rpm_file" 2>/dev/null)
+          while IFS= read -r r; do
+            case "$r" in
+              rpmlib\(*|/bin/sh|/bin/bash|/usr/bin/sh|/usr/bin/bash|/usr/bin/env) ;;
+              */*) fail "the .rpm requires a file, $r: the package repository takes only the shells rpm adds" ;;
+              *\ and\ *|*\ if\ *|*\ unless\ *|*\ with\ *) fail "the .rpm requires $r: only alternatives (or) are taken" ;;
+              *) [[ "$r" =~ ^[A-Za-z0-9._+~:()|,\<\>=\ -]+$ ]] || fail "the .rpm requires $r, outside the package repository's charset" ;;
+            esac
+          done <<< "$requires"
+          echo "The .rpm: $header (release $release); provides $(xargs <<< "$provides" | tr -s ' ')."
+
+          # The .deb.
+          header="$(dpkg-deb -f "$deb_file" Package) $(dpkg-deb -f "$deb_file" Version) $(dpkg-deb -f "$deb_file" Architecture)"
+          [[ "$header" =~ ^liberation-mail\ $VERSION(-[A-Za-z0-9.+~]+)?\ $deb_arch$ ]] \
+            || fail "the .deb is '$header', not 'liberation-mail $VERSION $deb_arch' (package, version, arch)"
+          for field in Provides Conflicts Breaks Replaces; do
+            value=$(dpkg-deb -f "$deb_file" "$field")
+            [ -z "$value" ] || fail "the .deb has $field: $value"
+          done
+          for field in Pre-Depends Depends Recommends; do
+            value=$(dpkg-deb -f "$deb_file" "$field")
+            [ -z "$value" ] || [[ "$value" =~ ^[a-z0-9][a-z0-9.+-]*(:any)?(\ \([\<\>=]+\ [A-Za-z0-9.+~:-]+\))?((\ \|\ |,\ )[a-z0-9][a-z0-9.+-]*(:any)?(\ \([\<\>=]+\ [A-Za-z0-9.+~:-]+\))?)*$ ]] \
+              || fail "the .deb's $field isn't package names alone: $value"
+          done
+          echo "The .deb: $header; no Provides, Conflicts, Breaks or Replaces."
+
       # The dmg itself: signed, notarized and stapled, so Gatekeeper passes the download opened offline too. notarytool's
       # verdict is read from its JSON, not its exit code alone, and on anything but Accepted its log is printed (Drivine's
       # action). Tracing stays off: the command lines carry the key, issuer and team ids.

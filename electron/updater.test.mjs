@@ -179,6 +179,34 @@ describe('what a release carries', () => {
     expect(pkg.scripts['build:electron']).toContain('node electron/bundle-updater.mjs')
   })
 
+  it('checks the Linux packages against the package repository before anything is uploaded, on both Linux legs', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Check the Linux packages against the package repository\'s policy')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    for (const part of ['usr/share/liberation-mail/installed-by-package', 'dpkg-deb', 'rpm -qlp', 'obsoletes conflicts', 'Provides Conflicts Breaks Replaces', '--provides', '--requires']) expect(check.run).toContain(part)
+  })
+
+  it('hands a full release’s x86_64 packages to the package repository, when turned on', () => {
+    const handing = load(readFileSync(new URL('../.github/workflows/packages.yml', import.meta.url), 'utf8'))
+    // js-yaml reads the key `on` as true.
+    expect(handing.on ?? handing.true).toEqual({ release: { types: ['released'] }, workflow_dispatch: { inputs: { tag: expect.objectContaining({ required: true }) } } })
+    expect(handing.permissions).toEqual({ contents: 'read' })
+    const job = handing.jobs.dispatch
+    expect(job.if).toBe("vars.PACKAGES_PUBLISH == 'true'")
+    expect(job.environment).toBe('release')
+    const [release, dispatch] = job.steps.map(s => s.run)
+    // The names package.json gives electron-builder, and the package repository's products.toml reads.
+    const name = (ext, arch) => pkg.build.linux.artifactName.replace('${arch}', arch).replace('${ext}', ext)
+    expect(release).toContain(`for name in ${name('deb', 'amd64')} ${name('rpm', 'x86_64')}; do`)
+    expect(release).toContain('.draft == false and .prerelease == false')
+    expect(job.steps[1].env.GH_TOKEN).toBe('${{ secrets.PACKAGES_DISPATCH_TOKEN }}')
+    expect(dispatch).toContain('{event_type: "publish-packages", client_payload: {repo: $repo, tag: $tag, package: "liberation-mail"}}')
+    expect(dispatch).toContain('gh api repos/liberation-data/packages/dispatches --input -')
+    expect(pkg.build.rpm.packageName).toBe('liberation-mail')
+    expect(pkg.build.deb.packageName).toBe('liberation-mail')
+  })
+
   it('is refused when a list doesn’t fit its files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mail-lists-'))
     const zip = Buffer.from('the zip')
