@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 describe('a field in Settings goes with the focus in it', () => {
   let openAccounts: () => void
-  let flush: () => Promise<string[]>
+  let flush: () => Promise<{ unsaved: string[]; saved: number }>
   let puts: { url: string; body: unknown }[]
   let refuse: boolean
   let slow: Promise<void> | null
@@ -28,7 +28,7 @@ describe('a field in Settings goes with the focus in it', () => {
       platform: 'linux',
       accountsChanged: () => {},
       onOpenAccounts: (l: () => void) => ((openAccounts = l), () => {}),
-      onFlushDrafts: (save: () => Promise<string[]>) => ((flush = save), () => {}),
+      onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((flush = save), () => {}),
     })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -237,7 +237,7 @@ describe('a field in Settings goes with the focus in it', () => {
     const done = flush()
     await waitFor(() => expect(settled).toHaveBeenCalled())
     await answer()
-    expect(await done).toEqual([])
+    expect(await done).toEqual({ unsaved: [], saved: 0 })
   })
 
   it.each([

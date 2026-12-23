@@ -10,10 +10,10 @@
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { createOutboxGuard } = require('./outbox-guard.cjs');
-const { createDraftFlush } = require('./draft-flush.cjs');
+const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
-const { createQuit, outOfFullScreen, printsToNobody } = require('./quit.cjs');
+const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
 const { doNotDisturb } = require('./do-not-disturb.cjs');
 const { spawn } = require('child_process');
@@ -522,6 +522,8 @@ function createWindow(url) {
   // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes.
   let draftsSaved = false;
+  // Whether the page answered as the window closed: if not, its Compose windows stay counted as not answered (#489).
+  let closeAnswered = true;
   win.on('close', event => {
     // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
     if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) {
@@ -533,6 +535,7 @@ function createWindow(url) {
     event.preventDefault();
     void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {
       logFlush('Closing', flushed);
+      closeAnswered = flushed.answered;
       draftsSaved = true;
       if (!win.isDestroyed()) win.close();
     });
@@ -543,8 +546,10 @@ function createWindow(url) {
   win.on('closed', () => {
     if (mainWindow !== win) return;
     mainWindow = null;
-    // Its Outbox went with it, as agreed: nothing to ask about at a later quit (a Mac).
+    // Its Outbox went with it, as agreed: nothing to ask about at a later quit (a Mac). Its Compose windows too, their
+    // drafts saved as it closed; unless its page didn't answer then, so a later quit says so (draft-flush.cjs).
     outboxGuard.reset();
+    composing.closed(closeAnswered);
   });
 
   // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page (in development
@@ -728,9 +733,12 @@ const fromPageOrSplash = event => fromPage(event) || fromSplash(event);
 
 // Drafts not yet saved: closing the window or quitting asks the page to save them first, and waits (draft-flush.cjs).
 const draftFlush = createDraftFlush();
-ipcMain.on('mail:drafts-flushed', (event, id, unsaved) => {
-  if (fromPage(event)) draftFlush.done(id, unsaved);
+ipcMain.on('mail:drafts-flushed', (event, id, unsaved, saved) => {
+  if (fromPage(event)) draftFlush.done(id, unsaved, saved);
 });
+// How many Compose windows the page has open, in the log as it changes, so quitting's line can say what had no answer.
+const composing = composeWindows({ log });
+ipcMain.on('mail:compose-windows', (event, count) => fromPage(event) && composing.told(count));
 /** What a flush left unsaved, in the log by draft id only. */
 const logFlush = (when, { answered, unsaved }) => {
   if (!answered) log(`${when}: the page did not confirm its drafts were saved`);
@@ -915,6 +923,8 @@ app.whenReady().then(async () => {
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
   updates = connectUpdates({ fromPage, send: tellUpdates, guard: outboxGuard, quitting: quit, log, logError });
+  // Once ready, so after Electron's own handlers, which these replace (quit.cjs).
+  quitOnSignals({ underway: () => quit.underway, quit: () => app.quit(), log });
   // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
   // build) nothing shows until Mail's window, and a failure is a dialog.
   await starts.begin(() => {
@@ -987,6 +997,8 @@ const quit = createQuit({
     const flushing = pageLife?.isUp ? shownPage(mainWindow, mainHandOver?.shown) : null;
     const flushed = await draftFlush.flush(flushing?.webContents);
     quitSaved = true;
+    // Counts only, so a restart from outside can tell from the log that no draft was lost (#489).
+    log(quitLine(flushed, composing.open));
     if (flushing) logFlush('Quitting', flushed);
   },
   hide: () => mainWindow?.hide(),

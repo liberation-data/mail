@@ -425,14 +425,14 @@ describe('shownPage: Mail’s window once it has shown', () => {
     main.webContents.isDestroyed = () => false
     const draftFlush = createDraftFlush({ timeoutMs: 60_000 })
     const handed = handOver(main, { closeSplash: vi.fn(), waitMs: 60_000 })
-    await expect(draftFlush.flush(shownPage(main, handed.shown)?.webContents)).resolves.toEqual({ answered: false, unsaved: [] })
+    await expect(draftFlush.flush(shownPage(main, handed.shown)?.webContents)).resolves.toEqual({ answered: false, unsaved: [], saved: 0 })
     expect(send).not.toHaveBeenCalled()
     main.emit('ready-to-show')
     expect(shownPage(main, handed.shown)).toBe(main)
     const flushed = draftFlush.flush(shownPage(main, handed.shown)?.webContents)
     expect(send).toHaveBeenCalledWith('mail:flush-drafts', 1)
-    draftFlush.done(1, [])
-    await expect(flushed).resolves.toEqual({ answered: true, unsaved: [] })
+    draftFlush.done(1, [], 0)
+    await expect(flushed).resolves.toEqual({ answered: true, unsaved: [], saved: 0 })
   })
 })
 

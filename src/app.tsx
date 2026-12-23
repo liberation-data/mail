@@ -54,6 +54,7 @@ import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
 import { playSound, sounds } from './sounds'
 import { askingFirst } from './closeGuard'
+import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
@@ -135,7 +136,7 @@ live.mailDrafts = (() => {
     if (item.message.draft) void drafts.sent(item.message.draft)
     if (draft) drafts.add(draft)
   })
-  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
+  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<{ unsaved: string[]; saved: number }>) => () => void; composeWindows?: (count: number) => void } }).mailNative
   // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).
   const offFlush = native?.onFlushDrafts?.(async () => {
     // A setting typed and not left goes with them (#318), beside them: a slow one takes none of the files' moment.
@@ -147,8 +148,11 @@ live.mailDrafts = (() => {
     }
     await fields
     // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
-    return unsaved.filter(id => !drafts.tooLarge(id))
+    return flushAnswer(drafts.items, unsaved, id => drafts.tooLarge(id))
   })
+  // How many Compose windows are open, for the app's log: counts only (draftLog.ts).
+  const composeWindows = native?.composeWindows
+  const offWindows = composeWindows ? tellComposeWindows(desk, count => composeWindows(count)) : undefined
   const away = () => {
     void drafts.flushAll()
     void saveFields()
@@ -157,6 +161,7 @@ live.mailDrafts = (() => {
   return () => {
     offSent()
     offFlush?.()
+    offWindows?.()
     globalThis.removeEventListener?.('pagehide', away)
   }
 })()
