@@ -89,7 +89,7 @@ export interface Draft {
    * before it sends (#347). The service keeps the first a save names, and gives it back. Null or absent: none.
    */
   readonly openedFrom?: string | null
-  /** Compose can't hold all that one says (`composeKeeps`), so this is a second draft, without that: Compose says so (#67). The service gives it back, from `server` (a save's is ignored). */
+  /** Compose can't hold all that one says (`composeKeeps`, `Message.apart`), so this is a second draft, without that: Compose says so (#67). The service gives it back, from `server` (a save's is ignored). */
   readonly apart?: boolean
   /** The service's only (a save's is ignored): why it isn't in its account's Drafts too, in words, when its files are too large (#157). */
   readonly keptHere?: string | null
@@ -961,13 +961,13 @@ export const RECEIVED = 'received:'
 /**
  * Compose's fields from a draft made elsewhere (#43), [held] as the store holds its message, and the draft to adopt
  * (`server`): none while its body hasn't come (the snippet), as its copy would put that in place of the whole text; nor
- * when it says anything Compose can't hold (`composeKeeps`), which the copy would lose: it stays, and this is a second draft.
+ * when it says anything Compose can't hold (`composeKeeps`, `Message.apart`), which the copy would lose: it stays, and this is a second draft.
  */
 export function draftFromElsewhere(id: string | null, held: { readonly thread: Thread; readonly message: Message } | undefined) {
   if (!id || !held) return undefined
   const m = held.message
   const cc = (m.cc ?? []).filter(p => p !== ME)
-  const apart = !composeKeeps(m.html ?? '')
+  const apart = m.apart === true || !composeKeeps(m.html ?? '')
   const server = m.loaded === false || apart ? null : id
   return {
     server,

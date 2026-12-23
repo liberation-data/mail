@@ -1521,6 +1521,149 @@ class DraftUploaderTest {
         assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
     }
 
+    /** The draft sent from another device after 5 minutes, then its From changed here to another account's, which is given (#434). */
+    private fun sentThereThenMoved(brought: Boolean): DraftUploader {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        copies.clear()
+        if (brought) sentThere("phone")
+        save(2, account = other)
+        return DraftUploader(other, store, server, log = { logged += it }, clock = { now })
+    }
+
+    @Test
+    fun `sent from another device, then its From changed here, it is asked about, its copy looked at at Send (#434)`() {
+        val second = sentThereThenMoved(brought = true)
+        // The account it goes from now knows nothing of it.
+        assertNull(second.sentElsewhere(id))
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+        // Known now, whichever is asked.
+        assertEquals(Ids.message(acct, "phone"), second.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `sent from another device, then its From changed here, its copy let go of before Send, it is asked about (#434)`() {
+        val second = sentThereThenMoved(brought = true)
+        uploader.round()
+        assertNull(copy())
+        assertEquals(Ids.message(acct, "phone"), second.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `sent from another device, then its From changed here, the message is found once the sync brings it, in the account it went from (#434)`() {
+        val second = sentThereThenMoved(brought = false)
+        uploader.round()
+        second.round(all = true)
+        assertEquals(listOf(acct), store.draft(id)!!.goneIn)
+        assertNull(store.draft(id)!!.sentAs)
+        sentThere("phone")
+        // Looked for at the next check.
+        now += 5 * 60_000
+        second.round()
+        assertNull(store.draft(id)!!.sentAs)
+        uploader.round()
+        assertEquals(Ids.message(acct, "phone"), store.draft(id)!!.sentAs)
+        // Kept through a Discard and its Undo.
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 2)
+        save(3, account = Ids.account("other@example.com"))
+        assertEquals(listOf(acct) to Ids.message(acct, "phone"), store.draft(id)!!.let { it.goneIn to it.sentAs })
+    }
+
+    @Test
+    fun `sent from another device, then its From changed here, its next copy found gone too, the first account is still looked in (#434)`() {
+        val second = sentThereThenMoved(brought = false)
+        uploader.round()
+        second.round(all = true)
+        now += 5 * 60_000
+        // Deleted there as well.
+        copies.clear()
+        assertNull(second.sentElsewhere(id))
+        assertEquals(listOf(acct, Ids.account("other@example.com")), store.draft(id)!!.goneIn)
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `its From changed and back, the other account's copy found gone since its own was made, that one sent later is still found (#434)`() {
+        val other = Ids.account("other@example.com")
+        val second = sentThereThenMoved(brought = false)
+        uploader.round()
+        second.round(all = true)
+        now += 5 * 60_000
+        save(3)
+        uploader.round(all = true)
+        now += 60_000
+        copies.remove(store.draftCopy(id, other)!!.serverId)
+        second.round()
+        assertEquals(now, store.draft(id)!!.goneAt)
+        // Then its own copy is sent from there, hours later.
+        now += 3 * 60 * 60_000
+        copies.clear()
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+        // Looked at again, it went no later than that.
+        val gone = store.draft(id)!!.goneAt
+        store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.sentAs RETURN count(d)", mapOf("id" to id)) }
+        now += 5 * 60_000
+        uploader.sentElsewhere(id)
+        assertEquals(gone, store.draft(id)!!.goneAt)
+    }
+
+    @Test
+    fun `its copy found gone before Mail noted whose it was, then its From changed or it is discarded, that account is noted (#434)`() {
+        val other = Ids.account("other@example.com")
+        save(1)
+        store.noteGone(id, acct, now, now)
+        fun unnoted() = store.transaction { store.count("MATCH (d:Draft {id: ${'$'}id}) REMOVE d.goneIn RETURN count(d)", mapOf("id" to id)) }
+        unnoted()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        assertEquals(listOf(acct), store.draftTombstone(id)!!.goneIn)
+        store.noteGone(id, other, now, now)
+        assertEquals(listOf(acct, other), store.draftTombstone(id)!!.goneIn)
+        save(2)
+        unnoted()
+        save(3, account = other)
+        assertEquals(listOf(acct), store.draft(id)!!.goneIn)
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `its From changed here, the copy Mail removes itself from the account it went from is no sign it was sent (#434)`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        sentThere("other")
+        save(2, account = other)
+        uploader.round()
+        assertTrue(copies.isEmpty())
+        assertNull(store.draft(id)!!.goneAt)
+        assertNull(uploader.sentElsewhere(id))
+    }
+
+    @Test
+    fun `its From changed here, then signed out of or changed back as its old copy is looked at, that copy isn't removed (#434)`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        save(1)
+        uploader.round(all = true)
+        save(2, account = other)
+        whileAsked = { whileAsked = {}; save(3) }
+        uploader.round()
+        assertEquals(1, copies.size)
+        assertEquals("c1", copy()?.serverId)
+        save(4, account = other)
+        whileAsked = { whileAsked = {}; store.removeAccount(acct) }
+        uploader.round()
+        assertEquals(setOf("c1"), copies.keys)
+        assertFalse("remove" in calls)
+    }
+
     @Test
     fun `given files here its copy can't have, a copy Mail removes itself is no sign it was sent (#179)`() {
         save(1)

@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Answered
 import org.liberationdata.mail.store.DraftCopyNode
 import org.liberationdata.mail.store.DraftNode
@@ -302,6 +303,9 @@ class DraftUploader(
     /** Draft [id] as kept now, if it goes from this account: its copy is wanted here. */
     private fun mine(id: String): DraftNode? = store.draft(id)?.takeIf { it.account == account && !store.hasGone(it) }
 
+    /** Draft [id] as kept now, if this account's copy of it was found gone, whichever account it goes from since (#434): what it was sent as is in Sent here. */
+    private fun goneHere(id: String): DraftNode? = store.draft(id)?.takeIf { account in it.goneAccounts().orEmpty() && !store.hasGone(it) }
+
     /** [mine], if its copy can say all it does: none when its files don't fit ([fits]). */
     private fun copied(id: String): DraftNode? = mine(id)?.takeIf(::fits)
 
@@ -421,18 +425,18 @@ class DraftUploader(
     /**
      * Copy [c], of draft [d] if it is still here, found as [state]: gone, so it may have been sent, which is noted (#179), and what
      * it was most likely sent as, if that is here. Its own Message-ID in Sent says it was, for certain. Noted once for a copy:
-     * found gone again later, it went no later than it was first.
+     * found gone again later, it went no later than it was first. The time noted is the last account's ([DraftNode.goneIn]): of another's copy it says nothing.
      */
     private fun noteGone(c: DraftCopyNode, d: DraftNode?, state: CopyState) {
         if (state != CopyState.MISSING && state != CopyState.SENT) return
-        val noted = d?.goneAt?.let { it >= (c.madeAt ?: 0) } == true
-        if (!noted || state == CopyState.SENT) store.noteGone(c.draftId, c.madeAt ?: d?.modifiedAt ?: return, clock(), sent = state == CopyState.SENT)
+        val noted = d?.goneAt?.let { it >= (c.madeAt ?: 0) } == true && account == d.goneAccounts()?.lastOrNull()
+        if (!noted || state == CopyState.SENT) store.noteGone(c.draftId, account, c.madeAt ?: d?.modifiedAt ?: return, clock(), sent = state == CopyState.SENT)
         lookFor(c.draftId)
     }
 
     /** Notes the message in Sent that draft [id], its copy gone, was most likely sent as, if it is here now. */
     private fun lookFor(id: String) {
-        val d = mine(id)?.takeIf { it.goneFrom != null && it.sentAs.isNullOrEmpty() } ?: return
+        val d = goneHere(id)?.takeIf { it.goneFrom != null && it.sentAs.isNullOrEmpty() } ?: return
         likelySent(d)?.let {
             store.noteSentAs(id, it)
             log("Drafts: draft $id may have been sent from another device, so it is kept here and says so")
@@ -462,10 +466,11 @@ class DraftUploader(
     /**
      * Whether draft [id] may have been sent on another device, asked before it is sent from here (#179): its copy is looked at
      * now, unless it was made a moment ago; that gone, Sent is looked through, after a sync round when it was only just sent.
-     * Null: nothing says so, or the server couldn't be asked, which is no reason not to send.
+     * Null: nothing says so, or the server couldn't be asked, which is no reason not to send. Asked too of an account it went from
+     * before (#434), whose copy may still be there to look at.
      */
     fun sentElsewhere(id: String): SentElsewhere? {
-        val d = mine(id) ?: return null
+        val d = store.draft(id)?.takeUnless(store::hasGone) ?: return null
         // Known to be sent, but not as which message: that may be here by now.
         if (d.sentAs.isNullOrEmpty()) {
             try {
@@ -479,12 +484,12 @@ class DraftUploader(
             }
             lookFor(id)
             // Sent there a moment ago: the sync may not have brought it yet.
-            if (mine(id)?.let { it.sentAs.isNullOrEmpty() && it.goneAt != null && clock() - it.goneAt < JUST_GONE_MILLIS } == true) {
+            if (goneHere(id)?.let { it.sentAs.isNullOrEmpty() && clock() - it.goneAt!! < JUST_GONE_MILLIS } == true) {
                 awaitRound(lookWaitMillis)
                 lookFor(id)
             }
         }
-        return mine(id)?.sentAs?.let { SentElsewhere(it.ifEmpty { null }) }
+        return store.draft(id)?.sentAs?.let { SentElsewhere(it.ifEmpty { null }) }
     }
 
     /**
@@ -494,7 +499,7 @@ class DraftUploader(
     private fun lookAtCopy(id: String) {
         val c = store.draftCopy(id, account)?.takeIf { it.serverId != null && it.making == null && clock() - (it.madeAt ?: 0) >= FRESH_MILLIS } ?: return
         val h = c.handle() ?: return
-        noteGone(c, mine(id), server.state(h))
+        noteGone(c, store.draft(id), server.state(h))
     }
 
     /** Draft [id]'s copy [h], the draft it took from another app, found as [state]: changed or gone there since, it is noted (#347). */
@@ -571,11 +576,14 @@ class DraftUploader(
         if (copied(id) != null || store.draftCopy(id, account) != c) return
         // Going from another account or with files now, still in a window, or discarded and perhaps undone: Compose is to know if it was changed there.
         // Still here, with files its copy can't have: if that was sent there, Send is to ask, and couldn't once it is let go (#179).
-        val here = mine(id)
+        // Going from another account now, the same: sent there, it is asked about before it goes from here too (#434).
+        val here = store.draft(id)?.takeUnless(store::hasGone)
         if (here != null || tookOne(id)) c.handle()?.takeIf { it.id != null }?.let { h ->
             val state = server.state(h)
             noteAdopted(id, h, state)
             if (here != null) noteGone(c, here, state)
+            // Wanted here again, or signed out of, while that was asked: then it isn't Mail's to remove.
+            if (copied(id) != null || store.draftCopy(id, account) != c) return
         }
         // Left there if it was changed elsewhere: the server's own draft from now on.
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
@@ -679,8 +687,7 @@ class DraftUploader(
         if ((m.toEmails.orEmpty() + m.ccEmails.orEmpty()).any { it.lowercase() !in kept }) return false
         if (m.bodyFetched != true) return false
         val body = store.bodies(listOf(m.id))[m.id]
-        if (body != null && body.htmlFile == null && (body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT)) return false
-        if (body?.htmlFile != null && body.textApart == true) return false
+        if (body != null && wordsLeftOut(body)) return false
         val type = m.mimeType?.lowercase()
         return when {
             type == null || type.startsWith("text/") -> m.hasAttachments != true
@@ -727,7 +734,7 @@ class DraftUploader(
      */
     private fun check(missingOnly: Boolean = false) {
         // What was sent elsewhere may come here after its copy was found gone.
-        if (!missingOnly) for (d in store.drafts()) if (d.account == account && d.goneAt != null && d.sentAs.isNullOrEmpty() && clock() - d.goneAt < DAY_MILLIS) lookFor(d.id)
+        if (!missingOnly) for (d in store.drafts()) if (account in d.goneAccounts().orEmpty() && d.goneAt != null && d.sentAs.isNullOrEmpty() && clock() - d.goneAt < DAY_MILLIS) lookFor(d.id)
         // Before signing out, one not copied again (no Drafts folder, say) but whose copy says the same too: it may be there.
         fun checked(d: DraftNode, c: DraftCopyNode) = if (missingOnly) !due(d, c) || c.says == d.says() else !d.open && !due(d, c)
         for (listed in store.draftCopiesIn(account)) {
@@ -824,3 +831,10 @@ class DraftUploader(
         const val JUST_GONE_MILLIS = 10 * 60_000L
     }
 }
+
+/**
+ * Whether a draft made elsewhere with [body] says something Compose doesn't get to show: the end of a long plain text, of which only
+ * the start is kept, the markup of one that is markup, or words its HTML doesn't have ([BodyNode.textApart]). Compose says so (#438).
+ */
+fun wordsLeftOut(body: BodyNode): Boolean =
+    if (body.htmlFile == null) body.plain == false || body.text.orEmpty().length >= ContentFetcher.MAX_TEXT else body.textApart == true

@@ -77,6 +77,7 @@ import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -1058,8 +1059,27 @@ class Accounts(
     fun draftAsOpened(account: String, id: String, opened: String?, messageId: String?): DraftUploader.Opened =
         (runs[account]?.drafts ?: throw java.io.IOException("not connected")).asOpened(id, opened, messageId)
 
-    /** Before draft [id] of [account] is sent: whether another device may have sent it ([DraftUploader.sentElsewhere], #179); null too when its account isn't connected. */
-    fun draftSentElsewhere(account: String, id: String): DraftUploader.SentElsewhere? = runs[account]?.drafts?.sentElsewhere(id)
+    /**
+     * Before draft [id] of [account] is sent: whether another device may have sent it ([DraftUploader.sentElsewhere], #179), from [account] or
+     * one it went from before its From was changed here (#434); null too when they aren't connected. All asked at once, the first to say so
+     * is the answer: one that is slow to answer keeps none waiting, one that fails says nothing, and together they take no longer than one, which the page waits for.
+     */
+    fun draftSentElsewhere(account: String, id: String): DraftUploader.SentElsewhere? {
+        // Its copies first: one found gone and let go of in between is noted by then.
+        val copied = runs.keys.filter { store.draftCopy(id, it) != null }
+        val before = store.draft(id)?.goneAccounts().orEmpty()
+        val asked = runs.filter { (a, _) -> a == account || a in copied || a in before }.values.mapNotNull { it.drafts }
+        val answers = ExecutorCompletionService<DraftUploader.SentElsewhere?> { Thread(it, "draft sent elsewhere").apply { isDaemon = true; start() } }
+        for (d in asked) answers.submit {
+            try {
+                d.sentElsewhere(id)
+            } catch (e: Exception) {
+                log("Drafts: an account of draft $id couldn't be asked whether it was sent (${e.javaClass.simpleName})")
+                null
+            }
+        }
+        return asked.indices.firstNotNullOfOrNull { answers.take().get() }
+    }
 
     /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
     fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)

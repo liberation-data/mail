@@ -12,6 +12,7 @@ import org.liberationdata.mail.contacts.ContactBook
 import org.liberationdata.mail.contacts.MailContacts
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.drafts.DraftSignInRefused
+import org.liberationdata.mail.drafts.wordsLeftOut
 import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.ThreadChange
@@ -96,7 +97,8 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
  *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
- *                                       its text too small to be among its files, when it has any
+ *                                       its text too small to be among its files, when it has any; `apart`: true for a
+ *                                       draft that says more than these (its plain text cut short, or apart from its HTML)
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
@@ -269,6 +271,9 @@ data class BodyJson(
     /** The pictures in its text too small to be listed as its files ([Attachments.listed]): a forward says it goes without them (#149). */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
     val pictures: List<AttachmentJson> = emptyList(),
+    /** A draft made elsewhere that says more than is here ([wordsLeftOut]): Compose opens it as a second one, and says so (#438). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    val apart: Boolean = false,
 )
 /**
  * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as an address.
@@ -1446,7 +1451,7 @@ class ApiServer(
             val text = b?.text?.takeUnless(String::isBlank) ?: html?.let { HtmlSafety.text(it).take(ContentFetcher.MAX_TEXT) } ?: b?.text
             val safe = html?.let { HtmlSafety.sanitize(it) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
             val small = atts[m.id].orEmpty().filter { it.inline == true && it.listed != true && it.mimeType.orEmpty().startsWith("image/", ignoreCase = true) }
-            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true, small.map(::attachmentJson))
+            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true, small.map(::attachmentJson), apart = b != null && Gmail.DRAFT in m.labelIds.orEmpty() && wordsLeftOut(b))
         }
     }
 
