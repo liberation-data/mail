@@ -134,12 +134,16 @@ describe('signing out of an account with drafts', () => {
     drafts.change(id, () => ({ ...drafts.get(id)!, attachments: list.ids() }))
     fireEvent.click(button)
     await new Promise(r => setTimeout(r, 100))
+    // Pressed again while it waits: asked once still.
+    expect(button.textContent).toBe('Checking drafts…')
+    fireEvent.click(button)
     expect(asked).not.toContain(`POST /api/accounts/${ID}/drafts`)
     if (comes) arrive()
     await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`), { timeout: 3000 })
     // Not come: the service is told so, and counts the draft as not copied.
     expect(JSON.parse(bodies.at(-1)!).attachments).toEqual([comes ? file.id : 'unfinished:plan.pdf'])
     await question()
+    expect(asked.filter(a => a === `POST /api/accounts/${ID}/drafts`)).toHaveLength(1)
     sendFiles.drop(id)
   })
 
