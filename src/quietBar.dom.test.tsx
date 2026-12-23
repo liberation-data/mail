@@ -69,6 +69,17 @@ describe('the reader’s Quiet bar', () => {
     expect(bar()).not.toBeNull()
   })
 
+  it('pressed, the focus goes to the list, as after Archive: not lost, nor left on a button that would move the next one', () => {
+    open([thread('q', { quiet: 'newsletter' }), thread('r', { quiet: 'notification' })])
+    mailbox(/^Quiet/)
+    fireEvent.click(option('q'))
+    const button = within(bar()!).getByRole('button', { name: 'Move to Inbox' })
+    act(() => button.focus())
+    fireEvent.click(button)
+    expect(quietOf('q')).toBeUndefined()
+    expect(document.activeElement).toBe(screen.getByRole('listbox'))
+  })
+
   it('found by a search, it says so too, and goes once moved, the conversation still shown', () => {
     open([thread('q', { quiet: 'notification', subject: 'Garden party' })])
     fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'garden' } })

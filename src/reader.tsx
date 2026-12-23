@@ -250,7 +250,16 @@ export function QuietBar({ quiet, onInbox }: { readonly quiet: NonNullable<Threa
       <Icon name="quiet" />
       <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet}, on this computer, takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
       <div className="quiet-bar-actions">
-        <Button size="small" onClick={onInbox}>Move to Inbox</Button>
+        <Button
+          size="small"
+          onClick={e => {
+            // To the list, as after Archive: this bar goes, or stays for the next conversation, which Return would move too.
+            e.currentTarget.closest('[data-desk-window]')?.querySelector<HTMLElement>('.list-pane [role="listbox"]')?.focus()
+            onInbox()
+          }}
+        >
+          Move to Inbox
+        </Button>
       </div>
     </div>
   )
