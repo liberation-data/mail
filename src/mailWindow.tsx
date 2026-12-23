@@ -217,9 +217,10 @@ export function MailWindow({
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const searchField = useRef<HTMLInputElement>(null)
   const mediaSearch = useRef<HTMLInputElement>(null)
-  // New message's row gives up its room as it is drawn (#440): "Invite" first, then New message's icon.
-  const headFolds = onInvite ? 2 : 1
-  const [headFolded, sideHead] = useFold(headFolds)
+  // New message's row gives up its room as it is drawn (#440), both buttons alike (#464): first their icons, so both
+  // show words only, then their words, so both are icons.
+  const [headFolded, sideHead] = useFold(2)
+  const headFold = (['', 'words', 'icons'] as const)[headFolded] || undefined
 
   const filters = useMemo(() => (query.trim() ? understand(query) : null), [query])
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
@@ -750,14 +751,15 @@ export function MailWindow({
   const sidebar = (
     <div className="mail-side">
       {/* A plain button, not the accent's: Return doesn't press it, and the mailbox chosen is what the accent marks (HIG §6). */}
-      <div className="mail-side-head" ref={sideHead} data-invite-icon={onInvite && headFolded >= 1 ? '' : undefined} data-words={headFolded >= headFolds ? '' : undefined}>
-        <Button icon={<Icon name="compose" />} onClick={newMessage}>
+      <div className="mail-side-head" ref={sideHead} data-fold={headFold}>
+        {/* Named "New message" with its words shown or hidden (WCAG 2.5.3); its tooltip says so where only its icon is. */}
+        <Button icon={<Icon name="compose" />} aria-label="New message" title={headFold === 'icons' ? 'New message' : undefined} onClick={newMessage}>
           <span className="new-message-label">New message</span>
         </Button>
-        {/* A button as New message is, its height and edge (#268), and as wide a share of the row (#440). "Invite" beside its
-            calendar wherever both buttons' words fit as drawn, in every look; its icon alone where they don't (useFold), so
-            New message keeps its own. Named "Invite", shown or hidden, so the name starts with what is seen (WCAG 2.5.3); its
-            tooltip says what it makes. */}
+        {/* A button as New message is, its height and edge (#268), and as wide a share of the row (#440). It folds as New
+            message does (#464): icon and word, the word alone, the icon alone, as the row has room for both as drawn
+            (useFold). Named "Invite", shown or hidden, so the name starts with what is seen (WCAG 2.5.3); its tooltip says
+            what it makes. */}
         {onInvite && (
           <Button className="new-invite-button" icon={<Icon name="calendar" />} aria-label="Invite" title="New invitation" onClick={() => { theirs(); onInvite() }}>
             <span className="new-invite-label">Invite</span>
