@@ -55,6 +55,8 @@ class ImapSync(
     private val forget: ForgetMessages = { _, _ -> },
     /** Told of the messages each round brings, once they are stored: see [org.liberationdata.mail.sync.NewMail]. */
     private val arrived: (List<ParsedMessage>) -> Unit = {},
+    /** Done as each round begins, before it asks its server for anything. */
+    private val first: () -> Unit = {},
 ) : MailSync {
     override val progress = Progress()
     override val account: String = Ids.account(email, "imap")
@@ -78,6 +80,7 @@ class ImapSync(
         progress.lastError = null
         try {
             check()
+            first()
             val started = clock()
             var acct = store.account(account) ?: AccountNode(id = account, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true).also { write { store.saveAccount(it) } }
             if (acct.firstSyncStartedAt == null) acct = acct.copy(firstSyncStartedAt = started).also { write { store.saveAccount(it) } }

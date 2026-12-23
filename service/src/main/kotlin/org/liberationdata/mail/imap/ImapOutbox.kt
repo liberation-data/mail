@@ -147,7 +147,7 @@ class ImapOutbox(
         val started = System.nanoTime()
         val recipients = request.recipients()
         val host = settings.smtpHost
-            ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again in Settings › Accounts and fill in its SMTP server.")
+            ?: throw SendRefusedException("Mail has no SMTP server for $email, so it can't send from it. Sign in to it again ${connection.signInPlace} and fill in its SMTP server.")
         val files = filesOf(request.attachments)
         val more = SendTime.forFiles(files)
         val deadline = started + (within + more).toNanos()

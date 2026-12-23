@@ -3,6 +3,7 @@ package org.liberationdata.mail.imap
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import com.icegreen.greenmail.util.GreenMail
+import com.icegreen.greenmail.util.GreenMailUtil
 import com.icegreen.greenmail.util.ServerSetup
 import org.junit.jupiter.api.condition.EnabledIf
 import org.liberationdata.mail.accounts.AccountEntry
@@ -21,6 +22,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -115,6 +117,8 @@ class GnomeAccountsTest {
         // Nothing of it is waited for in a keyring.
         assertFalse(list.elsewhere(secrets))
         accounts.run(id)!!.engine.run()
+        // GNOME has no SMTP server for it: that is put right there too.
+        assertContains(assertFailsWith<SendRefusedException> { accounts.run(id)!!.outbox.send(id, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-smtp-0")) }.message!!, "in GNOME’s Settings, under Online Accounts")
         assertEquals(listOf(row("i1", email, "imap", "127.0.0.1", true)), offered())
         assertEquals(200, call("DELETE", "/api/accounts/$id").first)
         assertEquals(emptyList(), accounts.all())
@@ -205,6 +209,40 @@ class GnomeAccountsTest {
             gnome.locked = true
             assertEquals("signed-in", later.all().single().state)
         } finally {
+            later.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `switched off in GNOME while Mail is connected, nothing more comes in until it is on again`() {
+        fun deliver(subject: String) = green.userManager.getUserByEmail(email).deliver(GreenMailUtil.createTextEmail(email, "tess@example.com", subject, "Hi.", green.imap.serverSetup))
+        fun held() = store.held(id).size
+        addImap()
+        accounts.addGnome("i1")
+        accounts.runs().forEach { it.stop() }
+        val later = accounts(sync = true).apply { startAll() }
+        val told = AtomicInteger()
+        val listening = store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS && id in ids) told.incrementAndGet() }
+        try {
+            deliver("On")
+            await { held() == 1 && later.run(id)!!.idle!!.idles > 0 }
+            val first = later.run(id)!!
+            gnome.switchOff("i1")
+            await { first.state == "signed-out" && first.idle!!.ended == "no-password" }
+            deliver("Off")
+            // A few rounds more, each asking GNOME again.
+            val rounds = logged.count { "Sync failed" in it }
+            await { logged.count { "Sync failed" in it } >= rounds + 3 }
+            assertEquals(listOf(1, 1), listOf(held(), told.get()))
+            addImap()
+            await { held() == 2 && later.run(id)!!.let { it.state == "signed-in" && it.idle!!.running && it.idle!!.idles > 0 } }
+            // No answer from GNOME isn't the account gone: mail goes on coming in.
+            gnome.close()
+            deliver("No answer")
+            await { held() == 3 }
+            assertEquals("signed-in", later.all().single().state)
+        } finally {
+            listening.close()
             later.runs().forEach { it.stop() }
         }
     }

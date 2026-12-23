@@ -79,6 +79,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.withLock
 
 /**
  * An account as Mail keeps it, apart from its mail: its address, the name it sends as when it has one of its own (else
@@ -838,6 +839,20 @@ class Accounts(
         }
     }
 
+    /** Whether [entry] is GNOME's, and GNOME says it was removed or its mail switched off there. Not while it doesn't answer. */
+    private fun offInGnome(entry: AccountEntry): Boolean = entry.gnome != null && peek(entry).let { it.isSuccess && it.getOrNull() == null }
+
+    /**
+     * An account's connections closed, as one switched off in GNOME would go on getting mail over them: each asks for the
+     * password as it connects again, and there is none, so the round and [idle] end as with no password kept.
+     */
+    private fun hangUp(connection: ImapConnection, idle: ImapConnection) {
+        // On a thread of its own, as [ImapIdle.stop] does: a dead one can take minutes to close.
+        Thread.ofPlatform().daemon().name("idle close").start { runCatching(idle::close) }
+        // Not halfway through a change.
+        connection.changing.withLock(connection::close)
+    }
+
     /** [id]'s work started again in place of [old], unless that has been replaced or signed out of meanwhile. */
     @Synchronized
     private fun startAgain(id: String, old: AccountRun?) {
@@ -856,18 +871,18 @@ class Accounts(
         var run: AccountRun? = null
         val password = passwordOf(entry) { run }
         val connection = ImapConnection(settings, password, signInPlace = placeOf(entry))
+        // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
+        val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
         if (entry.gnome != null) addressBooks?.signedIn(id)
         val newMail = NewMail(store.changes, ::ownAddresses)
-        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived)
+        val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val service = Presets.label(settings)
         // Sent over SMTP, its copy kept in Sent; each message once, as Gmail's (a lost answer looked for in Sent).
         val imapOutbox = ImapOutbox(connection, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending, password = { signInOf(entry, smtp = true) })
         val outbox = OnceOutbox(imapOutbox, { a, r, _ -> Look(imapOutbox.findSent(a, r.sendId.orEmpty())) }, startWithin = startWithin, service = service, outcomes = outcomes)
-        // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
-        val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS)
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
