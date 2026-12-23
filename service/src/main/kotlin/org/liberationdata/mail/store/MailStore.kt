@@ -84,6 +84,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun <T> transaction(block: () -> T): T = lock.withLock {
         if (pending.get() != null) return block()
+        val began = System.nanoTime()
         val changed = EnumMap<Changes.Kind, MutableSet<String>>(Changes.Kind::class.java)
         pending.set(changed)
         val result = try {
@@ -92,8 +93,12 @@ class MailStore(private val file: Path) : AutoCloseable {
             pending.remove()
         }
         for ((kind, ids) in changed) changes.publish(kind, ids)
+        heldForTest?.invoke(System.nanoTime() - began)
         result
     }
+
+    /** For the scale bench: told how long each transaction held the writer lock, in nanoseconds. */
+    @Volatile internal var heldForTest: ((Long) -> Unit)? = null
 
     /**
      * [block] with no write of anyone else's while it runs, in one transaction or several, or none: for what must go with
@@ -1846,47 +1851,56 @@ class MailStore(private val file: Path) : AutoCloseable {
      * on [changes] as mail changed (Compose's suggestions read again on it). Then each correspondent is checked against
      * the sum of its threads' people, and one that differs counted again, its threads told as changed too. Read outside the writer lock, so a write
      * meanwhile may look like a difference. This reads every message, as the suggestions did before, but in the
-     * background and once a start. Gives how many threads were kept again.
+     * background and once a start: the start's one read of them for all its checks ([checkAtStart]). Gives how many threads were kept again.
      */
     private fun checkPeople(batch: Int, stop: () -> Boolean): Int {
         var n = 0
         for (a in accounts().map { it.id }) {
             if (stop()) return n
-            val messages = rows(MESSAGES_OF_ACCOUNT, mapOf("a" to a)).map(::peopleMessage)
-            val wanted = People.ofThreads(messages, sentTo(messages)).associateBy { it.id }
-            fun heldOf() = rows(PEOPLE_OF_ACCOUNT, mapOf("a" to a)).associate { it["id"] as String to ThreadPeopleNode(it["id"] as String, a, it["h"] as String, it["w"] as String) }
-            val held = heldOf()
-            val off = (wanted.keys + held.keys).filterTo(HashSet()) { wanted[it] != held[it] }
-            for (some in off.sorted().chunked(batch)) {
-                transaction { keepPeopleStored(some); changed(Changes.Kind.MAIL, some) }
-                n += some.size
+            n += checkPeopleOf(a, rows(MESSAGES_OF_ACCOUNT, mapOf("a" to a)).map(::peopleMessage), batch, stop)
+        }
+        return n
+    }
+
+    /**
+     * [checkPeople] of one account, from its [messages] as read ([MESSAGES_OF_ACCOUNT], or the start's one read of them,
+     * [checkAtStart]). Gives how many threads it kept again; ends before the correspondents once [stop] says so.
+     */
+    private fun checkPeopleOf(a: String, messages: List<People.Message>, batch: Int, stop: () -> Boolean): Int {
+        var n = 0
+        val wanted = People.ofThreads(messages, sentTo(messages)).associateBy { it.id }
+        fun heldOf() = rows(PEOPLE_OF_ACCOUNT, mapOf("a" to a)).associate { it["id"] as String to ThreadPeopleNode(it["id"] as String, a, it["h"] as String, it["w"] as String) }
+        val held = heldOf()
+        val off = (wanted.keys + held.keys).filterTo(HashSet()) { wanted[it] != held[it] }
+        for (some in off.sorted().chunked(batch)) {
+            transaction { keepPeopleStored(some); changed(Changes.Kind.MAIL, some) }
+            n += some.size
+        }
+        if (stop()) return n
+        // The sums, from the threads' people as they are now.
+        val sums = HashMap<String, People.Delta>()
+        for (p in (if (off.isEmpty()) held else heldOf()).values) {
+            for (e in People.decode(p.heard)) sums.getOrPut(e.email) { People.Delta() }.heardNow += e
+            for (e in People.decode(p.written)) sums.getOrPut(e.email) { People.Delta() }.writtenNow += e
+        }
+        val summed = sums.mapNotNull { (email, d) -> People.whole(People.idOf(a, email), a, email, d.heardNow, d.writtenNow) }.associateBy { it.id }
+        val stored = pm.query(QuerySpecification.withStatement(CORRESPONDENTS).bind(mapOf("a" to a)).transform(CorrespondentNode::class.java)).associateBy { it.id }
+        val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
+        if (wrong.isEmpty()) return n
+        transaction {
+            // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
+            // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
+            val now = wrong.chunked(500).flatMap { batch ->
+                pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
+            }.associateBy { it.id }
+            val threads = HashSet<String>()
+            for (id in wrong) {
+                val mine = HashSet<String>()
+                val c = recount(a, id.substringAfter('|'), mine)
+                if (c == null) now[id]?.let { exec("MATCH (c:Correspondent {id: \$id}) DETACH DELETE c", mapOf("id" to it.id)); threads += mine }
+                else if (c != now[id]) { gom.save(c, nullPolicy = NullPolicy.CLEAR); threads += mine }
             }
-            if (stop()) return n
-            // The sums, from the threads' people as they are now.
-            val sums = HashMap<String, People.Delta>()
-            for (p in (if (off.isEmpty()) held else heldOf()).values) {
-                for (e in People.decode(p.heard)) sums.getOrPut(e.email) { People.Delta() }.heardNow += e
-                for (e in People.decode(p.written)) sums.getOrPut(e.email) { People.Delta() }.writtenNow += e
-            }
-            val summed = sums.mapNotNull { (email, d) -> People.whole(People.idOf(a, email), a, email, d.heardNow, d.writtenNow) }.associateBy { it.id }
-            val stored = pm.query(QuerySpecification.withStatement(CORRESPONDENTS).bind(mapOf("a" to a)).transform(CorrespondentNode::class.java)).associateBy { it.id }
-            val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
-            if (wrong.isEmpty()) continue
-            transaction {
-                // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
-                // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
-                val now = wrong.chunked(500).flatMap { batch ->
-                    pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
-                }.associateBy { it.id }
-                val threads = HashSet<String>()
-                for (id in wrong) {
-                    val mine = HashSet<String>()
-                    val c = recount(a, id.substringAfter('|'), mine)
-                    if (c == null) now[id]?.let { exec("MATCH (c:Correspondent {id: \$id}) DETACH DELETE c", mapOf("id" to it.id)); threads += mine }
-                    else if (c != now[id]) { gom.save(c, nullPolicy = NullPolicy.CLEAR); threads += mine }
-                }
-                if (threads.isNotEmpty()) changed(Changes.Kind.MAIL, threads)
-            }
+            if (threads.isNotEmpty()) changed(Changes.Kind.MAIL, threads)
         }
         return n
     }
@@ -1910,7 +1924,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** For tests: the store changed as a Mail from before kept people changes it, its threads' people left as they were. */
     @Volatile internal var peopleUnkeptForTest = false
 
-    /** Whether the correspondents are kept ([keepPeople]): for tests. */
+    /** Whether the correspondents are kept ([keepPeople]): till then, the start makes them, and checks them after ([checkAtStart]). */
     internal val peopleAreKept get() = peopleKept
 
     // ---- the sync's own reads (#362) --------------------------------------------------------------------------------
@@ -1926,7 +1940,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** For tests: the store changed as a Mail from before kept reads changes it, its reads left as they were. */
     @Volatile internal var readsUnkeptForTest = false
 
-    /** Whether the reads are kept ([keepReads]): for tests. */
+    /** Whether the reads are kept ([keepReads]): till then, the start makes them, and checks them after ([checkAtStart]). */
     internal val readsAreKept get() = readsKept
 
     private fun readsMessage(r: Map<*, *>) = Reads.Message(
@@ -2058,33 +2072,42 @@ class MailStore(private val file: Path) : AutoCloseable {
      * changed (the content fetch is woken by that). Then the account's sums are made the sum of its threads' reads, the
      * spans with nothing waiting dropped, and threads summarised before `inSent` summarised again ([resummarise]). Read
      * outside the writer lock, so a write meanwhile may look like a difference. This reads every message, as each round
-     * did before, but in the background and once a start. Gives how many threads were kept again.
+     * did before, but in the background and once a start: the start's one read of them for all its checks ([checkAtStart]). Gives how many threads were kept again.
      */
     private fun checkReads(batch: Int, stop: () -> Boolean): Int {
         var n = 0
         for (a in accounts().map { it.id }) {
             if (stop()) return n
-            val messages = rows(MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to a)).map(::readsMessage)
-            val off = HashSet<String>()
-            messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan || Reads.threadingUnread(it) != it.threadingUnread }.mapTo(off) { it.thread }
-            val wanted = messages.groupBy { it.thread }.mapNotNull { (t, ms) -> Reads.of(t, a, ms) }.associateBy { it.id }
-            val held = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to a)).map { r ->
-                ThreadReadsNode(r["id"] as String, a, r["h"] as Boolean?, r["u"] as Boolean?, (r["d"] as List<*>?)?.map { it as String })
-            }.associateBy { it.id }
-            (wanted.keys + held.keys).filterTo(off) { wanted[it] != held[it] }
-            for (some in off.sorted().chunked(batch)) {
-                if (stop()) return n
-                transaction { keepReadsOf(some); changed(Changes.Kind.MAIL, some) }
-                n += some.size
-            }
-            val threads = rows(THREADS_FOR_READS, mapOf("a" to a))
-            val unmarked = threads.filter { (it["c"] != null) != (it["k"] == true) }.map { it["id"] as String }
-            if (unmarked.isNotEmpty()) transaction { markConversations(unmarked) }
-            val old = threads.filter { it["m"] != null && it["s"] == null }.map { it["id"] as String }
-            if (old.isNotEmpty()) n += resummariseOld(threadsById(old))
-            if (stop()) return n
-            resum(a, messages.mapNotNullTo(HashSet()) { Reads.unbodiedSpan(it) })
+            n += checkReadsOf(a, rows(MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to a)).map(::readsMessage), batch, stop)
         }
+        return n
+    }
+
+    /**
+     * [checkReads] of one account, from its [messages] as read ([MESSAGES_OF_ACCOUNT_FOR_READS], or the start's one read
+     * of them, [checkAtStart]). Gives how many threads it kept again; ends between batches once [stop] says so.
+     */
+    private fun checkReadsOf(a: String, messages: List<Reads.Message>, batch: Int, stop: () -> Boolean): Int {
+        var n = 0
+        val off = HashSet<String>()
+        messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan || Reads.threadingUnread(it) != it.threadingUnread }.mapTo(off) { it.thread }
+        val wanted = messages.groupBy { it.thread }.mapNotNull { (t, ms) -> Reads.of(t, a, ms) }.associateBy { it.id }
+        val held = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to a)).map { r ->
+            ThreadReadsNode(r["id"] as String, a, r["h"] as Boolean?, r["u"] as Boolean?, (r["d"] as List<*>?)?.map { it as String })
+        }.associateBy { it.id }
+        (wanted.keys + held.keys).filterTo(off) { wanted[it] != held[it] }
+        for (some in off.sorted().chunked(batch)) {
+            if (stop()) return n
+            transaction { keepReadsOf(some); changed(Changes.Kind.MAIL, some) }
+            n += some.size
+        }
+        val threads = rows(THREADS_FOR_READS, mapOf("a" to a))
+        val unmarked = threads.filter { (it["c"] != null) != (it["k"] == true) }.map { it["id"] as String }
+        if (unmarked.isNotEmpty()) transaction { markConversations(unmarked) }
+        val old = threads.filter { it["m"] != null && it["s"] == null }.map { it["id"] as String }
+        if (old.isNotEmpty()) n += resummariseOld(threadsById(old))
+        if (stop()) return n
+        resum(a, messages.mapNotNullTo(HashSet()) { Reads.unbodiedSpan(it) })
         return n
     }
 
@@ -2352,27 +2375,136 @@ class MailStore(private val file: Path) : AutoCloseable {
      * the background, [batch] at a time, each in its own transaction. The first time, for a store from before them; until
      * it has finished, a search with no words reads all of an account's, as before. After that, for what a Mail from
      * before them stored meanwhile. Gives how many it changed; ends between batches once [stop] says so, the rest left for the next start.
+     * The start's messages are read once for this and the other checks ([checkAtStart]).
      */
     fun keepTimeSpans(batch: Int = 500, stop: () -> Boolean = { false }): Int {
         var n = 0
-        for (a in accounts().map { it.id }) for ((all, some, set) in listOf(MESSAGE_SPANS, FILE_SPANS)) {
+        for (a in accounts().map { it.id }) {
             if (stop()) return n
-            fun off(cypher: String, params: Map<String, Any?>) = rows(cypher, params).mapNotNull { r ->
-                val span = TimeSpans.of((r["at"] as Number).toLong())
-                if ((r["s"] as Number?)?.toLong() == span) null else mapOf("id" to r["id"] as String, "s" to span)
-            }
-            val (done, ended) = inBatches(off(all, mapOf("a" to a)).map { it.getValue("id") as String }, batch, stop) { ids ->
-                // Read again in the transaction: one stored meanwhile may be of another time.
-                transaction { off(some, mapOf("ids" to ids)).let { if (it.isNotEmpty()) exec(set, mapOf("rows" to it)) } }
-            }
+            val (done, ended) = keepTimeSpansOf(a, spansOff(rows(MESSAGE_SPANS.first, mapOf("a" to a))), batch, stop)
             n += done
             if (!ended) return n
         }
-        if (!timeSpansKept) {
-            transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)) }
-            timeSpansKept = true
-        }
+        timeSpansKeptNow()
         return n
+    }
+
+    /**
+     * [keepTimeSpans] of one account: the messages of [messagesOff] (theirs, of [spansOff], as read: by [MESSAGE_SPANS], or
+     * the start's one read of them, [checkAtStart]: asked [stop] before it), then its files. Gives how many it changed, and whether it ended.
+     */
+    private fun keepTimeSpansOf(a: String, messagesOff: List<String>, batch: Int, stop: () -> Boolean): Pair<Int, Boolean> {
+        var n = 0
+        for ((spans, ids) in listOf(MESSAGE_SPANS to { messagesOff }, FILE_SPANS to { spansOff(rows(FILE_SPANS.first, mapOf("a" to a))) })) {
+            // Before the messages, the caller asked, before reading them.
+            if (spans === FILE_SPANS && stop()) return n to false
+            val (_, some, set) = spans
+            val (done, ended) = inBatches(ids(), batch, stop) { these ->
+                // Read again in the transaction: one stored meanwhile may be of another time.
+                transaction { spanRows(rows(some, mapOf("ids" to these))).let { if (it.isNotEmpty()) exec(set, mapOf("rows" to it)) } }
+            }
+            n += done
+            if (!ended) return n to false
+        }
+        return n to true
+    }
+
+    /** The rows ([MESSAGE_SPANS], [FILE_SPANS]: an id, a time, a span) whose span isn't their time's: each an id and the span it should have, never null. */
+    private fun spanRows(rows: List<Map<*, *>>): List<Map<String, Any>> = rows.mapNotNull { r ->
+        val span = TimeSpans.of((r["at"] as Number).toLong())
+        if ((r["s"] as Number?)?.toLong() == span) null else mapOf("id" to r["id"] as String, "s" to span)
+    }
+
+    private fun spansOff(rows: List<Map<*, *>>): List<String> = spanRows(rows).map { it.getValue("id") as String }
+
+    private fun timeSpansKeptNow() {
+        if (timeSpansKept) return
+        transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)) }
+        timeSpansKept = true
+    }
+
+    // ---- the start's checks of what is kept of the messages (#409) ---------------------------------------------------
+    //
+    // At each start [checkPeople], [checkReads] and [keepTimeSpans] each read every message of each account, by the index
+    // on account, each in a thread of its own: at 300,000 messages, 26 s of work between them, and up to 835 MB of heap
+    // at once. [checkAtStart] reads them once an account for all three, one check after another: 21 s, up to 730 MB.
+
+    /** What each of [checkAtStart]'s checks did: how many it put right, or what ended it; null for one not run. */
+    data class StartChecks(val people: Result<Int>?, val reads: Result<Int>?, val timeSpans: Result<Int>)
+
+    /** One of [checkAtStart]'s checks: what it has put right so far, or what ended it, after which it does nothing. */
+    private class StartCheck {
+        var n = 0
+        var failed: Throwable? = null
+        val live get() = failed == null
+        fun run(block: () -> Int) {
+            if (live) try { n += block() } catch (e: Throwable) { failed = e }
+        }
+        val result: Result<Int> get() = failed?.let { Result.failure(it) } ?: Result.success(n)
+    }
+
+    /**
+     * One account's messages as each check reads them, from the one read ([MESSAGES_AT_START]): what [checkPeople] reads
+     * ([MESSAGES_OF_ACCOUNT]), what [checkReads] does ([MESSAGES_OF_ACCOUNT_FOR_READS]), and the messages whose span
+     * isn't their time's ([MESSAGE_SPANS]). Null for one not asked for; a failure for one that couldn't be made, as its
+     * own read would have failed.
+     */
+    internal class StartRead(val people: Result<List<People.Message>>?, val reads: Result<List<Reads.Message>>?, val spansOff: Result<List<String>>)
+
+    /**
+     * [account]'s [StartRead], for [people] and [reads] or neither: then only what the spans are read from, as
+     * [keepTimeSpans] reads it. The rows are let go once read into what each check takes, so an account's are held once.
+     */
+    internal fun startRead(account: String, people: Boolean, reads: Boolean): StartRead {
+        if (!people && !reads) return StartRead(null, null, runCatching { spansOff(rows(MESSAGE_SPANS.first, mapOf("a" to account))) })
+        val rows = rows(MESSAGES_AT_START, mapOf("a" to account))
+        return StartRead(
+            people = if (people) runCatching { rows.map(::peopleMessage) } else null,
+            reads = if (reads) runCatching { rows.map(::readsMessage) } else null,
+            // As [MESSAGE_SPANS] reads them: those with a time.
+            spansOff = runCatching { spansOff(rows.filter { it["at"] != null }) },
+        )
+    }
+
+    /** For tests: [account]'s [StartRead] from each check's own read, as each read alone. */
+    internal fun startReadAloneForTest(account: String) = StartRead(
+        runCatching { rows(MESSAGES_OF_ACCOUNT, mapOf("a" to account)).map(::peopleMessage) },
+        runCatching { rows(MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to account)).map(::readsMessage) },
+        runCatching { spansOff(rows(MESSAGE_SPANS.first, mapOf("a" to account))) },
+    )
+
+    /**
+     * The start's checks of what is kept of the messages, in the background: [checkPeople] and [checkReads] once each is
+     * kept (till then, its one-time pass is [keepPeople]'s or [keepReads]'s), and [keepTimeSpans], made or checked. An
+     * account at a time, its messages read once for all of them ([startRead]), outside the writer lock as each read
+     * them; then each check of it, as it checks alone: what it finds and puts right, in the same transactions, read
+     * again there, and told the same. A check that fails is left out of the accounts after, as it ended alone, and the
+     * others go on. Ends between batches once [stop] says so, the rest left for the next start. Gives what each did.
+     */
+    fun checkAtStart(batch: Int = 500, stop: () -> Boolean = { false }): StartChecks {
+        val people = StartCheck().takeIf { peopleKept }
+        val reads = StartCheck().takeIf { readsKept }
+        val spans = StartCheck()
+        var ended = true
+        for (a in accounts().map { it.id }) {
+            if (stop()) { ended = false; break }
+            val live = listOfNotNull(people, reads, spans).filter { it.live }
+            if (live.isEmpty()) break
+            val read = try {
+                startRead(a, people = people?.live == true, reads = reads?.live == true)
+            } catch (e: Throwable) {
+                live.forEach { it.failed = e }
+                break
+            }
+            people?.run { checkPeopleOf(a, read.people!!.getOrThrow(), batch, stop) }
+            if (stop()) { ended = false; break }
+            reads?.run { checkReadsOf(a, read.reads!!.getOrThrow(), batch, stop) }
+            if (stop()) { ended = false; break }
+            spans.run { keepTimeSpansOf(a, read.spansOff.getOrThrow(), batch, stop).also { if (!it.second) ended = false }.first }
+            if (!ended) break
+        }
+        if (ended) spans.run { timeSpansKeptNow(); 0 }
+        return StartChecks(people?.result, reads?.result, spans.result)
     }
 
     /** The ids of [accounts]' threads that are [unread], [flagged] or both, outside the Trash and Spam, newest first. */
@@ -2954,6 +3086,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val THREADING_UNREAD_KEPT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD " +
             "RETURN properties(m) ORDER BY m.listOrder LIMIT \$limit"
         internal const val THREADING_UNREAD_COUNT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD RETURN count(m)"
+        /**
+         * What [checkAtStart] reads of an account's messages, by the index on account, for all its checks: what
+         * [MESSAGES_OF_ACCOUNT_FOR_READS], [MESSAGES_OF_ACCOUNT] and [MESSAGE_SPANS] read, each under the same name.
+         */
+        internal val MESSAGES_AT_START = "MATCH (m:Message {account: \$a}) RETURN ${READS_MESSAGE.removeSuffix("}")}, e: m.fromEmail, n: m.fromName, s: m.timeSpan}"
         /** What [checkPeople] reads of an account's messages, by the index on account: what [MESSAGES_FOR_PEOPLE] reads of a thread's. */
         internal const val MESSAGES_OF_ACCOUNT =
             "MATCH (m:Message {account: \$a}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"

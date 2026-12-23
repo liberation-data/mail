@@ -360,6 +360,20 @@ class ScaleBench {
             timed("start: resummarise, every account, once the reads are kept") { ids.forEach { store.resummarise(it) } }
             timed("start: when each message and file is from kept (a store from before it, once) or checked (each start after)") { store.keepTimeSpans() }
             timed("start: when each is from checked (each start after)") { store.keepTimeSpans() }
+            // The three checks as the start ran them before (#409): each alone, reading every message of each account, in
+            // threads of their own; then as it runs them now, from one read of each account's messages. Each with the
+            // writer lock's holds and the heap, and each account's one read alone.
+            held(store, "start: people checked alone") { store.keepPeople() }
+            held(store, "start: reads checked alone") { store.keepReads() }
+            held(store, "start: when each is from checked alone") { store.keepTimeSpans() }
+            held(store, "start: the three checks in threads of their own, as before #409") {
+                listOf({ store.keepPeople() }, { store.keepReads() }, { store.keepTimeSpans() }).map { Thread.ofPlatform().start { it() } }.forEach { it.join() }
+            }
+            held(store, "start: the three checks from one read of each account's messages (checkAtStart)") { store.checkAtStart() }
+            for (a in ids) {
+                val n = store.count("MATCH (m:Message {account: \$a}) RETURN count(m)", mapOf("a" to a))
+                held(store, "start: $a's messages read once for the three checks ($n messages)") { store.startRead(a, people = true, reads = true) }
+            }
             port = ServerSocket(0).use { it.localPort }
             val server = ApiServer(store, null, port, files = files, search = index, accounts = accounts, firstPages = FirstPages.opened())
             server.start()
@@ -561,6 +575,33 @@ class ScaleBench {
             // Files a crash left that the store doesn't know: once, some minutes after the start (FileSweep).
             timed("pass: every file the store knows read (contentPaths)") { store.contentPaths().size }
             timed("pass: file sweep") { org.liberationdata.mail.store.FileSweep(store, files).run() }
+        }
+
+        /**
+         * [block] timed, with the writer lock's holds meanwhile (each transaction's, any thread's) and the most heap used
+         * (sampled every 5 ms, garbage and all) above what was live before it.
+         */
+        private fun held(store: MailStore, name: String, block: () -> Unit) {
+            fun heap() = ManagementFactory.getMemoryMXBean().heapMemoryUsage.used
+            System.gc()
+            val base = heap()
+            val holds = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+            val peak = AtomicLong(base)
+            val running = AtomicBoolean(true)
+            val sampler = Thread.ofPlatform().daemon().start { while (running.get()) { peak.accumulateAndGet(heap(), ::maxOf); Thread.sleep(5) } }
+            store.heldForTest = { holds += it }
+            val s = System.nanoTime()
+            try {
+                block()
+            } finally {
+                val took = (System.nanoTime() - s) / 1_000_000
+                store.heldForTest = null
+                running.set(false)
+                sampler.join()
+                val h = holds.toList()
+                say("$name: $took ms; the writer lock held ${h.size} times, ${h.sum() / 1_000_000} ms in all, the longest ${(h.maxOrNull() ?: 0) / 1_000_000} ms; " +
+                    "heap at most ${(peak.get() - base) / 1_048_576} MB above the ${base / 1_048_576} MB live before")
+            }
         }
 
         /** [pass] timed, and its batches: the time between two asks of its stop is a batch's, what another writer may wait. */

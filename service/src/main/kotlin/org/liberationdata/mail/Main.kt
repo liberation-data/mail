@@ -205,28 +205,35 @@ fun main(args: Array<String>) {
                 }.onFailure { say("Reading who is in the mail stopped: ${it.javaClass.simpleName}") }
             }
             // Who each thread's mail is from and to, counted by address, for a store from before them (#360): made once,
-            // in the background; till then the suggestions read every message. Once made, checked at each start.
-            Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
+            // in the background; till then the suggestions read every message. Once made, checked at each start, below.
+            if (!store.peopleAreKept) Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
                 }.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
             }
             // What the sync's own reads find, for a store from before it was kept (#362): made once, in the background; till
-            // then each round reads every message of the account, as before. Once made, checked at each start.
-            Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
+            // then each round reads every message of the account, as before. Once made, checked at each start, below.
+            if (!store.readsAreKept) Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
                     store.keepReads().takeIf { it > 0 }?.let { say("Kept what the sync reads for $it threads") }
                 }.onFailure { say("Keeping what the sync reads stopped: ${it.javaClass.simpleName}") }
             }
-            // When each message and file is from, for a store from before they were found by it (#361): made once, in the
-            // background; till then a search with no words reads all of an account's. Checked at each start.
-            Thread.ofPlatform().daemon().name("time-spans").priority(Thread.MIN_PRIORITY).start {
+            // Those kept already checked against the mail, and when each message and file is from (#361) made, for a store
+            // from before they were found by it (till then a search with no words reads all of an account's), or checked:
+            // in the background, each account's messages read once for all of them (#409).
+            Thread.ofPlatform().daemon().name("start-checks").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
-                    store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
-                }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
+                    val done = store.checkAtStart()
+                    done.people?.onSuccess { if (it > 0) say("Counted who $it threads are from and to") }
+                        ?.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
+                    done.reads?.onSuccess { if (it > 0) say("Kept what the sync reads for $it threads") }
+                        ?.onFailure { say("Keeping what the sync reads stopped: ${it.javaClass.simpleName}") }
+                    done.timeSpans.onSuccess { if (it > 0) say("Kept when $it messages and files are from") }
+                        .onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
+                }.onFailure { say("Checking what is kept of the mail stopped: ${it.javaClass.simpleName}") }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
