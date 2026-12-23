@@ -12,7 +12,6 @@ import {
   useCommand,
   useDesk,
   useDeskEvent,
-  useLook,
   useToast,
   useWindowNote,
   useWindowRoute,
@@ -176,7 +175,6 @@ export function MailWindow({
   const accounts = useAccounts()
   const signedIn = (accounts?.accounts ?? []).filter(hasSignIn).map(a => a.email)
   const desk = useDesk()
-  const look = useLook()
   const toast = useToast()
   const labels = useMemo(() => accountLabels(signedIn), [signedIn.join(',')])
   // A change Gmail refused is already back as it was: say so.
@@ -762,13 +760,13 @@ export function MailWindow({
         <Button icon={<Icon name="compose" />} onClick={newMessage}>
           <span className="new-message-label">New message</span>
         </Button>
-        {/* A button as New message is, its height and edge (#268). On a Mac its icon alone, as in Apple Mail's toolbar; on
-            GNOME and Windows, where buttons carry words, "Invite" beside it where the row has room (mail.css hides the word
-            in a narrow sidebar, so New message keeps its own). Named, with a tooltip, in every look: "Invite" where that word can
-            show, so the name starts with what is seen (WCAG 2.5.3), shown or hidden; "New invitation" on a Mac. */}
+        {/* A button as New message is, its height and edge (#268), and as wide a share of the row (#440). "Invite" beside its
+            calendar where the row has room for both buttons' words, in every look; its icon alone in a narrower sidebar
+            (mail.css), so New message keeps its own. Named "Invite", shown or hidden, so the name starts with what is seen
+            (WCAG 2.5.3); its tooltip says what it makes. */}
         {onInvite && (
-          <Button className="new-invite-button" icon={<Icon name="calendar" />} aria-label={look === 'mac' ? 'New invitation' : 'Invite'} title="New invitation" onClick={() => { theirs(); onInvite() }}>
-            {look !== 'mac' && <span className="new-invite-label">Invite</span>}
+          <Button className="new-invite-button" icon={<Icon name="calendar" />} aria-label="Invite" title="New invitation" onClick={() => { theirs(); onInvite() }}>
+            <span className="new-invite-label">Invite</span>
           </Button>
         )}
       </div>

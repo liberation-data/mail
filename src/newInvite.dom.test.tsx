@@ -468,9 +468,9 @@ describe('New Invitation, in its window', () => {
   })
 })
 
-/* New invitation's button (#268): a plain button as New message is, so the same height and edge; "Invite" beside its
-   icon on GNOME and Windows (mail.css hides it in a narrow sidebar), its icon alone on a Mac; named "Invite" where that word can show (WCAG 2.5.3), "New invitation" on a Mac, the tooltip
-   "New invitation" in each. */
+/* New invitation's button (#268, #440): a plain button as New message is, so the same height and edge; "Invite" beside its
+   icon in every look, the Mac's too (mail.css hides it in a narrow sidebar); named "Invite" (WCAG 2.5.3), the tooltip
+   "New invitation". */
 describe('the New invitation button in each look', () => {
   afterEach(() => {
     cleanup()
@@ -482,19 +482,14 @@ describe('the New invitation button in each look', () => {
       act(() => setLookChoice(look))
       render(<App />)
       await waitFor(() => expect(document.documentElement.dataset.look).toBe(look))
-      const button = await screen.findByRole('button', { name: look === 'mac' ? 'New invitation' : 'Invite' })
+      // "Invite" in every look (#440), shown where the row has room (mail.css), so the name is the word seen.
+      const button = await screen.findByRole('button', { name: 'Invite' })
       expect(button.getAttribute('title')).toBe('New invitation')
-      expect(screen.queryByRole('button', { name: look === 'mac' ? 'Invite' : 'New invitation' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'New invitation' })).toBeNull()
       expect(button.dataset.intent).toBe(screen.getByRole('button', { name: /New message/ }).dataset.intent)
       expect(button.querySelector('.desk-button-icon')).toBeTruthy()
-      const label = button.querySelector('.new-invite-label')
-      if (look === 'mac') {
-        expect(label).toBeNull()
-        expect(button.hasAttribute('data-icon-only')).toBe(true)
-      } else {
-        expect(label?.textContent).toBe('Invite')
-        expect(button.hasAttribute('data-icon-only')).toBe(false)
-      }
+      expect(button.querySelector('.new-invite-label')?.textContent).toBe('Invite')
+      expect(button.hasAttribute('data-icon-only')).toBe(false)
     })
   }
 })
