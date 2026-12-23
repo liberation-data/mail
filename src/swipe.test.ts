@@ -117,6 +117,43 @@ describe('lockAxis', () => {
     expect(g.row).toBe(row)
     expect(g.spent).not.toBeNull()
   })
+  it('...and so is one that slows less than GLIDE_DECAY, long after its stall (#220)', () => {
+    // 5 px/ms in 8 ms frames, slowing by 0.9984 a ms (recorded glides slow by 0.9979 to 0.9986), 52 ms with nothing
+    // just after the commit, then on with a frame’s travel. About 560 ms on it is 1.25 times faster than a
+    // 0.998 glide would be: that only counts as a rise just after the stall (PAUSE_MS).
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    let t = 0
+    let v = 5
+    let rem = 0
+    const step = (dt: number, r: object) => {
+      v *= 0.9984 ** dt
+      const d = Math.round(v * 8 + rem)
+      rem += v * 8 - d
+      return lockAxis(g, -d, 0, (t += dt), r)
+    }
+    for (let i = 0; i < 6; i++) step(8, row)
+    spend(g, -1)
+    expect(step(52, next)).toBe('x')
+    while (v * 8 > 2.5) expect(step(8, next)).toBe('x')
+    expect(g.row).toBe(row)
+    expect(g.spent).not.toBeNull()
+  })
+  it('a gentle swipe slower than the glide, a step of it a frame late, is a swipe (#220)', () => {
+    // 24 px an 8 ms frame, slowing by 0.998 a ms, to 12; 48 ms with nothing, then fingers: 17 px 24 ms on (8 ms late,
+    // all its travel: no stall), then speeding up from 0.7 px/ms to 1.2, slower than the glide was.
+    const row = {}
+    const next = {}
+    const g = newGesture()
+    lockAxis(g, -24, 0, 0, row)
+    lockAxis(g, -24, 0, 8, row)
+    spend(g, -1)
+    let t = 8
+    for (let i = 1; i <= 48; i++) expect(lockAxis(g, -Math.round(24 * 0.998 ** (8 * i)), 0, (t += 8), next)).toBe('x')
+    for (const [gap, d] of [[48, -3], [24, -17], [8, -7], [8, -6], [8, -7], [8, -7], [8, -8], [8, -8], [8, -8], [8, -9], [8, -9], [8, -9], [8, -10]] as const) lockAxis(g, d, 0, (t += gap), next)
+    expect(g.row).toBe(next)
+  })
   it('a spent glide whose steps come two at once, or out of order, is still the old gesture', () => {
     const row = {}
     const next = {}

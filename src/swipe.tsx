@@ -84,8 +84,11 @@ const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide la
 const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
 /**
  * A step more than GAP_MS after the last, and more than GAP_RATIO times as long as the shortest of the three steps
- * before it took, comes after a stall (the driver or the page paused), and a glide may go on after it: over it, the slowest
- * drops only as far as a glide slows, GLIDE_DECAY a ms (`paceOf`, `startsAgain`, #220). In whole notches (each step a
+ * before it took, and with less than 1/GAP_RATIO of the travel the speed before would have sent by then, comes after
+ * a stall (the driver or the page paused, and what it sent meanwhile was lost), and a glide may go on after it: over it,
+ * the slowest drops only as far as a glide slows, GLIDE_DECAY a ms (`paceOf`, `startsAgain`, #220). (A step a frame
+ * late with all its travel, 24 ms after an 8 ms one, reads over the real time as it is; taken as a stall, a gentle
+ * swipe's fingers there could stay dead.) In whole notches (each step a
  * whole number of the one before, both at least NOTCH_PX, and the one before that too: `wholeNotches`), STALL_MS and
  * STALL_RATIO times the shorter of the two steps before instead: a slow swipe's fingers send
  * notches far apart, and the step after a stall can't be told from one of those. From swipes recorded on a Magic
@@ -111,7 +114,8 @@ const NOTCH_PX = 30
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
  * swipe after a fast one), and a glide back with a frame's travel as no slower than its slowest: the step after the
  * stall is all that tells them apart. For PAUSE_MS after a stall, a step RISE times faster than the stall's own and
- * PAST_GLIDE times faster than the glide would have slowed to counts as a rise: a glide never goes faster.
+ * PAST_GLIDE times faster than the glide would have slowed to counts as a rise: a glide never goes faster. Only for
+ * PAUSE_MS, as a real glide can slow less than GLIDE_DECAY (0.9986 a ms, recorded), and by 370 ms that is 1.25 times.
  */
 const PAUSE_MS = 120
 const PAST_GLIDE = 1.25
@@ -271,8 +275,8 @@ function paceOf(g: Gesture, raw: number, dt: number): Pace {
   const own = Math.abs(raw) / dt
   const frame = Math.min(g.lastDt, g.prevDt)
   const notch = wholeNotches(Math.abs(raw), g.lastD) && (!g.prevD || wholeNotches(g.lastD, g.prevD))
-  const stalled = notch ? dt > Math.max(STALL_MS, STALL_RATIO * frame) : dt > Math.max(GAP_MS, GAP_RATIO * Math.min(frame, g.prev2Dt))
   const glide = g.pace * GLIDE_DECAY ** dt
+  const stalled = notch ? dt > Math.max(STALL_MS, STALL_RATIO * frame) : dt > Math.max(GAP_MS, GAP_RATIO * Math.min(frame, g.prev2Dt)) && GAP_RATIO * own < glide
   if (stalled) return { pace: Math.max(own, glide), stalled, own, glide }
   return { pace: g.stalled ? own : (Math.abs(raw) + g.lastD) / (dt + g.lastDt), stalled, own, glide }
 }
