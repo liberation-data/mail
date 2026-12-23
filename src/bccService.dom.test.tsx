@@ -116,7 +116,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
         const d = JSON.parse(String(init.body)) as Record<string, unknown>
         saved.push(d)
         const { server: _, ...rest } = d
-        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, modifiedAt: Date.now() }
+        kept[String(d.id)] = { ...rest, bccFrom: d.bccFrom || null, adopt: kept[String(d.id)]?.adopt ?? d.server ?? null, openedFrom: kept[String(d.id)]?.openedFrom ?? d.server ?? d.openedFrom ?? null, apart: kept[String(d.id)]?.openedFrom ? kept[String(d.id)]!.apart : !d.server && Boolean(d.openedFrom), modifiedAt: Date.now() }
         return Response.json(kept[String(d.id)])
       }
       if (url.startsWith('/api/drafts')) return Response.json({})
@@ -528,6 +528,27 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.submit(form())
     await sheet()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it.each([['a table', true], ['words alone', false]])('taken back from the Outbox before the service has kept it, one with %s: said to lack some of it only if it does, then and opened again (#67)', async (_, lacks) => {
+    draftHtml = lacks ? '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>' : '<p>Hi Tess</p>'
+    const { form, outbox, open, close } = await openDraft(true)
+    const said = () => within(form()).queryByText(/can’t be shown here/) !== null
+    draftsDown = true
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { reopen } = await import('./outbox')
+    act(() => reopen(outbox.items[0]!.message.sendId))
+    await waitFor(() => expect(form()).not.toBeNull())
+    expect(said()).toBe(lacks)
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    draftsDown = false
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: lacks ? null : DRAFT, openedFrom: DRAFT, to: 'ana@example.org', open: false })
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    expect(said()).toBe(lacks)
   })
 
   it('its server not reached as it is sent: not sent, and said; sent once it answers (#347)', async () => {
