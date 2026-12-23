@@ -167,16 +167,19 @@ export interface Row {
   readonly again?: boolean
 }
 
+/** A name near enough as the service keeps it (OutgoingFiles.safeName): a received file's own may be written otherwise (é as two characters, say). */
+const asKept = (name: string) => name.split(/[\\/]/).pop()!.normalize('NFC').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+
 /**
  * Those of a forwarded message's [files] not among [rows]. A draft opened again names its files, not what they were made
  * of: a row then stands for one file of its name, no more, as several may share one (a picture with none is image.png).
  */
 export function notAmong(files: readonly Attachment[], rows: readonly Row[]): readonly Attachment[] {
   const made = new Set(rows.map(r => r.received?.id))
-  const names = rows.filter(r => !files.some(f => f.id === r.received?.id)).map(r => r.name)
+  const names = rows.filter(r => !files.some(f => f.id === r.received?.id)).map(r => asKept(r.name))
   return files.filter(f => {
     if (made.has(f.id)) return false
-    const at = names.indexOf(f.name)
+    const at = names.indexOf(asKept(f.name))
     if (at >= 0) names.splice(at, 1)
     return at < 0
   })
@@ -378,12 +381,15 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         const row = rows[at]
         if (!row) return null
         const before = rows.slice(0, at)
+        const had = new Set(rows.map(r => r.key))
         stop(key)
         set(rows.filter(r => r.key !== key))
         told('changed')
         if (row.state !== 'kept') return null
         return () => {
           if (rows.some(r => r.key === key) || rows.length >= MOST_FILES) return
+          // Attached again from the forwarded message since (#149): it is on it, once.
+          if (rows.some(r => !had.has(r.key) && r.received && (row.received ? r.received.id === row.received.id : asKept(r.received.name) === asKept(row.name)))) return
           // Where it was: after the nearest file before it that is still there.
           const after = before.findLast(r => rows.some(x => x.key === r.key))
           const to = after ? rows.findIndex(r => r.key === after.key) + 1 : 0

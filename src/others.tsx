@@ -578,9 +578,10 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
   // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
-  // too: the quote is words alone.
+  // too, but for the small ones (`pictures`, below): the quote is words alone.
   const addTheirs = (theirs: readonly Attachment[]) => {
-    files.addReceived(theirs)
+    const full = files.addReceived(theirs)
+    if (full) setProblem(full)
     if (changed.current) save()
   }
   const lookForFiles = () => {

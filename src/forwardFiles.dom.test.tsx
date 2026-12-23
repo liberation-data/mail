@@ -312,6 +312,34 @@ describe('a forward with the service', () => {
     expect(within(form).getByText('A small picture in the forwarded message’s text isn’t included.')).toBeTruthy()
   })
 
+  it('the message’s own files, with no room left for them once its text is here, are said not to be attached', async () => {
+    known = true
+    let come = () => {}
+    text = new Promise(r => (come = r))
+    const { form } = await forward()
+    fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: Array.from({ length: 100 }, (_, i) => new File(['x'], `${i}.txt`)) } })
+    come()
+    await settle()
+    expect(within(form).queryByRole('button', { name: /lease\.pdf/ })).toBeNull()
+    expect(within(form).getByText('A message can have 100 files at most. One wasn’t attached.')).toBeTruthy()
+  })
+
+  it('taken back from the Outbox, one sent without it says so still, and attaches it', async () => {
+    pictures = [{ id: 'pic:1', name: 'plan.png' }]
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    const { sendId } = outbox.items[0]!.message
+    const { reopen } = await import('./outbox')
+    act(() => void reopen(sendId))
+    await settle()
+    const back = document.querySelector<HTMLElement>('form.compose')!
+    fireEvent.click(within(back).getByRole('button', { name: 'Attach it' }))
+    await settle()
+    expect(within(back).getByRole('button', { name: 'Remove plan.png' })).toBeTruthy()
+    expect(within(back).queryByText(/small picture/)).toBeNull()
+  })
+
   it('one that can’t be fetched says why, is tried again, and nothing goes without it', async () => {
     pictures = [{ id: 'pic:1', name: 'plan.png' }]
     const { form, outbox } = await forward()
