@@ -55,9 +55,9 @@ class ImapConnection(
     /**
      * How long a password turned down for a folder kept open or an upload isn't tried there again. Not for good, as for the
      * account's own connection: that one still works, so nobody is asked to sign in again, and some servers turn down
-     * one connection too many in the words of a wrong password.
+     * one connection too many in the words of a wrong password: longer, and no mail could be opened meanwhile.
      */
-    private val refusedMillis: Long = 3_600_000,
+    private val refusedMillis: Long = 300_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /**
