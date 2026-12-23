@@ -58,7 +58,7 @@ class RateLimiter(
     private val backgroundBurst = maxOf(burst - kept, 1.0)
     /** Nobody of the background goes before this ([refused]). */
     private var backgroundUntil = 0L
-    /** The refusals since the last success ([speedUp]). */
+    /** The refusals in a row since the background's last success ([speedUp]). */
     private var inARow = 0
     /** The units taken in the last minute, as (when, how many): Gmail counts its quota by the minute. */
     private val minute = ArrayDeque<Pair<Long, Int>>()
@@ -171,7 +171,8 @@ class RateLimiter(
      * A refusal for a quota shared with others: the background's pace is halved (at most once in [CUT_GAP_NANOS], as the
      * calls already on their way when the first came are refused too) down to [BACKGROUND_LEAST], and held there until
      * [HOLD_NANOS] after the last refusal; the background's units in hand are given up. None of the background goes
-     * then for [BACKGROUND_WAIT_FIRST], twice that … [BACKGROUND_WAIT_MOST] by the refusals in a row, or [holdMillis] (Gmail's Retry-After)
+     * then for [BACKGROUND_WAIT_FIRST], twice that … [BACKGROUND_WAIT_MOST] by the refusals in a row (the calls
+     * already on their way, refused at once, each count: that errs long), or [holdMillis] (Gmail's Retry-After)
      * if longer: so while another has the whole quota, the background tries about once a minute, not each of its calls
      * on its own. Those someone waits for go on at the full pace. True when it cut.
      */
@@ -199,11 +200,15 @@ class RateLimiter(
         pace = maxOf(minimum, pace * 0.75)
     }
 
-    /** A success: a little more rate, back toward the most; and the refusals in a row ([refused]) end. */
+    /**
+     * A success: a little more rate, back toward the most; and, for the background's own ([urgent] false), the refusals
+     * in a row ([refused]) end. Someone waiting's few units may get through where the background's wouldn't (the sync
+     * round's small calls, say), so theirs don't.
+     */
     @Synchronized
-    fun speedUp() {
+    fun speedUp(urgent: Boolean = false) {
         pace = minOf(unitsPerSecond, pace + 0.25)
-        inARow = 0
+        if (!urgent) inARow = 0
     }
 
     /** Lets nobody through for [millis]; not [everyone]: only those nobody waits for. */

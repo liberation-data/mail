@@ -116,7 +116,7 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
             val ok = quota.answers(call)
             time.sleep(LATENCY)
             if (ok) {
-                limiter.speedUp()
+                limiter.speedUp(urgent())
                 return true
             }
             if (++attempt > tries) {

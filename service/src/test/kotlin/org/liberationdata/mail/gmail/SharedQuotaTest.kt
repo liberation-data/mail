@@ -90,6 +90,23 @@ class RefusedPaceTest {
     }
 
     @Test
+    fun `someone waiting getting through doesn't end the refusals in a row, the background's own success does`() {
+        l.refused()
+        l.acquire(1, later = true)
+        // The sync round's small call, say: a few units can fit where the background's don't.
+        l.speedUp(urgent = true)
+        l.refused()
+        var began = now
+        l.acquire(1, later = true)
+        assertEquals(20L, (now - began) / 1_000_000_000)
+        l.speedUp()
+        l.refused()
+        began = now
+        l.acquire(1, later = true)
+        assertEquals(10L, (now - began) / 1_000_000_000)
+    }
+
+    @Test
     fun `a pause for the background alone lets someone waiting go`() {
         l.pause(2000, everyone = false)
         l.acquire(20, urgent = true)
@@ -247,6 +264,29 @@ class RefusedClientTest {
         gmail.profile()
         assertEquals(GmailClient.UNITS_PER_SECOND / 2, limiter.rate)
         assertTrue(logged.any { it.startsWith("Gmail refused at 1 units of this Mail's in the last minute, of 6000") }, "$logged")
+    }
+
+    @Test
+    fun `a Retry-After that makes no sense is none, and a long one is cut to two minutes`() {
+        fun words(text: String) = "{\"error\":{\"message\":\"$text\"}}"
+        assertEquals(0L, gmail.retryAfter("soon", "{}"))
+        assertEquals(0L, gmail.retryAfter("-5", "{}"))
+        assertEquals(0L, gmail.retryAfter(null, "not json"))
+        assertEquals(0L, gmail.retryAfter(null, words("Retry after yesterday")))
+        assertEquals(7_000L, gmail.retryAfter(" 7 ", "{}"))
+        assertEquals(GmailClient.RETRY_AFTER_MOST, gmail.retryAfter("86400", "{}"))
+        // So many seconds that their millis would overflow.
+        assertEquals(GmailClient.RETRY_AFTER_MOST, gmail.retryAfter("9300000000000000", "{}"))
+        val http = java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+        val utc = java.time.ZoneOffset.UTC
+        val now = java.time.Instant.now()
+        assertEquals(0L, gmail.retryAfter(http.format(now.minusSeconds(30).atZone(utc)), "{}"))
+        assertEquals(GmailClient.RETRY_AFTER_MOST, gmail.retryAfter(http.format(now.plusSeconds(86_400).atZone(utc)), "{}"))
+        assertTrue(gmail.retryAfter(http.format(now.plusSeconds(30).atZone(utc)), "{}") in 25_000L..30_000L)
+        assertEquals(0L, gmail.retryAfter(null, words("Retry after ${now.minusSeconds(30)}")))
+        assertEquals(GmailClient.RETRY_AFTER_MOST, gmail.retryAfter(null, words("Retry after ${now.plusSeconds(86_400)}")))
+        // The header first.
+        assertEquals(2_000L, gmail.retryAfter("2", words("Retry after ${now.plusSeconds(60)}")))
     }
 
     @Test

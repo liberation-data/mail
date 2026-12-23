@@ -591,14 +591,14 @@ class GmailClient(
             val status = res.statusCode()
             when {
                 status == 200 -> {
-                    limiter.speedUp()
+                    limiter.speedUp(urgent())
                     runCatching { res.headers().firstValue("Date").orElse(null)?.let { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() } }
                         .getOrNull()?.let { gmailTime = it to clock() - it }
                     return json.readTree(res.body())
                 }
                 // drafts.delete answers 204, nothing in it.
                 status == 204 -> {
-                    limiter.speedUp()
+                    limiter.speedUp(urgent())
                     return json.createObjectNode()
                 }
                 status == 401 && !refreshed -> { refreshed = true; token.accessToken(force = true) }
@@ -673,13 +673,17 @@ class GmailClient(
      * How long Gmail asks to be left alone, in millis (0 when it doesn't say): its Retry-After, in seconds or a date, or
      * the "Retry after <time>" its message may give for the user's rate, by Gmail's clock. Never more than [RETRY_AFTER_MOST].
      */
-    private fun retryAfter(res: HttpResponse<String>): Long {
+    private fun retryAfter(res: HttpResponse<String>): Long = retryAfter(res.headers().firstValue("Retry-After").orElse(null), res.body())
+
+    /** As above, of a Retry-After header ([given], if any) and an answer's [body]. */
+    internal fun retryAfter(given: String?, body: String): Long {
         val gmailNow = clock() - (gmailTime?.second ?: 0L)
-        val header = res.headers().firstValue("Retry-After").orElse(null)?.trim()
-        val millis = header?.toLongOrNull()?.let { it * 1000 }
+        val header = given?.trim()
+        // Capped before it is made millis, so a huge number of seconds can't overflow into none.
+        val millis = header?.toLongOrNull()?.let { minOf(it, RETRY_AFTER_MOST / 1000) * 1000 }
             ?: header?.let { runCatching { ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - gmailNow }.getOrNull() }
             ?: runCatching {
-                val msg = json.readTree(res.body()).path("error").path("message").asText()
+                val msg = json.readTree(body).path("error").path("message").asText()
                 RETRY_AFTER_TEXT.find(msg)?.let { java.time.Instant.parse(it.groupValues[1]).toEpochMilli() - gmailNow }
             }.getOrNull()
             ?: 0L
@@ -716,7 +720,10 @@ class GmailClient(
         /** The tries again of a message or file nobody waits for, after a 5xx or a dropped connection: some 4 s, then the caller puts it off. */
         const val PUT_OFF_RETRIES = 2
 
-        /** A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s. */
+        /**
+         * A write's tries again when Gmail turns it away for the rate: its waits, about 1 s and 2 s, end well inside 60 s.
+         * A longer Retry-After is waited for only up to a send's or a label change's deadline, after which no try starts.
+         */
         const val MAX_WRITE_RETRIES = 2
 
         /** [request]'s urgent: someone is waiting for it, or nobody is. */
