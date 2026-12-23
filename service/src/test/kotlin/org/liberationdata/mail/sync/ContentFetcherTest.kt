@@ -510,15 +510,15 @@ class ContentFetcherTest {
                 val m1 = Ids.message(acct, "m1")
                 store.markBodyless(store.unbodied(acct, 10).map { it.id }.filter { it != m1 })
                 Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
-                // Turned away four times, it waits 8 s and more.
-                waitFor { fullGets.size == 4 }
+                // Turned away, the background waits 10 s and more (#186).
+                waitFor { fullGets.size == 1 }
                 Thread.sleep(100)
                 failing.clear()
                 val from = System.nanoTime()
                 f.bodiesNow(listOf(m1))
-                // The whole account's pause after a refusal, 1 s, is kept.
-                assertTrue(System.nanoTime() - from < 5_000_000_000, "waited ${(System.nanoTime() - from) / 1_000_000} ms")
-                assertEquals(5, fullGets.size)
+                // Someone waiting isn't held by the background's wait.
+                assertTrue(System.nanoTime() - from < 2_000_000_000, "waited ${(System.nanoTime() - from) / 1_000_000} ms")
+                assertEquals(2, fullGets.size)
                 assertNotNull(store.bodies(listOf(m1))[m1])
             }
         }

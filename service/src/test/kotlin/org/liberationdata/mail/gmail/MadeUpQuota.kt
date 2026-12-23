@@ -85,18 +85,34 @@ class MadeUpQuota(private val time: FakeTime, private val countsRefused: Boolean
     }
 }
 
-/** [GmailClient]'s calls in [time], against [quota]: what it asks of [limiter], and what it does when it is refused. */
-class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeUpQuota, private val cost: (GmailCall) -> Int = { it.units }) {
+/**
+ * [GmailClient]'s calls in [time], against [quota]: what it asks of [limiter], and what it does when it is refused. Not
+ * [shared]: as before #186, every caller slowed and paused alike, the pace won back call by call (and Mail before #181,
+ * with its [cost]s).
+ */
+class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeUpQuota, private val shared: Boolean = true, private val cost: (GmailCall) -> Int = { it.units }) {
     private val random = java.util.Random(159)
-    /** Calls given up after every try was refused. */
+    /** Calls given up after every try was refused, or out of time. */
     var givenUp = 0
         private set
+    /** Tries refused and tried again; of them, those someone waited for. */
+    var retries = 0
+        private set
+    var waitingRetries = 0
+        private set
 
-    /** One call, [LATENCY] long once it goes; false when it was given up. [later]: as the limiter has it. */
-    fun call(call: GmailCall, tries: Int = GmailClient.MAX_ATTEMPTS, later: Boolean = false, urgent: () -> Boolean = { true }): Boolean {
+    /**
+     * One call, [LATENCY] long once it goes; false when it was given up. [later]: as the limiter has it. [until]: its
+     * deadline (a [FakeTime.now]), as a send's.
+     */
+    fun call(call: GmailCall, tries: Int = GmailClient.MAX_ATTEMPTS, later: Boolean = false, until: Long? = null, urgent: () -> Boolean = { true }): Boolean {
         var attempt = 0
         while (true) {
-            limiter.acquire(cost(call), later = later, urgent = urgent)
+            val went = if (until == null) { limiter.acquire(cost(call), later = later, urgent = urgent); true } else limiter.acquire(cost(call), until, later, urgent)
+            if (!went) {
+                givenUp++
+                return false
+            }
             val ok = quota.answers(call)
             time.sleep(LATENCY)
             if (ok) {
@@ -107,9 +123,12 @@ class MadeUpCalls(val time: FakeTime, val limiter: RateLimiter, val quota: MadeU
                 givenUp++
                 return false
             }
-            limiter.slowDown()
-            val wait = minOf(64_000L, 1000L shl (attempt - 1)) + random.nextInt(1000)
-            limiter.pause(1000)
+            retries++
+            if (urgent()) waitingRetries++
+            if (shared) limiter.refused() else limiter.slowDown()
+            var wait = minOf(64_000L, 1000L shl (attempt - 1)) + random.nextInt(1000)
+            if (until != null) wait = minOf(wait, maxOf(1L, (until - time.now) / 1_000_000))
+            limiter.pause(1000, everyone = !shared)
             time.sleep(wait)
         }
     }
