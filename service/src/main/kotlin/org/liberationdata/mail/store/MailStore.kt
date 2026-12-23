@@ -1042,7 +1042,8 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun threadingComparison(account: String): ThreadingComparison {
         if (!readsKept) return threadingComparisonScanned(account)
         val sums = accountReads(account)
-        val conv = pairs(IN_CONVERSATION, mapOf("a" to account))
+        // A Mail from before them forgets a conversation and leaves the flag, till the start's check ([checkReads]).
+        val conv = rows(IN_CONVERSATION, mapOf("a" to account)).mapNotNull { r -> (r["b"] as String?)?.let { r["a"] as String to it } }
         // Those counted (with headers read) of the threads in conversations, and of the conversations' own.
         val counted = readsOfThreads((conv.map { it.first } + conv.map { it.second }).distinct())
             .filter { it.account == account && it.headersRead == true }.mapTo(HashSet()) { it.id }

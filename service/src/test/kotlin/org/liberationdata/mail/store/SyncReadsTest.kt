@@ -232,6 +232,37 @@ class SyncReadsTest {
     }
 
     @Test
+    fun `each start's check puts right every kind of write a Mail from before them makes`() {
+        open().use { store ->
+            store.writes()
+            store.readsUnkeptForTest = true
+            // Threading headers read, bodies refused, forgotten and retried, a message listed in another thread.
+            val unread = store.threadingUnreadScanned(gmail, 1000)
+            store.saveThreading(unread.take(5).map { it.copy(idsRead = true, answersId = it.answersId.orEmpty(), references = listOf("<m0@x>")) })
+            store.markBodyless(store.ids(imap).take(5))
+            store.forgetHtml(store.ids(gmail).take(5))
+            store.retryBodyless(gmail)
+            val moving = store.messages(store.ids(gmail)).first { it.fetched == true }
+            store.saveStubs(gmail, listOf(moving.copy(threadId = Ids.thread(gmail, "elsewhere"))))
+            // Conversations as a Mail from before writes them: joined without inConversation, and forgotten with it left.
+            val counted = store.rowsForTest("MATCH (r:ThreadReads {account: \$a}) WHERE r.headersRead = true RETURN {i: r.id}", mapOf("a" to gmail)).map { it["i"] as String }.toSet()
+            val alone = store.rowsForTest("MATCH (t:Thread {account: \$a}) WHERE t.conversation IS NULL RETURN {i: t.id}", mapOf("a" to gmail)).map { it["i"] as String }.filter { it in counted }
+            store.execForTest("MATCH (t:Thread {id: \$t}) SET t.conversation = \$c", mapOf("t" to alone[0], "c" to alone[1]))
+            val joined = store.rowsForTest("MATCH (t:Thread {account: \$a, inConversation: true}) RETURN {i: t.id}", mapOf("a" to gmail)).map { it["i"] as String }
+            store.execForTest("MATCH (t:Thread {id: \$t}) SET t.conversation = null", mapOf("t" to joined.first { it != alone[0] }))
+            // Signed out and in again: its mail gone and fetched again, its reads (which a Mail from before doesn't know) left.
+            for (label in listOf("Message", "Thread", "Body", "Label")) store.execForTest("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to imap))
+            store.saveFetched(imap, mail(imap, 50))
+            store.readsUnkeptForTest = false
+            // Till the check, the reads may say otherwise, but none fails.
+            for (a in accounts) store.threadingComparison(a)
+            assertTrue(store.keepReads() > 0)
+            store.agrees("checked")
+            assertEquals(0, store.keepReads())
+        }
+    }
+
+    @Test
     fun `a message the provider puts in another thread takes its reads along, listed or fetched there`() {
         open().use { store ->
             store.writes()
