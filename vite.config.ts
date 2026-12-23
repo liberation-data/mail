@@ -28,6 +28,8 @@ export default defineConfig(({ mode }) => {
       setupFiles: ['./test/thisComputerOnly.cjs', './test/patience.ts'],
       // A busy computer takes many times as long, and a test's first import of the app counts too: only one that never ends is to fail.
       testTimeout: 30_000,
+      // A beforeEach draws the page and waits for it too.
+      hookTimeout: 30_000,
     },
     build: {
       // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* The app with its sounds: Audio is a stand-in, so nothing is ever heard. */
@@ -93,7 +93,7 @@ describe('the app’s sounds', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Liberation Mail' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /^Settings/ }))
-    const settings = within(await screen.findByRole('dialog', { name: /Settings/ }).catch(() => document.body))
+    const settings = within(await waitFor(() => document.querySelector<HTMLElement>('[data-desk-window="settings"]') ?? expect.fail('Settings isn’t shown')))
     fireEvent.click(settings.getByText('Sounds'))
     const toggle = await screen.findByRole('switch', { name: /Play sounds for new and sent mail/ })
     expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('true')
