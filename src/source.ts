@@ -113,6 +113,7 @@ export interface BodyJson {
   readonly html: string | null
   readonly remoteImages: boolean
   readonly fetched: boolean
+  readonly pictures?: readonly AttachmentJson[]
 }
 export interface HitJson {
   readonly thread: ThreadJson
@@ -806,6 +807,7 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
+        ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : {}),
         ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),
       },
     ]),

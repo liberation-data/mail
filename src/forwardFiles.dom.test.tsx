@@ -18,6 +18,7 @@ describe('a forward with the service', () => {
   let held: Promise<void> | null
   let asked: string[]
   let sent: unknown[]
+  let pictures: { id: string; name: string }[]
   let saved: { attachments: string[]; open: boolean }[]
   const thread = (): ThreadJson => {
     const from = { email: 'zoe@example.net', name: 'Zoe' }
@@ -38,6 +39,7 @@ describe('a forward with the service', () => {
     text = null
     asked = []
     sent = []
+    pictures = []
     saved = []
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -52,9 +54,10 @@ describe('a forward with the service', () => {
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: listed && url.includes('place=inbox') ? [thread()] : [], next: null, total: 1, totals: {} })
       if (url.endsWith('/bodies')) await text
       if (url.startsWith('/api/outgoing?name=')) return new Promise<Response>(() => {})
-      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `${THREAD}:m`, text: 'Here it is.', html: null, fetched: true }] })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `${THREAD}:m`, text: 'Here it is.', html: null, fetched: true, ...(pictures.length ? { pictures: pictures.map(p => ({ ...p, mimeType: 'image/png', size: 4000, inline: true, local: true, thumb: false, kind: 'photo' })) } : {}) }] })
       if (url.startsWith('/api/outgoing/limit')) return Response.json({ bytes: 25 * 1024 * 1024, file: 1 })
       if (url === '/api/outgoing?attachment=att:1') return Response.json({ id: OUT, name: 'lease.pdf', type: 'application/pdf', size: 2048, kind: 'pdf' })
+      if (url.startsWith('/api/outgoing?attachment=pic:')) return Response.json({ id: OUT.replace(/.$/, url.slice(-1)), name: pictures.find(p => url.endsWith(p.id))!.name, type: 'image/png', size: 4000, kind: 'photo' })
       if (url.startsWith('/api/drafts/') && init?.method === 'PUT') {
         saved.push(JSON.parse(String(init.body)))
         return Response.json({})
@@ -204,5 +207,45 @@ describe('a forward with the service', () => {
     fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(1)
+  })
+
+  it('says a small picture in the original’s text isn’t included, and attaches it when asked (#149)', async () => {
+    pictures = [{ id: 'pic:1', name: 'plan.png' }]
+    const { form, outbox } = await forward()
+    expect(within(form).getByText('A small picture in the forwarded message’s text isn’t included.')).toBeTruthy()
+    expect(within(form).queryByRole('list', { name: 'Attachments' })).toBeNull()
+    fireEvent.click(within(form).getByRole('button', { name: 'Attach it' }))
+    await settle()
+    expect(within(form).getByRole('button', { name: 'Remove plan.png' })).toBeTruthy()
+    expect(within(form).queryByText(/small picture/)).toBeNull()
+    expect(form.querySelector('.ProseMirror')!.contains(document.activeElement)).toBe(true)
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    expect(outbox.items[0]!.message.attachments).toEqual([OUT.replace(/.$/, '1')])
+  })
+
+  it('several, beside its files: all attached after them; one removed again is said again', async () => {
+    known = true
+    pictures = [{ id: 'pic:1', name: 'plan.png' }, { id: 'pic:2', name: 'logo.png' }]
+    const { form } = await forward()
+    expect(within(form).getByText('2 small pictures in the forwarded message’s text aren’t included.')).toBeTruthy()
+    fireEvent.click(within(form).getByRole('button', { name: 'Attach them' }))
+    await waitFor(() => expect(saved.at(-1)?.attachments).toEqual([OUT, OUT.replace(/.$/, '1'), OUT.replace(/.$/, '2')]))
+    fireEvent.click(within(form).getByRole('button', { name: 'Remove logo.png' }))
+    expect(within(form).getByText('A small picture in the forwarded message’s text isn’t included.')).toBeTruthy()
+  })
+
+  it('still said after the conversation is read again', async () => {
+    pictures = [{ id: 'pic:1', name: 'plan.png' }]
+    const { form } = await forward()
+    const { refreshThreads } = await import('./source')
+    await act(async () => void (await refreshThreads([THREAD])))
+    expect(within(form).getByText('A small picture in the forwarded message’s text isn’t included.')).toBeTruthy()
+  })
+
+  it('a reply says nothing of them', async () => {
+    pictures = [{ id: 'pic:1', name: 'plan.png' }]
+    const { form } = await forward(undefined, `reply:${THREAD}`)
+    expect(within(form).queryByText(/small picture/)).toBeNull()
   })
 })

@@ -119,6 +119,8 @@ export function filesWith(id: string, threads: readonly Thread[]): readonly Atta
   const kept = groups.get(id)
   if (kept) return kept
   for (const t of threads) for (const m of t.messages) if (m.attachments?.some(a => a.id === id)) return m.attachments
+  // One only in its message's text, put on a forward (#149).
+  for (const t of threads) for (const m of t.messages) if (m.pictures?.some(a => a.id === id)) return m.pictures
   return []
 }
 

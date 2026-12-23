@@ -258,7 +258,16 @@ data class ThreadJson(
     /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
     val split: String? = null,
 )
-data class BodyJson(val id: String, val text: String?, val html: String?, val remoteImages: Boolean, val fetched: Boolean)
+data class BodyJson(
+    val id: String,
+    val text: String?,
+    val html: String?,
+    val remoteImages: Boolean,
+    val fetched: Boolean,
+    /** The pictures in its text too small to be listed as its files ([Attachments.listed]): a forward says it goes without them (#149). */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
+    val pictures: List<AttachmentJson> = emptyList(),
+)
 /**
  * A message being written (#42), as Compose saves it and opens it again: [DraftNode] with its account as an address.
  * `modifiedAt` is set by the service when it is kept.
@@ -1397,7 +1406,8 @@ class ApiServer(
             // A blank text part beside the HTML says nothing: the HTML's words, or a forward would hold only the snippet.
             val text = b?.text?.takeUnless(String::isBlank) ?: html?.let { HtmlSafety.text(it).take(ContentFetcher.MAX_TEXT) } ?: b?.text
             val safe = html?.let { HtmlSafety.sanitize(it) { cid -> byCid[cid.lowercase()]?.let { contentUrl(it.id) } } }
-            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true)
+            val small = atts[m.id].orEmpty().filter { it.inline == true && it.listed != true && it.mimeType.orEmpty().startsWith("image/", ignoreCase = true) }
+            BodyJson(m.id, text, safe?.html, safe?.remoteImages == true, fetched[m.id] == true, small.map(::attachmentJson))
         }
     }
 

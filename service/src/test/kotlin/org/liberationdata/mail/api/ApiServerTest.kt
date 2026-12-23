@@ -256,6 +256,9 @@ class ApiServerTest {
         assertFalse("script" in html || "onclick" in html)
         assertTrue("""data-remote-src="https://x.example/t.gif"""" in html)
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
+        // The one in its text that isn't among its files (#149); one with none says nothing of them.
+        assertEquals(listOf("${Ids.message(acct, "m2")}:a:2"), (m2["pictures"] as List<Map<String, Any?>>).map { it["id"] })
+        assertFalse("pictures" in m1)
     }
 
     @Suppress("UNCHECKED_CAST")

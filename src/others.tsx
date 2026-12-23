@@ -609,6 +609,8 @@ export function Compose() {
   const theirFiles = thread?.messages[upTo]?.attachments ?? []
   const theirs = theirFiles.length
   const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
+  // The original's small pictures, which aren't among its files, as most are logos: said, and attached if wanted (#149). By name too, as above.
+  const pictures = mode === 'forward' && textIn && !files.forwards ? (thread?.messages[upTo]?.pictures ?? []).filter(p => !rows.some(r => r.received?.id === p.id || r.name === p.name)) : []
   // A draft made elsewhere that says more than Compose can hold: it stays as it is, and this is a second one.
   // As its draft was kept when this window opened: one taken back from the Outbox has it too.
   const [draftThen] = useState(() => kept ?? drafts.get(draftId.current))
@@ -616,6 +618,7 @@ export function Compose() {
   const leftOut = apart ? 'Some of this draft’s pictures or formatting can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+    ...(pictures.length ? [pictures.length === 1 ? 'A small picture in the forwarded message’s text isn’t included.' : `${pictures.length} small pictures in the forwarded message’s text aren’t included.`] : []),
   ].join(' ') : ''
 
   const draft = () => {
@@ -1351,6 +1354,18 @@ export function Compose() {
             />
           )}
           {leftOut && <span role="status">{leftOut}</span>}
+          {pictures.length > 0 && (
+            <Button
+              size="small"
+              onClick={() => {
+                files.addReceived(pictures)
+                save()
+                body.current?.focus()
+              }}
+            >
+              {pictures.length === 1 ? 'Attach it' : 'Attach them'}
+            </Button>
+          )}
         </div>,
         editorBox,
       )}
