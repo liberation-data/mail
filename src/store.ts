@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { THREADS } from './data'
+import { ME, THREADS } from './data'
 import type { MailboxId, Message, Thread } from './data'
 
 /*
@@ -692,9 +692,10 @@ export const latest = (t: Thread): string => t.messages.at(-1)!.at
 /**
  * The picture for the address [id], where it stands for no one message: its newest message's in [threads]. Never an older
  * one's instead, as the newest may only claim to be from there (`Message.picture`: a message's own, once it is proven). Of one
- * time, one without a picture counts as the newest.
+ * time, one without a picture counts as the newest. None for ME: that is any of your addresses, or no one (`toNobody`).
  */
 export function pictureOf(threads: readonly Thread[], id: string): string | undefined {
+  if (id === ME) return undefined
   let newest: Message | undefined
   for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at > newest.at || (m.at === newest.at && !m.picture))) newest = m
   return newest?.picture

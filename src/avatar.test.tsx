@@ -28,6 +28,10 @@ describe('the picture for an address', () => {
     const [proven, claimed] = [said('a', 2, 'a'), { ...said('a', 2), id: 'claimed' }]
     expect([[proven, claimed], [claimed, proven]].flatMap(([x, y]) => [pictureOf([thread(x!, y!)], 'a'), pictureOf([thread(x!), thread(y!)], 'a')])).toEqual([undefined, undefined, undefined, undefined])
   })
+
+  it('is none for you, who are several addresses and stand for no one in mail to undisclosed recipients', () => {
+    expect(pictureOf([thread(said('me', 1, 'work'))], 'me')).toBeUndefined()
+  })
 })
 
 describe('avatars', () => {
