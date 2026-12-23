@@ -12,6 +12,15 @@ package org.liberationdata.mail.store
  * ([MailStore.dmarcDomains]); each account the sums of those ([AccountReadsNode], [DmarcDomainNode]), changed by the
  * difference. All of it is written in the transaction that changes the mail ([MailStore.refreshThreads]), from what is
  * stored there, so it says what the mail says.
+ *
+ * Till the next start's check ([MailStore.keepReads]) it may not: a Mail from before them, run on the store meanwhile,
+ * changes mail and leaves them. So the rule: **what is kept is a set of candidates; every read that acts on it checks
+ * again, in the same query, the truth it summarises, from what a Mail from before them writes too** (`fetched`,
+ * `bodyFetched`, `idsRead`, ...): [MailStore.unbodied] and [MailStore.threadingUnread] (and its count) do, or the content
+ * fetch and the threading catch-up would be given what is done already, again and again. A message such a Mail leaves
+ * unflagged waits for the check. Two reads don't check, as acting on a stale entry costs one look and nothing more:
+ * [MailStore.dmarcDomains] (a domain whose mail is gone is looked up once, then kept as looked up), and
+ * [MailStore.threadingComparison], whose counts are only logged.
  */
 object Reads {
     /** The rules the kept reads follow: a change to [of], [unbodiedSpan] or [threadingUnread] takes a new name, and they are made again ([MailStore.keepReads]). */

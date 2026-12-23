@@ -281,6 +281,26 @@ class SyncReadsTest {
     }
 
     @Test
+    fun `till the check, the threading catch-up is never given or counts a message whose headers a Mail from before them read`() {
+        open().use { store ->
+            store.writes()
+            // Flagged still, each would be read from the server again, and counted as left, keeping the comparison waiting.
+            store.readsUnkeptForTest = true
+            for (a in accounts) {
+                val unread = store.threadingUnreadScanned(a, 1000)
+                assertTrue(unread.size > 2)
+                store.saveThreading(unread.take(unread.size / 2).map { it.copy(idsRead = true, answersId = it.answersId.orEmpty()) })
+                store.markUnfetchable(unread.drop(unread.size / 2).take(1))
+            }
+            store.readsUnkeptForTest = false
+            for (a in accounts) {
+                for (n in listOf(1, 3, 20, 1000)) assertEquals(store.threadingUnreadScanned(a, n).map { it.id }, store.threadingUnread(a, n).map { it.id }, "threadingUnread($a, $n)")
+                assertEquals(store.threadingUnreadCountScanned(a), store.threadingUnreadCount(a), "threadingUnreadCount($a)")
+            }
+        }
+    }
+
+    @Test
     fun `a message the provider puts in another thread takes its reads along, listed or fetched there`() {
         open().use { store ->
             store.writes()

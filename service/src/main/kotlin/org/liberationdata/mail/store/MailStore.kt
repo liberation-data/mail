@@ -2876,9 +2876,14 @@ class MailStore(private val file: Path) : AutoCloseable {
          */
         internal const val UNBODIED_IN = "UNWIND \$spans AS s MATCH (m:Message {account: \$a, unbodiedSpan: s}) WHERE m.fetched = true AND m.bodyFetched IS NULL " +
             "RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
-        /** An account's messages waiting for their threading headers ([threadingUnread]), by the index on account and flag. */
-        internal const val THREADING_UNREAD_KEPT = "MATCH (m:Message {account: \$a, threadingUnread: true}) RETURN properties(m) ORDER BY m.listOrder LIMIT \$limit"
-        internal const val THREADING_UNREAD_COUNT = "MATCH (m:Message {account: \$a, threadingUnread: true}) RETURN count(m)"
+        /**
+         * An account's messages waiting for their threading headers ([threadingUnread]), by the index on account and flag. A
+         * flag a Mail from before them left on a message whose headers it read is skipped, till the start's check: read from
+         * the server again, and counted as left, it would keep the comparison of threads waiting ([Reads]).
+         */
+        internal const val THREADING_UNREAD_KEPT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD " +
+            "RETURN properties(m) ORDER BY m.listOrder LIMIT \$limit"
+        internal const val THREADING_UNREAD_COUNT = "MATCH (m:Message {account: \$a, threadingUnread: true}) WHERE m.fetched = true AND $THREADING_UNREAD RETURN count(m)"
         /** What [checkPeople] reads of an account's messages, by the index on account: what [MESSAGES_FOR_PEOPLE] reads of a thread's. */
         internal const val MESSAGES_OF_ACCOUNT =
             "MATCH (m:Message {account: \$a}) RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
