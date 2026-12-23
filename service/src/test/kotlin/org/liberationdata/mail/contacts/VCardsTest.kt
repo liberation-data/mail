@@ -88,6 +88,12 @@ class VCardsTest {
     }
 
     @Test
+    fun `a contact list of Evolution's is no person, so none in it goes by its name`() {
+        assertNull(card("VERSION:3.0", "FN:Choir", "X-EVOLUTION-LIST:TRUE", "EMAIL;X-EVOLUTION-DEST-HTML-MAIL=FALSE:ada@example.org", "EMAIL:Bo <bo@example.org>"))
+        assertEquals(listOf("ada@example.org"), card("VERSION:3.0", "FN:Ada", "X-EVOLUTION-LIST:FALSE", "EMAIL:ada@example.org")?.emails)
+    }
+
+    @Test
     fun `a card in a card is not read, nor a second one after it`() {
         assertEquals(Card("Ada", emptyList(), emptyList()), card("FN:Ada", "AGENT:", "BEGIN:VCARD", "FN:Bo", "EMAIL:bo@example.org", "END:VCARD"))
         assertEquals("Ada", VCards.parse("BEGIN:VCARD\nFN:Ada\nEND:VCARD\nBEGIN:VCARD\nFN:Bo\nEND:VCARD")?.name)

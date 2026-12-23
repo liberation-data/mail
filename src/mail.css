@@ -2170,9 +2170,9 @@ button.attached-open:focus-visible {
   white-space: nowrap;
 }
 
-.account-own-replies {
-  padding-top: var(--desk-space-4);
-}
+/* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */
+.accounts-every { padding-top: var(--desk-space-4); }
+.accounts-every:empty { display: none; }
 /* Adding an IMAP account: the column and its gap are .desk-fields', the width the sheet's; security beside its port, labels in line. */
 .imap-form-row { display: flex; gap: var(--desk-space-3); align-items: flex-start; }
 .imap-form-row > :last-child { flex: 1; }

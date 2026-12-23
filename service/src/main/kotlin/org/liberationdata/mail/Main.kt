@@ -26,6 +26,8 @@ import org.liberationdata.mail.accounts.GoogleRevoke
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
+import org.liberationdata.mail.contacts.ComputerContacts
+import org.liberationdata.mail.contacts.GnomeContacts
 import org.liberationdata.mail.models.FornaxModels
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
@@ -142,6 +144,8 @@ fun main(args: Array<String>) {
             // On Linux it may wait for the person, so it is opened once the service answers (startAll, below). Elsewhere, and
             // where a file is asked for, it answers at once.
             if (System.getProperty("os.name") != "Linux" || System.getenv("MAIL_SECRETS") == "file") keyring.open()
+            // GNOME's accounts and address books. Never where a file is asked for: tests, which don't reach the person's own.
+            val desktopAsked = System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file"
             val accounts = Accounts(
                 store = store,
                 secrets = keyring,
@@ -166,8 +170,8 @@ fun main(args: Array<String>) {
                 firstPages = firstPages,
                 // iCloud's, Zoho's and Google's address books, read only, once the window's first pages are out (#163, #178).
                 addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
-                // Never where a file is asked for: tests, which don't reach the person's own accounts.
-                gnome = if (System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file") OnlineAccounts() else null,
+                gnome = if (desktopAsked) OnlineAccounts() else null,
+                computerContacts = if (desktopAsked) ComputerContacts(GnomeContacts(), log = ::say, startAfter = { firstPages.await(it) }) else null,
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)

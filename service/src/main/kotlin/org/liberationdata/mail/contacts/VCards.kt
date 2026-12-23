@@ -7,7 +7,10 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 
 /** What Mail takes from a card: what the person called them there, other words they are found by (nickname, organisation), and their addresses. */
-data class Card(val name: String? = null, val aliases: List<String> = emptyList(), val emails: List<String> = emptyList())
+data class Card(val name: String? = null, val aliases: List<String> = emptyList(), val emails: List<String> = emptyList()) {
+    /** Who it is, to be suggested: someone in an address book. */
+    internal fun contact() = Contact(listOfNotNull(name), emails, aliases = aliases, saved = true)
+}
 
 /**
  * Reads a vCard: 3.0 (RFC 2426) and 4.0 (RFC 6350), and 2.1's quoted-printable, which old address books still hold. Only
@@ -15,7 +18,7 @@ data class Card(val name: String? = null, val aliases: List<String> = emptyList(
  * without being put together. It never throws: a card it can't make sense of, or a group's, gives null.
  */
 object VCards {
-    private val READ = setOf("FN", "N", "NICKNAME", "ORG", "EMAIL", "KIND", "X-ADDRESSBOOKSERVER-KIND")
+    private val READ = setOf("FN", "N", "NICKNAME", "ORG", "EMAIL", "KIND", "X-ADDRESSBOOKSERVER-KIND", "X-EVOLUTION-LIST")
     /** More than any value read here needs; a longer one is cut. */
     private const val LONGEST = 4_000
     private const val MOST_EMAILS = 50
@@ -55,6 +58,8 @@ object VCards {
         fun all(name: String) = properties.filter { it.name == name }
         // A group, or a distribution list: not a person, and its members are cards of their own.
         if ((all("KIND") + all("X-ADDRESSBOOKSERVER-KIND")).any { it.value.trim().equals("group", ignoreCase = true) }) return null
+        // Evolution's own way of saying so in a 3.0 card, which gives its members' addresses as if they were the list's.
+        if (all("X-EVOLUTION-LIST").any { it.value.trim().equals("true", ignoreCase = true) }) return null
         return card(
             names = all("FN").map { unescape(it.value) } + listOfNotNull(all("N").firstOrNull()?.let { structured(it.value) }),
             nicknames = all("NICKNAME").flatMap { parts(it.value, ',') },

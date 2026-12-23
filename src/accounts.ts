@@ -310,6 +310,41 @@ export async function cancelContacts(id: string, fetcher: typeof fetch = fetch):
   await refreshAccounts(fetcher)
 }
 
+/** This computer's own address books (GET /api/contacts/computer): whether it has any Mail can read, whether it does, and whether it has failed to for a while. */
+export interface ComputerContacts {
+  readonly available: boolean
+  readonly on: boolean
+  readonly failing: boolean
+}
+
+/** Under "Suggest people from this computer's contacts": what is read, and that none of it is kept on disk. */
+export const COMPUTER_CONTACTS_HELP =
+  'Mail reads names, organisations and email addresses from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. It never changes them, and holds them only while it runs. Turning it off forgets them.'
+
+/** This computer's contacts, or null where there are none to read or while the service is asked; and the switch, giving an error in words. */
+export function useComputerContacts(fetcher: typeof fetch = fetch): readonly [ComputerContacts | null, (on: boolean) => Promise<string | null>] {
+  const [contacts, setContacts] = useState<ComputerContacts | null>(null)
+  useEffect(() => {
+    let live = true
+    fetcher('/api/contacts/computer')
+      .then(r => (r.ok ? (r.json() as Promise<ComputerContacts>) : null))
+      .then(c => live && setContacts(c?.available ? c : null))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [fetcher])
+  const turn = async (on: boolean): Promise<string | null> => {
+    const before = contacts
+    if (contacts) setContacts({ ...contacts, on, failing: false })
+    const res = await write(fetcher, 'PUT', '/api/contacts/computer', { on })
+    if (typeof res !== 'string') return null
+    setContacts(before)
+    return res
+  }
+  return [contacts, turn] as const
+}
+
 /** The accounts in GNOME's Settings that Mail can have; none on another desktop, or while GNOME doesn't say. */
 export async function gnomeAccounts(fetcher: typeof fetch = fetch): Promise<readonly GnomeAccountJson[]> {
   try {

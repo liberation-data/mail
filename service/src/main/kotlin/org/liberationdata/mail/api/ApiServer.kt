@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.ComputerContactsView
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
@@ -156,6 +157,8 @@ import java.util.concurrent.TimeUnit
  *                                       404: not of an account shown; 502: its server couldn't be asked
  *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
  *                                       CSP that allows no script and no fetch; a message names its own by `picture`
+ *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
+ *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
  *                                       pictureLookups}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
@@ -409,7 +412,7 @@ class ApiServer(
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
     private val mailContacts = MailContacts(store)
-    private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, mailContacts))
+    private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, accounts?.computerContacts, mailContacts))
     private lateinit var server: HttpServer
     @Volatile private var stopping = false
     /** The start's own work ([start]), waited for by [stop]. */
@@ -467,6 +470,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
@@ -479,6 +483,7 @@ class ApiServer(
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
+        if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
             return send(ex, 200, models.status(check = q["check"] == "1"))
@@ -815,6 +820,20 @@ class ApiServer(
             for (run in accounts.runs()) run.content.wake()
         }
         send(ex, 200, accounts.preferences.get().shown())
+    }
+
+    /**
+     * PUT /api/contacts/computer {on}: people from this computer's own address books suggested, or not: then those read
+     * are forgotten. Answers as GET does. Needs the secret.
+     */
+    private fun putComputerContacts(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service has no settings."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val on = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("on")?.takeIf { it.isBoolean }
+            ?: return send(ex, 400, mapOf("error" to "on is true or false."))
+        accounts.setComputerContacts(on.asBoolean())
+        send(ex, 200, accounts.computerContactsView())
     }
 
     /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */
