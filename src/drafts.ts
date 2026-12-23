@@ -673,7 +673,11 @@ export function createDrafts({
       runClosings()
       const saving = [...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))
       for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
-      return Promise.all(saving).then(() => [...new Set([...pending.keys(), ...unanswered.keys()])].filter(id => !gone.has(id)))
+      return Promise.all(saving).then(() => {
+        // Those asked for since are copied too: Mail may quit before they are answered.
+        for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
+        return [...new Set([...pending.keys(), ...unanswered.keys()])].filter(id => !gone.has(id))
+      })
     },
     /** A window showing the draft has opened: listed as open at once, and a closing of it just before is called off. */
     opened(id: string) {
@@ -694,6 +698,10 @@ export function createDrafts({
           run()
         }, 0),
       })
+    },
+    /** Drafts kept here when the service was away that haven't been read since Mail started ([load]): it may not have them. */
+    get unread(): readonly Draft[] {
+      return (copies?.list() ?? []).filter(c => !copyRevs.has(c.id) && !gone.has(c.id))
     },
     /** Whether a change waits to be saved. */
     get dirty(): boolean {

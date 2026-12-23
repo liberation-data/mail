@@ -104,7 +104,7 @@ describe('GNOME’s accounts in Settings', () => {
     await screen.findByText('This account was removed, or its mail was turned off, in GNOME’s Settings, so no new mail comes in. Turn it on there, under Online Accounts, and Mail will get new mail again.')
     expect(screen.queryByRole('button', { name: 'Sign in again…' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
-    await screen.findByText(/The account stays in GNOME’s Settings, and you can add it to Mail again\.$/)
+    await screen.findByText(/The account’s mail on this computer is removed\. The account stays in GNOME’s Settings, and you can add it to Mail again\.$/)
   })
 
   it('says which password was turned down', async () => {

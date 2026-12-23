@@ -261,7 +261,7 @@ describe('an account’s contacts', () => {
       google = { on: true, problem: null, ask: false }
       await open()
       fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
-      await screen.findByText(/^Its mail and contacts on this computer are removed/)
+      await screen.findByText(/^The account’s mail and contacts on this computer are removed/)
     })
 
     it('a sign-in waiting isn’t told another’s end', async () => {
@@ -308,6 +308,6 @@ describe('an account’s contacts', () => {
   it('signing out says its contacts go too', async () => {
     await open()
     fireEvent.click(screen.getAllByRole('button', { name: 'Sign out…' })[0]!)
-    await screen.findByText('Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in iCloud, and come back if you add the account again.')
+    await screen.findByText('The account’s mail and contacts on this computer are removed, and Mail forgets its password. They stay in iCloud, and come back if you add the account again.')
   })
 })

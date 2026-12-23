@@ -131,6 +131,19 @@ describe('signing out of an account with drafts', () => {
   })
 
   it.each([
+    ['ada@example.org', UNKNOWN],
+    ['bob@example.org', REMOVED],
+  ])('one from %s kept here when Mail last quit, not read yet, which it can’t count', async (from, words) => {
+    localStorage.setItem('mail.draftCopy:d-0000000000000001', JSON.stringify({ ...written(from), rev: 2 }))
+    try {
+      fireEvent.click(await open())
+      expect(within(await question()).getByText(words)).toBeTruthy()
+    } finally {
+      localStorage.removeItem('mail.draftCopy:d-0000000000000001')
+    }
+  })
+
+  it.each([
     ['never settles', () => new Promise<string[]>(() => {})],
     ['fails', () => Promise.reject(new Error('no'))],
   ])('saving what is being written %s, and it can still be signed out of', async (_, flushAll) => {
