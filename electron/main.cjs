@@ -397,7 +397,7 @@ const background = process.env.MAIL_TEST_WINDOWS === 'background';
 
 /**
  * The splash (#57): a small frameless window of its own, on url (starting, or a failed start), shown once it has painted
- * and centred, draggable by its art. On Linux transparent, with the page drawing its corners and shadow (splashOptions);
+ * and centred, draggable by its art. On Linux transparent, where the session can, with the page drawing its corners and shadow (splashOptions);
  * the window class is the app's (package.json desktopName), so GNOME's launch feedback ends when it maps. Closing it
  * quits (watchSplash), unless Mail's window has shown.
  */
@@ -449,10 +449,12 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
 
 /**
  * The splash fading out, about 150 ms, once Mail's window has shown; none when asked for less motion. On Linux the page
- * fades itself (its window is transparent: start.tsx, mailSplashLeave), elsewhere the window's opacity steps down.
+ * fades itself where its window is transparent (start.tsx, mailSplashLeave), and just closes where it isn't, as nothing
+ * there can fade; elsewhere the window's opacity steps down.
  */
 async function fadeSplash(win) {
   if (process.platform === 'linux') {
+    if (!splashEdge(process.platform)) return;
     // A second at most: a page that never answers still has its window closed.
     const fade = win.webContents.executeJavaScript('window.mailSplashLeave ? window.mailSplashLeave() : null');
     await Promise.race([fade, new Promise(resolve => setTimeout(resolve, 1000).unref())]);

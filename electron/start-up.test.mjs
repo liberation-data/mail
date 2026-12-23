@@ -340,22 +340,36 @@ describe('the splash’s window', () => {
   })
 
   it('is 640×400, frameless, centred, not resizable, shown only once painted, on every platform', () => {
-    for (const platform of ['linux', 'darwin', 'win32']) {
-      const options = splashOptions(platform)
+    for (const [platform, env] of [['linux', { WAYLAND_DISPLAY: 'wayland-0' }], ['linux', {}], ['darwin', {}], ['win32', {}]]) {
+      const options = splashOptions(platform, env)
       expect(options).toMatchObject({ frame: false, center: true, resizable: false, maximizable: false, fullscreenable: false, show: false, useContentSize: true })
-      const edge = splashEdge(platform)
+      const edge = splashEdge(platform, env)
       expect([options.width - 2 * edge, options.height - 2 * edge]).toEqual([SPLASH_SIZE.width, SPLASH_SIZE.height])
       expect(SPLASH_SIZE).toEqual({ width: 640, height: 400 })
     }
   })
 
   it('is transparent on Linux, the page drawing its corners and shadow inside the edge; the system’s elsewhere', () => {
-    expect(splashOptions('linux')).toMatchObject({ transparent: true, backgroundColor: '#00000000', hasShadow: false, width: 640 + 2 * LINUX_EDGE })
+    expect(splashOptions('linux', { WAYLAND_DISPLAY: 'wayland-0' })).toMatchObject({ transparent: true, backgroundColor: '#00000000', hasShadow: false, width: 640 + 2 * LINUX_EDGE })
     for (const platform of ['darwin', 'win32']) {
       expect(splashOptions(platform).transparent).toBeUndefined()
       expect(splashOptions(platform).hasShadow).toBe(true)
       expect(splashEdge(platform)).toBe(0)
     }
+  })
+
+  it('is see-through on Linux only where a compositor runs: Wayland, or X11 on a desktop known to have one (#61)', () => {
+    for (const env of [
+      { WAYLAND_DISPLAY: 'wayland-0' }, { WAYLAND_DISPLAY: 'wayland-1', XDG_CURRENT_DESKTOP: 'sway' },
+      ...['GNOME', 'ubuntu:GNOME', 'KDE', 'X-Cinnamon', 'Budgie:GNOME', 'Pantheon'].map(name => ({ XDG_CURRENT_DESKTOP: name })),
+    ]) expect([env, splashEdge('linux', env), splashOptions('linux', env).transparent]).toEqual([env, LINUX_EDGE, true])
+    for (const env of [{}, { WAYLAND_DISPLAY: '' }, { XDG_CURRENT_DESKTOP: '' }, ...['i3', 'XFCE', 'LXQt', 'MATE'].map(name => ({ XDG_CURRENT_DESKTOP: name }))]) {
+      expect([env, splashEdge('linux', env)]).toEqual([env, 0])
+      const options = splashOptions('linux', env)
+      expect([options.transparent, options.backgroundColor, options.hasShadow, options.width, options.height]).toEqual([undefined, undefined, true, 640, 400])
+    }
+    // Nothing of the session's matters elsewhere.
+    for (const platform of ['darwin', 'win32']) expect(splashEdge(platform, { WAYLAND_DISPLAY: 'wayland-0', XDG_CURRENT_DESKTOP: 'GNOME' })).toBe(0)
   })
 
   it('has no taskbar entry on Windows, but keeps it on Linux, where GNOME counts only such windows as the app’s', () => {
