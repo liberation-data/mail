@@ -474,7 +474,7 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
     get coming(): boolean {
       return [...lists.values()].some(l => l.coming)
     },
-    /** Resolves once nothing is on its way, or after [ms]: Mail is quitting, and waits a moment for the last of them. */
+    /** Resolves once nothing is on its way, or after [ms]: Mail is quitting, or about to ask of signing out, and waits a moment for the last of them. */
     async settled(ms: number): Promise<void> {
       const until = Date.now() + ms
       while ([...lists.values()].some(l => l.coming) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
