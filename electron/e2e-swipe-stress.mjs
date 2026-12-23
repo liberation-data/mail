@@ -14,9 +14,11 @@
 //   MAIL_SWIPE_STRESS_RECORDINGS=capture-28    only these (every recording with a commit)
 //   MAIL_SWIPE_STRESS_OUT=<file>               the table as JSON there too
 //
-// Steps down are sent as recorded (they decide a gesture is a scroll), but the list is kept from scrolling (overflow
-// hidden), so what is under the pointer stays where the recording had it. Rows by where they were, as `pos % ROWS_SHOWN`,
-// so the pointer stays over the window's rows; gaps longer than IDLE_MS are cut to it.
+// Steps only down (none across) are left out: sent through DevTools, which gives a wheel event no phase, they latched
+// Chromium's wheel to a vertical gesture and the steps across after them reached the page as nothing, which a real
+// mouse's do not. The list is kept from scrolling (overflow hidden), so what is under the pointer stays where the
+// recording had it. Rows by where they were, as `pos % ROWS_SHOWN`, so the pointer stays over the window's rows; gaps
+// longer than IDLE_MS are cut to it.
 import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -39,12 +41,12 @@ const ONLY = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')
 const ROWS_SHOWN = 8
 const IDLE_MS = 2600
 
-/** The steps to play, gaps cut, each to a row on screen. */
+/** The steps to play: those across, gaps cut, each to a row on screen. */
 function playable(rec) {
   const out = []
   let t = 0
   let prev = null
-  for (const s of rec.steps) {
+  for (const s of rec.steps.filter(s => s.dx !== 0)) {
     if (prev) t += Math.min(IDLE_MS, s.t - prev.t)
     out.push({ ...s, t, pos: (s.pos ?? 0) % ROWS_SHOWN })
     prev = s
@@ -97,21 +99,30 @@ export async function swipeStress() {
   let mail = null
   try {
     await svc.waitForService(url)
-    mail = await launch(dir, { MAIL_SWIPE_LOG: '1' })
-    await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN}`), 'Mail’s list')
-    await mail.main(`{
-      win.setContentSize(1200, 980);
-      globalThis.swipeLines = [];
-      win.webContents.on('console-message', (_e, _level, message) => { const m = typeof message === 'string' ? message : _e.message; if (m && m.includes('swipe-log {')) swipeLines.push(m) });
-      try { win.webContents.debugger.attach('1.3') } catch {}
-    }`)
+    // A fresh app for each play: after a long one slowed down, DevTools' input to the page stopped arriving.
+    const start = async () => {
+      if (mail && mail.app.exitCode === null) {
+        mail.kill()
+        await mail.exited
+      }
+      mail = await launch(dir, { MAIL_SWIPE_LOG: '1' })
+      await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN}`), 'Mail’s list')
+      await new Promise(r => setTimeout(r, 1000))
+      await mail.main(`{
+        win.setContentSize(1200, 980);
+        globalThis.swipeLines = [];
+        win.webContents.on('console-message', (_e, _level, message) => { const m = typeof message === 'string' ? message : _e.message; if (m && m.includes('swipe-log {')) swipeLines.push(m) });
+        try { win.webContents.debugger.attach('1.3') } catch {}
+      }`)
+    }
     for (const name of Object.keys(RECORDINGS).filter(n => !ONLY || ONLY.includes(n))) {
       const rec = label(readFileSync(join(root, RECORDINGS[name]), 'utf8'))
       const steps = playable(rec)
-      for (const rate of RATES) {
+      for (const rate of RATES)
+      // A play whose steps didn't reach the page (DevTools' input lost: seen with two apps running at once) is played again.
+      for (let attempt = 1; attempt <= 3; attempt++) {
         await test({ reset: true })
-        await mail.main(`win.webContents.reload()`)
-        await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN} && document.readyState === 'complete'`), 'Mail’s list again')
+        await start()
         await mail.page(`for (const el of document.querySelectorAll('*')) if (/auto|scroll/.test(getComputedStyle(el).overflowY)) el.style.overflow = 'hidden'`)
         const layout = await mail.page(`(() => { const rows = [...document.querySelectorAll('.swipe')]; const a = rows[0].getBoundingClientRect(), b = rows[1].getBoundingClientRect(); return { x: a.left + a.width / 2, top: a.top, h: b.top - a.top, timeOrigin: performance.timeOrigin } })()`)
         await mail.main(`win.webContents.debugger.sendCommand('Emulation.setCPUThrottlingRate', { rate: ${rate} })`)
@@ -133,12 +144,23 @@ export async function swipeStress() {
         })()`)
         await mail.main(`win.webContents.debugger.sendCommand('Emulation.setCPUThrottlingRate', { rate: 1 })`)
         const lines = await mail.main(`swipeLines.slice()`)
+        if (process.env.MAIL_SWIPE_STRESS_SHOTS) {
+          writeFileSync(join(process.env.MAIL_SWIPE_STRESS_SHOTS, `${name}-${rate}x.png`), Buffer.from(await mail.main(`win.webContents.capturePage().then(i => i.toPNG().toString('base64'))`), 'base64'))
+          console.log(`  page: ${JSON.stringify(await mail.page(`({ y: scrollY, scrolled: [...document.querySelectorAll('*')].filter(e => e.scrollTop || e.scrollLeft).map(e => [e.className, e.scrollTop, e.scrollLeft]), rows: document.querySelectorAll('.swipe').length, url: location.hash })`))}`)
+        }
         const trashed = (await test()).changes.filter(c => JSON.stringify(c.change).includes('trash')).flatMap(c => c.threads).length
         const o = judge(rec, sent, lines, layout.timeOrigin)
         const wheel = lines.filter(l => l.includes('"k":"wheel"')).length
-        const cell = { rate, sent: sent.length, got: wheel, meant: rec.intended.size, commits: o.commits.length, trashed, carryOvers: o.carryOvers, dead: o.dead, extra: o.extra }
+        const travel = lines.filter(l => l.includes('"k":"wheel"')).reduce((a, l) => a + Math.abs(JSON.parse(l.slice(l.indexOf('{'))).dx), 0)
+        const across = steps.reduce((a, s) => a + Math.abs(s.dx), 0)
+        if (travel < 0.9 * across && attempt < 3) {
+          console.log(`  again - ${name} at ${rate}x CPU: ${travel} of ${across} px across reached the page`)
+          continue
+        }
+        const cell = { rate, sent: sent.length, got: wheel, travel, across, meant: rec.intended.size, commits: o.commits.length, trashed, carryOvers: o.carryOvers, dead: o.dead, extra: o.extra }
         ;(table[name] ??= []).push(cell)
-        console.log(`${o.carryOvers.length ? 'CARRY' : 'ok'} - ${name} at ${rate}x CPU: ${o.commits.length} commits (${trashed} to Trash) of ${rec.intended.size} meant, ${o.carryOvers.length} carry-overs ${JSON.stringify(o.carryOvers)}, dead ${JSON.stringify(o.dead)}, extra (a stroke taken further than recorded) ${JSON.stringify(o.extra)}; ${wheel} of ${sent.length} steps reached the page`)
+        console.log(`${o.carryOvers.length ? 'CARRY' : 'ok'} - ${name} at ${rate}x CPU: ${o.commits.length} commits (${trashed} to Trash) of ${rec.intended.size} meant, ${o.carryOvers.length} carry-overs ${JSON.stringify(o.carryOvers)}, dead ${JSON.stringify(o.dead)}, extra (a stroke taken further than recorded) ${JSON.stringify(o.extra)}; ${wheel} of ${sent.length} steps reached the page, ${travel} of ${steps.reduce((a, s) => a + Math.abs(s.dx), 0)} px across`)
+        break
       }
     }
     if (process.env.MAIL_SWIPE_STRESS_OUT) writeFileSync(process.env.MAIL_SWIPE_STRESS_OUT, JSON.stringify(table, null, 1))
