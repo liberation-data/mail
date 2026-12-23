@@ -619,7 +619,7 @@ export function Compose() {
   // As its draft was kept when this window opened: one taken back from the Outbox has it too.
   const [draftThen] = useState(() => kept ?? drafts.get(draftId.current))
   const apart = (elsewhere ?? draftThen)?.apart === true
-  const leftOut = apart ? 'Some of this draft’s pictures or formatting can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
+  const leftOut = apart ? 'Some of this draft can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
     ...(pictures.length ? [pictures.length === 1 ? 'A small picture in the forwarded message’s text isn’t included.' : `${pictures.length} small pictures in the forwarded message’s text aren’t included.`] : []),

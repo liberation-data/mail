@@ -30,6 +30,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   let asked: string[]
   /** The draft's HTML, if it has any. */
   let draftHtml: string | null
+  /** The service says it has words that aren't in what it gives (#438). */
+  let draftApart: boolean
   /**
    * The drafts the made-up service keeps, as it gives them back: never `server`, as the service doesn't, but `adopt`, the
    * one made elsewhere it is still to adopt (no uploader here: it stays to adopt).
@@ -70,6 +72,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     sent = { sent: false, message: null }
     asked = []
     draftHtml = null
+    draftApart = false
     kept = {}
     saved = []
     draftsDown = false
@@ -86,7 +89,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       if (downOnceRead && url.startsWith('/api/threads?ids=') && asked.some(a => a.endsWith('/bodies'))) return Response.json({}, { status: 503 })
       if (url.startsWith('/api/threads?ids=')) return Response.json({ me: ADA, mine: [ADA], threads: [url.includes(`${THREAD}2`) ? newer() : thread()], next: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: url.includes('place=drafts') ? [thread()] : [], next: null, total: 1, totals: {} })
-      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true }] })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: url.includes(`${THREAD}2`) ? LATEST : DRAFT, text: 'Hi Tess', html: draftHtml, remoteImages: false, fetched: true, ...(draftApart ? { apart: true } : {}) }] })
       if (url === `/api/messages/${DRAFT}/bcc`) {
         await bcc.held
         if (bcc.status) return Response.json(bcc.signIn ? { error: ENDED, signIn: true } : { error: 'no' }, { status: bcc.status })
@@ -515,7 +518,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     draftHtml = '<table><tbody><tr><td>Hi Tess</td></tr></tbody></table>'
     const { form, outbox, open, close } = await openDraft(true)
     // Said, so nothing goes missing unseen (#67): as it opens, and as the draft here opens again.
-    const said = () => within(form()).queryByText(/^Some of this draft’s pictures or formatting can’t be shown here/)
+    const said = () => within(form()).queryByText(/^Some of this draft can’t be shown here/)
     expect(said()).not.toBeNull()
     fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
     close()
@@ -528,6 +531,21 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.submit(form())
     await sheet()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it('one with words the service can’t give (plain text apart from its HTML, or cut short): a second draft, and said (#438)', async () => {
+    draftHtml = '<p>Hi Tess</p>'
+    draftApart = true
+    const { form, open, close } = await openDraft(true)
+    const said = () => within(form()).queryByText('Some of this draft can’t be shown here and won’t be sent. Mail leaves the original in Drafts.')
+    expect(said()).not.toBeNull()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    close()
+    await settle()
+    expect(saved.at(-1)).toMatchObject({ server: null, openedFrom: DRAFT, to: 'ana@example.org' })
+    open(`draft:${String(saved.at(-1)!.id)}`)
+    await settle()
+    expect(said()).not.toBeNull()
   })
 
   it.each([['a table', true], ['words alone', false]])('taken back from the Outbox before the service has kept it, one with %s: said to lack some of it only if it does, then and opened again (#67)', async (_, lacks) => {
