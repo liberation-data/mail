@@ -290,6 +290,27 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `what the background was to ask for alone comes with the conversation when that is opened (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 8)
+            conversation(store, 2, "other")
+            // The batch is the newest two of each: one of each waits for units, which never come, and the others for a thread.
+            val asleep = ConcurrentHashMap.newKeySet<Thread>()
+            val limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0, sleep = { asleep += Thread.currentThread(); Thread.sleep(it) }).apply { acquire(1, urgent = true) }
+            fetcher(store, batch = 4, limiter = limiter).use { f ->
+                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                waitFor { asleep.size == 2 }
+                val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive, "still waiting behind the background")
+                assertEquals(listOf("long"), threadGets.toList())
+                assertEquals(listOf("long1"), fullGets.filter { it in ids })
+            }
+            for (id in ids) assertEquals("Words of $id", text(store, id))
+        }
+    }
+
+    @Test
     fun `new mail's body goes before the rest of a batch of older ones, each still fetched once`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             fun message(id: String, at: Long) = Mapping.parse(acct, GmailMessage(id, "t$id", listOf("INBOX"), "s", at, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>")))

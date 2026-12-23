@@ -103,10 +103,11 @@ interface ContentSource {
     fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray?
 
     /**
-     * This source for [ms], about to be fetched together: one that can give several in one answer does so as they are
-     * [fetch]ed. For that once: what it holds goes with it.
+     * A source for [ms], about to be fetched together, where this one can give several in one answer: it does so as they are
+     * [fetch]ed. For that once: what it holds goes with it. Null when there is nothing to gain: they are fetched from this
+     * one then. (Null rather than this one, so that a source that wraps another by delegation isn't passed over for it.)
      */
-    fun together(ms: List<MessageNode>): ContentSource = this
+    fun together(ms: List<MessageNode>): ContentSource? = null
 
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
@@ -127,9 +128,9 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
      * costs is the same however many it holds. It brings those already here too, whose bodies are then left. One it doesn't
      * hold (Gmail may leave out what is in Trash or Spam), or any when it can't be had, is asked for alone as ever.
      */
-    override fun together(ms: List<MessageNode>): ContentSource {
+    override fun together(ms: List<MessageNode>): ContentSource? {
         val whole = ms.groupBy { Splits.providerThread(it.threadId) }.filterValues { it.size >= WHOLE_FROM }.mapValues { (thread, of) -> Whole(thread, of.map { it.providerId }.toSet()) }
-        if (whole.isEmpty()) return this
+        if (whole.isEmpty()) return null
         return object : ContentSource by this {
             override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
                 val full = whole[Splits.providerThread(m.threadId)]?.take(m.providerId, urgent) ?: return this@GmailContent.fetch(m, urgent)
@@ -206,7 +207,7 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
  * [concurrency] requests at once, so the mail you look at first is ready first and a stopped run carries on where it
  * was. Each is stored as it comes, its files put in their places as it is (no message is fetched and not stored), in a
  * transaction of its own: 13 to 15 ms each against 1.5 in batches of 40, on 10,000 messages (SaveContentBench), where
- * Gmail gives one every 700 ms at most and an IMAP server some tens a second. The window is told of them a batch at a
+ * Gmail gives one read alone every 700 ms at most and an IMAP server some tens a second. The window is told of them a batch at a
  * time. One that can't be fetched is put off ([PutOff]) and the rest go on. Once the bodies are there it fetches ahead
  * the files [download] asks for ([Preload]: the last three months by default), each with its thumbnail ([Thumbs]). Someone waiting goes first: [bodiesNow] (a thread opened) and [fileNow] (a file opened) go
  * ahead of the background (on Gmail, [GmailClient]'s `urgent`). A message the background has taken is fetched once all
@@ -367,7 +368,7 @@ class ContentFetcher(
         var failure: Throwable? = null
         var got = 0L
         try {
-            val from = source.together(messages)
+            val from = source.together(messages) ?: source
             for (one in messages.map { begin(it, from, urgent = false, stop, changed) }) when (val e = one.outcome(stop)) {
                 null -> got++
                 is SyncStoppedException -> if (closed || stop()) throw e
@@ -400,7 +401,7 @@ class ContentFetcher(
         val never = { false }
         var failure: Throwable? = null
         try {
-            val from = source.together(missing)
+            val from = source.together(missing) ?: source
             for ((m, first) in missing.map { it to begin(it, from, urgent = true, never, changed) }) {
                 var one = first
                 var e = one.outcome(never)

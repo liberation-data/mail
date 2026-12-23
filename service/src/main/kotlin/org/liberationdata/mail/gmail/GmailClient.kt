@@ -693,8 +693,8 @@ class GmailClient(
         /** How many seconds' units the background leaves for someone waiting: 680 at 85 a second, 11 whole messages or 6 sends. */
         private const val KEPT_SECONDS = 8.0
 
-        /** The least it leaves, whatever the pace: one background call may dip into it, and a reply's 140 units are there still. */
-        private const val KEPT_LEAST = 200.0
+        /** The least it leaves, whatever the pace: one background call (120 at most, a whole thread) may dip into it, and a reply's 140 units are there still. */
+        private const val KEPT_LEAST = 260.0
 
         /** What the bucket holds beyond those, for the background to start with. */
         private const val BACKGROUND_BURST = 100.0
