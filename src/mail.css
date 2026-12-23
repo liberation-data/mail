@@ -2140,7 +2140,7 @@ button.attached-open:focus-visible {
   text-align: center;
   color: var(--desk-ink);
 }
-.welcome > svg { color: var(--desk-accent); }
+.welcome > svg { color: var(--desk-accent-mark); }
 .welcome h1 { margin: 0; font-size: var(--desk-text-display); }
 .welcome p { margin: 0; max-width: var(--desk-measure); }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
@@ -2443,7 +2443,7 @@ button.attached-open:focus-visible {
 
 .invite-icon {
   flex: none;
-  color: var(--desk-accent);
+  color: var(--desk-accent-mark);
 }
 
 .invite.cancelled .invite-icon {
