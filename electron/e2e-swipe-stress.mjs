@@ -105,8 +105,8 @@ export async function swipeStress() {
         mail.kill()
         await mail.exited
       }
-      // ...and a profile of its own: one kept from the last play kept what that play had done to the list.
-      mail = await launch(mkdtempSync(join(dir, 'play-')), { MAIL_SWIPE_LOG: '1', MAIL_DB: join(dir, 'mail.db') })
+      // ...and a profile of its own: one kept from the last play kept what that play had done to the list (a short path: Chromium's socket in it has a limit).
+      mail = await launch(mkdtempSync(join(e2eFolder(), 'p-')), { MAIL_SWIPE_LOG: '1', MAIL_DB: join(dir, 'mail.db') })
       await until(() => mail.page(`document.querySelectorAll('.swipe').length > ${ROWS_SHOWN}`), 'Mail’s list')
       await new Promise(r => setTimeout(r, 1000))
       await mail.main(`{
