@@ -9,6 +9,7 @@ describe('an account’s contacts', () => {
   let state: string
   let puts: { url: string; body: unknown }[]
   let refuse: boolean
+  let computer: { available: boolean; on: boolean; failing: boolean }
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
@@ -16,14 +17,17 @@ describe('an account’s contacts', () => {
     state = 'signed-in'
     puts = []
     refuse = false
+    computer = { available: false, on: false, failing: false }
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith('/drafts') && init?.method === 'POST') return Response.json({ notCopied: 0 })
       if (init?.method === 'PUT') {
         puts.push({ url, body: JSON.parse(init.body as string) })
         if (refuse) return Response.json({ error: 'Something went wrong in Mail. Try again in a moment.' }, { status: 500 })
+        if (url === '/api/contacts/computer') return Response.json((computer = { ...computer, on: (puts.at(-1)!.body as { on: boolean }).on }))
         contacts = { on: (puts.at(-1)!.body as { contacts: boolean }).contacts, problem: null }
         return Response.json({})
       }
+      if (url === '/api/contacts/computer') return Response.json(computer)
       if (url === '/api/accounts')
         return Response.json({
           accounts: [
@@ -105,6 +109,47 @@ describe('an account’s contacts', () => {
     await refreshAccounts()
     await screen.findByText(/^iCloud Mail turned down Mail’s password/)
     expect(document.body.textContent).not.toContain('didn’t let Mail read')
+  })
+
+  /* This computer's own (#152): one switch, for every account. */
+  describe('this computer’s', () => {
+    const find = () => screen.findByRole('switch', { name: /^Suggest people from this computer’s contacts/ })
+    const checked = (el: HTMLElement) => el.getAttribute('aria-checked') ?? String((el as HTMLInputElement).checked)
+
+    it('has a switch of its own where there are some, and says what is read; none where there are none', async () => {
+      await open()
+      await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/contacts/computer'))
+      expect(screen.queryByRole('switch', { name: /this computer’s contacts/ })).toBeNull()
+      cleanup()
+      computer = { available: true, on: true, failing: false }
+      await open()
+      const toggle = await find()
+      expect(checked(toggle)).toBe('true')
+      expect(document.body.textContent).toContain('It never changes them, and holds them only while it runs. Turning it off forgets them.')
+      expect(document.body.textContent).not.toContain('Mail can’t read all of this computer’s contacts')
+      fireEvent.click(toggle)
+      await waitFor(() => expect(puts).toEqual([{ url: '/api/contacts/computer', body: { on: false } }]))
+      expect(checked(toggle)).toBe('false')
+    })
+
+    it('goes back when it couldn’t be changed, and says why', async () => {
+      computer = { available: true, on: true, failing: false }
+      await open()
+      refuse = true
+      const toggle = await find()
+      fireEvent.click(toggle)
+      expect((await screen.findByRole('alert')).textContent).toContain('Try again in a moment.')
+      expect(checked(toggle)).toBe('true')
+    })
+
+    it('says so while some can’t be read, and not once turned off', async () => {
+      computer = { available: true, on: true, failing: true }
+      await open()
+      const toggle = await find()
+      expect(document.body.textContent).toContain('Mail can’t read all of this computer’s contacts at the moment and will try again later.')
+      fireEvent.click(toggle)
+      await waitFor(() => expect(document.body.textContent).not.toContain('Mail can’t read all of this computer’s contacts'))
+    })
   })
 
   /* Google's (#178): off until asked for, and asked for in the browser. */

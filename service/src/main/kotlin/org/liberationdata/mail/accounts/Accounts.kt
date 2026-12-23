@@ -7,6 +7,7 @@ import com.github.javakeyring.PasswordAccessException
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.contacts.CardDavPlace
+import org.liberationdata.mail.contacts.ComputerContacts
 import org.liberationdata.mail.contacts.GoogleContacts
 import org.liberationdata.mail.contacts.PeopleHttp
 import org.liberationdata.mail.gmail.FileTokenStore
@@ -460,6 +461,9 @@ data class AccountView(
  */
 data class GnomeAccountView(val id: String, val email: String, val kind: String, val service: String, val inMail: Boolean)
 
+/** GET /api/contacts/computer: whether this computer has contacts Mail can read, whether it does, and whether it has failed to for a while. */
+data class ComputerContactsView(val available: Boolean, val on: Boolean = false, val failing: Boolean = false)
+
 /**
  * An account's address books, where Mail can read them (Zoho's, iCloud's, Google's): `on`, whether their people are
  * suggested (Settings); `problem`: refused (the provider turned Mail down: signing in again is asked for; Google's
@@ -532,6 +536,8 @@ class Accounts(
     private val gnome: OnlineAccounts? = null,
     /** The longest [draftsNotCopied] gives copying drafts, as the person waits to be asked; tests make it short. */
     private val copyDraftsWithin: Duration = Duration.ofSeconds(10),
+    /** The people in this computer's own address books, for Compose's suggestions; null: none on this system, or in tests. */
+    val computerContacts: ComputerContacts? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
     private val json = jacksonObjectMapper()
@@ -749,6 +755,8 @@ class Accounts(
      */
     @Synchronized
     fun startAll(idle: Boolean = false) {
+        // No account's, so it waits for no keyring.
+        readComputerContacts()
         // Watched for while an account is listed, or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
         val before = unstarted.toSet()
@@ -801,6 +809,7 @@ class Accounts(
             run.start(sync)
         }
         startContacts(entry)
+        readComputerContacts()
     }
 
     /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state], contacts or aliases changed. */
@@ -994,6 +1003,25 @@ class Accounts(
             if (entry.provider == "gmail") it.copy(contactsOn = if (on) it.contactsOn + id else it.contactsOn - id)
             else it.copy(contactsOff = if (on) it.contactsOff - id else it.contactsOff + id)
         }
+    }
+
+    /** Whether this computer has contacts to suggest people from, and does; asks the desktop, so it may take a moment. */
+    fun computerContactsView(): ComputerContactsView {
+        val contacts = computerContacts?.takeIf { it.available() } ?: return ComputerContactsView(available = false)
+        val on = preferences.get().wantsComputerContacts()
+        return ComputerContactsView(true, on, on && contacts.failing)
+    }
+
+    /** Suggests people from this computer's contacts, or no longer: off forgets those read. */
+    @Synchronized
+    fun setComputerContacts(on: Boolean) {
+        preferences.update { it.copy(computerContacts = on) }
+        readComputerContacts()
+    }
+
+    /** They are read while wanted and there is an account to write from; else none are kept. Asked again at each change to either. */
+    private fun readComputerContacts() {
+        if (sync && preferences.get().wantsComputerContacts() && list.all().isNotEmpty()) computerContacts?.start() else computerContacts?.stop()
     }
 
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
@@ -1642,6 +1670,7 @@ class Accounts(
         } finally {
             leaving -= id
         }
+        readComputerContacts()
         log("Signed out of ${entry.email}")
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.
