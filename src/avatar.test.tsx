@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { addPeople } from './data'
+import type { Message, Thread } from './data'
+import { pictureOf } from './store'
 import { Avatar, setPictureLookups } from './ui'
 
 addPeople([
@@ -8,6 +10,29 @@ addPeople([
   { id: 'party@example.org', name: '🎉🎉', email: 'party@example.org', hue: 40 },
   { id: 'x@example.org', name: '★', email: '@example.org', hue: 40 },
 ])
+
+describe('the picture for an address', () => {
+  const said = (from: string, day: number, picture?: string): Message => ({ id: `${from}${day}`, from, to: ['me'], at: `2026-12-0${day}T00:00:00.000Z`, body: '', ...(picture ? { picture } : {}) })
+  const thread = (...messages: Message[]): Thread => ({ id: messages[0]!.id, subject: 's', mailbox: 'inbox', unread: false, flagged: false, messages })
+
+  it('is its newest message’s, whichever conversation that is in', () => {
+    const threads = [thread(said('a', 1, 'old'), said('b', 8, 'b')), thread(said('a', 3, 'new')), thread(said('a', 2, 'middle'))]
+    expect([pictureOf(threads, 'a'), pictureOf(threads, 'b'), pictureOf(threads, 'c'), pictureOf([], 'a')]).toEqual(['new', 'b', undefined, undefined])
+  })
+
+  it('is none when the newest has none, never an older one’s: the newest may only claim to be from there', () => {
+    expect(pictureOf([thread(said('a', 1, 'old'), said('a', 2)), thread(said('b', 3, 'b'))], 'a')).toBeUndefined()
+  })
+
+  it('is none when one of the same time has none, in whichever order they come', () => {
+    const [proven, claimed] = [said('a', 2, 'a'), { ...said('a', 2), id: 'claimed' }]
+    expect([[proven, claimed], [claimed, proven]].flatMap(([x, y]) => [pictureOf([thread(x!, y!)], 'a'), pictureOf([thread(x!), thread(y!)], 'a')])).toEqual([undefined, undefined, undefined, undefined])
+  })
+
+  it('is none for you, who are several addresses and stand for no one in mail to undisclosed recipients', () => {
+    expect(pictureOf([thread(said('me', 1, 'work'))], 'me')).toBeUndefined()
+  })
+})
 
 describe('avatars', () => {
   it('show the initials, with the picture over them in the same circle, hidden until it has loaded', () => {
