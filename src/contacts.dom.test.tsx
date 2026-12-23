@@ -17,6 +17,7 @@ describe('an account’s contacts', () => {
     puts = []
     refuse = false
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/drafts') && init?.method === 'POST') return Response.json({ notCopied: 0 })
       if (init?.method === 'PUT') {
         puts.push({ url, body: JSON.parse(init.body as string) })
         if (refuse) return Response.json({ error: 'Something went wrong in Mail. Try again in a moment.' }, { status: 500 })
@@ -124,6 +125,7 @@ describe('an account’s contacts', () => {
       startSignIn.mockClear()
       vi.stubGlobal('mailNative', { startSignIn, accountsChanged() {} })
       vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url.endsWith('/drafts')) return Response.json({ notCopied: 0 })
         if (init?.method === 'DELETE') {
           deletes.push(url)
           await hold
@@ -259,7 +261,7 @@ describe('an account’s contacts', () => {
       google = { on: true, problem: null, ask: false }
       await open()
       fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
-      await screen.findByText(/^Its mail and contacts on this computer are removed/)
+      await screen.findByText(/^The account’s mail and contacts on this computer are removed/)
     })
 
     it('a sign-in waiting isn’t told another’s end', async () => {
@@ -306,6 +308,6 @@ describe('an account’s contacts', () => {
   it('signing out says its contacts go too', async () => {
     await open()
     fireEvent.click(screen.getAllByRole('button', { name: 'Sign out…' })[0]!)
-    await screen.findByText('Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in iCloud, and come back if you add the account again.')
+    await screen.findByText('The account’s mail and contacts on this computer are removed, and Mail forgets its password. They stay in iCloud, and come back if you add the account again.')
   })
 })

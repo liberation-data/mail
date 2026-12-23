@@ -8,6 +8,7 @@ import org.drivine.manager.NullPolicy
 import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
@@ -558,6 +559,15 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun draftCopiesIn(account: String): List<DraftCopyNode> = pm.query(
         QuerySpecification.withStatement("MATCH (c:DraftCopy {account: \$a}) RETURN properties(c)").bind(mapOf("a" to account)).transform(DraftCopyNode::class.java),
     )
+
+    /**
+     * [account]'s drafts, by id: those its own Drafts has a copy of that says the same, as Mail last knew, and those it hasn't,
+     * whose words signing out would lose (#66). One whose window or revision alone changed since says the same ([DraftCopyNode.says]);
+     * one with a recipient half typed never does, as copies leave that out (#341).
+     */
+    fun draftsCopied(account: String): Pair<List<String>, List<String>> =
+        drafts().filter { it.account == account }.partition { d -> draftCopy(d.id, account).let { it?.serverId != null && (it.rev >= d.rev || it.says == d.says()) } && listOf(d.to, d.cc, d.bcc).none(Addresses::halfTyped) }
+            .let { (copied, not) -> copied.map { it.id } to not.map { it.id } }
 
     /** Keeps copy [c] as given: for one just begun; after a call to the server, [updateDraftCopy]. */
     fun saveDraftCopy(c: DraftCopyNode): DraftCopyNode = transaction { gom.save(c, nullPolicy = NullPolicy.CLEAR); c }

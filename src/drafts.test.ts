@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
 import { fromAccount } from './compose'
-import type { Draft, DraftBackend } from './drafts'
+import type { Draft, DraftBackend, LocalCopies } from './drafts'
 import { createOutbox } from './outbox'
 import type { Outgoing, SendResult } from './source'
 
@@ -846,6 +846,31 @@ describe('drafts: the service away', () => {
     expect(store.length).toBe(0)
   })
 
+  it('copies are unread until the drafts are read at start, and none after, whatever became of each', async () => {
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const mem = memoryBackend()
+    await mem.save(draft({ id: 'd-0000000000000002', rev: 5 }))
+    copies.put(copied({ id: 'd-0000000000000001', rev: 2 }))
+    copies.put(copied({ id: 'd-0000000000000002', rev: 3 }))
+    copies.put(copied({ id: 'd-0000000000000003', rev: 2, account: 'gone@example.com' }))
+    copies.put(copied({ id: 'd-0000000000000004', rev: 2 }))
+    copies.putRemoval('d-0000000000000004', 2)
+    let away = true
+    const no = () => Promise.reject(new Error('away'))
+    const next = createDrafts({ backend: { ...mem, save: no, remove: no, list: () => (away ? no() : mem.list()) }, copies, accounts: async () => ['me@example.com'] })
+    const unread = () => next.unread.map(d => d.id).sort()
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003', 'd-0000000000000004'])
+    // Not read: they stay so, but for the one discarded.
+    await expect(next.load()).rejects.toThrow('away')
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003'])
+    away = false
+    await next.load()
+    expect(unread()).toEqual([])
+    // The one the service still didn't take is told by its save instead.
+    await expect(next.flushAll()).resolves.toEqual(['d-0000000000000001'])
+  })
+
   it('a copy refused for good at start (its account signed out) is dropped from the list too', async () => {
     const { state, backend } = flaky()
     state.away = false
@@ -1071,6 +1096,51 @@ describe('drafts: a save answered with a newer version kept (stale)', () => {
     expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
     expect(drafts.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
     expect(drafts.dirty).toBe(false)
+  })
+
+  it('saving all while the first is on its way names it: its save above the newer one isn\'t answered', async () => {
+    const { mem, backend } = counting()
+    await mem.save(draft({ rev: 5, html: '<p>Elsewhere</p>' }))
+    const answers: (() => void)[] = []
+    const copied = new Map<string, Draft>()
+    const copies: LocalCopies = { put: d => void copied.set(d.id, d), remove: id => void copied.delete(id), list: () => [...copied.values()], putRemoval() {}, removeRemoval() {}, removals: () => [] }
+    const drafts = createDrafts({ copies, backend: { ...backend, save: d => new Promise(resolve => answers.push(() => resolve(backend.save(d)))) } })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Here</p>' }))
+    void drafts.flush('d-0000000000000001')
+    const all = drafts.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!()
+    await expect(all).resolves.toEqual(['d-0000000000000001'])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Elsewhere</p>' })
+    // Kept here meanwhile, as Mail may quit now.
+    expect([...copied.values()]).toMatchObject([{ rev: 6, html: '<p>Here</p>' }])
+    answers[1]!()
+    await expect(drafts.flushAll()).resolves.toEqual([])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
+    expect(copied.size).toBe(0)
+  })
+
+  it('saving all names none whose save was refused for good, nor one discarded and undone on its way', async () => {
+    const { mem, backend } = counting()
+    const answers: ((refused: boolean) => void)[] = []
+    const drafts = createDrafts({ backend: { ...backend, save: d => new Promise(resolve => answers.push(refused => resolve(refused ? null : backend.save(d)))) } })
+    drafts.change('d-0000000000000001', () => draft())
+    const refused = drafts.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!(true)
+    await expect(refused).resolves.toEqual([])
+
+    drafts.change('d-0000000000000001', () => draft())
+    void drafts.flush('d-0000000000000001')
+    await vi.advanceTimersByTimeAsync(0)
+    void drafts.remove('d-0000000000000001')
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Undone</p>' }))
+    const undone = drafts.flushAll()
+    answers[1]!(false)
+    await vi.advanceTimersByTimeAsync(0)
+    answers[2]!(false)
+    await expect(undone).resolves.toEqual([])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Undone</p>' })
   })
 
   it('saves nothing again when the newer version kept says the same', async () => {

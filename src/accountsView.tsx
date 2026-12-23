@@ -9,6 +9,8 @@ import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { listed, readField } from './addresses'
 import { Icon } from './icons'
+import { drafts } from './drafts'
+import type { Draft } from './drafts'
 import { useKeptField } from './keptField'
 import { KeyringNotice } from './keyringView'
 import {
@@ -19,6 +21,8 @@ import {
   contactsHelp,
   contactsPlace,
   contactsProblem,
+  draftsLost,
+  draftsNotCopied,
   emptyImapForm,
   gnomeAccounts,
   IMAP_SERVICES,
@@ -393,6 +397,22 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     return change === null ? null : renameAccount(account.id, change)
   }, `The name for ${account.email} wasn’t saved.`, () => signedOut(account.id))
   const [asking, setAsking] = useState(false)
+  /** What signing out would lose of its drafts, in words, once looked at; `looking` until then. */
+  const [lost, setLost] = useState('')
+  const [looking, setLooking] = useState(false)
+  const askToLeave = async () => {
+    if (looking) return
+    setLooking(true)
+    // What is being written goes to the service first, then on to the account's own Drafts.
+    const its = (d: Draft) => d.account?.toLowerCase() === account.email.toLowerCase()
+    const saveAll = async () => {
+      const failed = (await drafts.flushAll()).map(id => drafts.get(id))
+      return failed.some(d => !d || its(d)) || drafts.unread.some(its) ? null : drafts.items.filter(its).map(d => `${d.id} ${d.rev}`).sort().join()
+    }
+    setLost(draftsLost(await draftsNotCopied(account.id, saveAll)))
+    setLooking(false)
+    setAsking(true)
+  }
   const [leaving, setLeaving] = useState(false)
   // Off once the row is gone: the account left out of the list on its way out (#252), a sign-out failing after says so on the page.
   const shown = useRef(true)
@@ -480,27 +500,27 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
             </Button>
           )}
           {/* Plain, not destructive: the mail stays at the provider. The Alert keeps Return on Cancel. */}
-          <Button disabled={leaving} onClick={() => setAsking(true)}>
-            {leaving ? 'Signing out…' : 'Sign out…'}
+          <Button disabled={leaving} onClick={() => void askToLeave()}>
+            {leaving ? 'Signing out…' : looking ? 'Checking drafts…' : 'Sign out…'}
           </Button>
         </div>
       </div>
       <Alert
         open={asking}
         title={`Sign out of ${account.email}?`}
-        message={
+        message={lost + (
           ms
-            ? `Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
+            ? `The account’s mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
             : account.gnome
-            ? `Its mail${account.contacts ? ' and contacts' : ''} on this computer ${account.contacts ? 'are' : 'is'} removed. The account stays in GNOME’s Settings, and you can add it to Mail again.`
+            ? `The account’s mail${account.contacts ? ' and contacts' : ''} on this computer ${account.contacts ? 'are' : 'is'} removed. The account stays in GNOME’s Settings, and you can add it to Mail again.`
             : imap
             ? account.contacts
-              ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
-              : `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
+              ? `The account’s mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
+              : `The account’s mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
             : account.contacts?.on
-              ? 'Its mail and contacts on this computer are removed, and Mail’s access to the account ends. They stay at Google. The mail comes back if you sign in again; its contacts have to be turned on again.'
-              : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
-        }
+              ? 'The account’s mail and contacts on this computer are removed, and Mail’s access to the account ends. They stay at Google. The mail comes back if you sign in again; its contacts have to be turned on again.'
+              : 'The account’s mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+        )}
         confirmLabel="Sign out"
         destructive
         onCancel={() => setAsking(false)}

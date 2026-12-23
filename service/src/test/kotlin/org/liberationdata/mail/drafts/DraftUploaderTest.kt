@@ -184,6 +184,151 @@ class DraftUploaderTest {
     }
 
     @Test
+    fun `before signing out, a copy no longer there is let go of, its window open or not, and nothing is removed here (#66)`() {
+        var rev = 0L
+        for (open in listOf(true, false)) for (gone in listOf(CopyState.SENT, CopyState.CHANGED, CopyState.MISSING)) {
+            save(++rev, open)
+            goneAs = CopyState.MISSING
+            uploader.round(all = true, look = true)
+            assertEquals(0, store.draftsCopied(acct).second.size)
+            copies.clear()
+            goneAs = gone
+            // Quitting asks nothing.
+            uploader.round(all = true)
+            assertEquals(0, store.draftsCopied(acct).second.size)
+            uploader.round(all = true, look = true)
+            assertEquals(if (gone == CopyState.MISSING) 1 else 0, store.draftsCopied(acct).second.size, "$gone, open: $open")
+            assertNotNull(store.draft(id))
+        }
+    }
+
+    @Test
+    fun `before signing out, a copy that can't be looked at stays Mail's, and writing meanwhile or after replaces what is there, never a second (#66)`() {
+        save(1)
+        uploader.round(all = true)
+        whileAsked = { throw IOException("HTTP 503") }
+        uploader.round(all = true, look = true)
+        assertNotNull(copy()!!.serverId)
+        // Written on while it is looked at.
+        whileAsked = { save(2) }
+        uploader.round(all = true, look = true)
+        assertEquals(1, store.draftsCopied(acct).second.size)
+        whileAsked = {}
+        uploader.round(all = true, look = true)
+        assertEquals(0, store.draftsCopied(acct).second.size)
+        assertEquals(listOf("create", "replace"), calls)
+        assertEquals(1, copies.size)
+        // Gone there: one new copy once it changes, not each time it is asked.
+        copies.clear()
+        repeat(2) { uploader.round(all = true, look = true) }
+        assertEquals(1, store.draftsCopied(acct).second.size)
+        save(3)
+        uploader.round(all = true, look = true)
+        assertEquals(0, store.draftsCopied(acct).second.size)
+        assertEquals(listOf("create", "replace", "create"), calls)
+        assertEquals(1, copies.size)
+    }
+
+    @Test
+    fun `before signing out, one with a recipient half typed is counted, as its copy leaves that out (#66)`() {
+        save(1)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, to = "ann@example.org, tess"))
+        uploader.round(all = true, look = true)
+        assertEquals(1, copies.size)
+        assertEquals(listOf(id), store.draftsCopied(acct).second)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 3, to = "ann@example.org, tess@example.org"))
+        uploader.round(all = true, look = true)
+        assertEquals(listOf(id), store.draftsCopied(acct).first)
+    }
+
+    @Test
+    fun `before signing out, a sign-in refused halfway through the look says only what was seen until then, and nothing after (#66)`() {
+        save(1)
+        val other = "d0000000-0000-4000-8000-000000000002"
+        store.saveDraftIfNewer(store.draft(id)!!.copy(id = other))
+        uploader.round(all = true)
+        assertEquals(2, store.draftsCopied(acct).first.size)
+        var asked = 0
+        whileAsked = { if (++asked == 2) throw DraftSignInRefused("no") }
+        uploader.start()
+        try {
+            val seen = uploader.flush(10_000, look = true)
+            assertEquals(2, asked)
+            assertEquals(listOf(CopyState.SAME), seen.values.toList())
+            assertTrue(uploader.flush(10_000, look = true).isEmpty())
+            assertEquals(2, asked)
+        } finally {
+            uploader.close()
+        }
+    }
+
+    @Test
+    fun `before signing out, asked as Mail quits too, the look is still had (#66)`() {
+        save(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val answer = java.util.concurrent.CountDownLatch(1)
+        meanwhile = { asked.countDown(); answer.await() }
+        uploader.start()
+        try {
+            val quitting = java.util.concurrent.CompletableFuture.supplyAsync { uploader.flush(10_000) }
+            assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            val looking = java.util.concurrent.CompletableFuture.supplyAsync { uploader.flush(10_000, look = true) }
+            answer.countDown()
+            assertEquals(mapOf(id to CopyState.SAME), looking.get())
+            quitting.get()
+        } finally {
+            answer.countDown()
+            uploader.close()
+        }
+    }
+
+    @Test
+    fun `before signing out, a copy in a Drafts folder the account no longer has is counted as gone (#66)`() {
+        save(1)
+        uploader.round(all = true)
+        whileAsked = { throw NoDraftsFolder() }
+        uploader.round(all = true, look = true)
+        assertEquals(1, store.draftsCopied(acct).second.size)
+        assertNotNull(store.draft(id))
+    }
+
+    @Test
+    fun `before signing out, one opened and closed again since its Drafts folder went is counted as gone too (#66)`() {
+        save(1)
+        uploader.round(all = true)
+        whileAsked = { throw NoDraftsFolder() }
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, open = false))
+        uploader.round(all = true, look = true)
+        assertEquals(1, store.draftsCopied(acct).second.size)
+        assertNotNull(store.draft(id))
+    }
+
+    @Test
+    fun `not signed out of after all, an open draft sent from another device is still asked about at Send, and one only deleted there isn't (#66)`() {
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        copies.clear()
+        uploader.round(all = true, look = true)
+        assertNull(copy()!!.serverId)
+        assertNull(uploader.sentElsewhere(id))
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `not signed out of after all, an open draft whose copy is in Sent is still asked about at Send (#66)`() {
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        copies.clear()
+        goneAs = CopyState.SENT
+        uploader.round(all = true, look = true)
+        assertNotNull(uploader.sentElsewhere(id))
+        assertNotNull(store.draft(id))
+    }
+
+    @Test
     fun `quitting uploads at once what isn't due yet, and a closed uploader does nothing more`() {
         save(1)
         val running = DraftUploader(acct, store, server, log = { logged += it }, clock = { now }).start()

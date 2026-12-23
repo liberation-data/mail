@@ -156,11 +156,15 @@ class SendOnceTest {
     @Volatile private var gmailDraft: Pair<String, String>? = null
     @Volatile private var gmailDrafts = 0
 
+    /** Run as the made-up Gmail is asked for its draft, before it answers. */
+    @Volatile private var gmailAsked: () -> Unit = {}
+
     private fun gmail(): String {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.executor = java.util.concurrent.Executors.newCachedThreadPool()
         server.createContext("/") { ex ->
             val path = ex.requestURI.path
+            if (ex.requestMethod == "GET" && path.endsWith("/drafts/r1")) gmailAsked()
             val (status, body) = when {
                 path.endsWith("/settings/sendAs") -> 200.also { reached(Moment.SIGNING_IN) } to """{"sendAs":[]}"""
                 path.endsWith("/drafts/send") && gmailDraft == null -> 404 to "{}"
@@ -195,13 +199,13 @@ class SendOnceTest {
     }
 
     /** The service, on the store in [home]. */
-    private inner class Service(val home: Path, val entry: AccountEntry, gmail: String?) {
+    private inner class Service(val home: Path, val entry: AccountEntry, gmail: String?, copyDraftsWithin: java.time.Duration = java.time.Duration.ofSeconds(10)) {
         val store = MailStore(home.resolve("mail.db"))
         private val secrets = MemorySecrets()
         private val list = AccountList(home.resolve("accounts.json"))
         val accounts = Accounts(
             store, secrets, list, ContentFiles(home), null,
-            gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it },
+            gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6), base = gmail ?: error("no Gmail here")) }, signIn = null, sync = false, log = { logged += it }, copyDraftsWithin = copyDraftsWithin,
         )
         private val secret = "s".repeat(64)
         private val port = ServerSocket(0).use { it.localPort }
@@ -551,6 +555,119 @@ class SendOnceTest {
         assertEquals(200 to mapOf("sent" to true, "message" to null), asked())
         assertEquals(not, mail.call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000179/sent"))
         assertEquals(405, mail.call("POST", "/api/drafts/$draftId/sent", emptyMap<String, Any>()).first)
+    }
+
+    @Test
+    fun `before signing out, the drafts its own Drafts hasn't as they are here are counted, and a copy nobody could ask after is no copy (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        // Its uploader isn't running, as with its sign-in gone: nothing is copied or asked.
+        fun left() = mail.call("POST", "/api/accounts/$id/drafts").let { (status, said) -> if (status == 200) said["notCopied"] else status }
+        assertEquals(0, left())
+        mail.compose()
+        assertEquals(1, left())
+        mail.copyDrafts()
+        assertEquals(502, left())
+        // Written on since its copy was made: not there as it is here, whatever the server would say.
+        mail.compose(rev = 2, html = "<p>Saturday.</p>")
+        assertEquals(1, left())
+        assertEquals(404, mail.call("POST", "/api/accounts/gmail:nobody@example.org/drafts").first)
+    }
+
+    @Test
+    fun `before signing out, only what its own Drafts doesn't say is counted, of its own drafts (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        fun left() = mail.call("POST", "/api/accounts/$id/drafts").second["notCopied"]
+        mail.accounts.run(id)!!.drafts!!.start()
+        mail.compose()
+        assertEquals(0, left())
+        // Only its window closed since: the copy says all it does.
+        mail.compose(rev = 2, open = false)
+        assertEquals(0, left())
+        // One of no account stays when this one goes.
+        assertEquals(200, mail.compose(rev = 3, account = "").first)
+        assertEquals(0, left())
+        val large = java.util.UUID.randomUUID().toString()
+        mail.store.saveOutgoing(org.liberationdata.mail.store.OutgoingFileNode(id = large, name = "film.mp4", type = "video/mp4", size = 26L * 1024 * 1024, sha256 = "", at = 0))
+        mail.compose(rev = 4, attachments = listOf(large))
+        assertEquals(1, left())
+    }
+
+    @Test
+    fun `before signing out, its drafts are copied first, and one deleted from its own Drafts since is counted (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        fun left() = mail.call("POST", "/api/accounts/$id/drafts").second["notCopied"]
+        mail.accounts.run(id)!!.drafts!!.start()
+        mail.compose()
+        assertEquals(0, left())
+        assertNotNull(gmailDraft)
+        gmailDraft = null
+        assertEquals(1, left())
+        assertEquals(1, mail.drafts.size)
+    }
+
+    @Test
+    fun `before signing out, one whose copy was changed or sent on another device is counted, as its words here may be nowhere else (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        fun left() = mail.call("POST", "/api/accounts/$id/drafts").second.let { it["notCopied"] to it["maybeSent"] }
+        mail.accounts.run(id)!!.drafts!!.start()
+        mail.compose()
+        assertEquals(0 to 0, left())
+        val (_, copy) = gmailDraft!!
+        gmailDraft = "from-the-phone" to copy
+        assertEquals(1 to 0, left())
+        gmailDraft = null
+        gmailFinds = true
+        gmailSent.hold("gm-phone", copy)
+        assertEquals(1 to 1, left())
+        assertEquals(1, mail.drafts.size)
+    }
+
+    @Test
+    fun `before signing out, one gone from the account's Drafts is said to be perhaps sent once a message in Sent looks like it (#66, #179)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        fun left() = mail.call("POST", "/api/accounts/$id/drafts").second.let { it["notCopied"] to it["maybeSent"] }
+        mail.accounts.run(id)!!.drafts!!.start()
+        mail.compose()
+        assertEquals(0 to 0, left())
+        gmailDraft = null
+        assertEquals(1 to 0, left())
+        mail.store.noteSentAs(mail.drafts.single()["id"] as String, Ids.message(id, "m7"))
+        assertEquals(1 to 1, left())
+    }
+
+    @Test
+    fun `before signing out, a server too slow to say whether the copies are still there gives no count, which could be too low (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail(), copyDraftsWithin = java.time.Duration.ofMillis(300))
+        val id = Ids.account("bob@example.org")
+        mail.compose()
+        mail.copyDrafts()
+        gmailDraft = null
+        val answer = java.util.concurrent.CountDownLatch(1)
+        gmailAsked = { answer.await(30, java.util.concurrent.TimeUnit.SECONDS) }
+        mail.accounts.run(id)!!.drafts!!.start()
+        try {
+            val (status, said) = mail.call("POST", "/api/accounts/$id/drafts")
+            assertEquals(502, status, "$said")
+            assertEquals(null, said["notCopied"])
+        } finally {
+            answer.countDown()
+        }
+    }
+
+    @Test
+    fun `before signing out, a server that can't say whether the copies are still there gives no count (#66)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail(), copyDraftsWithin = java.time.Duration.ofSeconds(5))
+        val id = Ids.account("bob@example.org")
+        mail.compose()
+        mail.copyDrafts()
+        gmailAsked = { throw java.io.IOException("down") }
+        mail.accounts.run(id)!!.drafts!!.start()
+        assertEquals(502, mail.call("POST", "/api/accounts/$id/drafts").first)
     }
 
     @Test

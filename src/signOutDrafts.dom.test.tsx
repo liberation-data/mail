@@ -1,0 +1,168 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/* Settings › Accounts: signing out says which drafts would go with the account (#66), against a made-up service. */
+
+describe('signing out of an account with drafts', () => {
+  const ID = 'gmail:ada@example.org'
+  let asked: string[]
+  let answer: () => Response | Promise<Response>
+  /** What the service says of a draft saved; null: as it does when it takes it. */
+  let saves: (() => Response | Promise<Response>) | null
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    asked = []
+    saves = null
+    answer = () => Response.json({ notCopied: 0 })
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method) asked.push(`${init.method} ${decodeURIComponent(url)}`)
+      if (url.endsWith('/drafts') && init?.method === 'POST') return answer()
+      if (url.startsWith('/api/drafts/')) return saves ? saves() : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
+      if (url === '/api/accounts') return Response.json({ accounts: [{ id: ID, email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: null }], canSignIn: true, signIn: null })
+      return Response.json({ ownRepliesRead: true, name: null })
+    }))
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+  const open = async () => {
+    const { ServiceAccountsSettings } = await import('./accountsView')
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    render(<ToastProvider><ServiceAccountsSettings /></ToastProvider>)
+    return screen.findByRole('button', { name: 'Sign out…' })
+  }
+  const written = (account: string) => ({ id: 'd-0000000000000001', account, kind: 'new' as const, route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '', subject: 'Plans', html: '<p>Hi</p>', attachments: [], sendId: null, open: true, modifiedAt: 1 })
+  const question = () => screen.findByRole('alertdialog', { name: 'Sign out of ada@example.org?' })
+  const REMOVED = 'The account’s mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+
+  it.each([
+    [0, 0, REMOVED],
+    [1, 0, `1 draft isn’t in the account’s Drafts yet, and will be deleted. ${REMOVED}`],
+    [3, 0, `3 drafts aren’t in the account’s Drafts yet, and will be deleted. ${REMOVED}`],
+    [1, 1, `1 draft isn’t in the account’s Drafts yet, and will be deleted. It may have been sent from another device. ${REMOVED}`],
+    [3, 1, `3 drafts aren’t in the account’s Drafts yet, and will be deleted. 1 of them may have been sent from another device. ${REMOVED}`],
+  ])('%i of them not in its own Drafts, %i perhaps sent', async (notCopied, maybeSent, words) => {
+    answer = () => Response.json({ notCopied, maybeSent })
+    fireEvent.click(await open())
+    const box = await question()
+    expect(within(box).getByText(words)).toBeTruthy()
+    expect(asked).toEqual([`POST /api/accounts/${ID}/drafts`])
+    fireEvent.click(within(box).getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(asked.at(-1)).toBe(`DELETE /api/accounts/${ID}`))
+  })
+
+  it('says it is looking, asks once however often it is pressed, and what is being written is saved first', async () => {
+    let done = () => {}
+    answer = () => new Promise(resolve => (done = () => resolve(Response.json({ notCopied: 0 }))))
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    drafts.change('d-0000000000000001', () => written('ada@example.org'))
+    fireEvent.click(button)
+    expect(button.textContent).toBe('Checking drafts…')
+    fireEvent.click(button)
+    await waitFor(() => expect(asked.length).toBeGreaterThan(1))
+    expect(asked).toEqual(['PUT /api/drafts/d-0000000000000001', `POST /api/accounts/${ID}/drafts`])
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    done()
+    // Nothing written since: saving once more changes nothing, so the count is taken.
+    expect(within(await question()).getByText(REMOVED)).toBeTruthy()
+    expect(button.textContent).toBe('Sign out…')
+  })
+
+  it.each([
+    ['ada@example.org', true],
+    ['bob@example.org', false],
+  ])('one from %s written on while it looks, which the count may not have', async (from, unknown) => {
+    let done = () => {}
+    answer = () => new Promise(resolve => (done = () => resolve(Response.json({ notCopied: 0 }))))
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    drafts.change('d-0000000000000001', () => written(from))
+    fireEvent.click(button)
+    await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`))
+    drafts.change('d-0000000000000001', () => ({ ...written(from), html: '<p>Hi, and more</p>' }))
+    done()
+    expect(within(await question()).getByText(unknown ? UNKNOWN : REMOVED)).toBeTruthy()
+    // Saved as well, so nothing typed waits behind the question.
+    expect(asked.at(-1)).toBe('PUT /api/drafts/d-0000000000000001')
+  })
+
+  it('one written on as it was being saved, whose newer save isn’t answered yet: the count may not have it', async () => {
+    const answers: (() => void)[] = []
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    saves = () => new Promise(resolve => answers.push(() => resolve(Response.json({ ...drafts.get('d-0000000000000001'), modifiedAt: 1 }))))
+    drafts.change('d-0000000000000001', () => written('ada@example.org'))
+    fireEvent.click(button)
+    drafts.change('d-0000000000000001', () => ({ ...written('ada@example.org'), html: '<p>Hi, and more</p>' }))
+    void drafts.flush('d-0000000000000001')
+    await waitFor(() => expect(answers).toHaveLength(1))
+    answers[0]!()
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`))
+    answers[1]!()
+    expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  const UNKNOWN = `Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. ${REMOVED}`
+
+  it('not told, it says so, and it can still be signed out of', async () => {
+    answer = () => Response.json({ error: 'no' }, { status: 500 })
+    fireEvent.click(await open())
+    expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  it.each([
+    ['ada@example.org', UNKNOWN],
+    ['bob@example.org', REMOVED],
+  ])('one from %s being written that the service didn’t take, which it can’t count', async (from, words) => {
+    saves = () => Response.json({ error: 'full' }, { status: 500 })
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    drafts.change('d-0000000000000001', () => written(from))
+    fireEvent.click(button)
+    expect(within(await question()).getByText(words)).toBeTruthy()
+    await drafts.remove('d-0000000000000001')
+  })
+
+  it.each([
+    ['ada@example.org', UNKNOWN],
+    ['bob@example.org', REMOVED],
+  ])('one from %s kept here when Mail last quit, not read yet, which it can’t count', async (from, words) => {
+    localStorage.setItem('mail.draftCopy:d-0000000000000001', JSON.stringify({ ...written(from), rev: 2 }))
+    try {
+      fireEvent.click(await open())
+      expect(within(await question()).getByText(words)).toBeTruthy()
+    } finally {
+      localStorage.removeItem('mail.draftCopy:d-0000000000000001')
+    }
+  })
+
+  it.each([
+    ['never settles', () => new Promise<string[]>(() => {})],
+    ['fails', () => Promise.reject(new Error('no'))],
+  ])('saving what is being written %s, and it can still be signed out of', async (_, flushAll) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    vi.spyOn(drafts, 'flushAll').mockImplementation(flushAll)
+    fireEvent.click(button)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  it('never answered, the same after a while', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    answer = () => new Promise(() => {})
+    fireEvent.click(await open())
+    await waitFor(() => expect(asked).toHaveLength(1))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+})
