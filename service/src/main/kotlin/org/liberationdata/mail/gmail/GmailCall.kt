@@ -23,8 +23,10 @@ enum class GmailCall(val units: Int) {
     MESSAGES_UNTRASH(5),
     MESSAGES_SEND(100),
 
-    /** threads.get with format=minimal (or metadata); 120 with format=full, which Mail doesn't use. */
+    /** threads.get with format=minimal (or metadata). */
     THREADS_GET_MINIMAL(40),
+    /** threads.get with format=full: every message of it whole, for what two cost alone. */
+    THREADS_GET_FULL(120),
     THREADS_MODIFY(10),
     THREADS_TRASH(20),
     THREADS_UNTRASH(10),

@@ -1,6 +1,7 @@
 package org.liberationdata.mail.sync
 
 import com.fasterxml.jackson.databind.JsonNode
+import org.liberationdata.mail.gmail.GmailCall
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Mime
@@ -17,12 +18,14 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Splits
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.store.Thumbs
 import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -99,6 +102,12 @@ interface ContentSource {
     /** The bytes of [a], a file on [m]; null when the provider no longer has it. */
     fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray?
 
+    /**
+     * This source for [ms], about to be fetched together: one that can give several in one answer does so as they are
+     * [fetch]ed. For that once: what it holds goes with it.
+     */
+    fun together(ms: List<MessageNode>): ContentSource = this
+
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
 }
@@ -106,11 +115,50 @@ interface ContentSource {
 /** The provider won't give this one message's content (Gmail's 400): skipped, never asked for again. */
 class ContentRefusedException(message: String) : RuntimeException(message)
 
-/** Bodies and files from Gmail (messages.get format=full and messages.attachments.get, both GETs). */
+/** Bodies and files from Gmail (messages.get and threads.get with format=full, and messages.attachments.get, all GETs). */
 class GmailContent(private val gmail: GmailClient) : ContentSource {
     override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
         val full = gmail.messageFull(m.providerId, urgent) ?: return null
         return content(m, full, urgent)
+    }
+
+    /**
+     * A Gmail thread with [WHOLE_FROM] or more of [ms] is read whole, once, as the first of them is fetched (#182): what it
+     * costs is the same however many it holds. It brings those already here too, whose bodies are then left. One it doesn't
+     * hold (Gmail may leave out what is in Trash or Spam), or any when it can't be had, is asked for alone as ever.
+     */
+    override fun together(ms: List<MessageNode>): ContentSource {
+        val whole = ms.groupBy { Splits.providerThread(it.threadId) }.filterValues { it.size >= WHOLE_FROM }.mapValues { (thread, of) -> Whole(thread, of.map { it.providerId }.toSet()) }
+        if (whole.isEmpty()) return this
+        return object : ContentSource by this {
+            override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
+                val full = whole[Splits.providerThread(m.threadId)]?.take(m.providerId, urgent) ?: return this@GmailContent.fetch(m, urgent)
+                return content(m, full, urgent)
+            }
+        }
+    }
+
+    /** The messages [ids] of a Gmail [thread], read together once. */
+    private inner class Whole(private val thread: String, private val ids: Set<String>) {
+        /** Those not taken yet; null until asked for. */
+        private var held: MutableMap<String, JsonNode>? = null
+        /** Whoever comes for one, so that the answer is urgent once any of them is. */
+        private val urgent = CopyOnWriteArrayList<() -> Boolean>()
+
+        /** The message as Gmail gave it, once: null when it isn't there (any more). */
+        fun take(id: String, urgent: () -> Boolean): JsonNode? {
+            this.urgent += urgent
+            return synchronized(this) {
+                val left = held ?: mutableMapOf<String, JsonNode>().also { held = it }.apply {
+                    try {
+                        putAll(gmail.threadFull(thread) { this@Whole.urgent.any { it() } }.filterKeys(ids::contains))
+                    } catch (_: IOException) {
+                        // Gmail's own errors too: each is asked for alone, and says what is wrong if that fails as well.
+                    }
+                }
+                left.remove(id)
+            }
+        }
     }
 
     /** A format=full answer with its large body parts fetched. */
@@ -144,6 +192,11 @@ class GmailContent(private val gmail: GmailClient) : ContentSource {
     }
 
     override fun pace() = "quota rate ${gmail.limiter.rate.toInt()} units/s"
+
+    private companion object {
+        /** From so many messages a thread costs less whole than each alone ([GmailCall]: 120 units, or 60 each). */
+        val WHOLE_FROM = GmailCall.THREADS_GET_FULL.units / GmailCall.MESSAGES_GET_FULL.units + 1
+    }
 }
 
 /**
@@ -314,7 +367,8 @@ class ContentFetcher(
         var failure: Throwable? = null
         var got = 0L
         try {
-            for (one in messages.map { begin(it, urgent = false, stop, changed) }) when (val e = one.outcome(stop)) {
+            val from = source.together(messages)
+            for (one in messages.map { begin(it, from, urgent = false, stop, changed) }) when (val e = one.outcome(stop)) {
                 null -> got++
                 is SyncStoppedException -> if (closed || stop()) throw e
                 else -> failure = e
@@ -346,12 +400,13 @@ class ContentFetcher(
         val never = { false }
         var failure: Throwable? = null
         try {
-            for ((m, first) in missing.map { it to begin(it, urgent = true, never, changed) }) {
+            val from = source.together(missing)
+            for ((m, first) in missing.map { it to begin(it, from, urgent = true, never, changed) }) {
                 var one = first
                 var e = one.outcome(never)
                 // The background gave it up unfetched just as this came to wait for it.
                 while (e is SyncStoppedException && !closed) {
-                    one = begin(m, urgent = true, never, changed)
+                    one = begin(m, from, urgent = true, never, changed)
                     e = one.outcome(never)
                 }
                 if (e is SyncStoppedException) throw e
@@ -379,11 +434,13 @@ class ContentFetcher(
         }
     }
 
-    /** [m]'s fetch: begun now, or the one that has it already, made urgent if this is. */
-    private fun begin(m: MessageNode, urgent: Boolean, stop: () -> Boolean, changed: Changed): InFlight {
-        val mine = InFlight(m.id, stop, changed)
+    /** [m]'s fetch [from] the source: begun now, or the one that has it already, made urgent if this is. */
+    private fun begin(m: MessageNode, from: ContentSource, urgent: Boolean, stop: () -> Boolean, changed: Changed): InFlight {
+        val mine = InFlight(m.id, from, stop, changed)
         val one = inFlight.putIfAbsent(m.id, mine) ?: mine
         if (urgent) one.wanted = true
+        // One of a batch, to be asked for alone: with these instead.
+        if (one.from === source) one.from = from
         // Another's and not begun: it goes on the urgent threads too, and whichever comes to it first fetches it.
         if (one === mine || (urgent && !one.begun.get())) try {
             (if (urgent) urgentPool else pool).execute(one::run)
@@ -397,7 +454,7 @@ class ContentFetcher(
      * A message being fetched and stored, or waiting in a batch to be, so that opening it then fetches it no second time;
      * [wanted] once someone waits for it. It is over once it is stored.
      */
-    private inner class InFlight(private val id: String, private val stop: () -> Boolean, private val changed: Changed) {
+    private inner class InFlight(private val id: String, @Volatile var from: ContentSource, private val stop: () -> Boolean, private val changed: Changed) {
         private val over = CompletableFuture<Unit>()
         val begun = AtomicBoolean()
         @Volatile var wanted = false
@@ -460,10 +517,10 @@ class ContentFetcher(
         private fun fetched(m: MessageNode): MessageContent? {
             val waited = wanted
             return try {
-                source.fetch(m) { wanted }
+                from.fetch(m) { wanted }
             } catch (e: Exception) {
                 if (waited || !wanted || closed || refused(e)) throw e
-                source.fetch(m) { true }
+                from.fetch(m) { true }
             }
         }
 

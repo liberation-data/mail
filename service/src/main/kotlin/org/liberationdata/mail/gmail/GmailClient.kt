@@ -84,7 +84,7 @@ data class OtherAddresses(val own: List<String>, val sendsAs: List<String> = emp
 
 /**
  * Gmail's REST API. Reads are GETs (profile, labels, messages.list, messages.get with format=metadata or format=full,
- * messages.attachments.get, history.list, threads.get with format=minimal, drafts.get and drafts.list). The writes are
+ * messages.attachments.get, history.list, threads.get with format=minimal or format=full, drafts.get and drafts.list). The writes are
  * [send] (messages.send), the label changes Mail's actions make ([modifyThread], [modifyMessage], [trashThread],
  * [untrashThread], and [trashMessage], [untrashMessage] for a thread split here), and a draft's copy in the account's
  * Drafts (#43: [createDraft], [updateDraft], [deleteDraft], [sendDraft]): the only thing deleted is one of Mail's own
@@ -171,6 +171,14 @@ class GmailClient(
             throw e
         }
     }
+
+    /**
+     * Every message of a thread as [messageFull] gives one, by id, in one answer. Whatever keeps it from coming, each can
+     * still be asked for alone, so it gives up as soon as with nobody waiting ([PUT_OFF_RETRIES]), [urgent] or not.
+     */
+    fun threadFull(id: String, urgent: () -> Boolean = BACKGROUND): Map<String, JsonNode> =
+        request("GET", "/threads/${enc(id)}${query("format" to "full", "fields" to "messages(id,payload)")}", GmailCall.THREADS_GET_FULL, urgent, putsOff = true, later = true, soon = true)
+            .path("messages").filter { it.has("payload") }.associateBy { it.path("id").asText() }
 
     /** An attachment's (or a large body part's) bytes, by the attachmentId the message gave; null when gone. */
     fun attachment(messageId: String, attachmentId: String, urgent: () -> Boolean = BACKGROUND): ByteArray? {
@@ -507,11 +515,12 @@ class GmailClient(
      *
      * With [putsOff], the caller tries again later by itself ([org.liberationdata.mail.sync.ContentFetcher]): while nobody
      * waits for it, few retries after a 5xx or a dropped connection. A rate limit is waited out as ever. [later]: it
-     * lets the background's other calls go first, as [RateLimiter] says.
+     * lets the background's other calls go first, as [RateLimiter] says. [soon]: those few retries though someone waits, as
+     * the caller has another way.
      */
     private fun request(
         method: String, path: String, call: GmailCall, urgent: () -> Boolean, body: String? = null, deadline: Long? = null,
-        idempotent: Boolean = false, upload: WrittenMail? = null, putsOff: Boolean = false, later: Boolean = false,
+        idempotent: Boolean = false, upload: WrittenMail? = null, putsOff: Boolean = false, later: Boolean = false, soon: Boolean = false,
     ): JsonNode {
         require(method == "GET" || WRITES.any { it.matches("$method ${path.substringBefore('?')}") }) { "not a write this client makes: $method $path" }
         val write = method != "GET" && !idempotent
@@ -522,7 +531,7 @@ class GmailClient(
         var attempt = 0
         var failures = 0
         var refreshed = false
-        fun givesUp() = attempt > retries || (putsOff && failures > PUT_OFF_RETRIES && !urgent())
+        fun givesUp() = attempt > retries || (putsOff && failures > PUT_OFF_RETRIES && (soon || !urgent()))
         /** Waits to try again. One someone came to wait for meanwhile goes at once, and starts counting afresh. */
         fun again(why: String, nudge: Int? = null) {
             if (backoff(attempt, why, deadline, nudge, if (putsOff && !urgent()) urgent else BACKGROUND)) {
