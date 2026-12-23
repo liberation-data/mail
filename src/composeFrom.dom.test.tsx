@@ -141,7 +141,7 @@ describe('From, with aliases', () => {
     fireEvent.click(from())
     fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')].at(-1)!)
     expect(from().textContent).toContain(BOSS)
-    await waitFor(() => expect(drafts.items.map(d => [d.account, d.fromAddress])).toEqual([[ADA, BOSS]]), { timeout: 3000 })
+    await waitFor(() => expect(drafts.items.map(d => [d.account, d.fromAddress])).toEqual([[ADA, BOSS]]))
   })
 
   it('an address two accounts have goes from the one it was chosen under, there and back, by the keyboard too', async () => {
@@ -158,12 +158,12 @@ describe('From, with aliases', () => {
     const goes = () => drafts.items.map(d => [d.account, d.fromAddress])
     pick('ArrowDown', 4)
     expect(from().textContent).toContain(`Bob <${SHOP}>`)
-    await waitFor(() => expect(goes()).toEqual([[BOB, SHOP]]), { timeout: 3000 })
+    await waitFor(() => expect(goes()).toEqual([[BOB, SHOP]]))
     pick('ArrowUp', 2)
     expect(from().textContent).toContain(`Ada <${SHOP}>`)
-    await waitFor(() => expect(goes()).toEqual([[ADA, SHOP]]), { timeout: 3000 })
+    await waitFor(() => expect(goes()).toEqual([[ADA, SHOP]]))
     pick('ArrowUp', 2)
-    await waitFor(() => expect(goes()).toEqual([[ADA, null]]), { timeout: 3000 })
+    await waitFor(() => expect(goes()).toEqual([[ADA, null]]))
   })
 
   it('a draft kept from the account’s own stays so, whichever alias its message was sent to; one from an alias since gone goes to the account’s', async () => {
@@ -200,7 +200,7 @@ describe('From, with aliases', () => {
       })
       await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
       fireEvent.change(within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject'), { target: { value: 'Orders' } })
-      await waitFor(() => expect(drafts.items.map(d => [d.subject, d.fromAddress])).toEqual([['Orders', SHOP]]), { timeout: 3000 })
+      await waitFor(() => expect(drafts.items.map(d => [d.subject, d.fromAddress])).toEqual([['Orders', SHOP]]))
       await send()
       await waitFor(() => expect(outbox.items).toHaveLength(1))
       expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP })
