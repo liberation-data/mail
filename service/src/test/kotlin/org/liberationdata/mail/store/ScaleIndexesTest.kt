@@ -152,6 +152,28 @@ class ScaleIndexesTest {
     }
 
     @Test
+    fun `the sync's own reads find what they want by an index, never every message of the account (#362)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // What the content fetch takes next, a few spans at a time, and the spans.
+            store.searchesBy("MessageaccountunbodiedSpan", MailStore.UNBODIED_IN, mapOf("a" to acct, "spans" to listOf(1L, 2L), "limit" to 10), equalities = 4)
+            store.searchesBy("UnbodiedSpanaccount", MailStore.UNBODIED_SPANS, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("MessageaccountunbodiedSpan", MailStore.UNBODIED_IN_SPAN, mapOf("a" to acct, "s" to 1L), equalities = 4)
+            // The messages waiting for their threading headers, and how many.
+            store.searchesBy("MessageaccountthreadingUnread", MailStore.THREADING_UNREAD_KEPT, mapOf("a" to acct, "limit" to 10), equalities = 4)
+            store.searchesBy("MessageaccountthreadingUnread", MailStore.THREADING_UNREAD_COUNT, mapOf("a" to acct), equalities = 4)
+            // The domains, and the threads in conversations with others.
+            store.searchesBy("DmarcDomainaccount", MailStore.DMARC_DOMAINS_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadaccountinConversation", MailStore.IN_CONVERSATION, mapOf("a" to acct), equalities = 4)
+            // Kept as the mail is stored: a thread's messages; and each start's check, by account.
+            store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_READS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            store.searchesBy("Messageaccount", MailStore.MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadReadsaccount", MailStore.THREAD_READS_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            // By any index that starts with the account, as THREADS_TO_LIST.
+            store.findsBy("drivine_ix2_Threadaccount", MailStore.THREADS_FOR_READS, mapOf("a" to acct))
+        }
+    }
+
+    @Test
     fun `messages without the names of those they went to are found by the index on account, and one that went to nobody is done too (#104)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             store.searchesBy("Messageaccount", MailStore.UNNAMED, mapOf("a" to acct, "limit" to 10), equalities = 2)

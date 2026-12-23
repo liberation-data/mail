@@ -212,6 +212,14 @@ fun main(args: Array<String>) {
                     store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
                 }.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
             }
+            // What the sync's own reads find, for a store from before it was kept (#362): made once, in the background; till
+            // then each round reads every message of the account, as before. Once made, checked at each start.
+            Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepReads().takeIf { it > 0 }?.let { say("Kept what the sync reads for $it threads") }
+                }.onFailure { say("Keeping what the sync reads stopped: ${it.javaClass.simpleName}") }
+            }
             // When each message and file is from, for a store from before they were found by it (#361): made once, in the
             // background; till then a search with no words reads all of an account's. Checked at each start.
             Thread.ofPlatform().daemon().name("time-spans").priority(Thread.MIN_PRIORITY).start {
