@@ -771,8 +771,9 @@ export function createDrafts({
       retries.delete(id)
       sized(id, false)
       uncopy(id)
-      // After any save of it still on its way.
-      const kept = await chain(id, async () => (await backend.list()).find(d => d.id === id)).catch(() => undefined)
+      // After any save of it still on its way. The service away, it leaves the list: what the service has of it, if
+      // anything, is listed again at the next start, open, as it was saved. (Caught in the step: a chain never rejects.)
+      const kept = await chain(id, () => backend.list().then(l => l.find(d => d.id === id), () => undefined))
       // Discarded, or written on again (opened again from Drafts), since: that says.
       if (gone.has(id) || pending.has(id) || big.has(id)) return
       if (!kept) return void drop(id)

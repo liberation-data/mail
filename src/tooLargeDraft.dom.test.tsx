@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { App, desk } from './app'
 import { drafts, MOST_DRAFT_BYTES } from './drafts'
 import { CLOSE_TOO_LARGE, TOO_LARGE } from './others'
+import { outbox, reopen } from './outbox'
 
 /*
  * A draft too large to keep (#445), over the made-up mail, whose drafts keep to the service's limit: Compose says so
@@ -44,6 +45,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
     await settle()
     cleanup()
     for (const d of [...drafts.items]) await drafts.remove(d.id)
+    for (const m of [...outbox.items]) outbox.takeBack(m.message.sendId)
   })
 
   it('says so below what is written, and once it is shortened saves it and says nothing more', async () => {
@@ -112,5 +114,33 @@ describe('Compose with a draft too large to keep (#445)', () => {
     act(() => desk.close(id))
     expect(question()).toBeNull()
     expect(isOpen(id)).toBe(false)
+  })
+
+  it('Send closes it without asking, the message in the Outbox; Undo Send opens it again, says so, and asks', async () => {
+    const { id, form } = open()
+    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
+    await write(form(), TOO_MUCH)
+    fireEvent.submit(form())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(question()).toBeNull()
+    expect(isOpen(id)).toBe(false)
+    await waitFor(() => expect(drafts.tooLargeIds).toHaveLength(1))
+    act(() => void reopen(outbox.items[0]!.message.sendId))
+    await settle()
+    const again = [...desk.getState().stack].find(w => w.startsWith('compose'))!
+    await waitFor(() => expect(notice(form())).toBeTruthy(), { timeout: 5000 })
+    act(() => desk.close(again))
+    expect(question()).toBeTruthy()
+    expect(isOpen(again)).toBe(true)
+  })
+
+  it('Discard closes it without asking', async () => {
+    const { id, form } = open()
+    await write(form(), TOO_MUCH)
+    fireEvent.click(within(form()).getByRole('button', { name: 'Discard' }))
+    expect(question()).toBeNull()
+    expect(isOpen(id)).toBe(false)
+    await waitFor(() => expect(drafts.tooLargeIds).toEqual([]))
   })
 })

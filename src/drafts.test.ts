@@ -1054,6 +1054,24 @@ describe('drafts: too large to keep (#445)', () => {
     expect(mem.kept.has(other)).toBe(false)
   })
 
+  it('closed anyway with the service away, it leaves the list; the version the service has comes back at the next start, open', async () => {
+    const { mem, backend } = sized()
+    let away = false
+    const drafts = createDrafts({ backend: { ...backend, list: () => (away ? Promise.reject(new Error('away')) : backend.list()) } })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Kept</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    away = true
+    await drafts.leaveUnsaved(id)
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+    // Not marked closed: the service wasn't asked what it has.
+    expect(mem.kept.get(id)).toMatchObject({ html: '<p>Kept</p>', open: true })
+    expect((await createDrafts({ backend }).load()).map(d => [d.html, d.open])).toEqual([['<p>Kept</p>', true]])
+  })
+
   it('isn’t let go when it isn’t too large', async () => {
     const { backend } = sized()
     const drafts = createDrafts({ backend })
