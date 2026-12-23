@@ -47,6 +47,7 @@ import { signedIn, useAccounts, usePreferences } from './accounts'
 import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
+import { saveFields } from './keptField'
 import { ServiceModelsSettings } from './modelsView'
 import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
@@ -134,12 +135,20 @@ live.mailDrafts = (() => {
   const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
   // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).
   const offFlush = native?.onFlushDrafts?.(async () => {
-    const unsaved = await drafts.flushAll()
-    if (!sendFiles.coming) return unsaved
-    await sendFiles.settled(1500)
-    return drafts.flushAll()
+    // A setting typed and not left goes with them (#318), beside them: a slow one takes none of the files' moment.
+    const fields = saveFields()
+    let unsaved = await drafts.flushAll()
+    if (sendFiles.coming) {
+      await sendFiles.settled(1500)
+      unsaved = await drafts.flushAll()
+    }
+    await fields
+    return unsaved
   })
-  const away = () => void drafts.flushAll()
+  const away = () => {
+    void drafts.flushAll()
+    void saveFields()
+  }
   globalThis.addEventListener?.('pagehide', away)
   return () => {
     offSent()

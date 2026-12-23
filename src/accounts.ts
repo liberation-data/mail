@@ -178,6 +178,9 @@ export function useAccounts(): AccountsJson | null {
   )
 }
 
+/** Whether an account has been signed out of: Mail has it no more. */
+export const signedOut = (id: string): boolean => known !== null && !known.accounts.some(a => a.id === id)
+
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
 
@@ -248,6 +251,8 @@ async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', p
   try {
     const res = await fetcher(path, {
       method,
+      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does.
+      ...(method === 'PUT' ? { keepalive: true } : {}),
       ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     })
     if (res.ok) return res
@@ -340,10 +345,10 @@ export interface Preferences {
   readonly pictureLookups?: boolean
 }
 
-/** A name field left: the name to save (empty for none), or null when it is what is kept already. */
-export function nameChange(kept: string | null | undefined, typed: string): string | null {
+/** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */
+export function nameChange(kept: string | null | undefined, typed: string, again = false): string | null {
   const clean = typed.replace(/\s+/g, ' ').trim()
-  return clean === (kept ?? '') ? null : clean
+  return !again && clean === (kept ?? '') ? null : clean
 }
 
 /** Under an account's "Use a different name" switch, while it is off: what its mail says it's from. */
