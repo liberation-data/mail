@@ -158,6 +158,9 @@ class ScaleIndexesTest {
             store.searchesBy("Correspondentaccount", MailStore.CORRESPONDENTS, mapOf("a" to acct), equalities = 2)
             store.searchesBy("Correspondentaccount", MailStore.CORRESPONDENT_ROWS, mapOf("a" to acct), equalities = 2)
             store.findsBy("drivine_uq2_Personid_", MailStore.PERSON_NAMES, mapOf("ids" to listOf("ada@example.org")))
+            // What the person calls those who never wrote back (#161).
+            store.findsBy("drivine_uq2_Personid_", MailStore.SENT_TO_PEOPLE, mapOf("a" to acct, "ids" to listOf("ada@example.org")))
+            store.findsBy("drivine_uq2_Messageid_", MailStore.NAMES_IN_MESSAGES, mapOf("ids" to listOf("m1", "m2")))
             // As mail is stored: the threads' people and messages, the sent ones' To and Cc, and the correspondents by id.
             store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_OF_THREADS, mapOf("ids" to listOf("t1", "t2")))
             store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_KEPT_OF, mapOf("ids" to listOf("t1", "t2")))

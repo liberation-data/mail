@@ -56,6 +56,9 @@ class PeopleBench {
         val silent = store.correspondents(acct).let { (heard, written) -> written.map { it.email } - heard.mapTo(HashSet()) { it.email } }
         timed("the names given to ${silent.size} who never wrote back") { store.namesGiven(acct, silent) }
         timed("the names given to everyone written to") { store.namesGiven(acct, store.correspondents(acct).second.map { it.email }) }
+        // Oneself, who the received mail is all to: written to once, and never heard from.
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("self", "self", listOf("SENT"), "", now - 1, 1000, "text/plain", mapOf("from" to "Me <me@example.com>", "to" to "Me <me@example.com>", "subject" to "Note")))))
+        timed("the names given to oneself") { store.namesGiven(acct, listOf("me@example.com")) }
         val book = ContactBook(listOf(mail))
         fun ask(typed: String) = book.suggest(typed, setOf(acct), setOf("me@example.com"))
         timed("first answer") { ask("a") }

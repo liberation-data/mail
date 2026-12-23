@@ -102,9 +102,10 @@ class MailContacts(
             val (heard, written) = store.correspondents(account)
             // Mail dated ahead doesn't hide what comes next.
             val through = minOf(at, maxOf(heard.maxOfOrNull { it.last } ?: 0, written.maxOfOrNull { it.last } ?: 0))
-            // Asked only of those whose own mail says no name: most have written back.
+            // Asked only of those whose own mail says no name: most have written back. Nor of the account's own address,
+            // which all its received mail went to: a second at 125,000 messages, for a name only suggested to oneself.
             val signed = heard.filter { it.name != null && People.heardCounts(it.labels) }.mapTo(HashSet()) { it.email }
-            val given = store.namesGiven(account, written.map { it.email }.filter { it !in signed })
+            val given = store.namesGiven(account, written.map { it.email }.filter { it !in signed && it != Ids.emailOf(account) })
             return Reading(contactsOf(heard, written.map { it.copy(given = given[it.email]) }), through, at)
         }
 

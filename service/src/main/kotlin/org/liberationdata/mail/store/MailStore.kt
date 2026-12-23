@@ -2965,9 +2965,9 @@ class MailStore(private val file: Path) : AutoCloseable {
                 "AND NOT 'DRAFT' IN coalesce(m.labelIds, []) AND NOT 'SPAM' IN coalesce(m.labelIds, []) " +
                 "WITH p.email AS e, p.name AS n, count(m) AS c, max(m.at) AS t RETURN {e: e, n: n, c: c, t: t}"
 
-        /** What a message calls those it went to, by address ([MessageNode.toNames] beside `toEmails`, then Cc's): one it gives by address alone is left out. */
+        /** What a message calls those it went to, by address ([MessageNode.toNames] beside `toEmails`, then Cc's): one it gives by address alone is left out, and a list whose names aren't one for each address, which could give someone another's. */
         fun givenNames(to: List<String>, toNames: List<String>, cc: List<String>, ccNames: List<String>): Map<String, String> =
-            (cc.zip(ccNames) + to.zip(toNames)).filter { (e, n) -> n.isNotBlank() && !n.trim().equals(e, ignoreCase = true) }.toMap()
+            listOf(cc to ccNames, to to toNames).filter { (emails, names) -> emails.size == names.size }.flatMap { (emails, names) -> emails.zip(names) }.filter { (e, n) -> n.isNotBlank() && !n.trim().equals(e, ignoreCase = true) }.toMap()
 
         /** An account's sent messages to each of the people `$ids` ([namesGiven]), by the relationships' index on their end; what is sent is as [WRITTEN_TO] says. */
         internal const val SENT_TO_PEOPLE =

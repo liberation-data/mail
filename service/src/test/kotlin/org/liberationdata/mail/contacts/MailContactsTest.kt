@@ -152,6 +152,27 @@ class MailContactsTest {
     }
 
     @Test
+    fun `names that aren't one for each address, or none, call no one anything (#161)`() {
+        sent("1", 100, "Bo Berg <bo@example.net>, Cy Core <cy@example.net>", cc = "Dee Dale <dee@example.net>")
+        fun given() = store.namesGiven(acct, listOf("bo@example.net", "cy@example.net", "dee@example.net"))
+        assertEquals(mapOf("bo@example.net" to "Bo Berg", "cy@example.net" to "Cy Core", "dee@example.net" to "Dee Dale"), given())
+        // The first's name gone: the one left is not Bo's.
+        store.execForTest("MATCH (m:Message) SET m.toNames = \$n", mapOf("n" to listOf("Cy Core")))
+        assertEquals(mapOf("dee@example.net" to "Dee Dale"), given())
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null")
+        assertEquals(emptyMap(), given())
+        // As before Mail kept them: by the name last seen.
+        assertEquals(listOf("Bo Berg"), known("bo@example.net")?.names)
+    }
+
+    @Test
+    fun `the account's own address, which all its mail went to, isn't looked through for a name (#161)`() {
+        sent("1", 100, "Note to self <me@example.com>")
+        store.saveFetched(acct, listOf(message("2", 200, "Eve <eve@example.org>", to = "Me Myself <me@example.com>")))
+        assertEquals(listOf("Me Myself"), known("me@example.com")?.names)
+    }
+
+    @Test
     fun `what one account's mail calls someone is used in another too, before what another person calls them (#161)`() {
         sent("1", 100, "Bo Berg <bo@example.net>")
         store.saveFetched(work, listOf(message("2", 200, "Eve <eve@example.org>", to = "Robert B. <bo@example.net>", account = work)))
