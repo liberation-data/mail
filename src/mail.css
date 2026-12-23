@@ -122,25 +122,9 @@ textarea {
 /* New message and New invitation (#238, #268) share the row's slack evenly, from each one's own width (#440): the pair
    runs edge to edge as the mailboxes under them do, and the calendar is a button beside New message, not a speck at its
    end. Neither is pushed narrower than its words. */
-.mail-side-head > .desk-button:first-child {
+.mail-side-head > .desk-button {
   flex: 1 1 auto;
   min-inline-size: 0;
-}
-
-/* New invitation: "Invite" beside its calendar while both buttons' words fit as drawn, in whatever font the machine has
-   (mailWindow, useFold), and its icon alone, from a square, where they don't. */
-.mail-side-head > .new-invite-button {
-  flex: 1 1 auto;
-  min-inline-size: var(--desk-control-height);
-}
-
-.mail-side-head[data-invite-icon] > .new-invite-button {
-  flex: 1 1 var(--desk-control-height);
-  padding: 0;
-}
-
-.mail-side-head[data-invite-icon] .new-invite-label {
-  display: none;
 }
 
 /* Their icons are never squeezed: the words give way, and then the steps (useFold), which read the icons as drawn. */
@@ -148,19 +132,30 @@ textarea {
   flex: none;
 }
 
-.new-message-label {
+.new-message-label,
+.new-invite-label {
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-/* A sidebar too narrow for New message's icon and words too (a small window, large text) keeps the words rather than
-   the icon, so they aren't cut at the narrowest the sidebar drags to. */
-.mail-side-head[data-words] > .desk-button:first-child {
-  padding-inline: var(--desk-space-1);
+/* The two fold together (#464), so they always match, in whatever font the machine has (mailWindow, useFold): where
+   both icons and words don't fit, both show their words alone, still sharing the row's slack evenly... */
+.mail-side-head[data-fold="words"] .desk-button-icon {
+  display: none;
 }
 
-.mail-side-head[data-words] > .desk-button:first-child .desk-button-icon {
+/* ...and where their words don't fit either, both are their icons alone, each a square at the control's height, one
+   gap apart, at the row's start as the mailboxes' icons are. */
+.mail-side-head[data-fold="icons"] > .desk-button {
+  flex: none;
+  inline-size: var(--desk-control-height);
+  min-inline-size: var(--desk-control-height);
+  padding: 0;
+}
+
+.mail-side-head[data-fold="icons"] .new-message-label,
+.mail-side-head[data-fold="icons"] .new-invite-label {
   display: none;
 }
 

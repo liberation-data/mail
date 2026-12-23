@@ -6,7 +6,8 @@ import { lacking, useFold } from './fold'
 
 /*
  * New message's row folds as it is drawn (#440), not at a width guessed for a font. happy-dom lays nothing out, so the
- * row's width and what its words need are given here: `needs[n]` is what the words take with n steps folded.
+ * row's width and what its words need are given here: `needs[n]` is what the words take with n steps folded. New
+ * message's row has three states (#464), so two steps: icons and words, words alone, icons alone.
  */
 
 let width = 0
@@ -97,6 +98,19 @@ describe('a row that folds as it is drawn', () => {
     expect(folded()).toBe(2)
     resize(160)
     expect(folded()).toBe(1)
+  })
+
+  it('goes through its three states in order as the row narrows, and back in order as it widens (#464)', () => {
+    width = 300
+    // Icons and words, words alone, icons alone: as New message's row needs them at the default 210px sidebar.
+    needs = [214, 187, 60]
+    const { folded } = mount(2)
+    const seen: number[] = []
+    for (const to of [300, 220, 194, 186, 120, 186, 187, 213, 214, 300]) {
+      resize(to)
+      seen.push(folded())
+    }
+    expect(seen).toEqual([0, 0, 1, 2, 2, 2, 1, 1, 0, 0])
   })
 
   it('stops at its last step, though the words are still cut', () => {
