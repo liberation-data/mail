@@ -363,7 +363,7 @@ describe('the splash’s window', () => {
       { WAYLAND_DISPLAY: 'wayland-0' }, { WAYLAND_DISPLAY: 'wayland-1', XDG_CURRENT_DESKTOP: 'sway' },
       ...['GNOME', 'ubuntu:GNOME', 'KDE', 'X-Cinnamon', 'Budgie:GNOME', 'Pantheon'].map(name => ({ XDG_CURRENT_DESKTOP: name })),
     ]) expect([env, splashEdge('linux', env), splashOptions('linux', env).transparent]).toEqual([env, LINUX_EDGE, true])
-    for (const env of [{}, { WAYLAND_DISPLAY: '' }, { XDG_CURRENT_DESKTOP: '' }, ...['i3', 'XFCE', 'LXQt', 'MATE'].map(name => ({ XDG_CURRENT_DESKTOP: name }))]) {
+    for (const env of [{}, { WAYLAND_DISPLAY: '' }, { XDG_CURRENT_DESKTOP: '' }, ...['i3', 'XFCE', 'LXQt', 'MATE', 'GNOME-Flashback:GNOME'].map(name => ({ XDG_CURRENT_DESKTOP: name }))]) {
       expect([env, splashEdge('linux', env)]).toEqual([env, 0])
       const options = splashOptions('linux', env)
       expect([options.transparent, options.backgroundColor, options.hasShadow, options.width, options.height]).toEqual([undefined, undefined, true, 640, 400])

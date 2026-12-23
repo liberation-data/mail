@@ -29,18 +29,22 @@ const SPLASH_FADE_MS = 150;
 const TRY_AGAIN_MS = 600;
 
 /**
- * The Linux desktops whose X11 session always draws windows through a compositor (KDE's unless switched off), as
- * XDG_CURRENT_DESKTOP names them. Elsewhere on X11 it is the person's own choice, or there is none.
+ * The Linux desktops whose X11 session always draws windows through a compositor (KDE's and Deepin's unless switched
+ * off), as XDG_CURRENT_DESKTOP names them. Elsewhere on X11 it is the person's own choice, or there is none.
  */
 const COMPOSITED = new Set(['gnome', 'gnome-classic', 'unity', 'kde', 'x-cinnamon', 'cinnamon', 'budgie', 'pantheon', 'deepin']);
 
 /**
  * Whether a window can be see-through in this Linux session: always on Wayland, and on X11 where a compositor is known to
  * run. With none, the clear edge around the splash would be black (#61). Told from the session's name, as neither
- * Electron nor its page says; one it doesn't know has a square splash, which looks right with a compositor too.
+ * Electron nor its page says; one it doesn't know has an opaque splash, which looks right with a compositor too.
  */
-const seeThrough = env =>
-  Boolean(env.WAYLAND_DISPLAY) || (env.XDG_CURRENT_DESKTOP ?? '').toLowerCase().split(':').some(name => COMPOSITED.has(name));
+const seeThrough = env => {
+  if (env.WAYLAND_DISPLAY) return true;
+  const names = (env.XDG_CURRENT_DESKTOP ?? '').toLowerCase().split(':');
+  // GNOME Flashback names GNOME too (GNOME-Flashback:GNOME), but its window manager is Metacity, whose compositor can be off, or i3.
+  return !names.includes('gnome-flashback') && names.some(name => COMPOSITED.has(name));
+};
 
 /** The splash's edge on a platform, for splashUrl: none where the window is not see-through. */
 const splashEdge = (platform, env = process.env) => (platform === 'linux' && seeThrough(env) ? LINUX_EDGE : 0);
@@ -48,8 +52,9 @@ const splashEdge = (platform, env = process.env) => (platform === 'linux' && see
 /**
  * The splash's window on a platform. A Mac rounds a frameless window's corners and shadows it itself, and Windows 11
  * does as well (Windows 10 draws it square, with its shadow); on Linux the window is transparent and the page draws
- * the corners and the shadow (start.tsx, mail.css), or, where it can't be see-through, square and no bigger than its
- * art, with the shadow to the window manager. It has no taskbar entry on Windows; on Linux it keeps one, as
+ * the corners and the shadow (start.tsx, mail.css), or, where it can't be see-through, opaque and no bigger than its
+ * art: square, unless a compositor runs after all and the window manager takes _GTK_FRAME_EXTENTS, when Electron rounds
+ * and shadows it (hasShadow). It has no taskbar entry on Windows; on Linux it keeps one, as
  * GNOME counts only windows with one as the app's (Shell's window tracker): without it the launch's feedback would end
  * with nothing to show for it, and the dock would offer to launch Mail again. A Mac's dock icon is the app's anyway.
  * Not resizable, not maximizable, never full screen: it is the size of its art.
