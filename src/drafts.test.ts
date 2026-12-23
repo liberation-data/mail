@@ -846,6 +846,31 @@ describe('drafts: the service away', () => {
     expect(store.length).toBe(0)
   })
 
+  it('copies are unread until the drafts are read at start, and none after, whatever became of each', async () => {
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const mem = memoryBackend()
+    await mem.save(draft({ id: 'd-0000000000000002', rev: 5 }))
+    copies.put(copied({ id: 'd-0000000000000001', rev: 2 }))
+    copies.put(copied({ id: 'd-0000000000000002', rev: 3 }))
+    copies.put(copied({ id: 'd-0000000000000003', rev: 2, account: 'gone@example.com' }))
+    copies.put(copied({ id: 'd-0000000000000004', rev: 2 }))
+    copies.putRemoval('d-0000000000000004', 2)
+    let away = true
+    const no = () => Promise.reject(new Error('away'))
+    const next = createDrafts({ backend: { ...mem, save: no, remove: no, list: () => (away ? no() : mem.list()) }, copies, accounts: async () => ['me@example.com'] })
+    const unread = () => next.unread.map(d => d.id).sort()
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003', 'd-0000000000000004'])
+    // Not read: they stay so, but for the one discarded.
+    await expect(next.load()).rejects.toThrow('away')
+    expect(unread()).toEqual(['d-0000000000000001', 'd-0000000000000002', 'd-0000000000000003'])
+    away = false
+    await next.load()
+    expect(unread()).toEqual([])
+    // The one the service still didn't take is told by its save instead.
+    await expect(next.flushAll()).resolves.toEqual(['d-0000000000000001'])
+  })
+
   it('a copy refused for good at start (its account signed out) is dropped from the list too', async () => {
     const { state, backend } = flaky()
     state.away = false
