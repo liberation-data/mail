@@ -878,14 +878,15 @@ export function Compose() {
   const [closeAsked, setCloseAsked] = useState(false)
   const closeAnyway = useRef(false)
   useEffect(() => {
-    if (!tooLarge || !id) return
+    if (!id) return
+    // Measured as closing saves it, so one written just now, not yet tried, asks too.
     return guardClose(id, () => {
-      if (finished.current || closeAnyway.current || !drafts.tooLarge(draftId.current)) return true
+      if (finished.current || closeAnyway.current || !changed.current || !drafts.tooLargeToSave(draftId.current, { ...now(), open: false })) return true
       setCloseAsked(true)
       return false
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tooLarge, id])
+  }, [id])
   /** The window closes, its message kept: a file on its way still comes, and one that can't is said. */
   const leaveFiles = () =>
     sendFiles.leave(draftId.current, row => {
@@ -1530,7 +1531,9 @@ export function Compose() {
             >
               Cancel
             </Button>
+            {/* Destructive: what wasn't saved goes, with no Undo (HIG §6). */}
             <Button
+              intent="destructive"
               onClick={() => {
                 setCloseAsked(false)
                 closeAnyway.current = true

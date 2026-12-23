@@ -444,9 +444,12 @@ export function createDrafts({
     revs.set(id, rev)
     return { ...d, rev }
   }
-  /** Kept here until the service has it, unless the copy here is as new already. */
+  /**
+   * Kept here until the service has it, unless the copy here is as new already. Not one too large to keep (#445): the
+   * service would refuse it, and it would take the place of an earlier copy, whose words a crash would then lose.
+   */
   const copy = (d: Draft) => {
-    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0)) return
+    if (!copies || d.rev <= (copyRevs.get(d.id) ?? 0) || overLimit(JSON.stringify(d))) return
     copies.put({ ...d, modifiedAt: Math.max(d.modifiedAt, Date.now()) })
     copyRevs.set(d.id, d.rev)
   }
@@ -505,10 +508,11 @@ export function createDrafts({
         const newer = unanswered.get(id) !== draft
         if (!newer) unanswered.delete(id)
         if (e instanceof TooLarge) {
-          // Kept nowhere: not here either, as the next start would only be refused it again. Listed as written, and
-          // saved again as it changes; one not shown (a copy read at start) is let go, as one refused is.
+          // Not kept here either, as the next start would only be refused it again; an earlier copy here (the service
+          // away) stays, so a crash keeps those words. Listed as written, and saved again as it changes; one not shown
+          // (a copy read at start) is let go, as one refused is.
           failures.delete(id)
-          uncopy(id, draft.rev)
+          if (copyRevs.get(id) === draft.rev) uncopy(id)
           if (!gone.has(id) && !newer) sized(id, items.some(x => x.id === id))
           return
         }
@@ -710,7 +714,7 @@ export function createDrafts({
      * Every change not yet saved, now (Mail quitting, the page going), each copied here as it is read, in case the
      * service doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service
      * didn't take, or hasn't answered for yet: one written on, or saved again above a newer version, since this began;
-     * and those too large to keep (#445), which aren't kept anywhere.
+     * and those too large to keep (#445), which the service hasn't as they are here.
      */
     flushAll(): Promise<string[]> {
       runClosings()
@@ -748,6 +752,8 @@ export function createDrafts({
     },
     /** Whether its newest version is too large to keep (#445): Compose says so, and asks before its window closes. */
     tooLarge: (id: string): boolean => big.has(id),
+    /** Whether this, saved now as the draft's next revision, would be too large to keep: measured as its save is. */
+    tooLargeToSave: (id: string, d: DraftInput): boolean => overLimit(JSON.stringify({ ...d, rev: (revs.get(id) ?? 0) + 1 })),
     /** The drafts too large to keep, by id. */
     get tooLargeIds(): readonly string[] {
       return [...big]
@@ -764,6 +770,7 @@ export function createDrafts({
       changedAt.delete(id)
       retries.delete(id)
       sized(id, false)
+      uncopy(id)
       // After any save of it still on its way.
       const kept = await chain(id, async () => (await backend.list()).find(d => d.id === id)).catch(() => undefined)
       // Discarded, or written on again (opened again from Drafts), since: that says.

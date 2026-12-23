@@ -76,7 +76,10 @@ describe('Compose with a draft too large to keep (#445)', () => {
     expect(isOpen(id)).toBe(true)
 
     act(() => desk.close(id))
-    fireEvent.click(within(question()!).getByRole('button', { name: 'Close anyway' }))
+    const anyway = within(question()!).getByRole('button', { name: 'Close anyway' })
+    // What wasn't saved goes, with no Undo: destructive.
+    expect(anyway.dataset.intent).toBe('destructive')
+    fireEvent.click(anyway)
     expect(isOpen(id)).toBe(false)
     await waitFor(() => expect(drafts.items).toEqual([]))
     expect(drafts.tooLargeIds).toEqual([])
@@ -92,6 +95,15 @@ describe('Compose with a draft too large to keep (#445)', () => {
     act(() => desk.close(id))
     fireEvent.click(within(question()!).getByRole('button', { name: 'Close anyway' }))
     await waitFor(() => expect(drafts.items.map(d => [d.html.includes('The first part.'), d.open])).toEqual([[true, false]]))
+  })
+
+  it('asks too when its window closes before the draft was tried, just after the words were written', async () => {
+    const { id, form } = open()
+    await write(form(), TOO_MUCH)
+    expect(drafts.tooLargeIds).toEqual([])
+    act(() => desk.close(id))
+    expect(question()).toBeTruthy()
+    expect(isOpen(id)).toBe(true)
   })
 
   it('a draft that fits closes without asking', async () => {

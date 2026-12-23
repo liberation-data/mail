@@ -1063,6 +1063,37 @@ describe('drafts: too large to keep (#445)', () => {
     expect(drafts.items.map(d => d.html)).toEqual(['<p>Hello Tess</p>'])
   })
 
+  it('an earlier copy kept here, the service away, stays when a version too large follows: a crash keeps its words', async () => {
+    // The made-up mail's backend keeps to the service's limit itself.
+    const { mem, backend } = counting()
+    const BIG = `<p>${'a'.repeat(MOST_DRAFT_BYTES)}</p>`
+    let away = true
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend: { ...backend, save: d => (away && d.html !== BIG ? Promise.reject(new NotSavedYet()) : backend.save(d)) }, copies })
+    drafts.change(draft().id, () => draft({ html: '<p>Written while away</p>' }))
+    await drafts.flush(draft().id)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    drafts.change(draft().id, () => draft({ html: BIG }))
+    await drafts.flush(draft().id)
+    expect(drafts.tooLarge(draft().id)).toBe(true)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    // The next start, the service back: saved from it.
+    away = false
+    await createDrafts({ backend, copies }).load()
+    expect(mem.kept.get(draft().id)?.html).toBe('<p>Written while away</p>')
+    // Closed anyway instead, it goes with the rest of what wasn't saved, as the question says.
+    const other = 'd-0000000000000002'
+    away = true
+    drafts.change(other, () => draft({ id: other, html: '<p>Away</p>' }))
+    await drafts.flush(other)
+    drafts.change(other, () => draft({ id: other, html: BIG, open: false }))
+    await drafts.flush(other)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Away</p>'])
+    await drafts.leaveUnsaved(other)
+    expect(copies.list()).toEqual([])
+  })
+
   it('a copy too large read at start is let go, as one refused is', async () => {
     const { backend } = sized()
     const store = storage()
