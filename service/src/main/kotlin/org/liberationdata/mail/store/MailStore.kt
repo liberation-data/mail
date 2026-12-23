@@ -2869,8 +2869,13 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val IN_CONVERSATION = "MATCH (t:Thread {account: \$a, inConversation: true}) RETURN {a: t.id, b: t.conversation}"
         internal const val UNBODIED_SPANS = "MATCH (s:UnbodiedSpan {account: \$a}) RETURN s.span"
         internal const val UNBODIED_IN_SPAN = "MATCH (m:Message {account: \$a, unbodiedSpan: \$s}) RETURN count(m)"
-        /** The unbodied messages of an account in each span of `$spans`, newest first ([unbodied]): each span an equality on account and span. */
-        internal const val UNBODIED_IN = "UNWIND \$spans AS s MATCH (m:Message {account: \$a, unbodiedSpan: s}) RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
+        /**
+         * The unbodied messages of an account in each span of `$spans`, newest first ([unbodied]): each span an equality on
+         * account and span. A flag a Mail from before them left on a message whose body is in is skipped, till the start's
+         * check: the content fetch, which skips it unstored, would be given it again and again.
+         */
+        internal const val UNBODIED_IN = "UNWIND \$spans AS s MATCH (m:Message {account: \$a, unbodiedSpan: s}) WHERE m.fetched = true AND m.bodyFetched IS NULL " +
+            "RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
         /** An account's messages waiting for their threading headers ([threadingUnread]), by the index on account and flag. */
         internal const val THREADING_UNREAD_KEPT = "MATCH (m:Message {account: \$a, threadingUnread: true}) RETURN properties(m) ORDER BY m.listOrder LIMIT \$limit"
         internal const val THREADING_UNREAD_COUNT = "MATCH (m:Message {account: \$a, threadingUnread: true}) RETURN count(m)"

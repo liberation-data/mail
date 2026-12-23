@@ -263,6 +263,24 @@ class SyncReadsTest {
     }
 
     @Test
+    fun `till the check, the content fetch is never given a message whose body a Mail from before them stored or gave up`() {
+        open().use { store ->
+            store.writes()
+            // Flagged still, as the content fetch skips each such message unstored, it would be given them again and again.
+            store.readsUnkeptForTest = true
+            for (a in accounts) {
+                val newest = store.unbodiedScanned(a, 15).map { it.id }
+                store.content(newest.take(10))
+                store.markBodyless(newest.drop(10))
+            }
+            store.readsUnkeptForTest = false
+            for (a in accounts) for (n in listOf(1, 3, 20, 1000)) {
+                assertEquals(store.unbodiedScanned(a, n).map { it.id }, store.unbodied(a, n).map { it.id }, "unbodied($a, $n)")
+            }
+        }
+    }
+
+    @Test
     fun `a message the provider puts in another thread takes its reads along, listed or fetched there`() {
         open().use { store ->
             store.writes()
