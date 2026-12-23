@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import updating from './updates.cjs'
-const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp } = updating
+const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp } = updating
 
 const ALL = Object.values(FILES).flatMap(of => Object.values(of))
 const release = (version, more = {}) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: ALL.map(name => ({ name })), ...more })
@@ -177,25 +177,11 @@ describe('what to do about a version', () => {
     ['rpm on arm64', { kind: 'rpm', arch: 'arm64', tool: 'dnf' }, false, `sudo dnf install ${at}/liberation-mail-linux-aarch64.rpm`],
     ['rpm, dnf, the repository', { kind: 'rpm', arch: 'x64', tool: 'dnf' }, true, 'sudo dnf upgrade --refresh liberation-mail'],
     ['rpm, zypper', { kind: 'rpm', arch: 'x64', tool: 'zypper' }, false, `sudo zypper install --allow-unsigned-rpm ${at}/liberation-mail-linux-x86_64.rpm`],
-    ['rpm, zypper, the repository', { kind: 'rpm', arch: 'x64', tool: 'zypper' }, true, 'sudo zypper refresh && sudo zypper update liberation-mail'],
     ['deb', { kind: 'deb', arch: 'x64', tool: 'apt' }, false, `wget -O /tmp/liberation-mail.deb ${at}/liberation-mail-linux-amd64.deb && sudo apt install /tmp/liberation-mail.deb`],
     ['deb on arm64', { kind: 'deb', arch: 'arm64', tool: 'apt' }, false, `wget -O /tmp/liberation-mail.deb ${at}/liberation-mail-linux-arm64.deb && sudo apt install /tmp/liberation-mail.deb`],
     ['deb, the repository', { kind: 'deb', arch: 'x64', tool: 'apt' }, true, 'sudo apt update && sudo apt install --only-upgrade liberation-mail'],
   ])('%s: its command', (_, installed, inRepository, command) => {
     expect(howToGet('0.2.0', installed, { files: ALL, inRepository })).toMatchObject({ how: 'command', command })
-  })
-
-  it.each([
-    ['dnf', { kind: 'rpm', arch: 'x64', tool: 'dnf', packaged: true }, 'sudo dnf upgrade --refresh liberation-mail'],
-    ['apt', { kind: 'deb', arch: 'x64', tool: 'apt', packaged: true }, 'sudo apt update && sudo apt install --only-upgrade liberation-mail'],
-  ])('a packaged copy (%s): the repository’s command, set up first where it isn’t', (tool, installed, command) => {
-    expect(howToGet('0.2.0', installed, { files: ALL, inRepository: true, setUp: true }).command).toBe(command)
-    expect(howToGet('0.2.0', installed, { files: ALL, inRepository: true, setUp: false }).command).toBe(`${SETUP[tool]} && ${command}`)
-  })
-
-  it('sets the repository up as its own instructions do', () => {
-    expect(SETUP.dnf).toBe('sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo')
-    expect(SETUP.apt).toBe('sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources')
   })
 
   it('a link, with no command, for an AppImage, a system without dnf or zypper, and a folder', () => {
@@ -337,17 +323,27 @@ describe('following new versions', () => {
     }
   })
 
-  it('asks GitHub alone, and shows the repository’s command where it is set up, for any tool', async () => {
+  it('asks GitHub alone, and gives a copy that isn’t packaged GitHub’s command even where the repository is set up', async () => {
+    const gh = 'https://github.com/liberation-data/mail/releases/download/v0.2.0'
     for (const [installed, command] of [
-      [{ kind: 'rpm', arch: 'x64', tool: 'dnf' }, 'sudo dnf upgrade --refresh liberation-mail'],
-      [{ kind: 'rpm', arch: 'x64', tool: 'zypper' }, 'sudo zypper refresh && sudo zypper update liberation-mail'],
-      [{ kind: 'deb', arch: 'x64', tool: 'apt' }, 'sudo apt update && sudo apt install --only-upgrade liberation-mail'],
+      [{ kind: 'rpm', arch: 'x64', tool: 'dnf', packaged: false }, `sudo dnf install ${gh}/liberation-mail-linux-x86_64.rpm`],
+      [{ kind: 'rpm', arch: 'x64', tool: 'zypper', packaged: false }, `sudo zypper install --allow-unsigned-rpm ${gh}/liberation-mail-linux-x86_64.rpm`],
+      [{ kind: 'deb', arch: 'x64', tool: 'apt', packaged: false }, `wget -O /tmp/liberation-mail.deb ${gh}/liberation-mail-linux-amd64.deb && sudo apt install /tmp/liberation-mail.deb`],
     ]) {
       const at = following({ installed, setUp: () => true })
       await at.updates.check()
       expect(at.updates.state().update.command).toBe(command)
       expect(at.asked).toEqual([LATEST])
     }
+  })
+
+  it('gives a copy unpacked elsewhere, beside the installed package and the repository, GitHub’s command', async () => {
+    const elsewhere = '/home/ada/mail'
+    const installed = installedAs({ platform: 'linux', arch: 'x64', env: {}, execPath: `${elsewhere}/liberation-mail`, resourcesPath: `${elsewhere}/resources`, read: f => ({ [MARKER]: marker('dnf'), [`${elsewhere}/resources/package-type`]: 'rpm' })[f] ?? null, exists: f => f === '/usr/bin/dnf', realpath: f => f })
+    expect(installed).toMatchObject({ tool: 'dnf', packaged: false })
+    const at = following({ installed, setUp: () => true })
+    await at.updates.check()
+    expect(at.updates.state().update.command).toMatch(/^sudo dnf install https:/)
   })
 
   describe('a packaged copy', () => {
@@ -363,8 +359,9 @@ describe('following new versions', () => {
       }
     })
 
-    it('sets the repository up first where it isn’t, still asking GitHub alone', async () => {
-      for (const [installed, command] of [[dnf, `${SETUP.dnf} && sudo dnf upgrade --refresh liberation-mail`], [apt, `${SETUP.apt} && sudo apt update && sudo apt install --only-upgrade liberation-mail`]]) {
+    it('gets today’s GitHub command where the repository isn’t set up, still asking GitHub alone', async () => {
+      const gh = 'https://github.com/liberation-data/mail/releases/download/v0.2.0'
+      for (const [installed, command] of [[dnf, `sudo dnf install ${gh}/liberation-mail-linux-x86_64.rpm`], [apt, `wget -O /tmp/liberation-mail.deb ${gh}/liberation-mail-linux-amd64.deb && sudo apt install /tmp/liberation-mail.deb`]]) {
         const at = following({ installed })
         await at.updates.check()
         expect(at.updates.state().update.command).toBe(command)

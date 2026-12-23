@@ -158,38 +158,25 @@ function repositorySetUp(tool, { folder = readFolder, read = readText } = {}) {
 }
 
 /**
- * The package repository's setup, as its README gives it (packages.liberation-data.com), for a copy that dnf or apt
- * installed from elsewhere. zypper has none: its copies are never marked (installedAs).
- */
-const SETUP = {
-  dnf: `sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://${PACKAGES_HOST}/liberation-data.repo`,
-  apt: `sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://${PACKAGES_HOST}/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://${PACKAGES_HOST}/liberation-data.sources`,
-};
-
-/**
  * How this copy of Mail gets a version: { how, command, download, page }.
  * how: 'restart' (downloaded here, installed on a restart), 'command' (one to copy and run in a terminal) or 'download'.
  * `files`: the names of the release's files; a kind whose file isn't there gets the release's page.
- * `inRepository`: the package repository's command: it is set up here, or this copy is packaged (installedAs).
- * `setUp`: the package repository is set up here; when it isn't, the repository's command starts with its setup (dnf's
- * and apt's: zypper's copies are never packaged, so never get here without it).
+ * `inRepository`: the package repository's command, for a packaged copy (installedAs) where the repository is set up:
+ * dnf's or apt's, as zypper's copies are never packaged.
  */
-function howToGet(version, { kind, arch, tool }, { files = [], inRepository = false, setUp = true } = {}) {
+function howToGet(version, { kind, arch, tool }, { files = [], inRepository = false } = {}) {
   if (!version || parseVersion(version) !== version) throw new Error('Not a version');
   const page = releasePage(version);
   const file = FILES[kind]?.[arch];
   if (!file || !files.includes(file)) return { how: 'download', command: null, download: page, page };
   if (kind === 'mac' || kind === 'win') return { how: 'restart', command: null, download: page, page };
   const download = `${releaseFolder(version)}/${file}`;
-  // A packaged copy on a computer without the repository (its package came from GitHub, say) is moved to the repository:
-  // its setup, then its upgrade.
-  const setup = inRepository && !setUp && SETUP[tool] ? `${SETUP[tool]} && ` : '';
   const command = {
-    dnf: inRepository ? `${setup}sudo dnf upgrade --refresh ${PACKAGE}` : `sudo dnf install ${download}`,
+    dnf: inRepository ? `sudo dnf upgrade --refresh ${PACKAGE}` : `sudo dnf install ${download}`,
     // The packages on GitHub aren't signed (the repository's are): dnf takes one named by its link, zypper asks to be told.
-    zypper: inRepository ? `sudo zypper refresh && sudo zypper update ${PACKAGE}` : `sudo zypper install --allow-unsigned-rpm ${download}`,
+    zypper: `sudo zypper install --allow-unsigned-rpm ${download}`,
     // In /tmp, where apt's own user can read it: from a home folder apt warns that it can't.
-    apt: inRepository ? `${setup}sudo apt update && sudo apt install --only-upgrade ${PACKAGE}` : `wget -O /tmp/${PACKAGE}.deb ${download} && sudo apt install /tmp/${PACKAGE}.deb`,
+    apt: inRepository ? `sudo apt update && sudo apt install --only-upgrade ${PACKAGE}` : `wget -O /tmp/${PACKAGE}.deb ${download} && sudo apt install /tmp/${PACKAGE}.deb`,
   }[tool];
   return command ? { how: 'command', command, download, page } : { how: 'download', command: null, download, page };
 }
@@ -292,12 +279,12 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     const same = found?.version === release.version;
     // Downloaded, on its way, or restarting into it: left as it is.
     if (found?.how === 'restart' && (['downloading', 'restarting'].includes(found.stage) || (same && found.stage === 'ready'))) return;
-    // Only GitHub is asked, never the package repository. Where the repository is set up its command is shown; a packaged
-    // copy gets it either way, after the repository's setup where it isn't. The repository carries x86_64 alone. Its index
-    // may follow GitHub's release by a few minutes: dnf's --refresh reads the index anew, and apt's update does.
-    const here = installed.tool ? setUp(installed.tool) : false;
-    const inRepository = installed.arch === 'x64' && (here || Boolean(installed.packaged && installed.tool));
-    const way = howToGet(release.version, installed, { files: release.files, inRepository, setUp: here });
+    // Only GitHub is asked, never the package repository. A packaged copy where the repository is set up gets its
+    // command; any other copy, GitHub's (a package from GitHub carries the marker too, and the repository may not serve
+    // it). The repository carries x86_64 alone. Its index may follow GitHub's release by a few minutes: dnf's --refresh
+    // reads the index anew, and apt's update does.
+    const inRepository = installed.arch === 'x64' && Boolean(installed.packaged && installed.tool) && setUp(installed.tool);
+    const way = howToGet(release.version, installed, { files: release.files, inRepository });
     if (way.how === 'restart' && !installer) way.how = 'download';
     if (!same) log(`Version ${release.version} is available (${way.how})`);
     const it = { version: release.version, ...way, stage: null, percent: null };
@@ -373,4 +360,4 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   return api;
 }
 
-module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
