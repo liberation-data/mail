@@ -41,6 +41,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -928,5 +929,36 @@ class ApiOrganisedTest {
         assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
         // Once it has gone, the event is held no longer: refused for what it is now.
         assertEquals("This event was cancelled, so nothing was sent.", change("atonce-0000000-3", eventId, 0, "bo@example.net").second["error"])
+    }
+
+    @Test
+    fun `a cancellation is answered only once its event is let go (#393)`() {
+        val sendId = "letgo-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // Letting it go fails: answered before that, it would be told as sent all the same.
+        val stuck = object : ConcurrentHashMap<String, String>() {
+            override fun remove(key: String): String? = throw IllegalArgumentException("not let go")
+        }
+        val port = ServerSocket(0).use { it.localPort }
+        val other = ApiServer(store, null, port, files = files, outbox = OnceOutbox(inner, find = { _, _, _ -> Look() }), secret = secret, changing = stuck)
+        try {
+            other.start()
+            assertEquals(500, post("""{"to":"","subject":"","text":"","html":"","sendId":"letgo-00000000-2","cancel":{"event":"$eventId","sequence":0}}""", port).first)
+            assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
+        } finally {
+            other.stop()
+        }
+    }
+
+    @Test
+    fun `a change that fails in a way Mail has no words for is answered once, and its event let go (#393)`() {
+        val sendId = "fault-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { throw IllegalArgumentException("a fault") }
+        assertEquals(500 to mapOf("error" to "Something went wrong in Mail. Try again in a moment."), change("fault-00000000-2", eventId, 0, "bo@example.net"))
+        refuse = { false }
+        assertEquals(200, change("fault-00000000-3", eventId, 0, "bo@example.net").first)
     }
 }

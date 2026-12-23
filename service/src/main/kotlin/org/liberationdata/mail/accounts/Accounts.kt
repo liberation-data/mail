@@ -2,6 +2,7 @@ package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.github.javakeyring.PasswordAccessException
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.contacts.CardDavPlace
@@ -613,6 +614,15 @@ class Accounts(
     /** What [migrate] left until the keyring is open. */
     private var moving: (() -> Unit)? = null
 
+    /**
+     * The accounts [startAll] couldn't start though the keyring is open: tried again ([Keyring.later]), and said once each.
+     * The keyring may only have been slow, or starting again, and nothing else would start them: it is open already (#391).
+     */
+    private val unstarted = HashSet<String>()
+
+    /** The accounts with a newer sign-in kept than their work has, as it couldn't be read back ([startKept]): started again though at work. */
+    private val outdated = HashSet<String>()
+
     init {
         store.aliases = { list.all().flatMapTo(HashSet()) { it.aliases } }
         keyring.changed = { now ->
@@ -622,14 +632,25 @@ class Accounts(
         }
     }
 
+    /** What [Keyring.later] does for the [unstarted]. The window is told if any starts. */
+    private fun startUnstarted() {
+        val before = runs.toMap()
+        opened()
+        if (runs.toMap() != before) store.changes.publish(Changes.Kind.ACCOUNTS, ids().toSet())
+    }
+
     /** The keyring can be read now, at the start or after it was locked: what waited for it. An account at work goes on by itself ([Keyring.await]). */
     @Synchronized
-    private fun opened() = try {
-        moving?.invoke()
-        removeLeft()
-        startAll(idle = true)
-    } catch (e: Exception) {
-        log("Starting the accounts stopped (${e.javaClass.simpleName})")
+    private fun opened() {
+        // Each by itself: a file of the first two that can't be read or written keeps no account from starting.
+        fun step(what: String, work: () -> Unit) = try {
+            work()
+        } catch (e: Exception) {
+            log("$what stopped (${e.javaClass.simpleName})")
+        }
+        step("Moving the sign-in from before into the keyring") { moving?.invoke() }
+        step("Removing what signing out left in the keyring", ::removeLeft)
+        step("Starting the accounts") { startAll(idle = true) }
     }
 
     /** Asks for the keyring to be unlocked, for a press of Unlock: what comes of it is told by itself. */
@@ -671,8 +692,13 @@ class Accounts(
         if (old == null || oldEmail == null || !old.hasNonNull("refresh_token")) return list.save(list.all())
         moving = move@{
             try {
-                if (signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
+                // Signed out of while it waited: not put back.
+                if (list.all().any { it.secretName == oldEmail.lowercase() } && signIns.putIfAbsent(oldEmail.lowercase(), old)) log("Moved the sign-in for $oldEmail from $tokenFile into the keyring")
             } catch (_: KeyringNotOpenException) {
+                return@move
+            } catch (_: PasswordAccessException) {
+                // Not said whether it has one already: moved once it is.
+                keyring.later(::startUnstarted)
                 return@move
             } catch (e: Exception) {
                 // Listed all the same: it shows as signed out, to sign in to again.
@@ -687,21 +713,25 @@ class Accounts(
 
     /**
      * Starts the work of every account signed in, or, while the keyring isn't open, has it opened, which starts them
-     * ([opened]). Never at the same time as [add] or [remove]. One that can't start (its
-     * keyring entry damaged) doesn't stop the rest; only the error's kind is logged, as its message may quote the entry.
-     * [idle]: only those with no work started.
+     * ([opened]). Never at the same time as [add] or [remove]. One that can't start (its keyring entry damaged, or not given
+     * in time) doesn't stop the rest, and is tried again ([unstarted]); only the error's kind is logged, as its message may quote the entry.
+     * [idle]: only those with no work started, or work with the sign-in before ([outdated]).
      */
     @Synchronized
     fun startAll(idle: Boolean = false) {
         // Watched for while an account is listed, or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
-        for (e in list.all()) if (!idle || !runs.containsKey(e.id)) try {
+        val before = unstarted.toSet()
+        unstarted.clear()
+        for (e in list.all()) if (!idle || !runs.containsKey(e.id) || e.id in outdated) try {
             if (signIns.get(e.secretName) != null) start(e)
         } catch (_: KeyringNotOpenException) {
             return
         } catch (x: Exception) {
-            log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). Sign in to it again.")
+            unstarted += e.id
+            if (e.id !in before) log("Couldn't start ${e.email}: its sign-in can't be read (${x.javaClass.simpleName}). ${if (keyring.rereads) "Mail tries again; if it stays so, sign" else "Sign"} in to it again.")
         }
+        if (unstarted.isNotEmpty()) keyring.later(::startUnstarted)
     }
 
     /**
@@ -736,6 +766,7 @@ class Accounts(
             runs.remove(entry.id)?.stop()
         } finally {
             runs[entry.id] = run
+            outdated -= entry.id
             run.start(sync)
         }
         startContacts(entry)
@@ -1042,13 +1073,23 @@ class Accounts(
         }
         list.update { now -> if (now.any { it.email == email }) now else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "microsoft", email = email, subjectsJoined = true))
-        try {
-            start(list.all().first { it.email == email })
-        } catch (_: KeyringNotOpenException) {
-            runs.remove(entry.id)?.stop()
-        }
+        startKept(list.all().first { it.email == email })
         log("Signed in as $email (Microsoft)")
         return all().first { it.id == entry.id }
+    }
+
+    /** The work of [entry], whose sign-in was just kept. */
+    private fun startKept(entry: AccountEntry) = try {
+        // Until its work has it ([replaceWork]).
+        outdated += entry.id
+        start(entry)
+    } catch (_: KeyringNotOpenException) {
+        // Locked just after it was kept: its work starts once that is open ([opened]), in place of any with the sign-in before.
+        runs.remove(entry.id)?.stop()
+    } catch (e: Exception) {
+        // Kept and listed, so it starts once it is given back; any work with the sign-in before goes on until then. The person is told it failed, as before.
+        keyring.later(::startUnstarted)
+        throw e
     }
 
     /**
@@ -1156,12 +1197,7 @@ class Accounts(
         list.update { now -> if (now.any { it.email == email }) now else now + AccountEntry(email) }
         val id = Ids.account(email)
         if (store.account(id) == null) store.saveAccount(AccountNode(id = id, provider = "gmail", email = email, subjectsJoined = true))
-        try {
-            start(list.all().first { it.email == email })
-        } catch (_: KeyringNotOpenException) {
-            // Locked just after it was kept: its work starts once that is open ([opened]), in place of any with the sign-in before.
-            runs.remove(id)?.stop()
-        }
+        startKept(list.all().first { it.email == email })
         log("Signed in as $email")
         return all().first { it.id == id }
     }
@@ -1214,7 +1250,7 @@ class Accounts(
         addressBooks?.signedIn(entry.id)
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
-        start(list.all().first { it.email == email })
+        startKept(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }
     }

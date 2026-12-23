@@ -173,7 +173,7 @@ class KeyringSeededTest {
             fake.locked = false
             val asked = fake.asked.get()
             until("the keyring isn't open") { call("GET", "/api/accounts").second["keyring"] == "open" }
-            until("not every account works: ${list.all().filter { accounts.run(it.id) == null }.map { it.email to runCatching { keyring.get(it.secretName) } }} ${keyring.state} ${logged}") { list.all().all { accounts.run(it.id) != null } }
+            until("not every account works: ${list.all().filter { accounts.run(it.id) == null }.map { it.email to runCatching { keyring.get(it.secretName) } }} ${keyring.state} ${logged}, after $done") { list.all().all { accounts.run(it.id) != null } }
             check(accounts.runs().size == list.all().size)
             until("left in the keyring: ${fake.entries.values.map { it.its }}, listed ${list.all().map { it.email }}") {
                 fake.entries.values.map { it.its["account"] }.toSet() == list.all().map { it.email }.toSet()

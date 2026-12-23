@@ -570,6 +570,35 @@ class ImapOutboxTest {
         assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().single().mimeMessage))
     }
 
+    @Test
+    fun `the server drops the account's other connections while a copy with files goes to Sent, and new mail doesn't wait for it (#385)`() {
+        folder("Sent")
+        for (bye in listOf(false, true)) {
+            val appending = java.util.concurrent.CountDownLatch(1)
+            val release = java.util.concurrent.CountDownLatch(1)
+            ImapProxy(slowToAppend(appending, release)).use { proxy ->
+                val c = connection(settings.copy(imapPort = proxy.port))
+                val (a, one) = attach("a.bin", 300_000)
+                val request = hello(a).copy(sendId = java.util.UUID.randomUUID().toString())
+                val out = withFiles(c)
+                val sending = aside { out.send(acct, request) }
+                try {
+                    assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                    c.store()
+                    proxy.cut(bye, spare = proxy.appending)
+                    // As the sync's next round.
+                    val read = runCatching { aside { c.folder("INBOX") { it.messageCount } }.get(10, java.util.concurrent.TimeUnit.SECONDS) }.getOrNull()
+                    assertEquals(0, read, "bye: $bye")
+                } finally {
+                    release.countDown()
+                }
+                sending.get(30, java.util.concurrent.TimeUnit.SECONDS)
+                assertEquals(listOf("a.bin" to one.toList()), filesIn(sent().last().mimeMessage))
+            }
+        }
+        assertEquals(2, sent().size)
+    }
+
     /** A message from [acct] that went before Mail was stopped, its copy in Sent not made. */
     private fun unfiled(request: SendRequest): OnceOutbox.Outcomes {
         if (store.account(acct) == null) store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))

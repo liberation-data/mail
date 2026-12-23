@@ -35,10 +35,15 @@ class ImapSignInException(
  *
  * The sync opens one folder at a time ([folder], closed after). Bodies and files ([withFolder]) keep a few folders
  * open between fetches, one command at a time on each, so opening a thread doesn't wait for a new connection.
+ *
+ * What can take minutes, reading a long file ([withFolder]) or sending one up ([upload]), is never on the sync's [store]:
+ * Angus closes every folder of a store whose connection has dropped as soon as anything is asked of it, and each close
+ * waits for what is going on in that folder, so new mail would wait too (#385, #386). Each has a store of its own, which is no more
+ * connections: a folder has one to itself either way.
  */
 class ImapConnection(
     val settings: ImapSettings,
-    /** Gives the password when a connection is made (and to the outbox, as it sends, and the drafts, for an upload's own); it is kept nowhere else here. */
+    /** Gives the password when a connection is made (and to the outbox, as it sends); kept nowhere else here but in [held]. */
     internal val password: () -> String?,
     private val connectTimeoutMillis: Int = 20_000,
     private val readTimeoutMillis: Int = 60_000,
@@ -47,19 +52,30 @@ class ImapConnection(
      * another, to a server that has just said it has too many connections.
      */
     private val putOffMillis: Long = 10_000,
+    /**
+     * How long a password turned down for a folder kept open or an upload isn't tried there again. Not for good, as for the
+     * account's own connection: that one still works, so nobody is asked to sign in again, and some servers turn down
+     * one connection too many in the words of a wrong password: longer, and no mail could be opened meanwhile.
+     */
+    private val refusedMillis: Long = 300_000,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
+    /**
+     * The password [store] was signed in to with, for as long as it is kept: folders kept open sign in with it too, so mail can
+     * still be opened once the keyring is locked again.
+     */
+    private var held: String? = null
+    private val signIn = SignIn()
+    /** Apart from [signIn], as each remembers what the server said to it: turned down here, the account's own connection may still work. */
+    private val readers = SignIn(refusedMillis)
+    private val uploads = SignIn(refusedMillis)
     /** Whether it is closed for good ([end]): its account signed out of, or signed in to again. */
     @Volatile var ended = false
         private set
-    /** A hash of the password the server last turned down, if it did. */
-    @Volatile private var refusedPassword: Int? = null
-    /** The server's last putting off of a sign-in, and when (System.nanoTime). */
-    private var putOff: Pair<ImapSignInException, Long>? = null
 
     /** The server turned down the password Mail has: nothing more comes in until the account is signed in to again. */
-    val refused: Boolean get() = refusedPassword != null
-    /** Folders kept open for bodies and files, least recently used first. */
+    val refused: Boolean get() = signIn.refusedPassword != null
+    /** Folders kept open for bodies and files, each the one folder of its own store, least recently used first. */
     private val open = LinkedHashMap<String, IMAPFolder>(4, 0.75f, true)
     private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()
 
@@ -86,29 +102,52 @@ class ImapConnection(
         return Session.getInstance(p)
     }
 
-    /** The store, connected: made now if there is none or the server dropped it. */
+    /** Makes stores, connected, and remembers what the server said to that: a password turned down for [refusedFor] milliseconds, or for good. */
+    private inner class SignIn(private val refusedFor: Long? = null) {
+        /** A hash of the password the server last turned down, if it did. */
+        @Volatile var refusedPassword: Int? = null
+            private set
+        /** When that was (System.nanoTime). */
+        private var refusedAt = 0L
+        /** The server's last putting off of a sign-in, and when (System.nanoTime). */
+        private var putOff: Pair<ImapSignInException, Long>? = null
+
+        @Synchronized
+        fun connect(password: () -> String? = this@ImapConnection.password): IMAPStore {
+            if (ended) throw ImapSignInException("Mail has signed out of ${settings.username}, or signed in to it again.", refused = false)
+            val s = session().getStore(protocol) as IMAPStore
+            val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true, noPassword = true)
+            // A password the server turned down isn't tried again every round (servers lock accounts that keep failing):
+            // only a new one, from signing in again.
+            val tried = pw.hashCode()
+            // One the account's own connection was turned down with isn't tried for the others either.
+            val again = refusedFor != null && System.nanoTime() - refusedAt >= refusedFor * 1_000_000
+            if (tried == signIn.refusedPassword || (tried == refusedPassword && !again)) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings)), refused = true)
+            putOff?.let { (why, at) -> if (System.nanoTime() - at < putOffMillis * 1_000_000) throw why }
+            try {
+                s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
+            } catch (e: MessagingException) {
+                val why = explain(e, settings)
+                if (why.refused) {
+                    refusedPassword = tried
+                    refusedAt = System.nanoTime()
+                } else if (why.putOff) putOff = why to System.nanoTime()
+                throw why
+            }
+            return s
+        }
+    }
+
+    /** The store, connected: made now if there is none or the server dropped it. Nothing long is ever done in a folder of it. */
     @Synchronized
     fun store(): IMAPStore {
-        if (ended) throw ImapSignInException("Mail has signed out of ${settings.username}, or signed in to it again.", refused = false)
-        store?.takeIf { it.isConnected }?.let { return it }
-        closeQuietly()
-        val s = session().getStore(protocol) as IMAPStore
-        val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true, noPassword = true)
-        // A password the server turned down isn't tried again every round (servers lock accounts that keep failing):
-        // only a new one, from signing in again.
-        val tried = pw.hashCode()
-        refusedPassword?.let { if (it == tried) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings)), refused = true) }
-        putOff?.let { (why, at) -> if (System.nanoTime() - at < putOffMillis * 1_000_000) throw why }
-        try {
-            s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
-        } catch (e: MessagingException) {
-            val why = explain(e, settings)
-            if (why.refused) refusedPassword = tried
-            else if (why.putOff) putOff = why to System.nanoTime()
-            throw why
+        store?.takeIf { !ended && it.isConnected }?.let { return it }
+        closeStore()
+        var asked: String? = null
+        return signIn.connect { password().also { asked = it } }.also {
+            store = it
+            held = asked
         }
-        store = s
-        return s
     }
 
     /**
@@ -129,8 +168,21 @@ class ImapConnection(
      */
     fun <T> writable(name: String, block: (IMAPFolder) -> T): T = opened(name, Folder.READ_WRITE, block)
 
-    private fun <T> opened(name: String, mode: Int, block: (IMAPFolder) -> T): T {
-        val f = store().getFolder(name) as IMAPFolder
+    /**
+     * [name] opened read-only for [block], an APPEND that can take minutes (one with files), on a connection signed in to for
+     * it alone and then closed: whatever becomes of the others, nothing of the account waits for it. Not cut off by [end].
+     */
+    fun <T> upload(name: String, block: (IMAPFolder) -> T): T {
+        val own = uploads.connect()
+        return try {
+            opened(name, Folder.READ_ONLY, block, own)
+        } finally {
+            runCatching { own.close() }
+        }
+    }
+
+    private fun <T> opened(name: String, mode: Int, block: (IMAPFolder) -> T, on: IMAPStore = store()): T {
+        val f = on.getFolder(name) as IMAPFolder
         f.open(mode)
         try {
             return block(f)
@@ -166,6 +218,7 @@ class ImapConnection(
                     uses.remove(f)
                     if (open[name] === f) open.remove(name)
                 }
+                shut(f)
             }
         }
         error("unreachable")
@@ -191,11 +244,12 @@ class ImapConnection(
     }
 
     /**
-     * Closes a folder kept open no longer, once what is being read in it is. Never under this connection's lock, which a
-     * sync round takes: new mail would wait for a long file (#376).
+     * Closes a folder kept open no longer, and its store, once what is being read in it is. Never under this connection's lock,
+     * which a sync round takes: new mail would wait for a long file (#376).
      */
     private fun shut(f: IMAPFolder) {
         runCatching { synchronized(f) { f.close(false) } }
+        runCatching { f.store.close() }
     }
 
     /** [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. */
@@ -212,8 +266,13 @@ class ImapConnection(
     @Synchronized
     private fun openFolder(name: String, old: MutableList<IMAPFolder>): IMAPFolder {
         open[name]?.let { return it }
-        val f = store().getFolder(name) as IMAPFolder
-        f.open(Folder.READ_ONLY)
+        val own = readers.connect { held ?: password() }
+        val f = try {
+            (own.getFolder(name) as IMAPFolder).apply { open(Folder.READ_ONLY) }
+        } catch (e: Exception) {
+            runCatching { own.close() }
+            throw e
+        }
         open[name] = f
         // At most two kept open: servers limit connections, and the sync needs one of its own.
         while (open.size > 2) {
@@ -226,16 +285,21 @@ class ImapConnection(
     }
 
     @Synchronized
-    private fun closeQuietly() {
-        open.values.forEach { runCatching { it.close(false) } }
-        open.clear()
-        uses.clear()
+    private fun closeStore() {
         runCatching { store?.close() }
         store = null
+        held = null
     }
 
-    /** Closes it; the next use connects again. Waits for what is being read or written on it, however long that takes. */
-    override fun close() = closeQuietly()
+    /** Closes it; the next use connects again. Waits for what is being read or written on it ([upload] aside), however long that takes. */
+    override fun close() {
+        val kept = synchronized(this) {
+            closeStore()
+            uses.clear()
+            open.values.toList().also { open.clear() }
+        }
+        kept.forEach(::shut)
+    }
 
     /** [close], for good: what still runs on it ends, and can't connect again with the password of a later sign-in. */
     fun end() {
