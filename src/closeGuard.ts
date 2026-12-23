@@ -14,9 +14,15 @@ export function guardClose(id: string, mayClose: () => boolean): () => void {
   }
 }
 
-/** [close], asking each window's guard first. */
+/** [close], asking each window's guard first. One that throws closes it: a window can always be closed. */
 export const askingFirst =
   (close: (id: string) => void) =>
   (id: string): void => {
-    if (guards.get(id)?.() !== false) close(id)
+    let may = true
+    try {
+      may = guards.get(id)?.() !== false
+    } catch (e) {
+      console.error(e)
+    }
+    if (may) close(id)
   }
