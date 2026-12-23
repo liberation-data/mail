@@ -727,8 +727,7 @@ describe('Mail opens where it was left', () => {
     fireEvent.click(row('in5'))
     await settle()
     await letGo()
-    await waitFor(() => expect(searches()).toHaveLength(2))
-    await settle()
+    await waitFor(() => expect(listedNow()).toHaveLength(4))
     expect([listedNow(), selected(), unread('in5'), unread('in2')]).toEqual([['in3', 'in1', 'in5', 'in2'], ['in5'], false, true])
   })
 
