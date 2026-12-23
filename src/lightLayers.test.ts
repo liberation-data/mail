@@ -46,11 +46,24 @@ describe('links on light’s layers', () => {
   })
 
   it('read at 4.5:1 or more on the white list, the band and the recess', () => {
-    expect(deskCss).toMatch(/--desk-link: var\(--desk-link-ink, var\(--desk-focus-ring\)\);/)
-    expect(mailCss).not.toMatch(/--desk-link-ink:/)
+    // Desk 0.85.0: --desk-word-ink is set only on GNOME's menu bar (its ink there); in a window the link is the ring's colour.
+    expect(deskCss).toMatch(/--desk-link: var\(--desk-word-ink, var\(--desk-link-ink, var\(--desk-focus-ring\)\)\);/)
+    expect(mailCss).not.toMatch(/--desk-(link|word)-ink:/)
     const link = deskFocusRing('light')
     for (const ground of [deskToken('surface'), deskToken('band'), deskToken('recess')]) {
       expect(contrast(link, ground)).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+})
+
+describe('marks in the accent', () => {
+  // Desk 0.85.0 (#446): an app's own mark paints --desk-accent-mark, which holds 3:1 on every opaque ground for any accent.
+  it('are Desk’s accent mark: the unread dot, the summary’s, a quote’s and an invitation’s edge, the drop outline, the answer given', () => {
+    expect(css).toMatch(/--mail-unread: var\(--desk-accent-mark\);/)
+    for (const selector of ['.summary p', '.mail-quote', '.attached-drop', '.invite', ".invite-buttons [aria-pressed='true']"]) {
+      const body = rule(selector)
+      expect(body, selector).toMatch(/border[a-z-]*: [^;]*var\(--desk-accent-mark\);/)
+      expect(body, selector).not.toMatch(/border[a-z-]*: [^;]*var\(--desk-accent\)/)
     }
   })
 })

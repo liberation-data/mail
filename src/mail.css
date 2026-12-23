@@ -5,7 +5,8 @@
   --mail-flag: #f29a1f;
   /* The flag drawn on a row: its hue, dark enough on light's white to be seen (3.5:1, where the flag's own is 2.2:1). */
   --mail-flag-mark: #c37902;
-  --mail-unread: var(--desk-accent);
+  /* The unread dot is a mark: Desk's accent mark, which holds 3:1 on every opaque ground for any accent (HIG §2). */
+  --mail-unread: var(--desk-accent-mark);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
   /* Dark's sidebar, under Desk's recessed ground, which is see-through in dark (desk#391). */
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
@@ -812,7 +813,7 @@ textarea {
   padding: var(--desk-space-3) var(--desk-space-4);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
-  border-inline-start: 3px solid var(--desk-accent);
+  border-inline-start: 3px solid var(--desk-accent-mark);
 }
 
 .messages {
@@ -1070,7 +1071,7 @@ textarea {
 .mail-quote {
   margin: 0 0 var(--desk-space-3);
   padding-inline-start: var(--desk-space-3);
-  border-inline-start: 2px solid var(--desk-accent);
+  border-inline-start: 2px solid var(--desk-accent-mark);
   color: var(--desk-muted);
 }
 
@@ -1925,7 +1926,7 @@ button.attached-open:focus-visible {
   display: grid;
   place-content: center;
   pointer-events: none;
-  border: 2px dashed var(--desk-accent);
+  border: 2px dashed var(--desk-accent-mark);
   border-radius: var(--desk-control-radius);
   background: color-mix(in srgb, var(--desk-surface) 80%, transparent);
 }
@@ -2430,7 +2431,7 @@ button.attached-open:focus-visible {
   margin-block-end: var(--desk-space-3);
   padding: var(--desk-space-3) var(--desk-space-4);
   border: 1px solid var(--desk-rule);
-  border-inline-start: 3px solid var(--desk-accent);
+  border-inline-start: 3px solid var(--desk-accent-mark);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 6%, var(--desk-surface));
 }
@@ -2521,7 +2522,7 @@ button.attached-open:focus-visible {
 /* The answer given: pressed, so it reads as chosen without words being the only sign (the line below says it too). */
 .invite-buttons [aria-pressed='true'] {
   background: color-mix(in srgb, var(--desk-accent) 18%, var(--desk-surface));
-  border-color: var(--desk-accent);
+  border-color: var(--desk-accent-mark);
   font-weight: 600;
 }
 
