@@ -12,7 +12,7 @@ import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubjec
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
-import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
+import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
 import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
 import type { DraftInput } from './drafts'
@@ -338,6 +338,11 @@ const UNNAMED_MS = 12 * 3600_000
 
 /** Said below what is written while the draft is too large to keep (#445): the service's limit (MOST_DRAFT_BYTES). */
 export const TOO_LARGE = 'This draft is too large to save: it has over 10 MB of text. Shorten it, or attach the long part as a file.'
+/**
+ * Said as Send is pressed on one too large to send. Its text goes twice, as words and as they look, so one that can still
+ * be saved may be too large to send.
+ */
+export const TOO_LARGE_TO_SEND = 'Not sent. This message has too much text to send. Shorten it, or attach the long part as a file.'
 /** Asked as its window closes then. */
 export const CLOSE_TOO_LARGE = 'Mail can’t keep a draft with over 10 MB of text. If you close this window, what wasn’t saved will be lost.'
 
@@ -1010,6 +1015,22 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
 
+  /** The message as it would go now. */
+  const outgoing = () => ({
+    to,
+    ...(cc.trim() ? { cc } : {}),
+    ...(bcc.trim() ? { bcc } : {}),
+    subject,
+    text: body.current?.text() ?? '',
+    html: written() ?? html.current ?? '',
+    sendId: sendId.current,
+    draft: draftId.current,
+    ...(files.rows.length ? { attachments: files.kept() } : {}),
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(from ? { account: from } : {}),
+    ...(fromAddress ? { fromAddress } : {}),
+  })
+
   /*
    * Send closes the window: the message waits in the Outbox, with Undo, and goes from there (outbox.ts), so
    * nothing holds this window open while it is sent. Undo, or Edit on one not sent, reopens it here as it was.
@@ -1089,6 +1110,8 @@ export function Compose() {
     if (!waiting) lookForUnnamed()
     if (filesComing()) return wait()
     if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
+    // The service would refuse it, with this window closed (#454).
+    if (overLimit(JSON.stringify(outgoing()))) return refuse(TOO_LARGE_TO_SEND)
     const blank = body.current ? blankOf(subject, body.current.view.state.doc, files.rows.length > 0) : null
     if (blank && !answeredBlank.current) {
       setBlankAsked(blank)
@@ -1160,7 +1183,6 @@ export function Compose() {
     }
     if (!waiting) playSound('sent')
     if (waiting && leftOut && leftOut !== told.current) toast.show({ message: leftOut })
-    const editor = body.current
     takenBack.delete(sendId.current)
     // Kept as it was sent, open, until the send succeeds: Mail stopping before then opens it again at the next start.
     finished.current = true
@@ -1171,20 +1193,7 @@ export function Compose() {
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
     outbox.add({
-      message: {
-        to,
-        ...(cc.trim() ? { cc } : {}),
-        ...(bcc.trim() ? { bcc } : {}),
-        subject,
-        text: editor?.text() ?? '',
-        html: html.current ?? '',
-        sendId: sendId.current,
-        draft: draftId.current,
-        ...(files.rows.length ? { attachments: files.kept() } : {}),
-        ...(inReplyTo ? { inReplyTo } : {}),
-        ...(from ? { account: from } : {}),
-        ...(fromAddress ? { fromAddress } : {}),
-      },
+      message: outgoing(),
       route: keptRoute,
       // A message to Cc or Bcc alone is shown by who it goes to there.
       toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),

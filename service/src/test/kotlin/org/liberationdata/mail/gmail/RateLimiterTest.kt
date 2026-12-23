@@ -159,9 +159,11 @@ class DeadlineTest {
     fun `at a very low pace a reply still goes in its 45 s while bodies are fetched`() {
         val l = GmailClient.newLimiter(1.0, { time.now }, time::sleep)
         var over = false
-        time.start { while (!over) l.acquire(60) }
+        // A whole conversation at a time: the dearest call the background makes.
+        time.start { while (!over) l.acquire(GmailCall.THREADS_GET_FULL.units) }
         time.start {
-            time.sleep(600_000)
+            // Just after one of them, when the least is left.
+            time.sleep(621_000)
             val until = time.now + 45_000_000_000
             // The draft's copy and the message answered are read first.
             val went = listOf(20, 20, 100).all { l.acquire(it, until) { true } }

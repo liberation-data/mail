@@ -55,6 +55,7 @@ class GmailCostTest {
             Triple("messages.untrash", 5) { gmail.untrashMessage("a1") },
             Triple("messages.send", 100) { gmail.send(mail, null) },
             Triple("threads.get, minimal", 40) { gmail.threadLabels("a1") },
+            Triple("threads.get, full", 120) { gmail.threadFull("a1") },
             Triple("threads.modify", 10) { gmail.modifyThread("a1", add = label) },
             Triple("threads.trash", 20) { gmail.trashThread("a1") },
             Triple("threads.untrash", 10) { gmail.untrashThread("a1") },
