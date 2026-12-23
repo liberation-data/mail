@@ -108,7 +108,11 @@ class ImapDrafts(
             h.copy(id = ImapFolders.providerId(FolderRole.DRAFTS, f.uidValidity, made)) to (others.isEmpty() && !before)
         } ?: return@call null
         // Sent by another app, the copy is gone from here as well.
-        if (alone && !sentHas(h.messageId)) return@call made
+        if (alone && !sentHas(h.messageId)) {
+            // The older copy may have been marked \Deleted and no more: left so, without UIDPLUS none after it could be expunged.
+            changing { removeUid(name, h) }
+            return@call made
+        }
         changing { removeUid(name, made) }
         null
     }
@@ -170,8 +174,17 @@ class ImapDrafts(
             m.mail.failure?.let { throw it }
             if (m.mail.hasFiles && tooLarge(e)) throw CopyTooLarge()
             throw e
-        } ?: connection.folder(f.fullName) { now -> find(now, messageId)?.let { now.uidValidity to it } } ?: throw java.io.IOException("the copy wasn't found after APPEND")
+        } ?: made(f, messageId) ?: throw java.io.IOException("the copy wasn't found after APPEND")
         return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, made.first, made.second), null, messageId)
+    }
+
+    /**
+     * The UIDVALIDITY and UID of the message just APPENDed to [f], by its Message-ID: looked for on the same connection, as the
+     * account may be signed out of by now, after a NOOP, for the server to say it is there.
+     */
+    private fun made(f: IMAPFolder, messageId: String): Pair<Long, Long>? {
+        f.doCommand { it.noop() }
+        return find(f, messageId)?.let { f.uidValidity to it }
     }
 
     private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }

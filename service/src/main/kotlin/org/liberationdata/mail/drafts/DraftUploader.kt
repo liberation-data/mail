@@ -342,8 +342,8 @@ class DraftUploader(
         val c = store.draftCopy(id, account) ?: return null
         val version = c.making ?: return c
         val now = c.handle()?.let { server.unanswered(it, version) }
-        // Its rev stays the older one's: it is copied again, whatever went.
-        if (store.updateDraftCopy(c) { it.copy(serverId = now?.id ?: it.serverId, making = null) } && now != null) forgetStored(now)
+        // Its rev stays the older one's: it is copied again, whatever went. What the new version says wasn't kept: not what the older one did.
+        if (store.updateDraftCopy(c) { if (now == null) it.copy(making = null) else it.copy(serverId = now.id, says = null, making = null) } && now != null) forgetStored(now)
         return store.draftCopy(id, account)
     }
 
@@ -410,11 +410,11 @@ class DraftUploader(
         if (stopped || refused) throw java.io.IOException("the drafts are busy")
         if (!lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) return if (stillAsOpened(id, opened)) Opened.SAME else throw java.io.IOException("the drafts are busy")
         try {
-            val c = if (tookOne(id)) settled(id) else store.draftCopy(id, account)
-            val h = c?.handle()?.takeIf { it.id != null }
             // Taken before that was noted: its message went from here as it was. A copy Mail made (or none) doesn't say it was.
-            if (c?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
-            if (h != null && tookOne(id)) {
+            if (store.draftCopy(id, account)?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
+            val c = if (tookOne(id)) settled(id) else null
+            val h = c?.handle()?.takeIf { it.id != null }
+            if (h != null) {
                 val state = server.state(h)
                 val theirs = if (state == CopyState.CHANGED) server.changed(h) else null
                 noteAdopted(id, h, state)

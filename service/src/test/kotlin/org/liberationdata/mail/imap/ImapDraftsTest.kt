@@ -118,7 +118,7 @@ class ImapDraftsTest {
     private fun copy(draftId: String = id) = store.draftCopy(draftId, acct)
 
     /** A draft another app put in Drafts, its Message-ID [messageId]. */
-    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null) {
+    private fun elsewhere(subject: String, messageId: String, flags: Flags = Flags(Flags.Flag.DRAFT), bcc: String? = null, file: Boolean = false, replyTo: String? = null, without: Boolean = false) {
         val m = MimeMessage(session).apply {
             setFrom(InternetAddress(email))
             setRecipients(Message.RecipientType.TO, "tess@example.com")
@@ -136,7 +136,7 @@ class ImapDraftsTest {
                 setText("written on the phone")
             }
             saveChanges()
-            setHeader("Message-ID", messageId)
+            if (without) removeHeader("Message-ID") else setHeader("Message-ID", messageId)
         }
         folder("Drafts").appendMessage(m, flags, Date())
     }
@@ -782,8 +782,48 @@ class ImapDraftsTest {
             assertEquals(2, copy()!!.rev, told)
             assertNull(copy()!!.making, told)
             assertEquals(messageId, copy()!!.messageId, told)
+            // Nor is one left marked deleted: without UIDPLUS, none after it could be expunged either.
+            assertEquals(1, folder("Drafts").messages.size, told)
             sync()
             assertEquals(0, listed(), told)
+        }
+    }
+
+    @Test
+    fun `words put back as the older version had them, the newer one's lost answer looked for since - the copy says them again (#388)`() = losing(files = true) { proxy, up, _ ->
+        proxy.losesAnswerTo = "EXPUNGE"
+        saveWithFile(2, "Other words")
+        up.round()
+        saveWithFile(3, "Draft 1")
+        up.round(all = true)
+        fun words(p: jakarta.mail.Part): String = when (val c = p.content) {
+            is jakarta.mail.Multipart -> (0 until c.count).joinToString { words(c.getBodyPart(it)) }
+            else -> c.toString()
+        }
+        val there = words(MimeMessage(session, java.io.ByteArrayInputStream(java.io.ByteArrayOutputStream().also { drafts().single().mimeMessage.writeTo(it) }.toByteArray())))
+        assertTrue("Draft 1" in there && "Other words" !in there, there)
+        assertEquals(3, copy()!!.rev)
+    }
+
+    @Test
+    fun `a draft taken from another app is as it was opened, a new version's answer lost - also one with no Message-ID, or taken before that was noted (#388)`() {
+        for (messageId in listOf("<phone-1@example.com>", null)) for (noted in listOf(true, false)) for (what in listOf("APPEND", "EXPUNGE")) losing(files = false) { proxy, up, _ ->
+            val told = "$what, $messageId, noted: $noted"
+            elsewhere("From the phone", messageId ?: "<none@example.com>", without = messageId == null)
+            sync()
+            val phone = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+            val other = "d0000000-0000-4000-8000-000000000002"
+            fun edit(rev: Long) = store.saveDraftIfNewer(DraftNode(id = other, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Edited $rev", html = "<p>edited</p>", open = true, modifiedAt = 0, adopt = phone.id))
+            proxy.losesAnswerTo = what
+            edit(1)
+            up.round(all = true)
+            assertNotNull(copy(other)!!.making, told)
+            if (!noted) store.execForTest("MATCH (d:Draft {id: '$other'}) SET d.adopted = NULL")
+            // A draft taken before that was noted is told from Mail's own by its Message-ID, so one with none can't be.
+            if (noted || messageId != null) assertTrue(up.asOpened(other, phone.id, phone.messageId).same, told)
+            up.round(all = true)
+            assertEquals(setOf("Plans", "Edited 1"), drafts().map { it.mimeMessage.subject }.toSet(), told)
+            assertEquals(2, drafts().size, told)
         }
     }
 
@@ -833,14 +873,16 @@ class ImapDraftsTest {
     }
 
     @Test
-    fun `signed out of as a new version with a file goes up, one draft is left there (#388)`() {
+    fun `signed out of as a new version with a file goes up, one draft is left there (#388)`() = listOf(emptySet(), setOf("UIDPLUS")).forEach { lacking ->
+        store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy DETACH DELETE n")
+        folder("Drafts").deleteAllMessages()
         val up = filing()
         saveWithFile(1)
         up.round()
         val signedOut = java.util.concurrent.CountDownLatch(1)
         ImapProxy(green.imap.port).use { proxy ->
             val going = ImapConnection(settings.copy(imapPort = proxy.port), { password })
-            val server = ImapDrafts(going, store, acct)
+            val server = ImapDrafts(going, store, acct, lacking = lacking)
             val m = org.liberationdata.mail.gmail.Outgoing.written(
                 org.liberationdata.mail.gmail.OutgoingMessage(
                     from = Address(email, null), to = emptyList(), subject = "Plans, again", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true,
