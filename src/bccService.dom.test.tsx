@@ -662,6 +662,16 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       expect(outbox.items).toHaveLength(0)
     })
 
+    it('Show sent message, that not to be had: said, and the draft isn’t sent', async () => {
+      sent = { sent: true, message: { id: LATEST, thread: `gmail:${ADA}:t:gone` } }
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await press(await asks(), 'Show sent message')
+      expect(await screen.findByText('Mail couldn’t open the sent message. Look for it in Sent.')).toBeTruthy()
+      expect(form()).not.toBeNull()
+      expect(outbox.items).toHaveLength(0)
+    })
+
     it('its message not here: Cancel is the default, with nothing to show', async () => {
       sent = { sent: true, message: null }
       const { form } = await openKept(keptDraft(''))
@@ -741,6 +751,21 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       fireEvent.submit(form())
       await waitFor(() => expect(outbox.items).toHaveLength(1))
       expect(looks()).toHaveLength(0)
+    })
+
+    it('discarded while it is asked about, it isn’t sent, nor asked about', async () => {
+      let answer = () => {}
+      sent = { sent: true, message: null, held: new Promise(r => (answer = r)) }
+      const { form, outbox } = await openKept(keptDraft(''))
+      fireEvent.submit(form())
+      await settle()
+      await press(form(), 'Discard')
+      answer()
+      await settle()
+      expect(outbox.items).toHaveLength(0)
+      expect(screen.queryByRole('dialog', { name: 'This may have been sent already' })).toBeNull()
+      expect(screen.queryByText('Not sent. The message is in Drafts.')).toBeNull()
+      expect(asked.some(a => a.startsWith('DELETE /api/drafts/'))).toBe(true)
     })
 
     it('closed while it is asked about, it isn’t sent, and that is said', async () => {

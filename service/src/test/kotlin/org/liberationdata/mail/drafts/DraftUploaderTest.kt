@@ -1359,6 +1359,65 @@ class DraftUploaderTest {
         assertTrue(uploader.asOpened(id, m.id).same)
     }
 
+    /** What another device sent, as the sync brings it: under a Message-ID of its own (#179). */
+    private fun sentThere(pid: String, at: Long = now) = store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(pid, "t-$pid", listOf("SENT"), "s", at, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "tess@example.org", "subject" to "Secret plans", "message-id" to "<$pid@example.org>")))))
+
+    @Test
+    fun `sent from another device, then given files here its copy can't have, it is still asked about (#179)`() {
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        copies.clear()
+        sentThere("phone")
+        // Its copy is no longer wanted, so it is let go of before Send could look at it.
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, attachments = listOf("f1")))
+        uploader.round()
+        assertNull(copy()!!.messageId)
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `given files here its copy can't have, a copy Mail removes itself is no sign it was sent (#179)`() {
+        save(1)
+        uploader.round(all = true)
+        now += 5 * 60_000
+        sentThere("other")
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, attachments = listOf("f1")))
+        uploader.round()
+        assertTrue(copies.isEmpty())
+        assertNull(uploader.sentElsewhere(id))
+    }
+
+    @Test
+    fun `discarded, its copy found gone as that is removed, then undone, it is still asked about (#179)`() {
+        save(1, open = false)
+        uploader.round()
+        now += 5 * 60_000
+        copies.clear()
+        store.removeDraft(id, DraftTombstoneNode.DISCARDED, rev = 1)
+        uploader.round()
+        save(2, open = false)
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
+    @Test
+    fun `its first copy only deleted there, a later one sent there days after is still found (#179)`() {
+        save(1, open = false)
+        uploader.round()
+        now += 5 * 60_000
+        copies.clear()
+        assertNull(uploader.sentElsewhere(id))
+        now += 5 * 60_000
+        save(2, open = false)
+        uploader.round()
+        assertEquals(1, copies.size)
+        now += 3 * 24 * 60 * 60_000L
+        copies.clear()
+        sentThere("phone")
+        assertEquals(Ids.message(acct, "phone"), uploader.sentElsewhere(id)?.message)
+    }
+
     @Test
     fun `asked before a send with its server not reached, it throws (#347)`() {
         val m = elsewheres()

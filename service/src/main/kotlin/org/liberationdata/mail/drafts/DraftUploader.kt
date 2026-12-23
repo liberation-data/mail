@@ -558,7 +558,13 @@ class DraftUploader(
         // Undone, or signed out of, while it was asked.
         if (copied(id) != null || store.draftCopy(id, account) != c) return
         // Going from another account or with files now, still in a window, or discarded and perhaps undone: Compose is to know if it was changed there.
-        if (tookOne(id)) c.handle()?.takeIf { it.id != null }?.let { noteAdopted(id, it, server.state(it)) }
+        // Still here, with files its copy can't have: if that was sent there, Send is to ask, and couldn't once it is let go (#179).
+        val here = mine(id)
+        if (here != null || tookOne(id)) c.handle()?.takeIf { it.id != null }?.let { h ->
+            val state = server.state(h)
+            noteAdopted(id, h, state)
+            if (here != null) noteGone(c, here, state)
+        }
         // Left there if it was changed elsewhere: the server's own draft from now on.
         val theirs = c.handle()?.let { server.remove(it); server.changed(it) }
         store.transaction {
