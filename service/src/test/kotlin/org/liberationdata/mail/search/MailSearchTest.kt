@@ -444,6 +444,8 @@ class MailSearchTest {
             MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",
             MailStore.MESSAGES_IN_SPANS to "MessageaccounttimeSpan",
             MailStore.FILES_IN_SPANS to "AttachmentaccounttimeSpan",
+            MailStore.SENT_IN_SPANS to "MessageaccounttimeSpan",
+            MailStore.SENT_WITHIN to "Messageaccount",
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",

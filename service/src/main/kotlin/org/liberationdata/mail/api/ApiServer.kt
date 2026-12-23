@@ -146,6 +146,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
+ *   GET /api/drafts/<id>/sent     before a draft is sent: whether another device may have sent it already (#179), and as which message
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
@@ -306,6 +307,8 @@ data class DraftJson(
     val openedFrom: String? = null,
     /** Given back only: why it has no copy in its account's Drafts, in words to show, when its files are too large for one (#157). */
     val keptHere: String? = null,
+    /** Given back only: another device may have sent it (#179, [DraftNode.sentAs]). Its row says so, and Send asks first. */
+    val maybeSent: Boolean = false,
 )
 /** A file to send: its name made safe, its type and `kind` ([FileKind]) as the service found them. */
 data class OutgoingJson(val id: String, val name: String, val type: String, val size: Long, val kind: String)
@@ -871,6 +874,7 @@ class ApiServer(
             return send(ex, 200, mapOf("drafts" to store.drafts().map { it.json() }))
         }
         if (rest.endsWith("/opened") && DRAFT_ID.matches(rest.removeSuffix("/opened"))) return opened(ex, rest.removeSuffix("/opened"))
+        if (rest.endsWith("/sent") && DRAFT_ID.matches(rest.removeSuffix("/sent"))) return sentElsewhere(ex, rest.removeSuffix("/sent"))
         if (!DRAFT_ID.matches(rest)) return send(ex, 404, mapOf("error" to "no such draft"))
         when (ex.requestMethod) {
             "GET" -> store.draft(rest)?.takeUnless(store::hasGone)?.let { send(ex, 200, it.json()) } ?: send(ex, 404, mapOf("error" to "no such draft"))
@@ -957,6 +961,17 @@ class ApiServer(
         send(ex, 200, mapOf("same" to now.same, "changed" to now.changed, "latest" to now.latest?.let { id -> store.messages(listOf(id)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
     }
 
+    /**
+     * GET /api/drafts/<id>/sent: before Compose sends draft [id], whether another device may have sent it (#179). `sent`, and
+     * `message`, what it was most likely sent as, with its thread, or null when that isn't here. Not sent, for all Mail knows, when its server can't be asked.
+     */
+    private fun sentElsewhere(ex: HttpExchange, id: String) {
+        if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
+        val account = store.draft(id)?.account?.takeIf { it in shown() }
+        val found = account?.let { accounts?.draftSentElsewhere(it, id) }
+        send(ex, 200, mapOf("sent" to (found != null), "message" to found?.message?.let { store.messages(listOf(it)).firstOrNull() }?.let { mapOf("id" to it.id, "thread" to it.threadId) }))
+    }
+
     /** 502: [account]'s server couldn't be asked about a draft made elsewhere, as [e] says; `signIn` when it won't be until the person signs in again, which `error` says then (#364). */
     private fun notAsked(ex: HttpExchange, account: String, e: Exception) {
         val service = accounts?.serviceOf(account) ?: "the mail server"
@@ -979,7 +994,7 @@ class ApiServer(
         to = to, cc = cc, bcc = bcc, subject = subject, html = html, attachments = attachments, sendId = sendId, open = open, modifiedAt = modifiedAt,
         bccFrom = bccFrom ?: adopt.orEmpty(), fromAddress = fromAddress,
         adopt = adopt?.takeIf { account != null && adopted != DraftNode.APART && store.draftCopy(id, account) == null }, openedFrom = adopt,
-        keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) },
+        keptHere = account?.let { accounts?.run(it)?.drafts?.keptHere(this) }, maybeSent = sentAs != null,
     )
 
     private fun OutgoingFileNode.json() = OutgoingJson(id, name, type, size, kind.json)

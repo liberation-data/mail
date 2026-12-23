@@ -485,7 +485,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
         val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles,
+            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
@@ -499,6 +500,32 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
         draft(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
             ?: draftTombstone(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /**
+     * Notes that draft [id]'s copy, made at [from], was found gone at [at] ([DraftNode.goneFrom], #179): on its tombstone once it
+     * is discarded, for an Undo. The earliest such copy's time stays. [sent]: its message is in Sent for certain.
+     */
+    fun noteGone(id: String, from: Long, at: Long, sent: Boolean = false): Unit = transaction {
+        val known = if (sent) DraftNode.SOMEWHERE else null
+        draft(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** Notes [message], in Sent, as what draft [id] was most likely sent as ([DraftNode.sentAs]). */
+    fun noteSentAs(id: String, message: String): Unit = transaction {
+        draft(id)?.let { gom.save(it.copy(sentAs = message), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** A message in Sent, as far as a draft is told by it: who it went to (To and Cc) and its subject. */
+    data class SentMessage(val id: String, val subject: String?, val to: List<String>)
+
+    /** [account]'s messages in Sent from [since] and before [until], newest first (#179). */
+    fun sentBetween(account: String, since: Long, until: Long): List<SentMessage> {
+        val spans = (TimeSpans.of(until) downTo TimeSpans.of(since)).toList()
+        val found = if (timeSpansKept) rows(SENT_IN_SPANS, within(listOf(account), since, until) + ("spans" to spans)) else rows(SENT_WITHIN, within(listOf(account), since, until))
+        return found.filter { isSent((it["labels"] as? List<*>).orEmpty().map(Any?::toString)) }
+            .map { m -> SentMessage(m["id"] as String, m["subject"] as String?, listOf("to", "cc").flatMap { (m[it] as? List<*>).orEmpty().map(Any?::toString) }) }
     }
 
     /** The store id of the version Mail made of draft [id], made elsewhere, by flagging it ([DraftVersionNode]); else [id]. */
@@ -596,6 +623,8 @@ class MailStore(private val file: Path) : AutoCloseable {
                 at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
                 adopted = if (kept != null) kept.adopted else before?.adopted, changedTo = if (kept != null) kept.changedTo else before?.changedTo,
                 tookFiles = if (kept != null) kept.tookFiles else before?.tookFiles,
+                goneFrom = if (kept != null) kept.goneFrom else before?.goneFrom, goneAt = if (kept != null) kept.goneAt else before?.goneAt,
+                sentAs = if (kept != null) kept.sentAs else before?.sentAs,
             ),
         )
         kept != null
@@ -2857,6 +2886,15 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val MESSAGES_IN_SPANS =
             "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) " +
                 "WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC"
+
+        private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
+            "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"
+
+        /** [sentBetween]. */
+        internal const val SENT_IN_SPANS = "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) $WHICH_SENT"
+
+        /** [sentBetween], in a store whose spans aren't kept yet. */
+        internal const val SENT_WITHIN = "UNWIND \$accounts AS account MATCH (m:Message {account: account}) $WHICH_SENT"
 
         private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
             "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"

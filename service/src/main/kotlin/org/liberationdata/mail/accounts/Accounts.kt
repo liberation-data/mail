@@ -313,7 +313,7 @@ class AccountRun(
         }
         threads.forEach(Thread::start)
         idle?.start()
-        drafts?.start(askRound = { syncSoon() })
+        drafts?.start(askRound = { syncSoon() }, awaitRound = ::awaitRound)
     }
 
     private fun worker(name: String, work: () -> Unit) = Thread({
@@ -344,6 +344,14 @@ class AccountRun(
             content.retryNow()
         }
         return round
+    }
+
+    /** A round now, waited for, [millis] at most. None while the keyring is locked or the provider turned the last one away: no round comes, and [checkNow] is told when a keyring is open. */
+    internal fun awaitRound(millis: Long) {
+        if (problem?.waits == true) return
+        val round = checkNow() ?: return
+        val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis)
+        while (!checked(round) && System.nanoTime() < until) Thread.sleep(50)
     }
 
     /** Whether the [round] that [checkNow] gave is over, or won't come to anything: its server still doesn't answer. */
@@ -962,6 +970,9 @@ class Accounts(
      */
     fun draftAsOpened(account: String, id: String, opened: String?, messageId: String?): DraftUploader.Opened =
         (runs[account]?.drafts ?: throw java.io.IOException("not connected")).asOpened(id, opened, messageId)
+
+    /** Before draft [id] of [account] is sent: whether another device may have sent it ([DraftUploader.sentElsewhere], #179); null too when its account isn't connected. */
+    fun draftSentElsewhere(account: String, id: String): DraftUploader.SentElsewhere? = runs[account]?.drafts?.sentElsewhere(id)
 
     /** Before the discarded draft [id] of [account] is kept again (Undo): whether another device sent it ([DraftUploader.lookForSent]). */
     fun lookForSentDraft(account: String, id: String) = runs[account]?.drafts?.lookForSent(id)

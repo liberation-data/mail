@@ -72,6 +72,14 @@ describe('Drafts: those written here', () => {
     for (const id of described.flat()) expect(html).toContain(`id="${id}"`)
   })
 
+  it('says one may have been sent from another device, and describes its button by it (#179)', async () => {
+    const { text, html } = await place([draft({ id: 'a-0000000000000001', subject: 'Plans', maybeSent: true }), draft({ id: 'b-0000000000000001', subject: 'Lunch', maybeSent: false })])
+    expect(text.match(/May have been sent from another device/g)).toHaveLength(1)
+    const described = [...html.matchAll(/aria-label="Open draft" aria-describedby="([^"]+)"/g)].map(m => m[1]!.split(' '))
+    expect(described.map(d => d.length).sort()).toEqual([2, 3])
+    for (const id of described.flat()) expect(html).toContain(`id="${id}"`)
+  })
+
   it('names a row’s button in the app’s words, never the draft’s, which describe it instead (HIG §6)', async () => {
     const { html } = await place([draft({ id: 'a-0000000000000001', to: 'Tess Calder <tess@example.org>', subject: 'Saturday' })])
     const open = html.match(/<button[^>]*class="draft-open"[^>]*>/)![0]

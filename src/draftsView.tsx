@@ -11,6 +11,9 @@ import { hasFiles, sendFiles } from './sendFiles'
 import { pushStep } from './store'
 import { Commands, CONVERSATION_COMMANDS, HasFiles, When } from './ui'
 
+/** What a draft's row says when another device may have sent it (#179). */
+export const MAYBE_SENT = 'May have been sent from another device'
+
 /** Who a draft goes to, as its row shows it. */
 export const draftTo = (d: Draft): string => d.to.trim() || d.cc.trim() || 'No recipients'
 
@@ -66,7 +69,7 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
     // Takes the focus its closing menu gives back, and a click beside its words, and passes it to its button: left
     // nowhere, the keys would act on the conversation below (#96). Without a scroll, which would shut the menu opening.
     <li ref={row} className="draft-row" data-draft={draft.id} tabIndex={-1} onFocus={e => e.target === e.currentTarget && e.currentTarget.querySelector<HTMLElement>('.draft-open')?.focus({ preventScroll: true })} {...target}>
-      <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject${draft.keptHere ? ` ${about}-kept` : ''}`}
+      <button type="button" className="draft-open" aria-label="Open draft" aria-describedby={`${about}-line ${about}-subject${draft.maybeSent ? ` ${about}-sent` : ''}${draft.keptHere ? ` ${about}-kept` : ''}`}
         // A double-click, as opens a draft in the list below, is one: its row goes as it opens, and the second press would open the next.
         onClick={e => e.detail <= 1 && onOpen()}
       >
@@ -78,6 +81,7 @@ function DraftRow({ draft, onOpen, onDelete: deleteIt }: { readonly draft: Draft
           {draft.subject.trim() || 'No subject'}
           {words && <span className="draft-words"> — {words}</span>}
         </span>
+        {draft.maybeSent && <span id={`${about}-sent`} className="draft-kept">{MAYBE_SENT}</span>}
         {draft.keptHere && <span id={`${about}-kept`} className="draft-kept">{draft.keptHere}</span>}
       </button>
       <Button size="small" intent="quiet" icon={<Icon name="trash" />} aria-label="Delete draft" aria-describedby={`${about}-line ${about}-subject`} onClick={onDelete} />

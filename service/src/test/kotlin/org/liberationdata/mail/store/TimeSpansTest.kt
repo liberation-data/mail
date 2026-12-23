@@ -147,6 +147,24 @@ class TimeSpansTest {
     }
 
     @Test
+    fun `what is in Sent between two times is the same read by spans, and in a store from before them (#179)`() {
+        fun message(id: String, at: Long, vararg labels: String) = Mapping.parse(acct, GmailMessage(id, "t-$id", labels.toList(), null, at, 100, "text/plain", mapOf("from" to "me@example.com", "to" to "Tess <tess@example.org>", "cc" to "bo@example.org", "subject" to "Plans", "message-id" to "<$id@example.com>")))
+        val wanted = listOf("s2", "s1").map { MailStore.SentMessage(Ids.message(acct, it), "Plans", listOf("tess@example.org", "bo@example.org")) }
+        fun MailStore.found() = sentBetween(acct, now - 40 * day, now)
+        MailStore(file).use { store ->
+            store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+            store.saveFetched(acct, listOf(
+                message("early", now - 40 * day - 1, "SENT"), message("s1", now - 40 * day, "SENT"), message("s2", now - 1, "SENT", "INBOX"), message("late", now, "SENT"),
+                message("draft", now - day, "SENT", "DRAFT"), message("inbox", now - day, "INBOX"),
+            ))
+            assertEquals(wanted, store.found())
+            store.execForTest("MATCH (m:Message) SET m.timeSpan = null")
+            store.execForTest("MATCH (k:TimeSpansKept) DETACH DELETE k")
+        }
+        MailStore(file).use { store -> assertEquals(wanted, store.found()) }
+    }
+
+    @Test
     fun `mail stored, stored again and signed out of while spans are kept is found by them after`() {
         val r = Random(23)
         MailStore(file).use { store ->

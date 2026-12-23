@@ -123,6 +123,40 @@ class GetNewMailTest {
     }
 
     @Test
+    fun `a round waited for before a draft is sent is started at once, and waited for no longer than it takes, or than asked (#179)`() {
+        val rounds = Rounds()
+        val run = run(rounds)
+        rounds.go.release()
+        until("the first round") { run.checked(1) }
+        val waited = thread { run.awaitRound(20_000) }
+        until("a round at once") { rounds.started.get() == 2 }
+        assertTrue(waited.isAlive)
+        rounds.go.release()
+        waited.join(10_000)
+        assertFalse(waited.isAlive)
+        // One that doesn't end.
+        val began = System.nanoTime()
+        run.awaitRound(200)
+        assertTrue(System.nanoTime() - began < 10_000_000_000)
+        rounds.go.release()
+    }
+
+    @Test
+    fun `with the keyring locked, no round is waited for before a draft is sent, and it is still said to be locked (#179)`() {
+        val rounds = Rounds().apply { outcome = KeyringNotOpenException(KeyringState.LOCKED) }
+        val unlocked = CountDownLatch(1)
+        val content = ContentFetcher(GmailContent(gmail()), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {})
+        val run = AccountRun(acct, "me@example.com", rounds, content, Outbox { _, _ -> "sent" }, ThreadChanges(store, gmail()), LinkedBlockingQueue(), 600_000, {}, waitForKeyring = { unlocked.await() }).also { runs += it; it.start(sync = true) }
+        rounds.go.release()
+        until("locked") { run.problemOf(1) == SyncProblem.LOCKED }
+        run.awaitRound(100)
+        assertEquals(SyncProblem.LOCKED, run.problemOf(1))
+        assertEquals(0, rounds.woken.get())
+        unlocked.countDown()
+        rounds.go.release()
+    }
+
+    @Test
     fun `a press tries what the content fetch couldn't have at once, and a round that works tells it its server is there`() {
         store.saveFetched(acct, listOf(org.liberationdata.mail.gmail.Mapping.parse(acct, org.liberationdata.mail.gmail.GmailMessage("m1", "t1", listOf("INBOX"), "s", 1000, 1, "text/plain", mapOf("from" to "ada@example.org")))))
         val asked = AtomicInteger()
