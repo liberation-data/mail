@@ -383,7 +383,8 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
         return notTaken(files.length, taken.length)
       },
       addReceived(files) {
-        const not = putReceived(files)
+        // One dragged from the message before its files were known is on it already (#158).
+        const not = putReceived(files.filter(f => !rows.some(r => r.received?.id === f.id)))
         list.forwards = false
         return not
       },

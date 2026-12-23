@@ -803,6 +803,18 @@ describe('forwarding a message with files', () => {
     expect(within(without.form()).queryByText(/aren’t included/)).toBeNull()
   })
 
+  it('Send says a file isn’t attached before it asks about the text left out (#158)', async () => {
+    drafts.add({ id: 'd-both', rev: 1, account: null, kind: 'forward', route: 'forward=m-files+:t-files', threadId: 't-files', inReplyTo: null, to: 'sam@example.org', cc: '', bcc: '', subject: 'Fwd: Lease', html: '<p>Hi</p>', attachments: ['unfinished:plan.pdf'], sendId: null, open: false, modifiedAt: 1 })
+    const { form } = open('draft:d-both')
+    await settle()
+    fireEvent.submit(form())
+    expect(screen.getByText('Not sent. “plan.pdf” isn’t attached. Remove it, then send.')).toBeTruthy()
+    press(form(), 'Remove plan.pdf')
+    fireEvent.submit(form())
+    expect(screen.getByText('Not sent. Choose Include it or Send without it.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
   it('closed as it opened while they come, what comes isn’t waited for; a reply starts with none', async () => {
     const asks = slowly('keepReceived')
     const { id } = open('forward:t-files')

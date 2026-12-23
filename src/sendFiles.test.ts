@@ -135,6 +135,24 @@ it('one removed while it is looked for, or as it couldn’t be, is put back, and
   expect(list.remove(list.rows[0]!.key)).toBeNull()
 })
 
+it('a received file dragged on a forward whose files aren’t known yet is on it once, when they are; no more are taken than fit (#158)', async () => {
+  const file = { id: 'gmail:me@example.org:m:1:a:1', name: 'falls.jpg', kind: 'photo' as const, size: '3 KB', tags: [] }
+  const other = { ...file, id: 'a-2', name: 'form.pdf' }
+  const lists = createSendFiles({ backend: memoryFiles(), drafts: createDrafts({ backend: memoryBackend() }), received: id => (id === file.id ? file : undefined) })
+  const list = lists.open('d1', ['forwarded:'])
+  expect(list.addDragged(file.id)).toBeNull()
+  expect(list.forwards).toBe(true)
+  expect(list.ids()).toEqual([`received:${file.id}`, 'forwarded:'])
+  expect(list.addReceived([file, other])).toBeNull()
+  expect(list.rows.map(r => r.name)).toEqual(['falls.jpg', 'form.pdf'])
+  const full = lists.open('d2', Array.from({ length: 100 }, (_, n) => `unfinished:${n}`))
+  const told = vi.fn()
+  full.watch(told)
+  expect(full.addDragged(file.id)).toBe('A message can have 100 files at most. One wasn’t attached.')
+  expect(full.rows).toHaveLength(100)
+  expect(told).not.toHaveBeenCalled()
+})
+
 it('quitting waits for a file on its way, but not for ever', async () => {
   const backend = memoryFiles()
   vi.spyOn(backend, 'keep').mockImplementation(() => new Promise(() => {}))
