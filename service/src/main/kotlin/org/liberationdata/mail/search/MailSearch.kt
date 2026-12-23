@@ -74,9 +74,9 @@ data class Narrow(
 }
 
 /**
- * [candidates]: how many of the index's best matches, of the dates asked for, a narrowed search looks through. [scan]: with no words, how many
- * messages' or files' ids are read, newest first: in one or two reads, as each goes through all of the accounts' own.
- * [batch]: how many messages of those, or of the index's matches, are then read whole at a time, until the limit is filled.
+ * [candidates]: how many of the index's best matches, of the dates asked for, a narrowed search looks through. [scan]: with
+ * no words, how many messages' or files' ids are read at most, newest first. [batch]: how many messages of those, or of the index's matches,
+ * are then looked at in one read at most, until the limit is filled.
  */
 class MailSearch(
     private val store: MailStore,
@@ -113,20 +113,56 @@ class MailSearch(
         offset: Int = 0,
         now: Long = System.currentTimeMillis(),
     ): List<Found> = when {
-        words.isBlank() -> newest(accounts, narrow, offset + limit).drop(offset)
+        words.isBlank() -> newest(accounts, narrow, limit, offset, now)
         files || narrow.kind != null -> withPassages(words, files(accounts, words, narrow, offset + limit).drop(offset))
         else -> withPassages(words, messages(accounts, words, narrow, limit, offset, now))
     }
 
     /**
-     * A search with words as far as it has been read: the threads found, in order, each once, and how many of the
-     * index's matches ([ranking]) were read for them.
+     * A search as far as it has been read: the threads found, in order, each once. [more] reads on, about as many matches
+     * as asked, and gives those that are found; null: that was all. A thread's later matches are left out, or with
+     * [joined] named in its first ([PER_THREAD] at most).
      */
-    private class Reading(val ranking: Lazy<Ranking>) {
-        val found = ArrayList<Found>()
-        val seen = HashSet<String>()
-        var read = 0
-        var done = false
+    private inner class Reading(private val narrow: Narrow, private val joined: Boolean, private val more: (Int) -> List<Found>?) {
+        /** By thread, in the order found. */
+        private val found = LinkedHashMap<String, Found>()
+        private var done = false
+
+        /**
+         * A page after the first is mostly threads read ahead for the one before: given as they are now, as the window
+         * takes them for what the store holds. One gone since, or no longer unread, flagged or outside the Trash and Spam as asked, is left
+         * out, and the page filled from those after it; its messages aren't looked at again.
+         */
+        @Synchronized
+        fun page(limit: Int, offset: Int): List<Found> {
+            while (true) {
+                val some = read(limit, offset)
+                if (offset == 0) return some
+                val now = store.threadsById(some.map { it.thread.id }).filter(narrow::takes).associateBy { it.id }
+                if (now.size == some.size) return some.map { it.copy(thread = now.getValue(it.thread.id)) }
+                some.forEach { if (it.thread.id !in now) found.remove(it.thread.id) }
+            }
+        }
+
+        /**
+         * Few at first, as nearly all match in most searches, then twice as many, up to [batch]. [joined]: as many at once,
+         * so that a thread's older matches (its photos) are named with its newest.
+         */
+        private fun read(limit: Int, offset: Int): List<Found> {
+            var n = if (joined) batch else maxOf(FEWEST, 2 * (offset + limit - found.size))
+            while (!done && found.size < offset + limit) {
+                n = minOf(n, batch)
+                val some = more(n)
+                if (some == null) done = true else some.forEach(::add)
+                n *= 2
+            }
+            return found.values.drop(offset).take(limit)
+        }
+
+        private fun add(f: Found) {
+            val first = found.putIfAbsent(f.thread.id, f) ?: return
+            if (joined && first.messages.size < PER_THREAD) found[f.thread.id] = first.copy(messages = first.messages + f.messages)
+        }
     }
 
     /** The searches being paged, the last [READINGS] (most recently asked last), by what they are and the time ranked as of. */
@@ -135,36 +171,49 @@ class MailSearch(
     }
 
     /**
-     * Best first: each thread by its best message, with that message's passage. Every match, when nothing narrows: the
-     * index's are read [batch] at a time until the page is filled; narrowed, its best [candidates] of the dates asked for. A page after the
-     * first goes on from where the one before it stopped reading (kept for the [READINGS] last searches), so scrolling
-     * on costs a page's reading, not all that came before; a search no longer kept is read again from its start, which
-     * gives the same threads while the mail is the same.
+     * A page of a search. One after the first goes on from where the one before it stopped reading (kept for the
+     * [READINGS] last searches), so scrolling on costs a page's reading, not all that came before; a search no longer
+     * kept is read again from its start, which gives the same threads while the mail is the same. [start] reads nothing
+     * itself: it is under the lock of every search.
+     */
+    private fun page(key: List<Any>, limit: Int, offset: Int, start: () -> Reading): List<Found> {
+        // A first page is read afresh: the same search asked again (more mail since) isn't answered from before.
+        val r = synchronized(readings) { (if (offset > 0) readings[key] else null) ?: start().also { readings[key] = it } }
+        return try {
+            r.page(limit, offset)
+        } catch (e: Exception) {
+            // What the read that failed was to give is lost to it: asked again, the page is read from the start.
+            synchronized(readings) { readings.remove(key, r) }
+            throw e
+        }
+    }
+
+    /**
+     * Best first: each thread by its best message. Every match, when nothing narrows; narrowed, the index's best
+     * [candidates] of the dates asked for.
      */
     private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long): List<Found> {
         val index = index ?: return emptyList()
-        val most = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
-        val key = listOf(accounts, words, narrow, now)
-        // A first page is read afresh: the same search asked again (more mail since) isn't answered from before.
-        val r = synchronized(readings) { (if (offset > 0) readings[key] else null) ?: Reading(lazy { index.ranking(words, now, narrow.since, narrow.until) }).also { readings[key] = it } }
-        synchronized(r) {
-            while (!r.done && r.found.size < offset + limit) {
-                val n = minOf(batch, most - r.read)
-                val some = if (n > 0) r.ranking.value.next(n) else null
-                if (some == null) {
-                    r.done = true
-                    break
-                }
-                r.read += n
-                val threads = threadsOf(store.messages(some.map { it.messageId }), accounts, narrow)
-                for (h in some) {
-                    val t = threads[h.messageId] ?: continue
-                    if (r.seen.add(t.id)) r.found += Found(t, h.score, h.messageId, h.passage)
+        return page(listOf(accounts, words, narrow, now), limit, offset) {
+            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until) }
+            val theirs by lazy { sentBy(accounts, narrow) }
+            var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
+            Reading(narrow, joined = false) { most ->
+                val n = minOf(most, left)
+                left -= n
+                val some = if (n > 0) ranking.next(n)?.filter { h -> theirs?.contains(h.messageId) != false } else null
+                some?.let {
+                    val threads = threadsOf(store.messagesToNarrow(it.map { h -> h.messageId }), accounts, narrow)
+                    it.mapNotNull { h -> threads[h.messageId]?.let { t -> Found(t, h.score, h.messageId, h.passage) } }
                 }
             }
-            return r.found.drop(offset).take(limit)
         }
     }
+
+    /** The ids of the messages with the sender and the date asked for, so no other match of the words is read; null with no sender, or more than are read ([scan]). */
+    private fun sentBy(accounts: Set<String>, narrow: Narrow): Set<String>? =
+        if (narrow.from.isEmpty()) null
+        else store.newestMessageIds(accounts, narrow.from, narrow.since, narrow.until, scan).takeIf { it.size < scan }?.mapTo(HashSet()) { it.first }
 
     /** [found], each with its best message's passage: made for these alone, not for every match looked through. */
     private fun withPassages(words: String, found: List<Found>): List<Found> {
@@ -180,11 +229,14 @@ class MailSearch(
         val most = if (narrow == Narrow.NOTHING) limit * 3 else candidates
         val byName = index?.searchFiles(words, most, narrow.since, narrow.until).orEmpty()
         val byText = index?.best(words, most, narrow.since, narrow.until).orEmpty()
-        val threads = threadsOf(store.messages((byName.map { it.messageId } + byText.map { it.messageId }).distinct()), accounts, narrow)
-        val files = store.attachmentsOf(threads.keys).mapValues { (_, all) -> all.filter((narrow.kind ?: HasFile.ATTACHMENT)::takes).map { it.id } }
-        val found = byName.filter { it.attachmentId in files[it.messageId].orEmpty() }
+        val theirs = sentBy(accounts, narrow)
+        val ids = (byName.map { it.messageId } + byText.map { it.messageId }).distinct().filter { theirs?.contains(it) != false }
+        val matching = store.messagesToNarrow(ids).filter(narrow::takes)
+        val files = store.attachmentsOf(matching.map { it.id }).mapValues { (_, all) -> all.filter((narrow.kind ?: HasFile.ATTACHMENT)::takes).map { it.id } }.filterValues { it.isNotEmpty() }
+        val threads = threadsOf(matching.filter { it.id in files }, accounts, narrow)
+        val found = byName.filter { it.messageId in threads && it.attachmentId in files.getValue(it.messageId) }
             .map { h -> Found(threads.getValue(h.messageId), h.score, h.messageId, files = setOf(h.attachmentId), byName = true) } +
-            byText.filter { files[it.messageId].orEmpty().isNotEmpty() }
+            byText.filter { it.messageId in threads }
                 .map { h -> Found(threads.getValue(h.messageId), h.score * 0.5, h.messageId, h.passage, files = files.getValue(h.messageId).toSet()) }
         return found.groupBy { it.thread.id }.values
             .map { all -> all.maxBy { it.score }.copy(messages = all.mapTo(LinkedHashSet()) { it.messageId }, files = all.flatMapTo(LinkedHashSet()) { it.files.orEmpty() }) }
@@ -193,58 +245,59 @@ class MailSearch(
 
     /**
      * Newest first, with no words: read from the listed files when a kind is asked for, else from the messages for a
-     * sender or a date (by each thread's newest matching one), else from the threads. No score but order: the order
-     * read, so a longer [limit] only adds to the end, and pages follow on.
+     * sender or a date (by each thread's newest matching one), else from the threads. No score but the page's order.
      */
-    private fun newest(accounts: Set<String>, narrow: Narrow, limit: Int): List<Found> {
-        val matches = when {
-            narrow.kind != null || narrow.from.isNotEmpty() || narrow.since != null || narrow.until != null -> matching(accounts, narrow, limit)
-            narrow.unread || narrow.flagged -> store.markedThreads(accounts, narrow.unread, narrow.flagged, limit).associateWith { setOf(it.latestMessageId.orEmpty()) }
-            else -> emptyMap()
-        }
-        return matches.entries
-            .mapIndexed { i, (thread, messages) -> Found(thread, (matches.size - i).toDouble(), messages.first(), messages = messages) }
+    private fun newest(accounts: Set<String>, narrow: Narrow, limit: Int, offset: Int, now: Long): List<Found> {
+        if (narrow == Narrow.NOTHING) return emptyList()
+        val ofMessages = narrow.kind != null || narrow.from.isNotEmpty() || narrow.since != null || narrow.until != null
+        val found = page(listOf(accounts, "", narrow, now), limit, offset) { if (ofMessages) matching(accounts, narrow) else marked(accounts, narrow) }
+        return found.mapIndexed { i, f -> f.copy(score = (found.size - i).toDouble()) }
     }
 
-    /** The threads of the newest messages that match, until there are [limit], each with its messages that do, newest first. */
-    private fun matching(accounts: Set<String>, narrow: Narrow, limit: Int): Map<ThreadNode, Set<String>> {
-        val marked = if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged) else null
-        val threads = HashMap<String, ThreadNode>()
-        val found = LinkedHashMap<String, LinkedHashSet<String>>()
-        for (some in newestIds(accounts, narrow, all = marked != null).filter { (_, thread) -> marked == null || thread in marked }.chunked(batch)) {
-            val held = threadsOf(store.messages(some.map { it.first }), accounts, narrow)
-            for ((id) in some) {
-                val t = held[id] ?: continue
-                if (t.id !in found && found.size == limit) continue
-                threads[t.id] = t
-                found.getOrPut(t.id) { LinkedHashSet() }.let { if (it.size < PER_THREAD) it += id }
+    /** The unread or flagged threads, each by its latest message. */
+    private fun marked(accounts: Set<String>, narrow: Narrow): Reading {
+        val ids by lazy { store.markedThreadIds(accounts, narrow.unread, narrow.flagged).iterator() }
+        return Reading(narrow, joined = false) { n ->
+            ids.next(n)?.let { some ->
+                // One changed since its id was read may be neither.
+                val threads = store.threadsById(some).filter(narrow::takes).associateBy { it.id }
+                some.mapNotNull { threads[it] }.map { Found(it, 0.0, it.latestMessageId.orEmpty()) }
             }
-            if (found.size >= limit) break
         }
-        return found.entries.associate { (id, messages) -> threads.getValue(id) to messages }
     }
+
+    /** The threads of the newest messages that match, each with its messages that do, newest first. */
+    private fun matching(accounts: Set<String>, narrow: Narrow): Reading {
+        val marked by lazy { if (narrow.unread || narrow.flagged) store.markedThreadIds(accounts, narrow.unread, narrow.flagged).toHashSet() else null }
+        val ids by lazy { newestIds(accounts, narrow).filter { (_, thread) -> marked?.contains(thread) != false }.iterator() }
+        return Reading(narrow, joined = true) { n ->
+            ids.next(n)?.let { some ->
+                val threads = threadsOf(store.messagesToNarrow(some.map { it.first }), accounts, narrow)
+                some.mapNotNull { (id) -> threads[id]?.let { Found(it, 0.0, id) } }
+            }
+        }
+    }
+
+    /** At most [n] more; null: that was all. */
+    private fun <T> Iterator<T>.next(n: Int): List<T>? = if (!hasNext()) null else buildList { while (size < n && hasNext()) add(next()) }
 
     /**
-     * The newest messages with the sender, the date and the kind of file asked for, newest first: each one's id and its
-     * thread's. [all]: many may not match, as their threads must too, so they are read at once, not a first few first.
+     * The newest messages with the sender, the date and the kind of file asked for, newest first, read as they are asked
+     * for: each one's id and its thread's. A sender's are read at once, by index, and their files looked at; [scan] at most
+     * of the messages or files read.
      */
-    private fun newestIds(accounts: Set<String>, narrow: Narrow, all: Boolean): Sequence<Pair<String, String>> {
-        fun messages(n: Int) = store.newestMessageIds(accounts, narrow.from, narrow.since, narrow.until, n)
-        if (narrow.kind != null) {
-            val files = store.newestFiles(accounts, narrow.since, narrow.until, scan).filter(narrow.kind::takes)
-            // A file names its message, not who sent it.
-            if (narrow.from.isEmpty()) return files.mapNotNull { f -> f.threadId?.let { f.messageId to it } }.distinct().asSequence()
-            val ids = files.mapTo(HashSet()) { it.messageId }
-            return messages(scan).asSequence().filter { it.first in ids }
+    private fun newestIds(accounts: Set<String>, narrow: Narrow): Sequence<Pair<String, String>> {
+        val kind = narrow.kind
+        if (narrow.from.isNotEmpty()) {
+            val theirs = store.newestMessageIds(accounts, narrow.from, narrow.since, narrow.until, scan).asSequence()
+            return if (kind == null) theirs else theirs.chunked(batch).flatMap { some ->
+                val files = store.attachmentsOf(some.map { it.first })
+                some.filter { (id) -> files[id].orEmpty().any(kind::takes) }
+            }
         }
-        if (all) return messages(scan).asSequence()
-        // Nearly all match, so the first few batches mostly fill the limit. Mail that came between the two reads only repeats some.
-        return sequence {
-            val first = minOf(batch * 4, scan)
-            val some = messages(first)
-            yieldAll(some)
-            if (some.size == first && first < scan) yieldAll(messages(scan).drop(first))
-        }
+        if (kind == null) return store.messageIdsBySpan(accounts, narrow.since, narrow.until, scan)
+        return store.filesBySpan(accounts, narrow.since, narrow.until, scan).filter(kind::takes)
+            .mapNotNull { f -> f.threadId?.let { f.messageId to it } }.distinct()
     }
 
     /**
@@ -267,6 +320,8 @@ class MailSearch(
         const val MONTH = 30L * 24 * 60 * 60 * 1000
         /** The matching messages of one thread that are named: as many as a thread is sent with (ApiServer.render). */
         private const val PER_THREAD = 30
+        /** How many matches are read at first, at least: a page's few threads may share messages, or not match. */
+        private const val FEWEST = 60
         /** How many searches' pages are kept, to go on from: one per window searching, and a few over. */
         private const val READINGS = 4
     }

@@ -3,12 +3,25 @@
 :root {
   --desk-accent: #2f7ff0;
   --mail-flag: #f29a1f;
+  /* The flag drawn on a row: its hue, dark enough on light's white to be seen (3.5:1, where the flag's own is 2.2:1). */
+  --mail-flag-mark: #c37902;
   --mail-unread: var(--desk-accent);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
   /* Dark's sidebar, under Desk's recessed ground, which is see-through in dark (desk#391). */
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
   /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
   --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
+}
+
+/* Dark, as Desk tells it: there the flag's own colour stands out. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --mail-flag-mark: var(--mail-flag);
+  }
+}
+
+:root[data-theme="dark"] {
+  --mail-flag-mark: var(--mail-flag);
 }
 
 html,
@@ -601,7 +614,7 @@ textarea {
 }
 
 .flag-mark {
-  color: var(--mail-flag);
+  color: var(--mail-flag-mark);
   line-height: 0;
 }
 

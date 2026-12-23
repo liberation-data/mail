@@ -353,6 +353,8 @@ class ScaleBench {
             // The same for who the mail is from and to (#360), then checked as the next start checks them.
             timed("start: people kept (a store from before them, once) or checked (each start after)") { store.keepPeople() }
             timed("start: people checked (each start after)") { store.keepPeople() }
+            timed("start: when each message and file is from kept (a store from before it, once) or checked (each start after)") { store.keepTimeSpans() }
+            timed("start: when each is from checked (each start after)") { store.keepTimeSpans() }
             port = ServerSocket(0).use { it.localPort }
             val server = ApiServer(store, null, port, files = files, search = index, accounts = accounts, firstPages = FirstPages.opened())
             server.start()
