@@ -330,6 +330,48 @@ describe('dropping and pasting', () => {
     expect(within(form()).queryByText('Drop to attach')).toBeNull()
   })
 
+  /** The page's own picture of a received file, and a drag begun on it: what it carries is written as it begins. */
+  const pictureDragged = (src: string, inside: HTMLElement = document.body) => {
+    const img = document.createElement('img')
+    img.setAttribute('src', src)
+    inside.append(img)
+    const held: Record<string, string> = {}
+    // As a browser gives a picture dragged from a page: as a file too.
+    const types = ['text/uri-list', 'text/html', 'Files']
+    const dataTransfer = { ...dragged([file('image.png', 'image/png')], types), setData: (type: string, value: string) => void (types.push(type), (held[type] = value)), getData: (type: string) => held[type] ?? '' }
+    fireEvent.dragStart(img, { dataTransfer })
+    img.remove()
+    return dataTransfer
+  }
+
+  it('a received file’s picture dragged onto a message attaches that file, once (#158)', async () => {
+    const theirs = THREADS.flatMap(t => t.messages.flatMap(m => m.attachments ?? []))[0]!
+    const { form } = open()
+    const data = pictureDragged(`/api/attachments/${encodeURIComponent(theirs.id)}/thumb`)
+    expect(fireEvent.dragOver(form(), { dataTransfer: data })).toBe(false)
+    expect(within(form()).getByText('Drop to attach')).toBeTruthy()
+    const keep = vi.spyOn(fileBackend, 'keepReceived')
+    fireEvent.drop(form(), { dataTransfer: data })
+    await settle()
+    expect(names(form())).toEqual([theirs.name])
+    expect(keep.mock.calls.map(c => c[0])).toEqual([theirs])
+    expect(states(form())).toEqual(['kept'])
+    // It is the person's change: kept as a draft.
+    await act(() => drafts.flushAll())
+    expect(drafts.items[0]!.attachments).toHaveLength(1)
+  })
+
+  it('any other picture of Mail’s, or one in a message being written, isn’t attached', async () => {
+    const { form } = open()
+    for (const data of [pictureDragged('/api/people/abc/picture'), pictureDragged('/api/attachments/a%3A1/content', form().querySelector<HTMLElement>('.compose-body')!)]) {
+      fireEvent.dragOver(form(), { dataTransfer: data })
+      expect(within(form()).queryByText('Drop to attach')).toBeNull()
+      fireEvent.drop(form().querySelector('.compose-fields')!, { dataTransfer: data })
+    }
+    await settle()
+    expect(names(form())).toEqual([])
+  })
+
   it('text dragged is the editor’s: no sign, nothing attached', () => {
     const { form } = open()
     fireEvent.dragOver(form(), { dataTransfer: dragged([], ['text/plain']) })
@@ -361,6 +403,7 @@ describe('dropping and pasting', () => {
     ['cells of a spreadsheet, with their picture', [image()], { 'text/plain': '10\t20', 'text/html': '<table><tr><td>10<td>20</table>' }, []],
     ['words with only HTML beside their picture', [image()], { 'text/html': '<p>Ten</p>' }, []],
     ['files copied in a file manager, which gives their names as text', [file('lease.pdf'), file('my plan.pdf')], { 'text/plain': '/home/me/lease.pdf\nfile:///home/me/my%20plan.pdf' }, ['lease.pdf', 'my plan.pdf']],
+    ['a file really named image.png, copied in a file manager (#158)', [image()], { 'text/plain': '/home/me/image.png' }, ['image.png']],
     ['words alone', [], { 'text/plain': 'Hello' }, []],
   ])('a paste in the body of %s', async (_, files, text, attached) => {
     const { form } = open()
@@ -447,6 +490,24 @@ describe('Send, while files are on their way', () => {
     expect(outbox.items).toHaveLength(0)
     expect(screen.getByText('Not sent. “a.pdf” isn’t attached. Try it again, or remove it, then send.')).toBeTruthy()
     expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+  })
+
+  it.each([
+    ['one of them has failed', 2048, 'Not sent. “a.pdf” isn’t attached. Try it again, or remove it, then send.'],
+    ['they are too much together', 26 * 1024 * 1024, /^Not sent\. These files are 26\.1 MB together/],
+  ])('it refuses at once when %s, whatever is still to come (#158)', async (_, bytes, words) => {
+    const asks = slowly()
+    const { form } = open()
+    type(form(), 'To', 'tess@example.org')
+    await choose(form(), file('a.pdf'), file('b.pdf', 'application/pdf', bytes))
+    if (bytes === 2048) await asks[0]!.end(new NotAttached('Mail couldn’t reach its service to attach this file.', true))
+    fireEvent.submit(form())
+    expect(screen.getByText(words)).toBeTruthy()
+    expect(within(form()).queryByText('Your message will be sent once its files are attached.')).toBeNull()
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+    // Nor does it go once they have come.
+    for (const a of asks) await a.end()
+    expect(outbox.items).toHaveLength(0)
   })
 
   it('closed while it waits: not sent, and the file still reaches the draft', async () => {
@@ -740,6 +801,18 @@ describe('forwarding a message with files', () => {
     await settle()
     expect(names(without.form())).toEqual(['form.pdf', 'falls.jpg'])
     expect(within(without.form()).queryByText(/aren’t included/)).toBeNull()
+  })
+
+  it('Send says a file isn’t attached before it asks about the text left out (#158)', async () => {
+    drafts.add({ id: 'd-both', rev: 1, account: null, kind: 'forward', route: 'forward=m-files+:t-files', threadId: 't-files', inReplyTo: null, to: 'sam@example.org', cc: '', bcc: '', subject: 'Fwd: Lease', html: '<p>Hi</p>', attachments: ['unfinished:plan.pdf'], sendId: null, open: false, modifiedAt: 1 })
+    const { form } = open('draft:d-both')
+    await settle()
+    fireEvent.submit(form())
+    expect(screen.getByText('Not sent. “plan.pdf” isn’t attached. Remove it, then send.')).toBeTruthy()
+    press(form(), 'Remove plan.pdf')
+    fireEvent.submit(form())
+    expect(screen.getByText('Not sent. Choose Include it or Send without it.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
   })
 
   it('closed as it opened while they come, what comes isn’t waited for; a reply starts with none', async () => {
