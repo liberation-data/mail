@@ -23,12 +23,14 @@ import javax.xml.parsers.DocumentBuilderFactory
  *   anything referenced (a mask, clip path, gradient, symbol, a use's target…), a reference to something that itself
  *   holds a reference is dropped, so no chain of masks, clip paths or gradients multiplies the work. A file with more
  *   than [MAX_REFS] references is refused.
+ * - At most [MAX_DRAWN] characters to draw, were every reference written out where it stands ([drawn]): 32 uses of
+ *   something with 32 masks, each a whole drawing, keep to every limit above and still draw it a thousand times.
  * - Only SVG drawing elements ([ELEMENTS]), in the SVG namespace; anything else (script, foreignObject, style, image,
  *   a, animation, other namespaces) is dropped with everything inside it. Text only in title, desc, text and tspan.
  * - Only drawing attributes ([ATTRIBUTES]): no event handler (`on…`), no class. `href` and `xlink:href` only on use and
  *   gradients, and only to a `#fragment` in the same file. A value that refers to anything with `url(…)` other than
  *   `url(#fragment)` is dropped, as is one holding `\`, `javascript:` or `expression(`; `style` keeps only drawing
- *   properties whose values pass the same check.
+ *   properties whose values pass the same check. A mask or clip path is never `inherit`ed ([inherits]).
  * - Written out again by Mail: comments and processing instructions gone, every text and value escaped.
  *
  * The app then shows it only as a picture (`<img src>`), which never runs a script or fetches anything, and the API
@@ -40,6 +42,9 @@ object SvgSafety {
     const val MAX_DEPTH = 32
     const val MAX_USES = 64
     const val MAX_REFS = 64
+
+    /** 32 times the largest file. The real logos the tests have use no reference at all, so draw no more than their file. */
+    const val MAX_DRAWN = 32L * MAX_BYTES
 
     private const val SVG = "http://www.w3.org/2000/svg"
     private const val XLINK = "http://www.w3.org/1999/xlink"
@@ -70,6 +75,9 @@ object SvgSafety {
     private val localUrl = Regex("""url\(\s*(['"]?)#([A-Za-z_][A-Za-z0-9_.:-]{0,127})\1\s*\)""", RegexOption.IGNORE_CASE)
     private val forbidden = Regex("""url|javascript:|expression\(|\\|@import""", RegexOption.IGNORE_CASE)
 
+    /** Would give a mask or clip path to an element that doesn't name it, so [drawn] couldn't count it. */
+    private val inherits = Regex("""inherit|attr\(""", RegexOption.IGNORE_CASE)
+
     /** [input] made safe, as UTF-8 SVG; null when it isn't an SVG Mail can make safe (too large, a DOCTYPE, damaged…). */
     fun sanitise(input: ByteArray): ByteArray? {
         if (input.size > MAX_BYTES) return null
@@ -83,7 +91,10 @@ object SvgSafety {
             referenced = referenced,
         )
         if (!write(root, out, 0, limits, false, true)) return null
-        return out.toString().toByteArray(Charsets.UTF_8)
+        val safe = out.toString().toByteArray(Charsets.UTF_8)
+        // Of what was written: what is dropped is never drawn.
+        val written = parse(safe)?.documentElement ?: return null
+        return safe.takeIf { drawn(written) <= MAX_DRAWN }
     }
 
     private fun parse(input: ByteArray) = try {
@@ -147,6 +158,41 @@ object SvgSafety {
         if (holds && e.hasAttribute("id")) ids += e.getAttribute("id")
         return holds
     }
+
+    /**
+     * The work of drawing [root], as [write] left it: its characters (a path's data is most of a logo), with those of
+     * whatever an element refers to counted again at each reference, and again for the references within that. An id
+     * given twice counts as the costlier. A gradient inherited from a group isn't counted at each shape: it draws no shape of
+     * its own, only colours one that is counted. References go one level only by now, so none leads back to itself; one
+     * that did would count as too much.
+     */
+    private fun drawn(root: Element): Long {
+        val byId = HashMap<String, MutableList<Element>>()
+        fun index(e: Element) {
+            if (e.hasAttribute("id")) byId.getOrPut(e.getAttribute("id")) { mutableListOf() } += e
+            children(e).forEach(::index)
+        }
+        index(root)
+        val known = HashMap<String, Long>()
+        fun work(e: Element): Long {
+            val attrs = e.attributes
+            var sum = e.localName.length + (0 until attrs.length).sumOf { attrs.item(it).nodeValue.length.toLong() }
+            for (id in refsOf(e)) {
+                sum += known[id] ?: run {
+                    known[id] = MAX_DRAWN + 1
+                    (byId[id].orEmpty().maxOfOrNull(::work) ?: 0).also { known[id] = it }
+                }
+            }
+            for (i in 0 until e.childNodes.length) {
+                val c = e.childNodes.item(i)
+                sum += if (c is Element) work(c) else c.nodeValue.orEmpty().length.toLong()
+            }
+            return sum.coerceAtMost(MAX_DRAWN + 1)
+        }
+        return work(root)
+    }
+
+    private fun children(e: Element): List<Element> = (0 until e.childNodes.length).mapNotNull { e.childNodes.item(it) as? Element }
 
     /** The ids [e]'s own attributes refer to, as written in the file (href, xlink:href, `url(#…)`), without the `#`. */
     private fun refsOf(e: Element): List<String> {
@@ -224,11 +270,14 @@ object SvgSafety {
         if (name == "id") return if (idValue.matches(value)) name to value else null
         if (name == "style") return cleanStyle(value)?.let { name to it }
         if (value.length > (if (name == "d" || name == "points") MAX_BYTES else 1024)) return null
-        return if (safeValue(value)) name to value else null
+        return if (safeValue(name, value)) name to value else null
     }
 
     /** No reference but to a fragment in the same file, and nothing CSS could run or escape with. */
-    private fun safeValue(value: String): Boolean = !forbidden.containsMatchIn(localUrl.replace(value, ""))
+    private fun safeValue(name: String, value: String): Boolean {
+        val rest = localUrl.replace(value, "")
+        return !forbidden.containsMatchIn(rest) && !((name == "mask" || name == "clip-path") && inherits.containsMatchIn(rest))
+    }
 
     /** Only drawing properties with safe values; null when none is left. */
     internal fun cleanStyle(style: String): String? {
@@ -236,7 +285,7 @@ object SvgSafety {
         val kept = style.split(';').mapNotNull { decl ->
             val prop = decl.substringBefore(':', "").trim().lowercase()
             val value = decl.substringAfter(':', "").trim()
-            if (prop in PRESENTATION && value.isNotEmpty() && safeValue(value) && '<' !in value && '{' !in value && '}' !in value) "$prop:$value" else null
+            if (prop in PRESENTATION && value.isNotEmpty() && safeValue(prop, value) && '<' !in value && '{' !in value && '}' !in value) "$prop:$value" else null
         }
         return kept.joinToString(";").ifEmpty { null }
     }

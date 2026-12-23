@@ -205,6 +205,42 @@ class SvgSafetyTest {
     }
 
     @Test
+    fun `a file within every other limit that would draw its shapes a thousand times over is refused`() {
+        // [uses] of a group with [masks], each of them the whole of a drawing.
+        fun nested(uses: Int, masks: Int, drawing: String) = clean(open(
+            "<mask id=\"m\">$drawing</mask><symbol id=\"s\">" + "<rect width=\"1\" mask=\"url(#m)\"/>".repeat(masks) + "</symbol>" + "<use xlink:href=\"#s\"/>".repeat(uses),
+        ))
+        val shapes = "<path d=\"M0 0\"/>".repeat(1000)
+        val path = "<path d=\"M0 0" + "L1 1".repeat(5000) + "\"/>"
+        val words = "<text>${"word ".repeat(4000)}</text>"
+        for (drawing in listOf(shapes, path, words)) {
+            assertNull(nested(32, 32, drawing))
+            assertNotNull(nested(5, 5, drawing))
+        }
+        // As a style, and by clip paths, no less.
+        assertNull(clean(open("<clipPath id=\"m\">$path</clipPath><symbol id=\"s\">" + "<rect style=\"clip-path:url(#m)\"/>".repeat(32) + "</symbol>" + "<use xlink:href=\"#s\"/>".repeat(32))))
+        // An id given twice: the costlier counts, whichever a browser takes.
+        assertNull(nested(32, 32, "<path d=\"M0 0\"/></mask><mask id=\"m\">$path"))
+    }
+
+    @Test
+    fun `a mask or clip path can't be inherited, so each is counted where it is drawn`() {
+        val out = clean(open(
+            """<mask id="inherit"><rect width="1"/></mask><g mask="url(#inherit)" clip-path="url(#c)"><rect mask="inherit" clip-path=" INHERIT"/>""" +
+                """<rect style="mask:/**/inherit;clip-path:Inherit"/><rect id="inherit" style="mask:attr(id type(*))"/></g>""",
+        ))!!
+        assertTrue("""<g clip-path="url(#c)" mask="url(#inherit)"><rect></rect><rect></rect><rect id="inherit"></rect></g>""" in out, out)
+    }
+
+    @Test
+    fun `text that grows when escaped is still read back`() {
+        for (c in listOf("'", "\"", "&gt;", "&#13;", "\u0085", "\ud83d\ude00")) {
+            assertNotNull(clean(open("<title>${c.repeat(30_000 / c.toByteArray().size)}</title>")), c)
+        }
+        assertNotNull(clean("<?xml version=\"1.1\"?>" + open("<title>&#1;&#x7f;&#x9f;&#x2028;</title>")), "XML 1.1")
+    }
+
+    @Test
     fun `real BIMI logos and the demo's keep every element`() {
         val elements = { svg: String -> Regex("<[A-Za-z]").findAll(svg).count() }
         val logos = listOf("cnn.com", "globalsign.com", "ssl.com").map { domain ->
