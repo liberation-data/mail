@@ -1112,6 +1112,44 @@ describe('drafts: too large to keep (#445)', () => {
     expect(copies.list()).toEqual([])
   })
 
+  it('one too large is known at once as Mail quits, though an earlier save is still unanswered, and stays so once that is kept (#454)', async () => {
+    const { backend } = counting()
+    let answer = () => {}
+    const slow = new Promise<void>(resolve => (answer = resolve))
+    const drafts = createDrafts({ backend: { ...backend, save: d => (d.html.includes('Slow') ? slow.then(() => backend.save(d)) : backend.save(d)) }, copies: storageCopies(() => store) })
+    const store = storage()
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Slow</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: 'a'.repeat(MOST_DRAFT_BYTES) }))
+    const counts: number[] = []
+    drafts.subscribe(() => counts.push(drafts.tooLargeIds.length))
+    const flushed = drafts.flushAll()
+    expect(drafts.tooLargeIds).toEqual([id])
+    answer()
+    await expect(flushed).resolves.toEqual([id])
+    // Never none in between: the desktop app would ask a second time about what was agreed to.
+    expect(counts.slice(counts.indexOf(1))).not.toContain(0)
+  })
+
+  it('a Discard undone stays listed, only this page having it, until it is discarded again', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>BIG</p>' }))
+    await drafts.flush(id)
+    await drafts.remove(id)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    // Drafts, shown, asks the service what it has.
+    await drafts.refresh()
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>BIG</p>'])
+    expect(drafts.tooLargeIds).toEqual([id])
+    await drafts.remove(id)
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+  })
+
   it('a copy too large read at start is let go, as one refused is', async () => {
     const { backend } = sized()
     const store = storage()
