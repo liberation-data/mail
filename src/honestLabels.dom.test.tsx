@@ -121,11 +121,28 @@ describe('what Mail says a model did', () => {
   it('real mail: Settings has no switch that changes nothing, and no page left empty by that', async () => {
     const { page } = await open('service')
     const reading = await page('reading')
-    expect(within(reading).getAllByRole('switch')).toHaveLength(2)
-    expect(reading.textContent).toMatch(/Show the newest message first.*Load pictures from the web/s)
+    expect(within(reading).getAllByRole('switch')).toHaveLength(1)
+    expect(reading.textContent).toContain('Show the newest message first')
     expect(reading.textContent).not.toMatch(/Summarise|Group messages|Mark as read/)
     expect(reading.textContent).toContain('On-device AI')
     expect(within(reading).queryByText('Quiet')).toBeNull()
+  })
+
+  it('Load pictures from the web is in Privacy, nowhere else, and is as it was set before it moved there (#34)', async () => {
+    localStorage.setItem('mail.loadImages', '1')
+    try {
+      const { page } = await open('service')
+      expect((await page('reading')).textContent).not.toContain('Load pictures from the web')
+      const always = () => within(document.querySelector<HTMLElement>('[data-desk-window="settings"]')!).getByRole<HTMLInputElement>('switch', { name: /Load pictures from the web/ })
+      await page('privacy')
+      const on = () => always().getAttribute('aria-checked') ?? String(always().checked)
+      expect(on()).toBe('true')
+      act(() => always().click())
+      expect(on()).toBe('false')
+      expect(localStorage.getItem('mail.loadImages')).toBe('0')
+    } finally {
+      localStorage.removeItem('mail.loadImages')
+    }
   })
 
   it('the made-up mailbox still shows what is planned', async () => {
