@@ -54,7 +54,10 @@ export async function memory() {
     const over = []
     const measure = async phase => {
       await sleep(SETTLE_MS)
-      const { within, line } = checkMemoryBudget(phase, await settledAppMemory(pid, { readFile, readdir }, { sleep, metrics }), BUDGET[phase])
+      const used = await settledAppMemory(pid, { readFile, readdir }, { sleep, metrics })
+      // One whose /proc can't be read is left out without a word, and would pass.
+      for (const kind of ['renderer', 'gpu-process']) assert.ok(used.processes.some(p => p.kind === kind), `the ${kind} measured`)
+      const { within, line } = checkMemoryBudget(phase, used, BUDGET[phase])
       console.log(`${within ? 'ok' : 'not ok'} - memory, ${line}`)
       if (!within) over.push(line)
     }
@@ -78,6 +81,8 @@ export async function memory() {
     await type('')
     await mail.lists()
     await mail.write('tess@example.org', 'Written', 'Some words. '.repeat(50))
+    await mail.composes('Written')
+    await mail.text('Some words. Some words.')
     await mail.page(`[...document.querySelectorAll('form.compose')].at(-1).closest('[role="dialog"], .desk-window').querySelector('button[aria-label^="Close"]').click()`)
     await until(async () => (await mail.composing()).length === 0, 'Compose closed')
     await measure('after a session')
