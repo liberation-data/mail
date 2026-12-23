@@ -334,7 +334,7 @@ export interface DraftsLeft {
   readonly maybeSent: number
 }
 
-/** The longest signing out waits to hear of an account's drafts, saving them here included (ms): the service gives copying them 10 s. */
+/** The longest signing out waits to hear of an account's drafts, saving them here included (ms): the service gives copying them 10 s. A file on its way to one has had its moment before this (`askToLeave`). */
 const DRAFTS_WAIT_MS = 15_000
 
 /**

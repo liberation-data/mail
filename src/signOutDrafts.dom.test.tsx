@@ -9,17 +9,21 @@ describe('signing out of an account with drafts', () => {
   let asked: string[]
   let answer: (init?: RequestInit) => Response | Promise<Response>
   /** What the service says of a draft saved; null: as it does when it takes it. */
-  let saves: (() => Response | Promise<Response>) | null
+  let saves: ((body: string) => Response | Promise<Response>) | null
+  /** What it says of a file to send. */
+  let outgoing: () => Response | Promise<Response>
   beforeEach(() => {
     vi.resetModules()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     asked = []
     saves = null
+    outgoing = () => Response.json({}, { status: 500 })
     answer = () => Response.json({ notCopied: 0 })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method) asked.push(`${init.method} ${decodeURIComponent(url)}`)
       if (url.endsWith('/drafts') && init?.method === 'POST') return answer(init)
-      if (url.startsWith('/api/drafts/')) return saves ? saves() : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
+      if (url.startsWith('/api/drafts/')) return saves ? saves(init!.body as string) : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
+      if (url.startsWith('/api/outgoing?name=')) return outgoing()
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: ID, email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: null }], canSignIn: true, signIn: null })
       return Response.json({ ownRepliesRead: true, name: null })
     }))
@@ -107,6 +111,40 @@ describe('signing out of an account with drafts', () => {
     await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`))
     answers[1]!()
     expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  it.each([
+    ['arrives in a moment', true],
+    ['doesn’t', false],
+  ])('a file on its way to one of them that %s: waited for, but not for long (#450)', async (_, comes) => {
+    const file = { id: '0b6a2c1e-1111-4222-8333-444455556666', name: 'plan.pdf', type: 'application/pdf', size: 3, kind: 'pdf' }
+    let arrive = () => {}
+    outgoing = () => new Promise(resolve => (arrive = () => resolve(Response.json(file))))
+    const bodies: string[] = []
+    saves = body => (bodies.push(body), Response.json({ ...JSON.parse(body), modifiedAt: 1 }))
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    const { sendFiles } = await import('./sendFiles')
+    const id = 'd-0000000000000001'
+    const list = sendFiles.open(id, [])
+    list.start()
+    list.add([{ file: new File(['abc'], 'plan.pdf'), name: 'plan.pdf' }])
+    drafts.add({ ...written('ada@example.org'), rev: 1, attachments: list.ids() })
+    sendFiles.leave(id, () => {})
+    drafts.change(id, () => ({ ...drafts.get(id)!, attachments: list.ids() }))
+    fireEvent.click(button)
+    await new Promise(r => setTimeout(r, 100))
+    // Pressed again while it waits: asked once still.
+    expect(button.textContent).toBe('Checking drafts…')
+    fireEvent.click(button)
+    expect(asked).not.toContain(`POST /api/accounts/${ID}/drafts`)
+    if (comes) arrive()
+    await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`), { timeout: 3000 })
+    // Not come: the service is told so, and counts the draft as not copied.
+    expect(JSON.parse(bodies.at(-1)!).attachments).toEqual([comes ? file.id : 'unfinished:plan.pdf'])
+    await question()
+    expect(asked.filter(a => a === `POST /api/accounts/${ID}/drafts`)).toHaveLength(1)
+    sendFiles.drop(id)
   })
 
   const UNKNOWN = `Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. ${REMOVED}`

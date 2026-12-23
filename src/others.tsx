@@ -26,7 +26,7 @@ import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
-import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, receivedDropped, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 import { playSound } from './sounds'
@@ -830,10 +830,10 @@ export function Compose() {
   const [problem, setProblem] = useState<string | null>(null)
   const [said, setSaid] = useState('')
   const removedToast = `removed:${draftId.current}`
-  const attach = (given: readonly File[], why: string | null = null, pasted = false) => {
+  const attach = (given: readonly File[], why: string | null = null, unnamed = false) => {
     const taken = files.rows.map(r => r.name)
     const named = given.map(file => {
-      const name = pasted ? pastedName(file, taken) : file.name
+      const name = unnamed ? pastedName(file, taken) : file.name
       taken.push(name)
       return { file, name }
     })
@@ -848,6 +848,8 @@ export function Compose() {
   }
   useCommand(Commands.attachFiles, choose)
   const over = useFileDrop(form, data => {
+    const received = receivedDropped(data)
+    if (received) return setProblem(files.addDragged(received))
     const { files: dropped, folders } = droppedFiles(data)
     attach(dropped, folders)
   })
@@ -1064,6 +1066,14 @@ export function Compose() {
       toast.show({ message: noOneWords({ bcc: bccShown }), tone: 'bad' })
       return
     }
+    // Every file listed goes, or nothing does. Said at once, whatever else is on its way (#158).
+    const not = files.rows.filter(r => r.state !== 'kept' && r.state !== 'coming')
+    if (not.length) {
+      const again = not.every(r => r.again)
+      refuse(`Not sent. ${not.length === 1 ? `“${not[0]!.name}” isn’t attached. ${again ? 'Try it again, or remove it' : 'Remove it'}` : `${not.length} files aren’t attached. ${again ? 'Try them again, or remove them' : 'Remove them'}`}, then send.`)
+      return
+    }
+    if (room?.over) return refuse(`Not sent. ${room.words}`)
     // One whose Send was pressed before, without the text, goes so again.
     if (coming && !without && !(noText === 'left' && kept?.sendId)) {
       if (noText === 'left') {
@@ -1076,17 +1086,9 @@ export function Compose() {
       return
     }
     goWithout.current = coming
-    // Every file listed goes, or nothing does.
     if (!waiting) lookForUnnamed()
     if (filesComing()) return wait()
     if (textIn && files.forwards) return refuse('Not sent. Mail couldn’t find out what files are on the message you’re forwarding. Try again, or leave them out.')
-    const not = files.rows.filter(r => r.state !== 'kept')
-    if (not.length) {
-      const again = not.every(r => r.again)
-      refuse(`Not sent. ${not.length === 1 ? `“${not[0]!.name}” isn’t attached. ${again ? 'Try it again, or remove it' : 'Remove it'}` : `${not.length} files aren’t attached. ${again ? 'Try them again, or remove them' : 'Remove them'}`}, then send.`)
-      return
-    }
-    if (room?.over) return refuse(`Not sent. ${room.words}`)
     const blank = body.current ? blankOf(subject, body.current.view.state.doc, files.rows.length > 0) : null
     if (blank && !answeredBlank.current) {
       setBlankAsked(blank)
@@ -1242,10 +1244,10 @@ export function Compose() {
       onPasteCapture={e => {
         if (!(e.target as Element).closest('.compose-body')) return
         const pasted = pastedFiles(e.clipboardData)
-        if (!pasted.length) return
+        if (!pasted.files.length) return
         e.preventDefault()
         e.stopPropagation()
-        attach(pasted, null, true)
+        attach(pasted.files, null, !pasted.named)
       }}
       onSubmit={e => {
         e.preventDefault()
