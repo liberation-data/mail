@@ -65,7 +65,7 @@ describe('lockAxis', () => {
     expect(lockAxis(v, 42, 0, 11, row, 48)).toBeNull()
     expect(lockAxis(v, 0, 48, 22, row, 0)).toBe('y')
   })
-  it('after a commit, only a new gesture within the glide’s time is past the three notches: long after, two are stray still (#488)', () => {
+  it('after a commit, only a new gesture the same way within the glide’s time is past the three notches: turned back, or long after, two are stray still (#488)', () => {
     const committed = () => {
       const g = newGesture()
       lockAxis(g, -48, 0, 0, row)
@@ -73,10 +73,12 @@ describe('lockAxis', () => {
       spend(g, -1)
       return g
     }
-    // Turned back at once: fingers, and two notches of them decide.
+    // Turned back at once: a new gesture, but two notches the other way are as stray as any; three decide.
     const back = committed()
-    lockAxis(back, 48, 0, 100, row)
-    expect(lockAxis(back, 48, 0, 111, row)).toBe('x')
+    expect(lockAxis(back, 48, 0, 100, row)).toBeNull()
+    expect(lockAxis(back, 48, 0, 111, row)).toBeNull()
+    expect(lockAxis(back, 48, 0, 122, row)).toBe('x')
+    expect(back.dx).toBe(144)
     const later = committed()
     expect(lockAxis(later, 48, 0, 10_000, row)).toBeNull()
     expect(lockAxis(later, 48, 0, 10_011, row)).toBeNull()
@@ -304,6 +306,8 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     expect(g.spent).toBeNull()
     expect(g.row).toBe(next)
     expect(g.notched).toBe(true)
+    // The same way within the glide's time: past MOVE_NOTCHES, so 126 px decide (#488).
+    expect(lockAxis(g, 30, 0, (t += 11), next)).toBe('x')
   })
   // Committed, then px at a time: [ms since the step before, px].
   const after = (steps: readonly (readonly [number, number])[], played = swipe()) => {

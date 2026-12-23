@@ -148,7 +148,7 @@ const REST_MS = 250
  * Flag (#488, swipe-capture-53): in the recordings (src/fixtures) every swipe a person made went three notches (144 px)
  * or more before it ended, the shortest exactly three (two in capture 53), and a sideways run inside a scroll was two
  * notches at most bar one. A gesture that `startsAgain` starts while the commit's glide could still be
- * going (SPENT_MAX_MS) is past it already, but not one long after, when two notches are as stray as ever; a step that
+ * going (SPENT_MAX_MS) the same way is past it already, but not one long after or the other way, when two notches are as stray as ever; a step that
  * isn't a notch (a trackpad's) ends the wait.
  */
 const MOVE_NOTCHES = 3
@@ -399,10 +399,11 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     // A swipe that started on the slow steps before it counts them. Soon after a notched gesture (within SPENT_MAX_MS,
     // as long as its glide can last), it is the same mouse: notched, though its first steps can be a glide's (fingers
     // that sent three notches, then lifted; a glide back after a stall). `smooth` is the mouse's: kept, and so is the
-    // `tail` that shows it.
+    // `tail` that shows it. Past MOVE_NOTCHES only going on the same way: the other way, two notches can be the
+    // fingers drifting back as they lift, as stray as any (#488).
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     const same = g.notched === true && now - g.last <= SPENT_MAX_MS
-    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent && now - g.spent.at <= SPENT_MAX_MS ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
+    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent && now - g.spent.at <= SPENT_MAX_MS && raw * g.spent.dir > 0 ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
   }
   if (raw && g.notched === null && dt >= MIN_DT) {
     if (!isNotch(raw)) g.notched = false
