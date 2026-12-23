@@ -46,10 +46,13 @@ export function useKeptField(save: Save, unsaved: string, moot: () => boolean = 
     } else if (wrong && !moot()) toast.show({ message: `${unsaved} ${wrong} Try again in Settings.`, tone: 'bad' })
   }
   const keep = (save: Save) => {
-    changed.current = false
     const turn = ++last.current
     const sent = save(unanswered.current > 0)
-    if (sent === null || typeof sent === 'string') return tell(turn, sent)
+    // Nothing to save as it was last drawn, which may be before what is being typed: asked again as it goes. (In
+    // development React runs a new field's effects twice, the leaving too, and that may come with the first letter.)
+    if (sent === null) return tell(turn, sent)
+    changed.current = false
+    if (typeof sent === 'string') return tell(turn, sent)
     unanswered.current++
     const saving = sent.then(wrong => {
       unanswered.current--

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
+import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* A field in Settings › Accounts typed in and not left as it goes (#318), in the app against a made-up service. */
@@ -85,6 +86,45 @@ describe('a field in Settings goes with the focus in it', () => {
     await close()
     await gone()
     await waitFor(() => expect(puts).toEqual([{ url, body }]))
+  })
+
+  it('typed in the moment it shows, before its effects have run (twice, in development): saved as it goes', async () => {
+    const { useKeptField } = await import('./keptField')
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    const saved: string[] = []
+    function Field() {
+      const [value, setValue] = useState('')
+      const { field, typed } = useKeptField(() => (value === '' ? null : (saved.push(value), Promise.resolve(null))), 'Not saved.')
+      return <input aria-label="Field" value={value} onChange={e => (typed(), setValue(e.target.value))} {...field} />
+    }
+    const box = document.body.appendChild(document.createElement('div'))
+    // Drawn as the page draws, not in one go with its effects as act does.
+    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const was = environment.IS_REACT_ACT_ENVIRONMENT
+    environment.IS_REACT_ACT_ENVIRONMENT = false
+    const root = createRoot(box)
+    try {
+      const shows = new Promise<void>(done => {
+        const seen = new MutationObserver(() => {
+          const input = box.querySelector('input')
+          if (!input) return
+          seen.disconnect()
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Ada')
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+          done()
+        })
+        seen.observe(box, { childList: true, subtree: true })
+      })
+      root.render(<StrictMode><ToastProvider><Field /></ToastProvider></StrictMode>)
+      await shows
+      await vi.waitFor(() => expect(box.querySelector('input')!.value).toBe('Ada'))
+      root.unmount()
+      await vi.waitFor(() => expect(saved).toEqual(['Ada']))
+    } finally {
+      root.unmount()
+      box.remove()
+      environment.IS_REACT_ACT_ENVIRONMENT = was
+    }
   })
 
   it('as it was, or left first: nothing more is saved', async () => {
