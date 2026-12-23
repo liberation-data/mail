@@ -139,6 +139,20 @@ describe('a row that folds as it is drawn', () => {
     delete document.documentElement.dataset.look
   })
 
+  it('drops a check still waiting for its frame when the row goes', () => {
+    const waiting = new Map<number, FrameRequestCallback>()
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (waiting.set(waiting.size + 1, run), waiting.size))
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => void waiting.delete(id))
+    width = 300
+    needs = [200, 150, 100]
+    mount(2)
+    act(() => observed.forEach(report => report()))
+    expect(waiting.size).toBe(1)
+    cleanup()
+    expect(waiting.size).toBe(0)
+    expect(observed).toEqual([])
+  })
+
   it('folds nothing where nothing is laid out (no ResizeObserver)', () => {
     vi.stubGlobal('ResizeObserver', undefined)
     width = 100
