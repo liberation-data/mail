@@ -83,18 +83,11 @@ const tally = (cell: Cell, seed: number, meant: number, o: Outcome) => {
 }
 
 /**
- * The fast run's cases that main's swipe gets wrong (#220): each fails as expected, so a change that fixes one says so
- * here and the case moves to the passing ones. Key: "recording / kind".
+ * The fast run's cases the swipe is known to get wrong (#220), each marked to fail as expected, so a change that fixes
+ * one says so and the case moves to the passing ones. Key: "recording / kind". None since the notch rule (#395): the
+ * seven main got wrong all pass.
  */
-const KNOWN: Record<string, string> = {
-  'capture-2 / stall after commit, lost': 'the glide after the 1st commit, back after a lost stall, draws the next row',
-  'capture-2 / everything': 'a glide after a commit draws the next row',
-  'capture-24 / none': 'the glide after the 14th commit, back after a 107 ms stall, draws the next row (the app did, recorded)',
-  'capture-24 / stall after commit, lost': 'as recorded',
-  'capture-24 / everything': 'a glide after a commit draws the next row',
-  'capture-28 / none': 'capture-27’s 3rd commit, “the row above”: the 2nd swipe’s glide sends it away',
-  'capture-28 / everything': 'the 2nd swipe’s glide draws the row above',
-}
+const KNOWN: Record<string, string> = {}
 
 const FAST = ['none', 'stall after commit, lost', 'everything']
 describe('every recording, as recorded and with the page held up (one seed each)', () => {

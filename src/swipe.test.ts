@@ -217,6 +217,60 @@ describe('lockAxis', () => {
   })
 })
 
+describe('lockAxis, a mouse in whole notches (#220)', () => {
+  // Through mousetouch, fingers send whole notches (48 px and multiples) and the glide after them smooth steps.
+  const swipe = () => {
+    const row = {}
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 48], [23, 96], [21, 192], [12, 96], [11, 144], [22, 240], [12, 240]] as const) lockAxis(g, d, 0, (t += gap), row)
+    // ...and its glide, the commit coming during it.
+    for (const d of [75, 132, 128, 126, 121]) lockAxis(g, d, 0, (t += 16), row)
+    expect(g).toMatchObject({ notched: true, smooth: true })
+    spend(g, 1)
+    return { g, t }
+  }
+  it('a glide back after a stall at what reads as a rise moves no other row (capture-24’s 14th commit)', () => {
+    const played = swipe()
+    const { g } = played
+    let { t } = played
+    const next = {}
+    // As recorded: slowing, then 107 ms with nothing, then 16, 48 and 31 px: over the stall, a rise.
+    for (const [gap, d] of [[17, 58], [17, 52], [17, 52], [16, 46], [16, 44], [16, 44], [16, 42], [24, 60], [107, 16], [24, 48], [16, 31], [16, 30], [17, 29], [16, 27]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
+    expect(g.spent).not.toBeNull()
+    expect(g.row).not.toBe(next)
+  })
+  it('...nor does one that passes through 48, 48 as it slows, after a stall', () => {
+    const played = swipe()
+    const { g } = played
+    let { t } = played
+    const next = {}
+    for (const [gap, d] of [[16, 87], [16, 82], [135, 192], [16, 60], [16, 56], [16, 54], [16, 52], [16, 50], [16, 48], [16, 48], [16, 44]] as const) lockAxis(g, d, 0, (t += gap), next)
+    expect(g.spent).not.toBeNull()
+  })
+  it('fingers again, in notches after a pause, start a new swipe at once', () => {
+    const played = swipe()
+    const { g } = played
+    let { t } = played
+    const next = {}
+    for (const [gap, d] of [[16, 58], [16, 52], [16, 46], [16, 40]] as const) lockAxis(g, d, 0, (t += gap), next)
+    lockAxis(g, 48, 0, (t += 700), next)
+    expect(g.spent).not.toBeNull()
+    lockAxis(g, 96, 0, (t += 23), next)
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+    expect(g.notched).toBe(true)
+  })
+  it('steps that aren’t notches (macOS, a trackpad) aren’t read as notched: they go by speed alone, as before', () => {
+    const g = newGesture()
+    const row = {}
+    lockAxis(g, -40, 0, 0, row)
+    lockAxis(g, -40, 0, 16, row)
+    expect(g.notched).toBe(false)
+  })
+})
+
+
 import { latchTravel, wheelStep } from './swipe'
 
 describe('wheelStep', () => {
