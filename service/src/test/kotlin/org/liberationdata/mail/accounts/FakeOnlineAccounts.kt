@@ -9,6 +9,8 @@ import java.util.concurrent.ConcurrentHashMap
 /** GNOME Online Accounts on a test's own bus ([FakeSecretService]), never the user's: its accounts and their passwords made up. */
 internal class FakeOnlineAccounts(private val bus: DBusConnection) : AutoCloseable {
     private val accounts = ConcurrentHashMap<String, Map<String, Map<String, Variant<*>>>>()
+    /** The IMAP accounts', by id. */
+    private val passwords = ConcurrentHashMap<String, String>()
 
     /** It gives no password, as while its keyring is locked. */
     @Volatile var locked = false
@@ -31,8 +33,9 @@ internal class FakeOnlineAccounts(private val bus: DBusConnection) : AutoCloseab
             "SmtpHost" to "smtp.example.org:2587", "SmtpUseSsl" to false, "SmtpUseTls" to true,
         ) + mail
         accounts[id] = mapOf(account(id, "imap_smtp"), "${OnlineAccounts.NAME}.PasswordBased" to emptyMap(), "${OnlineAccounts.NAME}.Mail" to its.mapValues { Variant(it.value) })
-        bus.exportObject(path(id), object : PasswordBased {
-            override fun GetPassword(id: String) = if (locked || id != "imap-password") throw IllegalStateException("made up") else password
+        // Given again, it is the same object still.
+        if (passwords.put(id, password) == null) bus.exportObject(path(id), object : PasswordBased {
+            override fun GetPassword(of: String) = if (locked || of != "imap-password") throw IllegalStateException("made up") else passwords.getValue(id)
             override fun getObjectPath() = path(id)
             override fun isRemote() = false
         })

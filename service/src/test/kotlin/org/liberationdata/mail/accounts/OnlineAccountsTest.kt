@@ -8,7 +8,9 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.api.io.TempDir
-import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.imap.ImapRequest
+import org.liberationdata.mail.imap.ImapSettingsException
+import org.liberationdata.mail.imap.Presets
 import java.nio.file.Path
 
 /** GNOME's accounts as Mail reads them (#308), against a made-up GNOME Online Accounts on a bus of the test's own. */
@@ -40,8 +42,8 @@ class OnlineAccountsTest {
         assertEquals(
             setOf(
                 OnlineAccount("g1", "google", "ada@example.org"),
-                OnlineAccount("i1", "imap_smtp", "bo@example.net", ImapSettings(
-                    service = "other", imapHost = "imap.example.org", imapPort = 993, imapSecurity = "ssl",
+                OnlineAccount("i1", "imap_smtp", "bo@example.net", ImapRequest(
+                    email = "bo@example.net", service = "other", imapHost = "imap.example.org", imapSecurity = "ssl",
                     smtpHost = "smtp.example.org", smtpPort = 2587, smtpSecurity = "starttls", username = "bo@example.net",
                 )),
             ),
@@ -50,12 +52,12 @@ class OnlineAccountsTest {
     }
 
     @Test
-    fun `a server reached with no encryption isn't used`() {
-        gnome.addImap("i1", "bo@example.net", "made-up", "ImapUseSsl" to false)
-        assertNull(imapOf("i1"))
-        gnome.addImap("i2", "cy@example.net", "made-up", "ImapHost" to "imap.example.org:1143", "ImapUseSsl" to false, "ImapUseTls" to true, "SmtpUseTls" to false)
-        val imap = imapOf("i2")!!
-        assertEquals(listOf("imap.example.org", 1143, "starttls", null, null), listOf(imap.imapHost, imap.imapPort, imap.imapSecurity, imap.smtpHost, imap.smtpPort))
+    fun `its servers are known for whose they are, and one reached with no encryption isn't used`() {
+        fun found(host: String, vararg more: Pair<String, Any>) = gnome.addImap("i1", "bo@example.net", "made-up", "ImapHost" to host, *more).let { Presets.found(imapOf("i1")!!) }
+        assertEquals(listOf("icloud", null, 993), found("imap.mail.me.com").run { listOf(service, region, imapPort) })
+        assertEquals(listOf("zoho", "com.au", 993), found("imappro.zoho.com.au:993").run { listOf(service, region, imapPort) })
+        assertEquals(listOf("other", 1143, "starttls"), found("imap.zoho.example:1143", "ImapUseSsl" to false, "ImapUseTls" to true).run { listOf(service, imapPort, imapSecurity) })
+        assertThrows(ImapSettingsException::class.java) { found("imap.example.org", "ImapUseSsl" to false) }
     }
 
     @Test

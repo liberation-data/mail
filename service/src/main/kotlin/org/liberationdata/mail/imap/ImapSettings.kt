@@ -123,6 +123,17 @@ object Presets {
         }
     }
 
+    /** The settings of [r], given with its servers' names (GNOME's), known for Zoho's or iCloud's by them. */
+    fun found(r: ImapRequest): ImapSettings {
+        val s = candidates(r.copy(service = OTHER)).single()
+        val zoho = Regex("""imap(?:pro)?\.zoho\.(.+)""").matchEntire(s.imapHost)?.groupValues?.get(1)?.takeIf { it in ZOHO_REGIONS }
+        return when {
+            s.imapHost == "imap.mail.me.com" -> s.copy(service = ICLOUD)
+            zoho != null -> s.copy(service = ZOHO, region = zoho)
+            else -> s
+        }
+    }
+
     /** The address, trimmed and lowercased, if it looks like one. */
     fun checkEmail(raw: String): String {
         val email = raw.trim().lowercase(Locale.ROOT)

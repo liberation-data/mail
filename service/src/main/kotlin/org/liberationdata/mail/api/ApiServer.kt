@@ -445,7 +445,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
-        if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
+        if (ex.requestURI.rawPath.startsWith("/api/accounts/") && (ex.requestMethod in setOf("POST", "PUT", "DELETE") || ex.requestURI.rawPath == "/api/accounts/gnome")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
@@ -623,7 +623,7 @@ class ApiServer(
     }
 
     /**
-     * The account writes, each needing the secret:
+     * The account writes, and what GNOME has to add, each needing the secret:
      *   POST /api/accounts/sign-in      starts a sign-in; gives {url}, Google's page, for the app to open in the browser.
      *                                   JSON {contacts: <id>}: asks for that Google account's contacts as well, and turns them
      *                                   on once Google says yes
@@ -633,6 +633,9 @@ class ApiServer(
      *   POST /api/accounts/imap         JSON {email, password, provider: zoho|icloud|other, region?, imapHost?,
      *                                   imapPort?, imapSecurity?, smtpHost?, smtpPort?, smtpSecurity?, username?}:
      *                                   logs in to check, then adds the account; gives it, or {error} saying what to do
+     *   GET /api/accounts/gnome         the accounts in GNOME's Online Accounts that Mail can have: {accounts: [{id, email,
+     *                                   kind: imap|google, service, inMail}]}; none on another desktop
+     *   POST /api/accounts/gnome        JSON {id}: adds one of its IMAP accounts, checked first; answers as imap's does
      *   PUT /api/accounts/<id>          JSON {name}: the name it sends as; {contacts: true|false}: whether people from its
      *                                   address books are suggested (off removes those read); 409: Google is to be asked first;
      *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
@@ -661,6 +664,12 @@ class ApiServer(
                 send(ex, 200, mapOf("url" to accounts.signInMicrosoft(again?.trim()?.lowercase()?.takeIf { '@' in it })))
             }
             ex.requestMethod == "POST" && rest == "imap" -> addImap(ex, accounts)
+            ex.requestMethod == "GET" && rest == "gnome" -> send(ex, 200, mapOf("accounts" to accounts.gnomeAccounts()))
+            ex.requestMethod == "POST" && rest == "gnome" -> {
+                if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+                val id = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("id")?.asText("").orEmpty()
+                added(ex) { accounts.addGnome(id) }
+            }
             ex.requestMethod == "PUT" && '/' !in rest -> {
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val body = runCatching { json.readTree(ex.requestBody.readNBytes(16_384)) }.getOrNull()
@@ -722,8 +731,13 @@ class ApiServer(
             smtpSecurity = text("smtpSecurity"),
             username = text("username"),
         )
+        added(ex) { accounts.addImap(request, password) }
+    }
+
+    /** Answers with the IMAP account [add] adds, or why it wasn't; null: there is none to add. */
+    private fun added(ex: HttpExchange, add: () -> AccountView?) {
         try {
-            send(ex, 200, accounts.addImap(request, password))
+            add()?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "This account is no longer in GNOME’s Settings, or its mail is switched off there."))
         } catch (e: ImapSettingsException) {
             send(ex, 400, mapOf("error" to e.message))
         } catch (e: ImapSignInException) {

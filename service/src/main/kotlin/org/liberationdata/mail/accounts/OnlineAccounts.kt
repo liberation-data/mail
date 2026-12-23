@@ -6,7 +6,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.interfaces.DBusInterface
 import org.freedesktop.dbus.interfaces.ObjectManager
 import org.freedesktop.dbus.types.Variant
-import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.Presets
 import org.liberationdata.mail.imap.Security
 
@@ -19,18 +19,22 @@ internal interface PasswordBased : DBusInterface {
 
 /**
  * An account signed in to in GNOME's Settings, with its mail switched on there. [id] is GNOME's own for it, the same for
- * as long as it is there. [imap]: how an IMAP account's servers are reached; null for another provider's, or where GNOME
- * has them reached with no encryption, which Mail doesn't do.
+ * as long as it is there. [imap]: how an IMAP account's servers are reached, not yet checked; null for another provider's.
  */
-data class OnlineAccount(val id: String, val provider: String, val email: String, val imap: ImapSettings? = null)
+data class OnlineAccount(val id: String, val provider: String, val email: String, val imap: ImapRequest? = null)
 
 /**
  * GNOME Online Accounts (#308): the accounts signed in to in GNOME's Settings, asked over the session bus. Only read:
  * nothing here changes an account there. Everything is asked for afresh, as one can be switched off or removed at any time.
  */
-internal class OnlineAccounts(private val connect: () -> DBusConnection = { DBusConnectionBuilder.forSessionBus().withShared(false).build() }) {
+class OnlineAccounts(private val connect: () -> DBusConnection = { DBusConnectionBuilder.forSessionBus().withShared(false).build() }) {
     /** Those with mail switched on; none where there is no GNOME Online Accounts, or it doesn't answer. */
-    fun list(): List<OnlineAccount> = runCatching { connect().use { bus -> objects(bus).values.mapNotNull(::account) } }.getOrDefault(emptyList())
+    fun list(): List<OnlineAccount> = runCatching(::ask).getOrDefault(emptyList())
+
+    /** Whether account [id] is there with its mail switched on. Throws when GNOME doesn't answer. */
+    fun has(id: String): Boolean = ask().any { it.id == id }
+
+    private fun ask(): List<OnlineAccount> = connect().use { bus -> objects(bus).values.mapNotNull(::account) }
 
     /**
      * The password of account [id]'s IMAP server; null: it isn't there any more, or its mail is switched off. Throws when
@@ -52,30 +56,27 @@ internal class OnlineAccounts(private val connect: () -> DBusConnection = { DBus
         val id = account.text("Id") ?: return null
         val email = mail.text("EmailAddress")?.lowercase() ?: return null
         val provider = account.text("ProviderType") ?: return null
-        return OnlineAccount(id, provider, email, if ("$NAME.PasswordBased" in its) servers(mail) else null)
+        return OnlineAccount(id, provider, email, if ("$NAME.PasswordBased" in its) servers(email, mail) else null)
     }
 
-    private fun servers(mail: Map<String, Variant<*>>): ImapSettings? {
-        val security = security(mail, "Imap") ?: return null
-        val (host, port) = hostAndPort(mail.text("ImapHost") ?: return null, if (security == Security.SSL) 993 else 143)
-        val smtpSecurity = security(mail, "Smtp")
-        val smtp = mail.text("SmtpHost")?.takeIf { smtpSecurity != null }?.let { hostAndPort(it, if (smtpSecurity == Security.SSL) 465 else 587) }
-        return ImapSettings(
-            service = Presets.OTHER, imapHost = host, imapPort = port, imapSecurity = security,
-            smtpHost = smtp?.first, smtpPort = smtp?.second, smtpSecurity = smtp?.let { smtpSecurity },
-            username = mail.text("ImapUserName") ?: return null,
+    private fun servers(email: String, mail: Map<String, Variant<*>>): ImapRequest? {
+        val (host, port) = hostAndPort(mail.text("ImapHost") ?: return null)
+        val smtp = mail.text("SmtpHost")?.let(::hostAndPort)
+        return ImapRequest(
+            email = email, service = Presets.OTHER, imapHost = host, imapPort = port, imapSecurity = security(mail, "Imap"),
+            smtpHost = smtp?.first, smtpPort = smtp?.second, smtpSecurity = smtp?.let { security(mail, "Smtp") }, username = mail.text("ImapUserName"),
         )
     }
 
-    private fun security(mail: Map<String, Variant<*>>, of: String): String? = when {
+    private fun security(mail: Map<String, Variant<*>>, of: String): String = when {
         mail["${of}UseSsl"]?.value == true -> Security.SSL
         mail["${of}UseTls"]?.value == true -> Security.STARTTLS
-        else -> null
+        else -> Security.NONE
     }
 
     /** GNOME keeps a server as `host` or `host:port`. */
-    private fun hostAndPort(of: String, usual: Int): Pair<String, Int> =
-        of.substringAfterLast(':', "").toIntOrNull()?.let { of.substringBeforeLast(':') to it } ?: (of to usual)
+    private fun hostAndPort(of: String): Pair<String, Int?> =
+        of.substringAfterLast(':', "").toIntOrNull()?.let { of.substringBeforeLast(':') to it } ?: (of to null)
 
     private fun Map<String, Variant<*>>.text(name: String): String? = (this[name]?.value as? String)?.trim()?.ifEmpty { null }
 
