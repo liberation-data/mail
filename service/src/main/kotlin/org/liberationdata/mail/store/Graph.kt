@@ -91,6 +91,8 @@ data class AccountNode(
 // narrowed to senders), not by reading every message of the account (#298). Drivine's SQL on SQLite looks up only an
 // equality by an index, so both are asked as one (`{account: …, fromEmail: …}`).
 @RangeIndex(properties = ["account", "fromEmail"])
+// By when, for a search with a date and no words (#361).
+@RangeIndex(properties = ["account", "timeSpan"])
 data class MessageNode(
     @NodeId @Unique val id: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
@@ -157,6 +159,8 @@ data class MessageNode(
      * no pass, or not known (mail stored before Mail read the header, IMAP mail).
      */
     @RangeIndex val dmarcDomain: String? = null,
+    /** The span [at] is in ([TimeSpans]), worked out from it here; null on mail stored before they were kept, until [MailStore.keepTimeSpans] has run. */
+    val timeSpan: Long? = at?.let(TimeSpans::of),
 )
 
 /**
@@ -172,6 +176,9 @@ data class MessageIdNode(
 /** A conversation, with the summary the message list shows, worked out from its messages by [ThreadSummary]. */
 @NodeFragment(labels = ["Thread"])
 @RangeIndex(properties = ["account", "mailbox", "lastAt"])
+// The unread and the flagged, for a search for them (#361).
+@RangeIndex(properties = ["account", "unread"])
+@RangeIndex(properties = ["account", "flagged"])
 data class ThreadNode(
     @NodeId @Unique val id: String,
     val account: String,
@@ -278,6 +285,12 @@ data class CorrespondentNode(
     val writtenLast: Long? = null,
 )
 
+/** That every message and file has its span, by the rules of [id] ([TimeSpans.KEPT]): in a store from before them not all have till [MailStore.keepTimeSpans] has run. */
+@NodeFragment(labels = ["TimeSpansKept"])
+data class TimeSpansKeptNode(
+    @NodeId @Unique val id: String,
+)
+
 /** That every thread has its [ThreadPeopleNode], by the rules of [id] ([People.KEPT]): a store from before them has none till [MailStore.keepPeople] has run. */
 @NodeFragment(labels = ["PeopleKept"])
 data class PeopleKeptNode(
@@ -332,6 +345,8 @@ data class LabelNode(
  * directory ([ContentFiles]).
  */
 @NodeFragment(labels = ["Attachment"])
+// By when, for a search for a kind of file with no words (#361).
+@RangeIndex(properties = ["account", "timeSpan"])
 data class AttachmentNode(
     @NodeId @Unique val id: String,
     @RangeIndex val messageId: String,
@@ -365,6 +380,8 @@ data class AttachmentNode(
      * that again. Null until then, and on every part an older Mail kept, so those are read once too.
      */
     val replyRead: Boolean? = null,
+    /** The span [at] is in, as [MessageNode.timeSpan]. */
+    val timeSpan: Long? = at?.let(TimeSpans::of),
 )
 
 /**
