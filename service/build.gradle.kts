@@ -258,6 +258,8 @@ val testTempRoot = gradle.sharedServices.registerIfAbsent("testTempRoot", TestTe
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Side by side on CI's runner, of 4 cores: one at a time, they took nearly the job's 30 minutes.
+    if (System.getenv("CI") != null) maxParallelForks = 3
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Never the real mailbox, token or database: tests use fixtures and temp files.
     systemProperty("mail.test", "true")
