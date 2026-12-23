@@ -33,7 +33,7 @@ class RateLimiterSeededTest {
         /** One in five with a bucket smaller than a send, which then overdraws it. */
         private val small = random.nextInt(5) == 0
         private val limiter = if (small) RateLimiter(pace, burst = 25.0, kept = 10.0, nanoTime = { time.now }, sleep = ::sleep) else GmailClient.newLimiter(pace, { time.now }, ::sleep)
-        private val burst = if (small) 25.0 else maxOf(pace * 8, 200.0) + 100
+        private val burst = if (small) 25.0 else maxOf(pace * 8, 260.0) + 100
         private val least = minOf(25.0, pace)
         private val waiting = mutableListOf<Waiting>()
         private val taken = mutableListOf<Pair<Long, Int>>()

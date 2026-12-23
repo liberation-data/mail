@@ -39,7 +39,10 @@ class ContentFetcherTest {
     private val methods = ConcurrentHashMap.newKeySet<String>()
     /** The message ids asked for in full, in order. */
     private val fullGets = Collections.synchronizedList(mutableListOf<String>())
-    /** Messages Gmail answers with an HTTP status, and those whose files it answers with a 503. */
+    /** The threads asked for in full, in order, and the messages Gmail has in each. */
+    private val threadGets = Collections.synchronizedList(mutableListOf<String>())
+    private val threads = ConcurrentHashMap<String, List<String>>()
+    /** Messages, and threads, Gmail answers with an HTTP status, and those whose files it answers with a 503. */
     private val failing = ConcurrentHashMap<String, Int>()
     private val failingFiles = ConcurrentHashMap.newKeySet<String>()
     private val attachmentGets = Collections.synchronizedList(mutableListOf<String>())
@@ -86,6 +89,13 @@ class ContentFetcherTest {
         val path = ex.requestURI.path.removePrefix("/gmail")
         val parts = path.split('/').filter { it.isNotEmpty() }
         when {
+            parts.size == 2 && parts[0] == "threads" -> {
+                threadGets += parts[1]
+                assertTrue("format=full" in ex.requestURI.query.split('&'))
+                failing[parts[1]]?.let { status -> return reply(ex, status, mapOf("error" to mapOf("code" to status, "errors" to listOf(mapOf("reason" to "backendError"))))) }
+                val held = threads[parts[1]] ?: return reply(ex, 404, mapOf("error" to mapOf("code" to 404)))
+                reply(ex, 200, mapOf("messages" to held.map { mapOf("id" to it, "payload" to payload(it)) }))
+            }
             parts.size == 2 && parts[0] == "messages" -> {
                 val id = parts[1]
                 fullGets += id
@@ -189,6 +199,152 @@ class ContentFetcherTest {
                 assertEquals(1, fullGets.count { it == first })
                 assertTrue(batch.isAlive)
             }
+        }
+    }
+
+    /** A conversation of [n] messages in Gmail's thread [thread], none of their bodies here; gives their ids there. */
+    private fun conversation(store: MailStore, n: Int, thread: String = "long"): List<String> {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        val ids = (1..n).map { "$thread$it" }
+        store.saveFetched(acct, ids.mapIndexed { i, id -> Mapping.parse(acct, GmailMessage(id, thread, listOf("INBOX"), "s", now - i * 60_000L, 100, "multipart/mixed", mapOf("from" to "Ada <ada@example.org>"))) })
+        ids.forEach { ages[it] = 0 }
+        threads[thread] = ids
+        return ids
+    }
+
+    private fun text(store: MailStore, id: String) = Ids.message(acct, id).let { store.bodies(listOf(it))[it]?.text }
+
+    @Test
+    fun `a long conversation opened is read in one answer, for what two of its messages cost (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 40)
+            // Units for the one call: another of any kind would wait for hours.
+            fetcher(store, limiter = RateLimiter(0.01, burst = 120.0)).use { f ->
+                val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(30_000)
+                assertFalse(opened.isAlive, "still waiting for units")
+            }
+            assertEquals(listOf("long"), threadGets.toList())
+            assertEquals(emptyList(), fullGets.toList())
+            for (id in ids) assertEquals("Words of $id", text(store, id))
+            assertEquals("long7.pdf", store.attachmentsOf(listOf(Ids.message(acct, "long7"))).values.single().single().name)
+        }
+    }
+
+    @Test
+    fun `one Gmail leaves out of its conversation is asked for alone, a large text too, and those here already are left (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 6)
+            fileBytes["long2"] = "Very long.".toByteArray()
+            payloads["long2"] = Parts.part("", "text/plain", attachmentId = "att-large", size = 9_000_000)
+            fetcher(store).use { f ->
+                f.bodiesNow(listOf(Ids.message(acct, "long1")))
+                assertEquals(listOf("long1"), fullGets.toList())
+                payloads["long1"] = Parts.part("", "text/plain", data = "Not read again")
+                threads["long"] = ids - "long6"
+                f.bodiesNow(ids.map { Ids.message(acct, it) })
+            }
+            assertEquals(listOf("long"), threadGets.toList())
+            assertEquals(listOf("long1", "long6"), fullGets.toList())
+            assertEquals(listOf("Words of long1", "Very long.") + (3..6).map { "Words of long$it" }, ids.map { text(store, it) })
+        }
+    }
+
+    @Test
+    fun `a conversation Gmail won't give whole comes a message at a time, and a short one always does (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val refused = conversation(store, 3, "refused").also { failing["refused"] = 400 }
+            val gone = conversation(store, 3, "gone").also { threads.remove("gone") }
+            val down = conversation(store, 3, "down").also { failing["down"] = 503 }
+            val short = conversation(store, 2, "short")
+            fetcher(store).use { f -> for (ids in listOf(refused, gone, down, short)) f.bodiesNow(ids.map { Ids.message(acct, it) }) }
+            // One that Gmail fails to give is tried a few times, someone waiting or not: there is another way.
+            assertEquals(listOf("refused", "gone") + List(1 + GmailClient.PUT_OFF_RETRIES) { "down" }, threadGets.toList())
+            assertEquals((refused + gone + down + short).sorted(), fullGets.sorted())
+            for (id in refused + gone + down + short) assertEquals("Words of $id", text(store, id))
+        }
+    }
+
+    @Test
+    fun `the background reads a conversation in one answer too, once though it is opened meanwhile (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 8)
+            val other = conversation(store, 1, "other")
+            // No units for the background: it waits for hours, unless someone comes to wait for what it has.
+            val asleep = java.util.concurrent.CountDownLatch(1)
+            val limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0, sleep = { asleep.countDown(); Thread.sleep(it) }).apply { acquire(1, urgent = true) }
+            fetcher(store, batch = 20, limiter = limiter).use { f ->
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                assertTrue(asleep.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                // Its whole batch is begun once it waits for the first of it.
+                waitFor { batch.state == Thread.State.TIMED_WAITING }
+                val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive, "still waiting behind the background")
+                assertEquals(listOf("long"), threadGets.toList())
+                assertEquals(emptyList(), fullGets.filter { it in ids })
+            }
+            for (id in ids) assertEquals("Words of $id", text(store, id))
+            fetcher(store, batch = 20).use { it.runOnce(acct) }
+            assertEquals("Words of other1", text(store, other.single()))
+            assertEquals(listOf("long"), threadGets.toList())
+        }
+    }
+
+    @Test
+    fun `a conversation Gmail is too slow to give is asked for once, not tried again (#182)`() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val over = java.util.concurrent.CountDownLatch(1)
+        val slow = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        slow.createContext("/gmail") { ex -> ex.use { asked.incrementAndGet(); over.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+        // Its own thread for each, or a second one would never be seen while the first is held.
+        slow.executor = java.util.concurrent.Executors.newCachedThreadPool()
+        slow.start()
+        try {
+            val token = dir.resolve("token.json")
+            Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+            val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${slow.address.port}/gmail", answersWithin = java.time.Duration.ofSeconds(2))
+            assertFailsWith<java.net.http.HttpTimeoutException> { gmail.threadFull("long") { true } }
+            assertEquals(1, asked.get())
+        } finally {
+            over.countDown()
+            slow.stop(0)
+        }
+    }
+
+    @Test
+    fun `the parts of a conversation split here are read by the Gmail thread they are of (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 3)
+            assertTrue(store.splitOff(Ids.message(acct, "long1")) is MailStore.SplitResult.Done)
+            assertEquals(2, store.messages(ids.map { Ids.message(acct, it) }).map { it.threadId }.distinct().size)
+            fetcher(store, batch = 20).use { it.backfill(acct) }
+            assertEquals(listOf("long"), threadGets.toList())
+            assertEquals(emptyList(), fullGets.toList())
+            for (id in ids) assertEquals("Words of $id", text(store, id))
+        }
+    }
+
+    @Test
+    fun `what the background was to ask for alone comes with the conversation when that is opened (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 8)
+            conversation(store, 2, "other")
+            // The batch is the newest two of each: one of each waits for units, which never come, and the others for a thread.
+            val asleep = ConcurrentHashMap.newKeySet<Thread>()
+            val limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0, sleep = { asleep += Thread.currentThread(); Thread.sleep(it) }).apply { acquire(1, urgent = true) }
+            fetcher(store, batch = 4, limiter = limiter).use { f ->
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                waitFor { asleep.size == 2 }
+                // Its whole batch is begun once it waits for the first of it.
+                waitFor { batch.state == Thread.State.TIMED_WAITING }
+                val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
+                opened.join(20_000)
+                assertFalse(opened.isAlive, "still waiting behind the background")
+                assertEquals(listOf("long"), threadGets.toList())
+                assertEquals(listOf("long1"), fullGets.filter { it in ids })
+            }
+            for (id in ids) assertEquals("Words of $id", text(store, id))
         }
     }
 
