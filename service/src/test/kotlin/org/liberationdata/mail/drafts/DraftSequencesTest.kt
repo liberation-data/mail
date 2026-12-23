@@ -23,7 +23,8 @@ import kotlin.test.assertTrue
  * Drafts and their copies (#43) under anything at any time: two accounts, and whatever a person, another device, the
  * sync and the network may do, in random order (fixed seeds), between the uploaders' calls and in the middle of them.
  * At every step nothing of another app's is replaced or removed, and no draft goes without the person or evidence from
- * the server; once it is quiet, each draft has one copy with its text, and every other draft on the server is listed.
+ * the server; once it is quiet, each draft has one copy with its text, and every other draft on the server is listed. One account's server replaces a copy in place, as Gmail's;
+ * the other's has the new version beside the older one until that is removed, as IMAP's (#388).
  */
 class DraftSequencesTest {
     private val dir = Files.createTempDirectory("draft-sequences-test")
@@ -32,6 +33,10 @@ class DraftSequencesTest {
     /** How often a draft opened from one made elsewhere was said to be as opened as Send was pressed, and not (#347). */
     private var same = 0
     private var stopped = 0
+
+    /** New versions whose answer was lost, found alone, and found beside another and removed (#388). */
+    private var lostKept = 0
+    private var lostRemoved = 0
 
     @AfterTest
     fun stop() = store.close()
@@ -54,12 +59,16 @@ class DraftSequencesTest {
         // Not vacuous.
         assertTrue(copies > SEEDS * 3, "$copies copies made")
         assertTrue(same > 0 && stopped > 0, "$same said to be as opened, $stopped not")
+        assertTrue(lostKept > 0 && lostRemoved > 0, "$lostKept lost versions kept, $lostRemoved removed")
     }
 
     /** A draft on a server: [message] changes with each version, as Gmail's does; [foreign]: it is the server's own, not Mail's to change (another app's, or left by a sign-out). */
-    private class Held(val id: String, var message: String, var messageId: String, var text: String, var foreign: Boolean) {
+    private class Held(var id: String, var message: String, var messageId: String, var text: String, var foreign: Boolean) {
         /** Replaced, the answer lost: its new message isn't known, so it is taken for another app's and kept (ARCHITECTURE). */
         var unsure = false
+
+        /** Which version of Mail's it is, where each is a message beside the last ([DraftServer.versionsApart]). */
+        var version: String? = null
 
         /** What it said before each edit elsewhere. */
         val said = mutableSetOf<String>()
@@ -82,7 +91,8 @@ class DraftSequencesTest {
         val half = id.last().digitToInt() % 2 == 0
     }
 
-    private inner class Account(val world: World, val name: String) : DraftServer {
+    /** [versionsApart]: as IMAP, each version is a message with an id of its own, the older removed after; else as Gmail, replaced in place. */
+    private inner class Account(val world: World, val name: String, override val versionsApart: Boolean) : DraftServer {
         val id = Ids.account("$name${world.seed}@example.com")
         val drafts = LinkedHashMap<String, Held>()
         val sentIds = mutableSetOf<String>()
@@ -99,13 +109,35 @@ class DraftSequencesTest {
             signedIn = true
         }
 
-        private fun <T> call(what: String, elsewhere: Boolean = true, after: Boolean = elsewhere, effect: () -> T): T {
+        /** A new draft on this server, or a new version of [h]: with an id of its own where versions are apart. */
+        fun put(messageId: String, text: String, foreign: Boolean) =
+            "r${++world.n}".let { Held(it, if (versionsApart) it else "m${world.n}", messageId, text, foreign) }.also { drafts[it.id] = it }
+
+        /** Another app saved [h] as [text]. */
+        fun edited(h: Held, text: String) {
+            if (versionsApart) {
+                drafts.remove(h.id)
+                h.id = "r${world.n}"
+                drafts[h.id] = h
+            }
+            h.message = if (versionsApart) h.id else "m${world.n}"
+            h.version = null
+            h.text = text
+            h.foreign = true
+        }
+
+        private fun handle(h: Held) = CopyHandle(h.id, h.message.takeIf { !versionsApart }, h.messageId)
+
+        /** Whether [h] is still as [c] names it. */
+        private fun names(c: CopyHandle, h: Held) = versionsApart || h.message == c.message
+
+        private fun <T> call(what: String, elsewhere: Boolean = true, after: Boolean = elsewhere, failsOneIn: Int = 8, effect: () -> T): T {
             world.told += "  $name: $what"
             world.interrupt(elsewhere)
-            if (world.failing && world.random.nextInt(8) == 0) throw IOException("no answer").also { world.told += "  fails before" }
+            if (world.failing && world.random.nextInt(failsOneIn) == 0) throw IOException("no answer").also { world.told += "  fails before" }
             val done = effect()
             world.interrupt(after)
-            if (world.failing && world.random.nextInt(8) == 0) throw IOException("answer lost").also { world.told += "  answer lost" }
+            if (world.failing && world.random.nextInt(failsOneIn) == 0) throw IOException("answer lost").also { world.told += "  answer lost" }
             return done
         }
 
@@ -113,33 +145,37 @@ class DraftSequencesTest {
         override fun state(h: CopyHandle) = call("state ${h.id}", after = false) {
             val held = drafts[h.id]
             when {
-                held?.message == h.message && held != null -> CopyState.SAME
-                held != null -> CopyState.CHANGED
+                held != null && names(h, held) -> CopyState.SAME
+                held != null || (versionsApart && drafts.values.any { it.messageId == h.messageId }) -> CopyState.CHANGED
                 h.messageId in sentIds -> CopyState.SENT
                 else -> CopyState.MISSING
             }
         }
 
-        override fun find(messageId: String) = call("find") { drafts.values.firstOrNull { it.messageId == messageId }?.let { CopyHandle(it.id, it.message, messageId) } }
+        override fun find(messageId: String) = call("find") { drafts.values.lastOrNull { it.messageId == messageId }?.let(::handle) }
 
         override fun create(m: CopyMessage, messageId: String) = create(m, messageId, epoch)
 
         private fun create(m: CopyMessage, messageId: String, begun: Int) = call("create") {
-            val held = Held("r${++world.n}", "m${world.n}", messageId, textOf(m), foreign = epoch != begun)
-            drafts[held.id] = held
+            val held = put(messageId, textOf(m), foreign = epoch != begun)
             world.made++
             world.told += "  made ${held.id}: ${held.text}"
             held
         }.let {
             // Signed out since it was made: listed as the server's.
             if (epoch != begun) it.foreign = true
-            CopyHandle(it.id, it.message, messageId)
+            handle(it)
         }
 
         override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle {
             val ours = drafts[h.id]?.let { !it.foreign || taken(it) }
             assertTrue(ours != false, "replaced another's draft ${h.id}")
             val begun = epoch
+            if (versionsApart) {
+                val next = call("put beside ${h.id}", elsewhere = false, failsOneIn = 4) { put(h.messageId, textOf(m), foreign = epoch != begun).also { it.version = versionOf(m) } }
+                call("remove ${h.id}, replaced by ${next.id}", elsewhere = false, failsOneIn = 4) { drafts.remove(h.id)?.let { world.replaced(it, next) } }
+                return handle(next)
+            }
             return call("replace ${h.id}", elsewhere = false) {
                 val held = drafts[h.id] ?: throw IOException("404")
                 held.message = "m${++world.n}"
@@ -150,8 +186,21 @@ class DraftSequencesTest {
             }.also { drafts[h.id]?.unsure = false }
         }
 
+        override fun unanswered(h: CopyHandle, version: String): CopyHandle? {
+            val begun = epoch
+            val (made, alone) = call("look for a lost version of ${h.id}") {
+                drafts.values.firstOrNull { it.version == version }?.let { v -> v to (h.messageId !in sentIds && drafts.values.none { it !== v && it.messageId == h.messageId }) }
+            } ?: return null
+            // Its connection is closed for good.
+            if (epoch != begun) throw IOException("signed out")
+            if (alone) return handle(made).also { lostKept++ }
+            call("remove the lost version ${made.id}") { if (made.version == version) drafts.remove(made.id) }
+            lostRemoved++
+            return null
+        }
+
         override fun remove(h: CopyHandle) {
-            fun held() = if (h.id != null) drafts[h.id]?.takeIf { it.message == h.message } else drafts.values.firstOrNull { it.messageId == h.messageId }
+            fun held() = if (h.id != null) drafts[h.id]?.takeIf { names(h, it) } else drafts.values.lastOrNull { it.messageId == h.messageId }
             assertTrue(held()?.let { !it.foreign || taken(it) } != false, "removed another's draft ${h.id}")
             call("remove ${h.id}", elsewhere = false) { held()?.let { drafts.remove(it.id) } }
         }
@@ -164,14 +213,14 @@ class DraftSequencesTest {
         override fun adopt(message: MessageNode) = call("adopt ${message.providerId}", elsewhere = false) {
             drafts.values.firstOrNull { it.message == message.providerId }?.let { held ->
                 asked += held.message
-                CopyHandle(held.id, held.message, held.messageId)
+                handle(held)
             }
         }
 
         /** Opened here from [h] as it is now, and taken as that draft's copy: it is the person's to change or discard. */
-        private fun taken(h: Held) = h.message in asked && store.draftCopiesIn(id).any { it.serverId == h.id && it.serverMessage == h.message }
+        private fun taken(h: Held) = h.message in asked && store.draftCopiesIn(id).any { it.serverId == h.id && (versionsApart || it.serverMessage == h.message) }
 
-        override fun storedAs(h: CopyHandle) = h.message
+        override fun storedAs(h: CopyHandle) = h.message ?: h.id
 
         /** The sync: what is on the server is stored, unless it is Mail's own copy; what has gone, goes. */
         fun sync() {
@@ -194,7 +243,7 @@ class DraftSequencesTest {
         private var depth = 0
         val told = mutableListOf<String>()
         val written = mutableListOf<Written>()
-        val accounts = listOf(Account(this, "a"), Account(this, "b")).onEach { it.signIn() }
+        val accounts = listOf(Account(this, "a", versionsApart = false), Account(this, "b", versionsApart = true)).onEach { it.signIn() }
 
         private fun on() = accounts.filter { it.signedIn }
         private fun live() = written.filter { it.live }
@@ -268,10 +317,10 @@ class DraftSequencesTest {
             // A copy whose making's answer was lost is known by its Message-ID alone: not told from one edited since.
             val known = a.drafts.values.filter { h -> store.draftCopiesIn(a.id).none { it.messageId == h.messageId && it.serverId == null } }
             when (random.nextInt(5)) {
-                0 -> a.drafts["r${++n}"] = Held("r$n", "m$n", "<web-$n@example.com>", "web $n", foreign = true)
-                1 -> known.randomOrNull(random)?.let { finished += it.text; it.said += it.text; it.message = "m${++n}"; it.text = "web $n"; it.foreign = true; changedThere(it); told += "edit ${it.id} elsewhere" }
+                0 -> a.put("<web-${n + 1}@example.com>", "web ${n + 1}", foreign = true)
+                1 -> known.randomOrNull(random)?.let { finished += it.text; it.said += it.text; a.edited(it, "web ${++n}"); changedThere(it); told += "edit ${it.id} elsewhere" }
                 2 -> known.randomOrNull(random)?.let { finished += it.text; sentThere += it.said + it.text; a.drafts.remove(it.id); a.sentIds += it.messageId; changedThere(it); told += "send ${it.id} elsewhere" }
-                3 -> known.randomOrNull(random)?.let { a.drafts.remove(it.id); changedThere(it); told += "delete ${it.id} elsewhere" }
+                3 -> known.randomOrNull(random)?.let { a.drafts.remove(it.id); deletedThere(a, it); told += "delete ${it.id} elsewhere" }
                 // One made there is opened here, and changed.
                 else -> if (a.signedIn) a.sync().also {
                     a.drafts.values.filter { it.foreign && it.message in a.listed() }.randomOrNull(random)?.let { h ->
@@ -289,6 +338,12 @@ class DraftSequencesTest {
         }
 
         private fun changedThere(h: Held) = written.filter { it.from?.second === h }.forEach { it.changedThere = true }
+
+        /** The older version deleted there with Mail's newer one beside it: that one is the draft now, as if Mail had removed the older. */
+        private fun deletedThere(a: Account, h: Held) = a.drafts.values.lastOrNull { it.version != null && it.messageId == h.messageId }?.let { replaced(h, it) } ?: changedThere(h)
+
+        /** Mail's [next] is in the place of [h], which it was opened from. */
+        fun replaced(h: Held, next: Held) = written.filter { it.from?.second === h }.forEach { it.from = it.from!!.first to next }
 
         /** Send pressed on each draft opened from one made elsewhere (#347): never told it is as opened once another device changed it. */
         private fun asked() {
@@ -334,7 +389,7 @@ class DraftSequencesTest {
             quiet()
             noneWent()
             for (a in accounts) {
-                val copies = store.draftCopiesIn(a.id).mapNotNull { it.serverMessage }.toSet()
+                val copies = store.draftCopiesIn(a.id).mapNotNull { it.serverMessage ?: it.serverId }.toSet()
                 assertEquals(a.drafts.values.map { it.message }.toSet() - copies, a.listed(), "listed in ${a.name}, once quiet")
             }
             // Each changed once more: any unlinked (its copy gone or finished elsewhere) is copied again.
@@ -355,7 +410,7 @@ class DraftSequencesTest {
                     val c = store.draftCopy(w.id, a.id)
                     val held = a.drafts[c?.serverId]
                     assertEquals("${w.id} ${w.words}", held?.text, "the copy of ${w.id}")
-                    assertEquals(held!!.message, c!!.serverMessage)
+                    assertEquals(held!!.message, c!!.serverMessage ?: c.serverId)
                     assertTrue(linked.add(held.id), "${held.id} is two drafts' copy")
                 }
                 assertEquals(live().filter { it.account === a }.map { it.id }.toSet(), store.draftCopiesIn(a.id).map { it.draftId }.toSet(), "copies known in ${a.name}")
@@ -369,6 +424,8 @@ class DraftSequencesTest {
     }
 
     private fun textOf(m: CopyMessage) = Regex("(?m)^Subject: (.*?)\r?$").find(String(m.rfc5322))!!.groupValues[1]
+
+    private fun versionOf(m: CopyMessage) = Regex("(?m)^X-Draft-Version: (.*?)\r?$").find(String(m.rfc5322))!!.groupValues[1]
 
     private companion object {
         const val SEEDS = 100

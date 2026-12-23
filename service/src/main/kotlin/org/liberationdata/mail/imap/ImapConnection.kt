@@ -226,13 +226,13 @@ class ImapConnection(
     fun <T> writable(name: String, block: (IMAPFolder) -> T): T = onStore { opened(name, Folder.READ_WRITE, block, it) }
 
     /**
-     * [name] opened read-only for [block], an APPEND that can take minutes (one with files), on a connection signed in to for
+     * [name] opened ([mode]) for [block], an APPEND that can take minutes (one with files), on a connection signed in to for
      * it alone and then closed: whatever becomes of the others, nothing of the account waits for it. Not cut off by [end].
      */
-    fun <T> upload(name: String, block: (IMAPFolder) -> T): T {
+    fun <T> upload(name: String, mode: Int = Folder.READ_ONLY, block: (IMAPFolder) -> T): T {
         val own = uploads.connect()
         return try {
-            opened(name, Folder.READ_ONLY, block, own)
+            opened(name, mode, block, own)
         } finally {
             runCatching { own.close() }
         }

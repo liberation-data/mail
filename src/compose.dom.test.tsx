@@ -481,6 +481,29 @@ describe('Compose, in its window', () => {
     }
   })
 
+  it('a draft whose next version comes while its text is asked for opens as that one, read whole (#379)', async () => {
+    const made = (version: string, loaded: boolean): Thread => ({ ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: `outlook:me:AAk~${version}`, from: 'me', to: ['tess@example.org'], at: '2026-12-19T08:00:00Z', body: loaded ? 'Hi Tess, all of it' : 'Hi Te', draft: true, loaded }] })
+    act(() => mergeThreads([made('00000000000000a1', false)]))
+    let asked = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (!url.includes('/bodies')) return Response.json({}, { status: 404 })
+      // Flagged a moment before: the sync brings its new version as the one before is read.
+      act(() => mergeThreads([made('00000000000000a2', ++asked > 1)]))
+      return Response.json({ messages: [] })
+    })
+    try {
+      fireEvent.click(screen.getAllByText('Drafts')[0]!)
+      fireEvent.contextMenu(screen.getAllByText('From the phone')[0]!)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Open draft' }))
+      await waitFor(() => expect(document.querySelector('form.compose')?.textContent).toContain('Hi Tess, all of it'))
+      expect(asked).toBe(2)
+      expect(screen.queryByText(/changed, sent or deleted on another device/)).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+      act(() => mergeThreads([], ['t-web']))
+    }
+  })
+
   it('a reply goes as the one it was opened as, from its account, though its message is then filed, deleted or followed by another', async () => {
     const lunch: Thread = { ...THREADS[0]!, account: 'second@example.com', subject: 'Lunch', id: 't-lunch', messages: [
       { id: 'm-first', from: 'sam', to: ['me'], at: '2026-12-19T01:00:00Z', body: 'Who is in?' },

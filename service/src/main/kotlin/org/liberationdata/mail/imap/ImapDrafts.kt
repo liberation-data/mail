@@ -3,6 +3,8 @@ package org.liberationdata.mail.imap
 import org.liberationdata.mail.store.FolderRole
 import jakarta.mail.FetchProfile
 import jakarta.mail.Flags
+import jakarta.mail.Folder
+import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.Session
 import jakarta.mail.search.FlagTerm
@@ -32,7 +34,7 @@ import kotlin.concurrent.withLock
  * new version, then removing the old one by its UID only: STORE +FLAGS (\Deleted), then UID EXPUNGE of it where the
  * server offers UIDPLUS; without UIDPLUS, EXPUNGE only when nothing else in Drafts is marked \Deleted (another app's to
  * expunge), otherwise it is left marked, which Mail and the sync take as gone. Changes, but for the APPEND of one with
- * files ([appendFiles]), hold [ImapConnection.changing], as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
+ * files ([append]), hold [ImapConnection.changing], as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
  *
  * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted. Under the
  * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at another UID,
@@ -79,23 +81,51 @@ class ImapDrafts(
     }
 
     override fun create(m: CopyMessage, messageId: String): CopyHandle = call {
-        if (m.mail.hasFiles) appendFiles(folder(), m, messageId).also { changing {} }
-        else changing { append(folder(), m, messageId) }
+        val name = folder()
+        if (m.mail.hasFiles) connection.upload(name) { f -> append(f, m, messageId) }.also { changing {} }
+        else changing { connection.folder(name) { f -> append(f, m, messageId) } }
     }
 
+    override val versionsApart get() = true
+
+    /**
+     * The new version first: a failure between the two leaves both, never neither, and [unanswered] settles it. Both in one
+     * folder opened, on one connection: signed out of meanwhile, that is let finish, and one draft is left there, not two.
+     */
     override fun replace(h: CopyHandle, m: CopyMessage): CopyHandle = call {
-        // The new version first: a failure between the two leaves both, never neither.
-        if (m.mail.hasFiles) {
-            val name = folder()
-            val made = appendFiles(name, m, h.messageId)
-            changing { removeUid(name, h) }
-            made
-        } else changing {
-            val name = folder()
-            val made = append(name, m, h.messageId)
-            removeUid(name, h)
-            made
+        val name = folder()
+        fun put(f: IMAPFolder) = append(f, m, h.messageId).also { changing { removeUid(f, h) } }
+        if (m.mail.hasFiles) connection.upload(name, Folder.READ_WRITE, ::put)
+        // On the account's own connection the folder is held for both, as signing out closes it between two commands otherwise.
+        else changing {
+            connection.writable(name) { f ->
+                synchronized(f) {
+                    // Closed before its turn: Angus would APPEND over a connection made anew, and then not remove the older one.
+                    if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
+                    put(f)
+                }
+            }
         }
+    }
+
+    override fun unanswered(h: CopyHandle, version: String): CopyHandle? = call {
+        val name = folder()
+        val (made, alone) = connection.folder(name) { f ->
+            val (ours, others) = carrying(f, h.messageId).partition { it.getHeader(Outgoing.DRAFT_VERSION)?.any { v -> v.trim() == version } == true }
+            val made = ours.maxOfOrNull { f.getUID(it) } ?: return@folder null
+            // One adopted may have no Message-ID.
+            val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: Triple(null, 0L, 0L)
+            val before = f.uidValidity == validity && uid != made && f.getMessageByUID(uid)?.let { live(f, it) && carries(it, h) } == true
+            h.copy(id = ImapFolders.providerId(FolderRole.DRAFTS, f.uidValidity, made)) to (others.isEmpty() && !before)
+        } ?: return@call null
+        // Sent by another app, the copy is gone from here as well.
+        if (alone && !sentHas(h.messageId)) {
+            // The older copy may have been marked \Deleted and no more: left so, without UIDPLUS none after it could be expunged.
+            changing { removeUid(name, h) }
+            return@call made
+        }
+        changing { removeUid(name, made) }
+        null
     }
 
     override fun remove(h: CopyHandle) = call {
@@ -137,45 +167,38 @@ class ImapDrafts(
     /** The Drafts folder: as the sync found it, else as the server lists it now. */
     private fun folder(): String = ImapFolders.named(connection, store, account, FolderRole.DRAFTS) ?: throw NoDraftsFolder()
 
-    /** APPENDs [m] to [name], \Draft and \Seen: its handle, the UID from APPENDUID, else found by its Message-ID. */
-    private fun append(name: String, m: CopyMessage, messageId: String): CopyHandle {
-        val mime = mime(m)
-        val folder = connection.store().getFolder(name) as IMAPFolder
-        val appended = if (offers("UIDPLUS")) folder.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 } else {
-            folder.appendMessages(arrayOf(mime))
-            null
-        }
-        val (validity, uid) = appended?.let { it.uidvalidity to it.uid }
-            ?: connection.folder(name) { f -> find(f, messageId)?.let { f.uidValidity to it } }
-            ?: throw java.io.IOException("the copy wasn't found after APPEND")
-        return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, validity, uid), null, messageId)
-    }
-
-    private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }
-
     /**
-     * [append] of one with files, which can take minutes: not under the changes' lock, and on a connection of its own
-     * ([ImapConnection.upload]), so the account's sync and changes never wait for it. A sync that sees
-     * it first may store it as another app's; the uploader takes that away once the copy's id is kept.
+     * APPENDs [m] to [f] (open), \Draft and \Seen: its handle, the UID from APPENDUID, else found by its Message-ID. One with
+     * files can take minutes: never under the changes' lock, and on a connection of its own ([ImapConnection.upload]), so the
+     * account's sync and changes never wait for it. A sync that sees it first may store it as another app's; the uploader
+     * takes that away once the copy's id is kept.
      */
-    private fun appendFiles(name: String, m: CopyMessage, messageId: String): CopyHandle {
+    private fun append(f: IMAPFolder, m: CopyMessage, messageId: String): CopyHandle {
         val mime = mime(m)
-        val uidPlus = offers("UIDPLUS")
         val made = try {
-            connection.upload(name) { f ->
-                if (uidPlus) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
-                else {
-                    f.appendMessages(arrayOf(mime))
-                    null
-                }
+            if (offers(f, "UIDPLUS")) f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.takeIf { it.uid > 0 }?.let { it.uidvalidity to it.uid }
+            else {
+                f.appendMessages(arrayOf(mime))
+                null
             }
         } catch (e: MessagingException) {
             m.mail.failure?.let { throw it }
-            if (tooLarge(e)) throw CopyTooLarge()
+            if (m.mail.hasFiles && tooLarge(e)) throw CopyTooLarge()
             throw e
-        } ?: connection.folder(name) { f -> find(f, messageId)?.let { f.uidValidity to it } } ?: throw java.io.IOException("the copy wasn't found after APPEND")
+        } ?: made(f, messageId) ?: throw java.io.IOException("the copy wasn't found after APPEND")
         return CopyHandle(ImapFolders.providerId(FolderRole.DRAFTS, made.first, made.second), null, messageId)
     }
+
+    /**
+     * The UIDVALIDITY and UID of the message just APPENDed to [f], by its Message-ID: looked for on the same connection, as the
+     * account may be signed out of by now, after a NOOP, for the server to say it is there.
+     */
+    private fun made(f: IMAPFolder, messageId: String): Pair<Long, Long>? {
+        f.doCommand { it.noop() }
+        return find(f, messageId)?.let { f.uidValidity to it }
+    }
+
+    private fun mime(m: CopyMessage) = FilesMime.of(Session.getInstance(Properties()), m.mail).apply { setFlags(Flags().apply { add(Flags.Flag.DRAFT); add(Flags.Flag.SEEN) }, true) }
 
     /** Whether the server turned a message down for its size: RFC 7889's TOOBIG, or its own words for it. A full mailbox isn't that: it may have room later. */
     private fun tooLarge(e: MessagingException): Boolean {
@@ -188,31 +211,34 @@ class ImapDrafts(
      * if nothing else in the folder is marked \Deleted. Gone already (another UIDVALIDITY, no such UID, another message
      * there): nothing to do.
      */
-    private fun removeUid(name: String, h: CopyHandle) {
+    private fun removeUid(f: IMAPFolder, h: CopyHandle) {
         val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return
-        connection.writable(name) { f ->
-            if (f.uidValidity != validity) return@writable
-            val m = f.getMessageByUID(uid)?.takeIf { !it.isExpunged && carries(it, h) } ?: return@writable
-            f.setFlags(arrayOf(m), Flags(Flags.Flag.DELETED), true)
-            if (offers("UIDPLUS")) {
-                f.expunge(arrayOf(m))
-                return@writable
-            }
-            val deleted = f.search(FlagTerm(Flags(Flags.Flag.DELETED), true))
-            if (deleted.all { f.getUID(it) == uid }) f.expunge()
-            else log("$service: a draft's old copy left marked deleted in Drafts, as other mail there is marked deleted too")
+        if (f.uidValidity != validity) return
+        val m = f.getMessageByUID(uid)?.takeIf { !it.isExpunged && carries(it, h) } ?: return
+        f.setFlags(arrayOf(m), Flags(Flags.Flag.DELETED), true)
+        if (offers(f, "UIDPLUS")) {
+            f.expunge(arrayOf(m))
+            return
         }
+        val deleted = f.search(FlagTerm(Flags(Flags.Flag.DELETED), true))
+        if (deleted.all { f.getUID(it) == uid }) f.expunge()
+        else log("$service: a draft's old copy left marked deleted in Drafts, as other mail there is marked deleted too")
     }
 
+    private fun removeUid(name: String, h: CopyHandle) = connection.writable(name) { f -> removeUid(f, h) }
+
     /** The UID of the message in [f] (open) carrying [messageId], not \Deleted; the newest if several. */
-    private fun find(f: IMAPFolder, messageId: String): Long? {
+    private fun find(f: IMAPFolder, messageId: String): Long? = carrying(f, messageId).maxOfOrNull { f.getUID(it) }
+
+    /** The messages in [f] (open) carrying [messageId], not \Deleted. */
+    private fun carrying(f: IMAPFolder, messageId: String): List<jakarta.mail.Message> {
+        if (messageId.isBlank()) return emptyList()
         val bare = bareOf(messageId)
         // Servers match a HEADER search as a substring, so each hit's own Message-ID is checked.
         val hits = f.search(HeaderTerm("Message-ID", bare)).filter { !it.isExpunged }
         f.fetch(hits.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return hits.filter { !it.isSet(Flags.Flag.DELETED) }
             .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(bare) } == true }
-            .maxOfOrNull { f.getUID(it) }
     }
 
     private fun live(f: IMAPFolder, m: jakarta.mail.Message): Boolean {
@@ -232,7 +258,8 @@ class ImapDrafts(
 
     private fun bareOf(id: String) = id.trim().removePrefix("<").removeSuffix(">").trim()
 
-    private fun offers(extension: String) = extension !in lacking && connection.offers(extension)
+    /** Asked on [f]'s own connection (open): the account's may be dropped or signed out of by now, and asking its store would make another. */
+    private fun offers(f: IMAPFolder, extension: String) = extension !in lacking && f.doCommand { it.hasCapability(extension) } == true
 
     /** Under the changes' lock, counted as a change, so the sync reads what is stored again after. */
     private fun <T> changing(block: () -> T): T = connection.changing.withLock {

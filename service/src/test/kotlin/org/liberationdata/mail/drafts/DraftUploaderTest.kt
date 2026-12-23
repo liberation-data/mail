@@ -150,6 +150,9 @@ class DraftUploaderTest {
         save(9, open = false)
         uploader.round()
         assertEquals(listOf("create", "replace", "replace"), calls)
+        // Gmail sends the copy itself: which version it is would reach the people it goes to (#388).
+        assertFalse(copies.values.any { "X-Draft-Version" in it })
+        assertNull(copy()!!.making)
     }
 
     @Test

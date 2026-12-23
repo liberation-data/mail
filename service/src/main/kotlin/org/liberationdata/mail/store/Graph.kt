@@ -656,15 +656,34 @@ data class DraftCopyNode(
     val rev: Long = NONE,
     /** [DraftNode.says] of the draft as the copy holds it: one kept again since (Undo) may say the same at a newer revision. */
     val says: String? = null,
+    /**
+     * The version being put in the copy's place ([org.liberationdata.mail.gmail.Outgoing.DRAFT_VERSION]), written before the
+     * server is asked, on IMAP, where it is a message beside the copy at first: not null after, its answer was lost, and it may be there (#388).
+     */
+    val making: String? = null,
 ) {
     /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
-    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null)
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null, making = null)
 
     companion object {
         const val NONE = -1L
         fun idOf(draftId: String, account: String) = "$account:d:$draftId"
     }
 }
+
+/**
+ * A version of a draft made elsewhere that Mail itself made into another by flagging it (#379): on a Microsoft account each version
+ * is a message of its own here, so what was opened from [id] follows it to [now]. Kept as long as the account: a window may
+ * name the one it was opened from at any time later.
+ */
+@NodeFragment(labels = ["DraftVersion"])
+data class DraftVersionNode(
+    /** The message's store id as the version it was. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** Its store id as the version Mail last made of it. */
+    val now: String,
+)
 
 /**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late

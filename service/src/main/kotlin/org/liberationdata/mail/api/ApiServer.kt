@@ -353,8 +353,8 @@ class ApiServer(
     private val outgoing: OutgoingFiles? = accounts?.outgoing,
     /** Told what kind of failure an answer says in words: an exception's class, never its message. */
     private val log: (String) -> Unit = ::println,
-    /** The events a change or a cancellation is being sent of now, each with its send id. */
-    private val changing: ConcurrentHashMap<String, String> = ConcurrentHashMap(),
+    /** The events a change or a cancellation is being sent of now. */
+    private val changing: ConcurrentHashMap<String, Changing> = ConcurrentHashMap(),
 ) {
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
@@ -491,7 +491,7 @@ class ApiServer(
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
             segments.size == 4 && segments[1] == "messages" && segments[3] == "bcc" -> {
-                val m = store.messages(listOf(segments[2])).firstOrNull()?.takeIf { it.account in shown && Gmail.DRAFT in it.labelIds.orEmpty() }
+                val m = store.draftOpened(segments[2])?.takeIf { it.account in shown && Gmail.DRAFT in it.labelIds.orEmpty() }
                     ?: return send(ex, 404, mapOf("error" to "no such draft"))
                 val bcc = try {
                     accounts?.draftBcc(m) ?: return send(ex, 404, mapOf("error" to "no such draft"))
@@ -1074,17 +1074,21 @@ class ApiServer(
         }
         // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
         val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
-        val going = changing.putIfAbsent(event, asked.sendId)
-        if (going != null && going != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
-        // Answered once the event is let go: whoever has the answer may change it again at once (#393).
+        // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
+        val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
+        if (going?.sendId != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
             sendAsked(asked) { status, body -> answer = status to body }
         } finally {
-            if (going == null) changing.remove(event)
+            changing.computeIfPresent(event) { _, held -> held.copy(tries = held.tries - 1).takeIf { it.tries > 0 } }
         }
         send(ex, answer.first, answer.second)
     }
+
+    /** The change or cancellation [sendId] of an event being sent now, by so many [tries] of it at once. */
+    data class Changing(val sendId: String, val tries: Int)
 
     /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
     private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {

@@ -123,6 +123,9 @@ class ApiAccountsTest {
             store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
             val id = enc(Ids.message(cleo, "m9"))
             fun both() = listOf(call("GET", "/api/messages/$id/bcc"), call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000364/opened?from=$id"))
+            // By a version Mail has flagged since, too (#379): the one it is now is asked about.
+            store.noteDraftVersion(cleo, Ids.message(cleo, "m8"), Ids.message(cleo, "m9"))
+            assertEquals(502, call("GET", "/api/messages/${enc(Ids.message(cleo, "m8"))}/bcc").first)
             // Not synced since: what is said comes of the asking itself.
             assertEquals("signed-in", accounts.all().single { it.id == cleo }.state)
             for (said in both()) assertEquals(502 to mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), said)

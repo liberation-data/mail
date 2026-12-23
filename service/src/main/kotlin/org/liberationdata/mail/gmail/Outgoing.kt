@@ -39,6 +39,8 @@ data class OutgoingMessage(
     val messageId: String? = null,
     /** Sent through Gmail, which gives a message another Message-ID (#151): the send id, in [Outgoing.SEND_ID], to find it by. */
     val sendId: String? = null,
+    /** A draft's copy: which version of it this is, in [Outgoing.DRAFT_VERSION] (#388). */
+    val draftVersion: String? = null,
     /**
      * Who it goes to unseen (#254). Written as a Bcc header only where nobody it goes to can read it: a draft's copy in the
      * account's Drafts (#43); a message handed to Gmail or Outlook, which take its recipients from its headers and take the
@@ -112,6 +114,12 @@ object Outgoing {
      * nothing of the person, the computer or the app to whoever gets it, and no more than the Message-ID made from it would.
      */
     const val SEND_ID = "X-Send-ID"
+
+    /**
+     * The header a draft's copy on IMAP says in which version of it it is: a random id made for that one, as [SEND_ID] is.
+     * Told by it from another app's edit of the draft, which may keep its Message-ID.
+     */
+    const val DRAFT_VERSION = "X-Draft-Version"
 
     /** The Message-ID a message sent with [sendId] carries, at the sender's own domain. */
     fun messageIdFor(sendId: String, from: String): String = "<$sendId.mail@${from.substringAfter('@')}>"
@@ -220,6 +228,7 @@ object Outgoing {
                 require(it.length <= 64 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' }) { "not a send id" }
                 add("$SEND_ID: $it")
             }
+            m.draftVersion?.let { add("$DRAFT_VERSION: ${UUID.fromString(it)}") }
             m.inReplyTo?.let { messageId(it) }?.let { add("In-Reply-To: $it") }
             val refs = (m.references.mapNotNull { messageId(it) } + listOfNotNull(m.inReplyTo?.let { messageId(it) })).distinct()
             if (refs.isNotEmpty()) add("References: ${refs.joinToString("\r\n ")}")
