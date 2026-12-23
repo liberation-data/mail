@@ -48,10 +48,10 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * and the mouse's glide is known to be smooth (`smooth`: a notched gesture has sent a glide, GLIDE_STEPS + 1 steps in
  * a row that weren't notches, each a steady fraction of the last, as `isGlide` reads one; until then, as for the first
  * swipes of a session before any glide, speed alone), only notches start a new swipe after a commit, whatever their
- * timing: a smooth step can't count as rising, nor is it ever read as a glide's let-go before the commit (`isGlide`),
- * and the first rising notch must go RISE times as fast as the step before (a glide can pass through 48, 48 as it
- * slows; fingers speed up). Notches after a pause start one too (FRESH_MS). The speed rules and their stall handling
- * still read the slowest those notches rise against: without them, a stall's low speed let a glide's chance 48s rise.
+ * timing: a smooth step can't count as rising, nor is it ever read as a glide's let-go before the commit (`isGlide`).
+ * Notches after a pause start one too (REST_MS). The speed rules and their stall handling still read the slowest
+ * those notches rise against: without them, a stall's low speed let a glide's chance 48s rise (a glide can pass
+ * through 48, 48 as it slows; against an honest slowest, a slowing glide never rises).
  * Steps that aren't notched (macOS, whose Magic Mouse and trackpad send small px steps; a laptop trackpad; a mouse
  * whose glide comes in notches too) never meet these rules and go by speed alone, as before.
  *
@@ -126,26 +126,21 @@ const GAP_RATIO = 2
 const NOTCH = 48 // px: mousetouch's notch, as recorded
 const NOTCH_SLACK = 2 // px: see isNotch
 /**
- * A gesture comes in notches when NOTCHED_OF of its first NOTCHED_STEPS steps across are notches: all three. Any
- * step can be a whole number of notches give or take NOTCH_SLACK by chance (5 in 48 of big ones: a laptop trackpad's
- * flick, 150-265 px a step; a fast macOS swipe), and two of three made about 1 in 50 of those notched, their second
- * swipe after a commit then dead (modelled). In all the recordings, three of three reads the same.
+ * A gesture comes in notches when its first NOTCHED_STEPS steps across all are. Any step can be a whole number of
+ * notches give or take NOTCH_SLACK by chance (5 in 48 of big ones: a laptop trackpad's flick, 150-265 px a step; a fast
+ * macOS swipe), and two of three made about 1 in 50 of those notched, their second swipe after a commit then dead
+ * (modelled). In all the recordings, three of three reads the same.
  */
 const NOTCHED_STEPS = 3
-const NOTCHED_OF = 3
 /**
- * Notched and spent, a notch after a pause of more than FRESH_MS is fingers again: with the next step (whatever its
- * shape) when the glide had all but stopped (STOPPED px/ms, slowing GLIDE_DECAY) or the step before the pause was a notch
- * too (fingers that left no glide) and the pause was more than REST_MS, longer than a page stall (fingers rested 291 ms
- * and more between strokes, recorded); with a second notch within three steps when it goes RISE times faster, over a
- * frame (FRAME_MS), than the glide would have slowed to by then (a stall's travel all at once can add up to whole
- * notches). A glide back after a stall comes with a frame's travel at its slowed speed, and smoothly, so it never does.
- * As in the labels of the recordings (swipeStrokes.ts).
+ * Notched and spent, a notch after a pause of more than REST_MS is fingers again: with the next step (whatever its
+ * shape) when the step before the pause was a notch too (fingers that left no glide); else with a second notch within
+ * three steps (a stall's travel all at once can add up to whole notches, once). A glide back after a stall comes with
+ * a frame's travel at its slowed speed, and smoothly, so it never sends two. REST_MS is longer than a page stall and
+ * shorter than the 291 ms fingers rested between strokes, the shortest recorded: at 200, 2 carry-overs in the stress
+ * run, at 160, 7, at 100, 13 (plays of each are in the fast suite, swipeStress.dom.test.tsx).
  */
-const FRESH_MS = 150
 const REST_MS = 250
-const FRAME_MS = 16
-const STOPPED = 0.3
 const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's smaller whole-px steps (8, 16, 8) are often whole multiples too
 /**
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
@@ -216,18 +211,18 @@ export interface Gesture {
   stalled: boolean
   /**
    * Whether its steps come in whole notches (a Magic Mouse through mousetouch), from its first NOTCHED_STEPS steps
-   * across: null until then (`lead` of them so far, `notches` of those notches). A gesture soon after a notched one is
-   * notched too: the same mouse, and its first steps can be a glide's.
+   * across: null until then (`notches` of them so far). A gesture soon after a notched one is notched too: the same
+   * mouse, and its first steps can be a glide's.
    */
   notched: boolean | null
-  lead: number
   notches: number
   /**
    * A notched gesture has sent a glide of steps across that weren't notches (`tail`, as `isGlide` reads one): the mouse's
    * glide is smooth (as recorded), so its notches are only ever fingers. A step that isn't a notch is not enough: a
    * wheel in lines or clicks sends whole notches (3 lines of 16 px, 2 clicks of 120) among steps that aren't, at the
-   * same pace, and never a glide of them. Kept from gesture to gesture (the mouse's, not the gesture's); read only
-   * while notched.
+   * same pace, and never a glide of them. Kept from gesture to gesture for the session (the mouse's, not the
+   * gesture's: reset with each gesture, the glides of the stress run's next swipes went without it, 90 carry-overs);
+   * read only while notched, so another device (a plain mouse's Shift+wheel, 120 or 53 px clicks) never meets it.
    */
   smooth: boolean
   /** The last steps across that weren't notches, in a row, px: at most GLIDE_STEPS + 1. Kept, as `smooth` is. */
@@ -247,11 +242,11 @@ interface Spent {
   pause: { at: number; low: number; glide: number } | null
   /** The steps from the slowest on, which count for a swipe that starts there. */
   carry: { dx: number; ax: number; ay: number; n: number }
-  /** Notched, steps since a pause that began with a notch, and how many of them were notches (FRESH_MS). */
+  /** Notched, steps since a pause that began with a notch, and how many of them were notches (REST_MS). */
   fresh: { steps: number; notches: number; sure: boolean } | null
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, lead: 0, notches: 0, smooth: false, tail: [], spent: null })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
 
 /** The gesture committed its row, going `dir` (the sign of its steps across): the rest of it is spent. */
 export function spend(g: Gesture, dir: number) {
@@ -284,18 +279,15 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
     s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
     return said(false, 'part of the last step')
   }
-  // A notch after a pause is fingers again: see FRESH_MS. Only on a mouse whose glide is smooth (this step can be the
+  // A notch after a pause is fingers again: see REST_MS. Only on a mouse whose glide is smooth (this step can be the
   // last of the first glide that shows it): one that glides in notches too can't be told this way.
   if (g.notched) {
     const notch = isNotch(raw)
     const smooth = g.smooth
-    if (dt > FRESH_MS && !s.fresh) {
-      const glide = g.pace * GLIDE_DECAY ** dt
-      // Sure, the next step goes with it whatever its shape: the page can lose the fingers' other notches, or add them up
-      // with their glide.
-      const rested = isNotch(g.lastD)
-      const sure = rested || glide < STOPPED
-      s.fresh = notch && (rested ? dt > REST_MS : sure || Math.abs(raw) / FRAME_MS > RISE * glide) ? { steps: 1, notches: 1, sure } : null
+    if (dt > REST_MS && !s.fresh) {
+      // Sure (rested), the next step goes with it whatever its shape: the page can lose the fingers' other notches, or
+      // add them up with their glide.
+      s.fresh = notch ? { steps: 1, notches: 1, sure: isNotch(g.lastD) } : null
       if (s.fresh) s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     } else if (s.fresh) {
       s.fresh.steps++
@@ -319,7 +311,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
     s.rising = 0
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     why = 'slowest yet'
-  } else if (!rose || (g.notched && g.smooth && (!isNotch(raw) || (!s.rising && speed <= RISE * g.pace)))) s.rising = 0
+  } else if (!rose || (g.notched && g.smooth && !isNotch(raw))) s.rising = 0
   else if (++s.rising >= RISE_STEPS) return said(true, 'rose', speed, slowest, s.rising, pace)
   else why = 'rising'
   s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
@@ -347,7 +339,9 @@ function wholeNotches(a: number, b: number) {
 
 /**
  * Whether one step across, px, is a whole number of notches: one exactly NOTCH, or more give or take NOTCH_SLACK (fingers
- * at speed send 145, 385, 433 now and then; a single notch was always 48 as recorded).
+ * at speed send 145, 385, 433 now and then; a single notch was always 48 as recorded). In the recordings, steps of two
+ * notches or more are off by 1 about three times as often as by chance, by 2 a little more often; at a slack of 0 the
+ * stress run left 290 swipes dead against 209.
  */
 export const isNotch = (raw: number) => {
   const a = Math.abs(raw)
@@ -388,18 +382,17 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
   const read = raw && dt >= MIN_DT ? paceOf(g, raw, dt) : { pace: g.pace, stalled: g.stalled, own: 0, glide: 0 }
   const { pace, stalled } = read
   if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt, read) : now - g.last > WHEEL_END_MS) {
-    // A swipe that started on the slow steps before it counts them. Soon after a notched gesture, it is the same mouse:
-    // notched, though its first steps can be a glide's (fingers that sent three notches, then lifted; a glide back
-    // after a stall). `smooth` is the mouse's: kept, and so is the `tail` that shows it.
+    // A swipe that started on the slow steps before it counts them. Soon after a notched gesture (within SPENT_MAX_MS,
+    // as long as its glide can last), it is the same mouse: notched, though its first steps can be a glide's (fingers
+    // that sent three notches, then lifted; a glide back after a stall). `smooth` is the mouse's: kept, and so is the
+    // `tail` that shows it.
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     const same = g.notched === true && now - g.last <= SPENT_MAX_MS
     Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
   }
   if (raw && g.notched === null && dt >= MIN_DT) {
-    g.lead++
-    if (isNotch(raw)) g.notches++
-    if (g.notches >= NOTCHED_OF) g.notched = true
-    else if (g.lead - g.notches > NOTCHED_STEPS - NOTCHED_OF) g.notched = false
+    if (!isNotch(raw)) g.notched = false
+    else if (++g.notches >= NOTCHED_STEPS) g.notched = true
   }
   if (g.notched && isGlide(g.tail)) g.smooth = true
   g.pace = pace

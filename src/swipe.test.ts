@@ -284,6 +284,26 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
       expect(g.spent).toBeNull()
       expect(g.row).toBe(next)
     })
+  it('after a Magic Mouse, a plain mouse’s Shift+wheel (120 or 53 px clicks) isn’t notched: the smooth glide the session saw doesn’t touch it', () => {
+    // `smooth` is kept for the session (the mouse's glide): it is read only while a gesture is notched, and a wheel in
+    // clicks never is. (Resetting it with each gesture left the next glide without it: 90 carry-overs in the stress run.)
+    for (const click of [120, 53]) {
+      const played = swipe()
+      const { g } = played
+      let { t } = played
+      const row = {}
+      const next = {}
+      t += 3000
+      for (let i = 0; i < 12; i++) lockAxis(g, wheelStep(click, 1), 0, (t += 40), row, click)
+      expect(g).toMatchObject({ notched: false, smooth: true, row })
+      spend(g, 1)
+      for (let i = 0; i < 6; i++) lockAxis(g, wheelStep(click, 1), 0, (t += 40), row, click)
+      t += 600
+      for (let i = 0; i < 12; i++) lockAxis(g, wheelStep(click, 1), 0, (t += i ? 40 : 0), next, click)
+      expect(g.spent, `${click}`).toBeNull()
+      expect(g.row).toBe(next)
+    }
+  })
   it('a Magic Mouse on macOS, in small px steps from rest and its glide after, is never read as notched (500 swipes)', () => {
     const row = {}
     let seed = 1
@@ -323,6 +343,16 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
   })
 })
 
+import { isNotch } from './swipe'
+
+describe('isNotch', () => {
+  it('a single notch is exactly 48 px; more are whole notches give or take 2, as fingers at speed send them', () => {
+    // As recorded: 145, 385 and 433 (3, 8 and 9 notches and a px).
+    for (const d of [48, -48, 96, 145, -385, 433, 142, 146]) expect(isNotch(d), `${d}`).toBe(true)
+    // A smooth glide's 47, 49 or 50 px a frame isn't a notch, nor is what is between notches.
+    for (const d of [0, 47, 49, 50, 72, 120, 141, 147]) expect(isNotch(d), `${d}`).toBe(false)
+  })
+})
 
 import { latchTravel, wheelStep } from './swipe'
 

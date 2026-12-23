@@ -114,6 +114,23 @@ describe('the measure', () => {
   })
 })
 
+/**
+ * Plays from the full stress run (MAIL_SWIPE_STRESS=12) that carry over when the notch rule's pause is cut (swipe.tsx,
+ * REST_MS): only that run found them, so the quickest of them are played here too.
+ */
+const TIMING: [string, string, number, string][] = [
+  ['capture-2', 'stalls anywhere', 9, 'REST_MS at 100'],
+  ['capture-1', 'everything', 12, 'REST_MS at 100'],
+  ['capture-28', 'stalls anywhere', 7, 'REST_MS at 160'],
+  ['capture-24', 'stalls anywhere', 5, 'REST_MS at 200'],
+]
+describe('the notch rule’s pause, at plays the full stress run found', () => {
+  for (const [name, kind, seed, cut] of TIMING)
+    it(`${name} / ${kind}, seed ${seed}: no carry-over (carries over with ${cut})`, { timeout: 30_000 }, () => {
+      expect(run(name, kind, seed).carryOvers).toEqual([])
+    })
+})
+
 const STRESS = Number(process.env.MAIL_SWIPE_STRESS ?? 0)
 describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many seeds', () => {
   const only = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')
