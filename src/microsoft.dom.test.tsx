@@ -57,6 +57,6 @@ describe('Microsoft accounts in Settings', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign in again…' }))
     await waitFor(() => expect(started).toEqual(['ada@example.org']))
     fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))
-    await screen.findByText('Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in Outlook, and comes back if you sign in again.')
+    await screen.findByText('The account’s mail on this computer is removed, and Mail forgets its sign-in. The mail stays in Outlook, and comes back if you sign in again.')
   })
 })

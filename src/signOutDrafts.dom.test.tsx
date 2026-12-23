@@ -38,7 +38,7 @@ describe('signing out of an account with drafts', () => {
   }
   const written = (account: string) => ({ id: 'd-0000000000000001', account, kind: 'new' as const, route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '', subject: 'Plans', html: '<p>Hi</p>', attachments: [], sendId: null, open: true, modifiedAt: 1 })
   const question = () => screen.findByRole('alertdialog', { name: 'Sign out of ada@example.org?' })
-  const REMOVED = 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+  const REMOVED = 'The account’s mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
 
   it.each([
     [0, 0, REMOVED],
@@ -69,7 +69,8 @@ describe('signing out of an account with drafts', () => {
     expect(asked).toEqual(['PUT /api/drafts/d-0000000000000001', `POST /api/accounts/${ID}/drafts`])
     expect(screen.queryByRole('alertdialog')).toBeNull()
     done()
-    await question()
+    // Nothing written since: saving once more changes nothing, so the count is taken.
+    expect(within(await question()).getByText(REMOVED)).toBeTruthy()
     expect(button.textContent).toBe('Sign out…')
   })
 
@@ -89,6 +90,23 @@ describe('signing out of an account with drafts', () => {
     expect(within(await question()).getByText(unknown ? UNKNOWN : REMOVED)).toBeTruthy()
     // Saved as well, so nothing typed waits behind the question.
     expect(asked.at(-1)).toBe('PUT /api/drafts/d-0000000000000001')
+  })
+
+  it('one written on as it was being saved, whose newer save isn’t answered yet: the count may not have it', async () => {
+    const answers: (() => void)[] = []
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    saves = () => new Promise(resolve => answers.push(() => resolve(Response.json({ ...drafts.get('d-0000000000000001'), modifiedAt: 1 }))))
+    drafts.change('d-0000000000000001', () => written('ada@example.org'))
+    fireEvent.click(button)
+    drafts.change('d-0000000000000001', () => ({ ...written('ada@example.org'), html: '<p>Hi, and more</p>' }))
+    void drafts.flush('d-0000000000000001')
+    await waitFor(() => expect(answers).toHaveLength(1))
+    answers[0]!()
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await waitFor(() => expect(asked).toContain(`POST /api/accounts/${ID}/drafts`))
+    answers[1]!()
+    expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
   })
 
   const UNKNOWN = `Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. ${REMOVED}`

@@ -1073,6 +1073,23 @@ describe('drafts: a save answered with a newer version kept (stale)', () => {
     expect(drafts.dirty).toBe(false)
   })
 
+  it('saving all while the first is on its way names it: its save above the newer one isn\'t answered', async () => {
+    const { mem, backend } = counting()
+    await mem.save(draft({ rev: 5, html: '<p>Elsewhere</p>' }))
+    const answers: (() => void)[] = []
+    const drafts = createDrafts({ backend: { ...backend, save: d => new Promise(resolve => answers.push(() => resolve(backend.save(d)))) } })
+    drafts.change('d-0000000000000001', () => draft({ html: '<p>Here</p>' }))
+    void drafts.flush('d-0000000000000001')
+    const all = drafts.flushAll()
+    await vi.advanceTimersByTimeAsync(0)
+    answers[0]!()
+    await expect(all).resolves.toEqual(['d-0000000000000001'])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ html: '<p>Elsewhere</p>' })
+    answers[1]!()
+    await expect(drafts.flushAll()).resolves.toEqual([])
+    expect(mem.kept.get('d-0000000000000001')).toMatchObject({ rev: 6, html: '<p>Here</p>' })
+  })
+
   it('saves nothing again when the newer version kept says the same', async () => {
     const { mem, saves, backend } = counting()
     await mem.save(draft({ rev: 5, account: 'Me@Example.com' }))

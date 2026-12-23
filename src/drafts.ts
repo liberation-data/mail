@@ -667,13 +667,13 @@ export function createDrafts({
     /**
      * Every change not yet saved, now (Mail quitting, the page going), each copied here as it is read, in case the
      * service doesn't answer in time. Resolves once each is kept or has failed, with the ids of those the service
-     * didn't take.
+     * didn't take, or hasn't answered for yet: one written on, or saved again above a newer version, since this began.
      */
     flushAll(): Promise<string[]> {
       runClosings()
       const saving = [...new Set([...pending.keys(), ...chains.keys()])].map(id => save(id))
       for (const d of unanswered.values()) if (!gone.has(d.id)) copy(d)
-      return Promise.all(saving).then(() => [...pending.keys()].filter(id => !gone.has(id)))
+      return Promise.all(saving).then(() => [...new Set([...pending.keys(), ...unanswered.keys()])].filter(id => !gone.has(id)))
     },
     /** A window showing the draft has opened: listed as open at once, and a closing of it just before is called off. */
     opened(id: string) {

@@ -510,16 +510,16 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         title={`Sign out of ${account.email}?`}
         message={lost + (
           ms
-            ? `Its mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
+            ? `The account’s mail on this computer is removed, and Mail forgets its sign-in. The mail stays in ${kind}, and comes back if you sign in again.`
             : account.gnome
             ? `Its mail${account.contacts ? ' and contacts' : ''} on this computer ${account.contacts ? 'are' : 'is'} removed. The account stays in GNOME’s Settings, and you can add it to Mail again.`
             : imap
             ? account.contacts
               ? `Its mail and contacts on this computer are removed, and Mail forgets its password. They stay in ${contactsPlace(account)}, and come back if you add the account again.`
-              : `Its mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
+              : `The account’s mail on this computer is removed, and Mail forgets its password. The mail stays in ${kind}, and comes back if you add the account again.`
             : account.contacts?.on
               ? 'Its mail and contacts on this computer are removed, and Mail’s access to the account ends. They stay at Google. The mail comes back if you sign in again; its contacts have to be turned on again.'
-              : 'Its mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
+              : 'The account’s mail on this computer is removed, and Mail’s access to the account ends. The mail stays in Gmail, and comes back if you sign in again.'
         )}
         confirmLabel="Sign out"
         destructive
