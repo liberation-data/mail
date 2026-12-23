@@ -58,7 +58,7 @@ class RateLimiter(
     private val backgroundBurst = maxOf(burst - kept, 1.0)
     /** Nobody of the background goes before this ([refused]). */
     private var backgroundUntil = 0L
-    /** The refusals in a row since the background's last success ([speedUp]). */
+    /** The refusals in a row since the background's last success ([speedUp]), or since its pace was all won back. */
     private var inARow = 0
     /** The units taken in the last minute, as (when, how many): Gmail counts its quota by the minute. */
     private val minute = ArrayDeque<Pair<Long, Int>>()
@@ -142,7 +142,8 @@ class RateLimiter(
         if (lastRefusal != null) {
             // At the pace as it was when last looked at: it only rises between refusals, so this errs slow.
             backgroundUnits = minOf(backgroundBurst, backgroundUnits + seconds * backgroundRate(last))
-            if (backgroundRate(now) >= unitsPerSecond) lastRefusal = null
+            // Minutes with no refusal: whatever comes next starts a run of its own.
+            if (backgroundRate(now) >= unitsPerSecond) { lastRefusal = null; inARow = 0 }
         }
         last = now
         while (minute.isNotEmpty() && minute.first().first <= now - MINUTE_NANOS) minuteSum -= minute.removeFirst().second

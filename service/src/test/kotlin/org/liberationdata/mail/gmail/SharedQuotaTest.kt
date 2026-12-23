@@ -66,11 +66,12 @@ class RefusedPaceTest {
 
     @Test
     fun `Gmail's Retry-After holds the background, not someone waiting`() {
-        l.refused(holdMillis = 10_000)
+        // Longer than the background's own 10 s stop.
+        l.refused(holdMillis = 30_000)
         l.acquire(100, urgent = true)
         assertEquals(0L, now)
         l.acquire(20)
-        assertTrue(now >= 10_000_000_000, "${now / 1_000_000} ms")
+        assertTrue(now >= 30_000_000_000, "${now / 1_000_000} ms")
     }
 
     @Test
@@ -83,6 +84,18 @@ class RefusedPaceTest {
         }
         assertEquals(listOf(10L, 20, 40, 64, 64), waits)
         l.speedUp()
+        l.refused()
+        val began = now
+        l.acquire(1, later = true)
+        assertEquals(10L, (now - began) / 1_000_000_000)
+    }
+
+    @Test
+    fun `once its pace is all won back, a refusal starts a new run, though the background had no success`() {
+        repeat(4) { l.refused(); l.acquire(1, later = true) }
+        // Only someone waiting went meanwhile; the pace is whole again after the hold and the recovery.
+        at(now / 1e9 + 300 + 480)
+        assertEquals(85.0, l.rate)
         l.refused()
         val began = now
         l.acquire(1, later = true)
