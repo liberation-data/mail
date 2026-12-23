@@ -621,6 +621,42 @@ describe('Mail opens where it was left', () => {
     expect([listedNow(), selected(), unread('in2')]).toEqual([['in4', 'in2'], ['in2'], false])
   })
 
+  it('an unread search with words: one read while the service was asked keeps its rank when the answer has it (#466)', async () => {
+    mail[2]!.unread = mail[4]!.unread = true
+    await start()
+    // Found before the service heard that it was read.
+    finds(2, 4)
+    const letGo = hold('/api/search')
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    fireEvent.click(row('in2'))
+    await settle()
+    await letGo()
+    await settle()
+    expect([listedNow(), selected(), unread('in2')]).toEqual([['in2', 'in4'], ['in2'], false])
+  })
+
+  it('an unread search the service fails: what was read in it stays, before it fails and after (#466)', async () => {
+    mail[2]!.unread = mail[4]!.unread = true
+    await start()
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const letGo = hold('/api/search')
+    const real = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const answer = await real(url, init)
+      return String(url).startsWith('/api/search') ? new Response('{}', { status: 500 }) : answer
+    })
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    fireEvent.click(row('in2'))
+    await settle()
+    await letGo()
+    await waitFor(() => expect(warned).toHaveBeenCalled())
+    fireEvent.click(row('in4'))
+    await settle()
+    expect([listedNow(), selected(), unread('in2'), unread('in4'), searches().length]).toEqual([['in2', 'in4'], ['in4'], false, false, 1])
+  })
+
   it('an unread search with words: what was only found here goes when the service answers without it, read later or not (#466)', async () => {
     mail[2]!.unread = mail[4]!.unread = true
     await start()
@@ -809,6 +845,24 @@ describe('Mail opens where it was left', () => {
       expect([place, heading(), selected()]).toEqual([place, 'Inbox', []])
       expect(left()).toEqual({ place: 'inbox', threads: [] })
     }
+  })
+
+  it('an unread list lets go of what was read in it for one account’s own mailbox, and that for every account’s (#466)', async () => {
+    accounts = [ADA, BOB]
+    mail[1]!.unread = mail[2]!.unread = mail[3]!.unread = true
+    await start()
+    fireEvent.click(screen.getByRole('radio', { name: 'Unread' }))
+    fireEvent.click(row('in1'))
+    await settle()
+    expect([listedNow(), unread('in1')]).toEqual([['in1', 'in2', 'in3'], false])
+    mailbox(/^Inbox/, 1)
+    await settle()
+    expect([listedNow(), selected()]).toEqual([['in2', 'in3'], []])
+    fireEvent.click(row('in2'))
+    await settle()
+    mailbox(/^Inbox/)
+    await settle()
+    expect([listedNow(), selected(), unread('in3')]).toEqual([['in3'], [], true])
   })
 
   it('one account’s own mailbox; with that account the only one left, every account’s', async () => {

@@ -249,7 +249,8 @@ export function MailWindow({
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
-      searchService(searchFilters, foundStays, fetch, abort.signal)
+      // `staysNow`: this effect ran before the rows found here were shown, so before any was held.
+      searchService(searchFilters, staysNow.current, fetch, abort.signal)
         .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next, read: new Set([...staysNow.current].filter(id => !threadById(id)?.unread)) }))
         .catch(e => {
           if (abort.signal.aborted) return
@@ -263,7 +264,7 @@ export function MailWindow({
       paging.current?.abort()
       paging.current = null
     }
-    // `foundStays` changes as results are read; the search need not run again for it.
+    // What is held changes as results are shown and read; the search need not run again for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchesService, searchFilters])
   /** Real mail: the next page of what the service found, as the list nears its end (nothing while one is asked for). */
