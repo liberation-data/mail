@@ -177,6 +177,7 @@ import java.util.concurrent.TimeUnit
  *                                       gone; 502: its server didn't give it just now
  *   GET /api/outgoing?ids=<id>,<id>…    {files: [OutgoingJson], missing: [ids]}: a kept draft's files, by its attachments
  *   GET /api/outgoing/<id>/content      a file to send, as GET /api/attachments/<id>/content gives a received one
+ *   GET /api/outgoing/<id>/thumb        a PDF's to send: its first page small, drawn now; …/pages and …/pages/<n> as a received one's
  *   GET /api/outgoing/limit?account=<address>
  *                                       {account, bytes, file}: the most bytes of files a message from it may have (null: not
  *                                       known, or no limit said; an SMTP server is asked, which can take some seconds), and
@@ -1045,8 +1046,32 @@ class ApiServer(
                 val (f, path) = files.file(rest.removeSuffix("/content")) ?: return send(ex, 404, mapOf("error" to "no such file"))
                 serve(ex, path, f.name, f.type, f.kind)
             }
+            OUTGOING_DRAWN.matches(rest) -> {
+                val (id, what, n) = OUTGOING_DRAWN.matchEntire(rest)!!.destructured
+                val (f, path) = files.file(id) ?: return send(ex, 404, mapOf("error" to "no such file"))
+                when {
+                    f.kind != FileKind.PDF -> send(ex, 404, mapOf("error" to "not a PDF"))
+                    what == "thumb" -> outgoingThumb(ex, f, path)
+                    n.isEmpty() -> sendPageCount(ex, path)
+                    else -> sendPage(ex, outgoingKey(id), n) { path }
+                }
+            }
             else -> send(ex, 404, mapOf("error" to "no such file"))
         }
+    }
+
+    /** What [pages] keeps a file to send by: never a received file's id. */
+    private fun outgoingKey(id: String) = "outgoing:$id"
+
+    /** A PDF to send, small, for Compose: drawn when it is shown and kept in memory only, as most are sent and gone soon. */
+    private fun outgoingThumb(ex: HttpExchange, f: OutgoingFileNode, path: java.nio.file.Path) {
+        val key = outgoingKey(f.id)
+        val jpeg = pages.get(key, THUMB) ?: when (val t = Thumbnailer.thumbnail(path, f.type, f.name)) {
+            is Drawn.Made -> t.value.also { pages.put(key, THUMB, it) }
+            Drawn.None -> return send(ex, 404, mapOf("error" to "no thumbnail"))
+            Drawn.Busy -> return send(ex, 503, mapOf("error" to BUSY_DRAWING))
+        }
+        sendJpeg(ex, jpeg, "private, max-age=86400")
     }
 
     private fun keepOutgoing(ex: HttpExchange, files: OutgoingFiles, q: Map<String, String>) {
@@ -1476,10 +1501,14 @@ class ApiServer(
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
         val (_, path) = localFile(ex, id, shown) ?: return
+        sendPageCount(ex, path)
+    }
+
+    private fun sendPageCount(ex: HttpExchange, path: java.nio.file.Path) {
         when (val n = Thumbnailer.pageCount(path)) {
             is Drawn.Made -> send(ex, 200, mapOf("count" to n.value.first, "of" to n.value.second))
             Drawn.None -> send(ex, 422, mapOf("error" to "This PDF can’t be shown here. Open it in another app."))
-            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to BUSY_DRAWING))
         }
     }
 
@@ -1490,16 +1519,21 @@ class ApiServer(
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
+        sendPage(ex, a.id, n) { localFile(ex, id, shown)?.second }
+    }
+
+    /** Page [n] of the PDF kept in [pages] by [key], its file asked of [at] only when it has to be drawn; [at] answers itself when there is none. */
+    private fun sendPage(ex: HttpExchange, key: String, n: String, at: () -> java.nio.file.Path?) {
         val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
-        pages.get(a.id, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
-        val (_, path) = localFile(ex, id, shown) ?: return
+        pages.get(key, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
+        val path = at() ?: return
         when (val page = Thumbnailer.page(path, index)) {
             is Drawn.Made -> {
-                pages.put(a.id, index, page.value)
+                pages.put(key, index, page.value)
                 sendJpeg(ex, page.value, "private, max-age=3600")
             }
             Drawn.None -> send(ex, 404, mapOf("error" to "no such page"))
-            Drawn.Busy -> send(ex, 503, mapOf("error" to "Mail is busy drawing other files. Try again in a moment."))
+            Drawn.Busy -> send(ex, 503, mapOf("error" to BUSY_DRAWING))
         }
     }
 
@@ -1626,6 +1660,11 @@ class ApiServer(
     }
 
     private companion object {
+        /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
+        private val OUTGOING_DRAWN = Regex("([^/]+)/(thumb|pages)(?:(?<=pages)/([^/]+))?")
+        /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
+        private const val THUMB = -1
+        private const val BUSY_DRAWING = "Mail is busy drawing other files. Try again in a moment."
         /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */

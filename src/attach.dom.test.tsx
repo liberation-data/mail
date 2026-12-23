@@ -143,6 +143,21 @@ describe('attaching', () => {
     expect(picked).toHaveBeenCalledTimes(2)
   })
 
+  it('a PDF shows its first page, or only its kind when the service can’t draw it (#148)', async () => {
+    const real = fileBackend.keep.bind(fileBackend)
+    vi.spyOn(fileBackend, 'keep').mockImplementation(async (f, name, signal) => {
+      const kept = await real(f, name, signal)
+      return { ...kept, file: { ...kept.file, thumbUrl: `/thumb/${name}` } }
+    })
+    const { form } = open()
+    await choose(form(), file('lease.pdf'))
+    const picture = form().querySelector<HTMLImageElement>('img.attached-thumb')!
+    expect(picture.getAttribute('src')).toBe('/thumb/lease.pdf')
+    fireEvent.error(picture)
+    expect(form().querySelector('img.attached-thumb')).toBeNull()
+    expect(form().querySelector('.attached-doc')).toBeTruthy()
+  })
+
   it('one opened shows in Quick Look, named, stepping through them', async () => {
     const { form } = open()
     await choose(form(), file('notes.txt', 'text/plain'), file('falls.jpg', 'image/jpeg'))
@@ -152,6 +167,26 @@ describe('attaching', () => {
     expect(look.getAttribute('aria-label')).toBe('Quick Look: falls.jpg')
     expect(look.textContent).toContain('2 of 2')
     expect(look.querySelector('img')!.getAttribute('src')).toMatch(/^blob:/)
+  })
+
+  it('a PDF opened shows the pages the service draws of it; in the made-up mail, says it can’t be shown (#148)', async () => {
+    const { form } = open()
+    await choose(form(), file('made-up.pdf'))
+    press(form(), 'Quick Look made-up.pdf')
+    await settle()
+    const look = () => document.querySelector<HTMLElement>('.quicklook')!
+    expect(look().textContent).toContain('A PDF attached in the made-up mail can’t be shown here.')
+
+    const real = fileBackend.keep.bind(fileBackend)
+    vi.spyOn(fileBackend, 'keep').mockImplementation(async (f, name, signal) => {
+      const kept = await real(f, name, signal)
+      return { ...kept, file: { ...kept.file, id: 'outgoing:p1', url: '/api/outgoing/p1/content' } }
+    })
+    const asked = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ count: 2, of: 2 }))
+    await choose(form(), file('lease.pdf'))
+    press(form(), 'Quick Look lease.pdf')
+    await waitFor(() => expect([...look().querySelectorAll('img')].map(i => i.getAttribute('src'))).toEqual(['/api/outgoing/p1/pages/0', '/api/outgoing/p1/pages/1']))
+    expect(asked).toHaveBeenCalledWith('/api/outgoing/p1/pages')
   })
 
   it('a long name is cut in its middle, its ending and its whole name still there', async () => {

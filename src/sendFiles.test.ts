@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { createDrafts, memoryBackend } from './drafts'
 import { carriesFiles, createSendFiles, letFilesFall, limitWords, memoryFiles, NotAttached, pastedName, serviceFiles } from './sendFiles'
 import type { Row } from './sendFiles'
-import { previewKind } from './attachments'
+import { pictureUrl, previewKind } from './attachments'
+import { pagesUrl } from './source'
 
 /* The files to send, against the service's answers (made up here), and what no window is needed to check. */
 
@@ -19,8 +20,19 @@ describe('the service’s files to send', () => {
     const kept = await serviceFiles(fetcher).keep(file, file.name, signal)
     expect(fetcher).toHaveBeenCalledWith('/api/outgoing?name=plan%20%26%20more.pdf', expect.objectContaining({ method: 'POST', body: file, signal }))
     expect(kept).toMatchObject({ id: ID, bytes: 2048, file: { id: `outgoing:${ID}`, name: 'plan & more.pdf', kind: 'pdf', size: '2 KB', url: `/api/outgoing/${ID}/content`, local: true } })
-    // Its pages aren't drawn by the service, as a received PDF's are.
-    expect(previewKind(kept.file)).toBe('none')
+    // Its picture and its pages are drawn by the service, as a received PDF's are (#148).
+    expect(previewKind(kept.file)).toBe('pdf')
+    expect(pictureUrl(kept.file)).toBe(`/api/outgoing/${ID}/thumb`)
+    expect(pagesUrl(kept.file.id)).toBe(`/api/outgoing/${ID}/pages`)
+    expect(pagesUrl(kept.file.id, 2)).toBe(`/api/outgoing/${ID}/pages/2`)
+    // The made-up mail's is in the page's memory only: no one draws it.
+    expect(previewKind((await memoryFiles().keep(new File(['x'], 'a.pdf', { type: 'application/pdf' }), 'a.pdf', signal)).file)).toBe('none')
+  })
+
+  it('a picture to send is shown itself, with no thumbnail asked for', async () => {
+    const { file } = await serviceFiles(async () => Response.json({ ...json, name: 'falls.jpg', type: 'image/jpeg', kind: 'photo' })).keep(new File(['x'], 'falls.jpg'), 'falls.jpg', quiet())
+    expect(file).not.toHaveProperty('thumbUrl')
+    expect(pictureUrl(file)).toBe(`/api/outgoing/${ID}/content`)
   })
 
   it('makes one of a received file by its id', async () => {

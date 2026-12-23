@@ -435,7 +435,7 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 /**
  * Quick Look's drawn PDF pages, kept in memory up to [maxBytes] (the least recently shown let go first), so stepping
  * back and forth through a PDF doesn't draw its pages again. A file's pages never change, so its id and the page
- * number name one. Nothing here is on disk.
+ * number name one. A PDF to send has its thumbnail here too, as page -1 (#148). Nothing here is on disk.
  */
 class PageCache(private val maxBytes: Long = 32L * 1024 * 1024) {
     private val pages = LinkedHashMap<Pair<String, Int>, ByteArray>(16, 0.75f, true)

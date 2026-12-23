@@ -1836,6 +1836,12 @@ button.attached-open:focus-visible {
   object-fit: cover;
 }
 
+/* A white page has an edge on the white card. */
+.attached-thumb.page {
+  outline: 1px solid var(--desk-rule);
+  outline-offset: -1px;
+}
+
 .attached-doc {
   display: grid;
   place-content: center;

@@ -62,6 +62,8 @@ const keptOf = ({ id, name, type, size: bytes, kind }: KeptJson): Kept => ({
     kind: kind === 'photo' || kind === 'pdf' || kind === 'text' ? kind : 'file',
     size: size(bytes),
     url: `/api/outgoing/${encodeURIComponent(id)}/content`,
+    // A picture is shown itself: it is on this computer.
+    ...(kind === 'pdf' ? { thumbUrl: `/api/outgoing/${encodeURIComponent(id)}/thumb` } : {}),
     local: true,
     mimeType: type,
     tags: [],
