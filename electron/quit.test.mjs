@@ -7,7 +7,7 @@ import flushing from './draft-flush.cjs'
 import quitting from './quit.cjs'
 const { createOutboxGuard } = guarding
 const { createDraftFlush } = flushing
-const { GONE_MS, createQuit, outOfFullScreen, restartToUpdate } = quitting
+const { GONE_MS, createQuit, outOfFullScreen, quitOnSignals, restartToUpdate } = quitting
 
 /** The app, as far as quitting goes: Mail's own guard and flush, a service, and a made-up updater. */
 function app({ answers = [], page = {}, stage = async () => {}, install = () => {} } = {}) {
@@ -23,7 +23,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     send: (_, id) => {
       did.push('drafts saved')
       page.onFlush?.()
-      queueMicrotask(() => flush.done(id, []))
+      queueMicrotask(() => flush.done(id, [], 0))
     },
   }
   const step = name => () => void did.push(name)
@@ -247,6 +247,67 @@ describe('restart to update', () => {
     // After the service's own.
     b.timers.at(-1)[0]()
     expect(b.did.at(-1)).toBe('not installed')
+  })
+})
+
+/** The app's signals, as main.cjs connects them: a made-up process to send them, and what they log. */
+function signalled(a) {
+  const process = new EventEmitter()
+  const logged = []
+  quitOnSignals({ on: (signal, fn) => process.on(signal, fn), underway: () => a.q.underway, quit: a.quit, log: line => logged.push(line) })
+  return { send: signal => process.emit(signal), logged }
+}
+
+describe('a SIGTERM or SIGINT from outside (#489)', () => {
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    it(`${signal} quits as any quit does: the drafts saved, then the service stopped, then gone`, async () => {
+      const a = app()
+      const s = signalled(a)
+      s.send(signal)
+      await a.settled()
+      expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
+      expect(s.logged).toEqual([`${signal}: quitting`])
+    })
+  }
+
+  it('another while Mail quits neither quits again nor cuts it short', async () => {
+    let stop
+    const page = { stopping: () => new Promise(resolve => (stop = resolve)) }
+    const a = app({ page })
+    const s = signalled(a)
+    s.send('SIGTERM')
+    await a.settled()
+    s.send('SIGTERM')
+    s.send('SIGINT')
+    expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden'])
+    stop()
+    await a.settled()
+    expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
+    expect(s.logged).toEqual(['SIGTERM: quitting', 'SIGTERM: already quitting', 'SIGINT: already quitting'])
+  })
+
+  it('nor once the service has stopped, as an update installs', async () => {
+    let installing
+    const a = app()
+    const s = signalled(a)
+    a.q.quitThen(() => (installing = a.did.length))
+    await a.settled()
+    expect(a.q.stopped).toBe(true)
+    s.send('SIGTERM')
+    expect(a.did.slice(installing)).toEqual([])
+    expect(s.logged).toEqual(['SIGTERM: already quitting'])
+  })
+
+  it('asks about messages waiting, as Quit does; cancelled, the next one asks again', async () => {
+    const a = app({ answers: [0, 1] })
+    const s = signalled(a)
+    a.guard.report(1)
+    s.send('SIGTERM')
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'stayed'])
+    s.send('SIGTERM')
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'stayed', 'asked', 'leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
   })
 })
 

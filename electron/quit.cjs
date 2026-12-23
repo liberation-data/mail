@@ -93,6 +93,10 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
     get stays() {
       return stays;
     },
+    /** Quitting has begun, and hasn't been called off: from leaving() until stayed(), or Mail goes. */
+    get underway() {
+      return state !== 'running';
+    },
     /** Quitting for an update. */
     get installing() {
       return install !== null;
@@ -152,4 +156,24 @@ function printsToNobody(streams = [process.stdout, process.stderr]) {
   for (const stream of streams) stream.on('error', () => {});
 }
 
-module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, printsToNobody, restartToUpdate };
+/**
+ * SIGTERM and SIGINT, from outside (a session ending, an update's restart, Ctrl+C in the terminal Mail was started
+ * from): a quit as any other, through before-quit, so the drafts are saved and the service stopped (#489). Electron's
+ * own handler (Chromium's) quits on the first one too, but then puts back the system's default, so a second kills Mail
+ * at once, in the middle of saving drafts or stopping the service, its JVM left on the database. Registered once the app
+ * is ready (`on`: process.on), so after Electron's own, which they replace. A signal while Mail quits is logged and
+ * nothing more: it doesn't quit again (quitThen's install would go at once, as before-quit no longer stops anything
+ * then), nor go at once, which would lose what quitting is there to keep. Quitting is bounded (the page's answer, then
+ * GONE_MS); whoever can't wait has SIGKILL. A quit called off (Cancel at the Outbox's question) is quit again by the next.
+ */
+function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
+  for (const signal of signals) {
+    on(signal, () => {
+      if (underway()) return log(`${signal}: already quitting`);
+      log(`${signal}: quitting`);
+      quit();
+    });
+  }
+}
+
+module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, printsToNobody, quitOnSignals, restartToUpdate };
