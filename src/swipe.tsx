@@ -493,8 +493,12 @@ export const latchTravel = (width: number) => unresist(LATCH * width)
 
 /**
  * Whether a click on the open button on side `dir` commits its action. A removing action (Trash) only once the
- * button has stopped moving on that side (`openedAt` finite): a click mid-swipe (a Magic Mouse pressed while the row
- * still slides) lands on Trash by chance, not by choice. Flag commits from any open button.
+ * button is all there on that side (`openedAt` finite): a click mid-swipe (a Magic Mouse pressed while the row still
+ * slides open) lands on Trash by chance, not by choice. Flag commits from any open button.
+ *
+ * All there, not still: a row let go past the button sways back to it for half a second (OPEN_STIFFNESS, DAMPING),
+ * the last of it a px or two, which looks at rest. Waiting for the spring to settle dropped a press made then, as the
+ * row looked open and still (#465). The label is held at the row's edge (mail.css), so the sway never moves it.
  */
 export const clickCommits = (removes: boolean, phase: string, open: number, openedAt: number, dir: number) =>
   phase === 'open' && (!removes || (open === dir && Number.isFinite(openedAt)))
@@ -510,8 +514,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // The live numbers, outside React: position, finger travel, speed (px/s), and the running animation.
   // `leaving`: a removing commit has begun, so a second (a double click on the button) is ignored.
   // `snap`/`snapV`/`snapFrame`: the latch's own spring, 0 (resisting) to 1 (latched), while the fingers are on.
-  // `open`: the side whose button the row is heading to or resting on; `openedAt`: when it came to rest there
-  // (Infinity while it slides), for `clickCommits`.
+  // `open`: the side whose button the row is heading to or resting on; `openedAt`: when it first showed all of that
+  // button (Infinity while it slides open, or the fingers have it), for `clickCommits`.
   const live = useRef({ open: 0, openedAt: 0, x: 0, raw: 0, v: 0, at: 0, frame: 0, latched: false, leaving: false, side: null as 'leading' | 'trailing' | null, snap: 0, snapV: 0, snapFrame: 0, target: 0, chaseFrame: 0 })
   const wheel = useRef<number>(0)
   // This swipe's sideways steps, and whether its glide is being swallowed until the wheel goes quiet.
@@ -596,10 +600,15 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     const l = live.current
     l.open = Math.abs(to) === OPEN ? Math.sign(to) : 0
     l.openedAt = Infinity
+    // The button is open once the row shows all of it (`clickCommits`): at once if let go at or past it.
+    const opened = (x: number) => {
+      if (l.open !== 0 && l.openedAt === Infinity && x * l.open >= OPEN - 0.5) l.openedAt = performance.now()
+    }
     const settled = () => {
-      if (l.open !== 0) l.openedAt = performance.now()
+      opened(to)
       done?.()
     }
+    opened(l.x)
     // Reduced motion: no movement of our own, only where the fingers put it.
     if (reduced()) {
       l.v = 0
@@ -628,6 +637,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         return
       }
       draw(x)
+      opened(x)
       l.frame = requestAnimationFrame(step)
     }
     l.frame = requestAnimationFrame(step)
@@ -640,6 +650,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     const now = performance.now()
     const before = l.x
     const wasLatched = l.latched
+    // The fingers have it again: its button is no longer open to a press until the row is let go (`springTo`).
+    l.openedAt = Infinity
     l.raw = raw
     const x = place()
     // Crossing the latch either way springs the snap; it then redraws on its own while the fingers rest.
@@ -880,7 +892,10 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
             // Pressing Trash or Flag acts on the row without choosing it, as in Apple Mail.
             e.stopPropagation()
             const dir = side === 'trailing' ? -1 : 1
-            if (clickCommits(action.removes, phase, live.current.open, live.current.openedAt, dir)) commit(action, dir)
+            const l = live.current
+            if (clickCommits(action.removes, phase, l.open, l.openedAt, dir)) commit(action, dir)
+            // A press that does nothing, for the log: a commit is recorded by `commit`.
+            else if (swipeLog) record({ k: 'press', t: round(performance.now()), row: rowNo(row.current), dir, action: action.removes ? 'removes' : 'stays', phase, open: l.open, opened: Number.isFinite(l.openedAt), x: round(l.x) })
           }}>
             <span className="swipe-label">
               {action.icon}

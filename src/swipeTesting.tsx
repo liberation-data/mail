@@ -1,4 +1,4 @@
-import { act, render } from '@testing-library/react'
+import { act, fireEvent, render } from '@testing-library/react'
 import { useState } from 'react'
 import { vi } from 'vitest'
 import { SwipeRow } from './swipe'
@@ -68,11 +68,30 @@ export const freshTime = () => (epoch += 100_000)
 export const rowEl = (id: string) => document.querySelector<HTMLElement>(`[data-id="${id}"] .swipe`)
 export const shownX = (el: HTMLElement) => Number(/translateX\((.*)px\)/.exec(el.querySelector<HTMLElement>('.swipe-content')!.style.transform)?.[1] ?? 0)
 
+/** A mouse's press on a row's open button (Trash or Flag, whichever shows), at `t`: the row by where it is, as a Wheel's. */
+export interface Press {
+  readonly t: number
+  readonly pos?: number
+}
+
+/** Presses the open button of the row at `pos`, as a mouse does (down, up, then the click), if one shows. */
+export function pressButton(pos = 0) {
+  const button = document.querySelectorAll<HTMLElement>('.swipe')[pos]?.querySelector<HTMLElement>('.swipe-button')
+  if (!button) return false
+  act(() => {
+    fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
+    fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
+    fireEvent.click(button, { detail: 1 })
+  })
+  return true
+}
+
 /**
  * Plays the events over the list of rows a, b, c..., the pointer over the first row (or the event's `pos`); `on`
- * sends an event to a row by its id instead. `moved` counts from `from` (ms) on.
+ * sends an event to a row by its id instead. `presses`: the open buttons pressed, and when. `moved` counts from
+ * `from` (ms) on.
  */
-export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on, back, stays, from = 0 }: { ids?: string[]; on?: (e: Wheel) => string | undefined; back?: (id: string) => boolean; stays?: boolean; from?: number } = {}): Ran {
+export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on, back, stays, from = 0, presses = [] }: { ids?: string[]; on?: (e: Wheel) => string | undefined; back?: (id: string) => boolean; stays?: boolean; from?: number; presses?: readonly Press[] } = {}): Ran {
   const done: string[] = []
   const base = freshTime()
   render(<List ids={ids} done={done} back={back} stays={stays} />)
@@ -96,7 +115,17 @@ export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on,
       look()
     }
   }
+  const pending = [...presses].sort((a, b) => a.t - b.t)
+  const pressUntil = (t: number) => {
+    while (pending.length && pending[0]!.t <= t) {
+      const p = pending.shift()!
+      until(p.t)
+      pressButton(p.pos)
+      look()
+    }
+  }
   for (const e of events) {
+    pressUntil(e.t)
     until(e.t)
     const id = on?.(e)
     const target = id ? rowEl(id) : document.querySelectorAll<HTMLElement>('.swipe')[e.pos ?? 0]
@@ -107,6 +136,7 @@ export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on,
     if (ev.defaultPrevented && Math.abs(e.dy ?? 0) > Math.abs(e.dx)) scrollsTaken++
     look()
   }
+  pressUntil(Infinity)
   until(now + 1500)
   return { done, when, moved, scrollsTaken }
 }
@@ -133,6 +163,9 @@ export function recordedWheel(records: readonly SwipeRecord[]): Wheel[] {
 export function replay(text: string, options: Omit<Parameters<typeof play>[1] & object, 'ids'> = {}): Ran & { readonly recorded: string[] } {
   const records = swipeRecords(text)
   const events = recordedWheel(records)
+  // The buttons pressed: a press that committed (not by the wheel), or one that did nothing.
+  const t0 = records.find(r => r.k === 'wheel')?.t ?? 0
+  const presses = records.filter(r => (r.k === 'commit' && r.byWheel === false) || r.k === 'press').map(r => ({ t: r.t - t0, pos: posOf(records, r) }))
   const commits = records.filter(r => r.k === 'commit' && r.ignored !== true)
   const rows = Math.max(0, ...events.map(e => e.pos ?? 0)) + commits.length + 3
   const ids = Array.from({ length: rows }, (_, i) => (i < 26 ? String.fromCharCode(97 + i) : `r${i}`))
@@ -150,5 +183,11 @@ export function replay(text: string, options: Omit<Parameters<typeof play>[1] & 
     recorded.push(`${r.action === 'removes' ? 'Trash' : 'Flag'} ${id}`)
     if (r.action === 'removes' && left.includes(id)) left.splice(left.indexOf(id), 1)
   }
-  return { ...play(events, { ...options, ids }), recorded }
+  return { ...play(events, { presses, ...options, ids }), recorded }
+}
+
+/** Where a record's row was in the list at its last wheel step before it. */
+const posOf = (records: readonly SwipeRecord[], r: SwipeRecord) => {
+  const before = records.slice(0, records.indexOf(r)).filter(w => w.k === 'wheel' && w.row === r.row)
+  return (before.at(-1)?.pos as number | null | undefined) ?? 0
 }
