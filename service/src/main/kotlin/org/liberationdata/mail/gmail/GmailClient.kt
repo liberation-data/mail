@@ -105,6 +105,8 @@ class GmailClient(
     private val base: String = "https://gmail.googleapis.com/gmail/v1/users/me",
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    /** How long one try waits for Gmail's answer. */
+    private val answersWithin: Duration = Duration.ofSeconds(60),
 ) {
     private val json = jacksonObjectMapper()
 
@@ -174,7 +176,7 @@ class GmailClient(
 
     /**
      * Every message of a thread as [messageFull] gives one, by id, in one answer. Whatever keeps it from coming, each can
-     * still be asked for alone, so it gives up as soon as with nobody waiting ([PUT_OFF_RETRIES]), [urgent] or not.
+     * still be asked for alone, so it gives up as soon as with nobody waiting ([PUT_OFF_RETRIES]), [urgent] or not, and at once when Gmail takes a minute.
      */
     fun threadFull(id: String, urgent: () -> Boolean = BACKGROUND): Map<String, JsonNode> =
         request("GET", "/threads/${enc(id)}${query("format" to "full", "fields" to "messages(id,payload)")}", GmailCall.THREADS_GET_FULL, urgent, putsOff = true, later = true, soon = true)
@@ -515,8 +517,8 @@ class GmailClient(
      *
      * With [putsOff], the caller tries again later by itself ([org.liberationdata.mail.sync.ContentFetcher]): while nobody
      * waits for it, few retries after a 5xx or a dropped connection. A rate limit is waited out as ever. [later]: it
-     * lets the background's other calls go first, as [RateLimiter] says. [soon]: those few retries though someone waits, as
-     * the caller has another way.
+     * lets the background's other calls go first, as [RateLimiter] says. [soon]: those few retries though someone waits, and
+     * none once Gmail was too slow to answer, as the caller has another way.
      */
     private fun request(
         method: String, path: String, call: GmailCall, urgent: () -> Boolean, body: String? = null, deadline: Long? = null,
@@ -548,7 +550,7 @@ class GmailClient(
             val left = deadline?.let { Duration.ofNanos(it - System.nanoTime()) }
             if (left != null && left.toMillis() < 1) throw SendTooSlowException()
             val req = HttpRequest.newBuilder(URI.create(if (upload == null) base + path else "$uploadBase$path?uploadType=multipart"))
-                .timeout(if (upload != null && left != null) left else minOf(Duration.ofSeconds(60), left ?: Duration.ofSeconds(60)))
+                .timeout(if (upload != null && left != null) left else minOf(answersWithin, left ?: answersWithin))
                 .header("Authorization", "Bearer $bearer")
                 .header("Accept", "application/json")
                 .apply {
@@ -579,7 +581,7 @@ class GmailClient(
                 if (silentSince == null) silentSince = System.currentTimeMillis()
                 attempt++
                 failures++
-                if (givesUp()) throw e
+                if (givesUp() || (soon && e is HttpTimeoutException)) throw e
                 again("network: ${e.javaClass.simpleName}", nudge)
                 continue
             }

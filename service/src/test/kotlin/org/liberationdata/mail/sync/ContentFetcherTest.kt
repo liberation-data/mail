@@ -274,8 +274,10 @@ class ContentFetcherTest {
             val asleep = java.util.concurrent.CountDownLatch(1)
             val limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0, sleep = { asleep.countDown(); Thread.sleep(it) }).apply { acquire(1, urgent = true) }
             fetcher(store, batch = 20, limiter = limiter).use { f ->
-                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
                 assertTrue(asleep.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                // Its whole batch is begun once it waits for the first of it.
+                waitFor { batch.state == Thread.State.TIMED_WAITING }
                 val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
                 opened.join(20_000)
                 assertFalse(opened.isAlive, "still waiting behind the background")
@@ -290,6 +292,38 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `a conversation Gmail is too slow to give is asked for once, not tried again (#182)`() {
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val over = java.util.concurrent.CountDownLatch(1)
+        val slow = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        slow.createContext("/gmail") { ex -> ex.use { asked.incrementAndGet(); over.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+        slow.start()
+        try {
+            val token = dir.resolve("token.json")
+            Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:1/none","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
+            val gmail = GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${slow.address.port}/gmail", answersWithin = java.time.Duration.ofSeconds(2))
+            assertFailsWith<java.net.http.HttpTimeoutException> { gmail.threadFull("long") { true } }
+            assertEquals(1, asked.get())
+        } finally {
+            over.countDown()
+            slow.stop(0)
+        }
+    }
+
+    @Test
+    fun `the parts of a conversation split here are read by the Gmail thread they are of (#182)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val ids = conversation(store, 3)
+            assertTrue(store.splitOff(Ids.message(acct, "long1")) is MailStore.SplitResult.Done)
+            assertEquals(2, store.messages(ids.map { Ids.message(acct, it) }).map { it.threadId }.distinct().size)
+            fetcher(store, batch = 20).use { it.backfill(acct) }
+            assertEquals(listOf("long"), threadGets.toList())
+            assertEquals(emptyList(), fullGets.toList())
+            for (id in ids) assertEquals("Words of $id", text(store, id))
+        }
+    }
+
+    @Test
     fun `what the background was to ask for alone comes with the conversation when that is opened (#182)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             val ids = conversation(store, 8)
@@ -298,8 +332,10 @@ class ContentFetcherTest {
             val asleep = ConcurrentHashMap.newKeySet<Thread>()
             val limiter = RateLimiter(0.01, burst = 1000.0, kept = 1000.0, sleep = { asleep += Thread.currentThread(); Thread.sleep(it) }).apply { acquire(1, urgent = true) }
             fetcher(store, batch = 4, limiter = limiter).use { f ->
-                Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
+                val batch = Thread { runCatching { f.backfill(acct) } }.apply { isDaemon = true; start() }
                 waitFor { asleep.size == 2 }
+                // Its whole batch is begun once it waits for the first of it.
+                waitFor { batch.state == Thread.State.TIMED_WAITING }
                 val opened = Thread { f.bodiesNow(ids.map { Ids.message(acct, it) }) }.apply { isDaemon = true; start() }
                 opened.join(20_000)
                 assertFalse(opened.isAlive, "still waiting behind the background")
