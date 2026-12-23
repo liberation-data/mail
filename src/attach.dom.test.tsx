@@ -143,6 +143,21 @@ describe('attaching', () => {
     expect(picked).toHaveBeenCalledTimes(2)
   })
 
+  it('a PDF shows its first page, or only its kind when the service can’t draw it (#148)', async () => {
+    const real = fileBackend.keep.bind(fileBackend)
+    vi.spyOn(fileBackend, 'keep').mockImplementation(async (f, name, signal) => {
+      const kept = await real(f, name, signal)
+      return { ...kept, file: { ...kept.file, thumbUrl: `/thumb/${name}` } }
+    })
+    const { form } = open()
+    await choose(form(), file('lease.pdf'))
+    const picture = form().querySelector<HTMLImageElement>('img.attached-thumb')!
+    expect(picture.getAttribute('src')).toBe('/thumb/lease.pdf')
+    fireEvent.error(picture)
+    expect(form().querySelector('img.attached-thumb')).toBeNull()
+    expect(form().querySelector('.attached-doc')).toBeTruthy()
+  })
+
   it('one opened shows in Quick Look, named, stepping through them', async () => {
     const { form } = open()
     await choose(form(), file('notes.txt', 'text/plain'), file('falls.jpg', 'image/jpeg'))

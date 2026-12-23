@@ -72,8 +72,8 @@ export type PreviewKind = 'picture' | 'pdf' | 'text' | 'none'
 export function previewKind(f: Attachment): PreviewKind {
   if (f.kind === 'photo' && (f.scene || f.url)) return 'picture'
   if (!f.url) return 'none'
-  // The service draws the pages of a received PDF only: one to send opens in another app.
-  if (f.kind === 'pdf' && f.id.startsWith('outgoing:')) return 'none'
+  // The service draws a PDF's pages; one attached in the made-up mail is only in the page's memory.
+  if (f.kind === 'pdf' && f.url.startsWith('blob:')) return 'none'
   if (f.kind === 'pdf') return 'pdf'
   // Shown as text, never as a page: the service never calls text/html text.
   if (f.kind === 'text') return 'text'

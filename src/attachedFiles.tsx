@@ -30,8 +30,11 @@ function FileName({ name }: { readonly name: string }) {
 
 function Thumb({ file }: { readonly file: Attachment | undefined }) {
   const download = useDownloadChoice()
-  return file && (file.scene || pictureUrl(file, download)) ? (
-    <FileThumb file={file} className="attached-thumb" />
+  // One the service couldn't draw (a locked PDF, say): its kind is shown, not a broken picture.
+  const [failed, setFailed] = useState<string | null>(null)
+  const picture = file && pictureUrl(file, download)
+  return file && (file.scene || (picture && picture !== failed)) ? (
+    <FileThumb file={file} className="attached-thumb" onError={() => setFailed(picture ?? null)} />
   ) : (
     <span className="attached-thumb attached-doc">
       <Icon name="doc" size={20} />
