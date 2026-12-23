@@ -1,15 +1,9 @@
 package org.liberationdata.mail.pictures
 
-import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.Socket
-import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.GeneralSecurityException
 import java.security.cert.CertificateFactory
@@ -118,121 +112,26 @@ class Crls(private val fetcher: CrlFetcher) {
  * about which senders mailed you. Otherwise as careful as [HttpsMarkFetcher]: a host name only, port 80, no proxy,
  * cookies or credentials, nothing but the URL; at most [maxBytes], [timeout] for the whole of it; a redirect followed
  * only on the same host, three at most; a host that gives an address on this computer or a local network refused.
- * The connection is made to the very address that was checked, so DNS can't answer one way for the check and
- * another for the connection.
+ * The connection is made to the very address that was checked ([PinnedGet]).
  */
 class HttpCrlFetcher(
-    private val maxBytes: Int = MAX_BYTES,
-    private val timeout: Duration = Duration.ofSeconds(10),
-    private val addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    maxBytes: Int = MAX_BYTES,
+    timeout: Duration = Duration.ofSeconds(10),
+    addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
     /** Opens a connection to the address checked; tests give their own. */
-    private val connect: (InetSocketAddress, Int) -> Socket = { to, ms -> Socket(Proxy.NO_PROXY).also { it.connect(to, ms) } },
+    connect: (InetSocketAddress, Int) -> Socket = PinnedGet.DIRECT,
 ) : CrlFetcher {
-    override fun fetch(url: URI): Fetched {
-        val first = httpUrl(url.toString()) ?: return Fetched.Refused
-        var next = first
-        val deadline = System.nanoTime() + timeout.toNanos()
-        repeat(HttpsMarkFetcher.MAX_REDIRECTS + 1) {
-            val found = try {
-                addresses(next.host)
-            } catch (_: IOException) {
-                return Fetched.Failed
-            }
-            if (found.isEmpty() || found.any(HttpsMarkFetcher::local)) return Fetched.Refused
-            val response = try {
-                get(found, next, deadline)
-            } catch (_: IOException) {
-                return Fetched.Failed
-            } ?: return Fetched.Refused
-            when (response.status) {
-                200 -> return response.body?.let(Fetched::Got) ?: Fetched.Refused
-                301, 302, 303, 307, 308 -> {
-                    val location = response.location ?: return Fetched.Refused
-                    val to = runCatching { next.resolve(location) }.getOrNull()?.let { httpUrl(it.toString()) } ?: return Fetched.Refused
-                    if (to.host != first.host) return Fetched.Refused
-                    next = to
-                }
-                in 500..599 -> return Fetched.Failed
-                else -> return Fetched.Refused
-            }
-        }
-        return Fetched.Refused
-    }
+    private val get = PinnedGet(
+        accept = "application/pkix-crl, */*;q=0.1",
+        maxBytes, timeout, addresses, connect, PinnedGet.SYSTEM_TLS,
+        redirect = { first, to -> httpUrl(to.toString())?.takeIf { it.host == first.host } },
+    )
 
-    private class Response(val status: Int, val location: String?, val body: ByteArray?)
-
-    /** One HTTP/1.0 GET (so never chunked), to the first of [found] that answers; null when the answer isn't one Mail takes. */
-    private fun get(found: List<InetAddress>, url: URI, deadline: Long): Response? {
-        var socket: Socket? = null
-        var failure: IOException? = null
-        for (a in found) {
-            try {
-                socket = connect(InetSocketAddress(a, 80), remainingMillis(deadline))
-                break
-            } catch (e: IOException) {
-                failure = e
-            }
-        }
-        (socket ?: throw failure ?: IOException("no address")).use { s ->
-            s.soTimeout = remainingMillis(deadline)
-            val path = (url.rawPath?.ifEmpty { "/" } ?: "/") + (url.rawQuery?.let { "?$it" } ?: "")
-            s.getOutputStream().apply {
-                write("GET $path HTTP/1.0\r\nHost: ${url.host}\r\nAccept: application/pkix-crl, */*;q=0.1\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-                flush()
-            }
-            val input = Deadlined(BufferedInputStream(s.getInputStream()), deadline)
-            val statusLine = line(input) ?: return null
-            val status = Regex("^HTTP/1\\.[01] (\\d{3})(?: .*)?$").find(statusLine)?.groupValues?.get(1)?.toInt() ?: return null
-            val headers = HashMap<String, String>()
-            var headerBytes = 0
-            while (true) {
-                val l = line(input) ?: return null
-                if (l.isEmpty()) break
-                headerBytes += l.length
-                if (headerBytes > MAX_HEADER_BYTES) return null
-                val colon = l.indexOf(':').takeIf { it > 0 } ?: continue
-                headers.merge(l.substring(0, colon).trim().lowercase(Locale.ROOT), l.substring(colon + 1).trim()) { a, b -> "$a, $b" }
-            }
-            if (status != 200) return Response(status, headers["location"], null)
-            if (headers.containsKey("transfer-encoding")) return null
-            val length = headers["content-length"]?.let { it.toLongOrNull() ?: return null }
-            if (length != null && length > maxBytes) return null
-            val body = HttpsMarkFetcher.readCapped(input, maxBytes) ?: return null
-            if (length != null && body.size.toLong() != length) throw IOException("cut short")
-            return Response(status, null, body)
-        }
-    }
-
-    /** A header line, CRLF or LF ended; null at the end of the stream or past [MAX_HEADER_BYTES]. */
-    private fun line(input: InputStream): String? {
-        val out = ByteArrayOutputStream()
-        while (true) {
-            val b = input.read()
-            if (b < 0) return null
-            if (b == '\n'.code) break
-            out.write(b)
-            if (out.size() > MAX_HEADER_BYTES) return null
-        }
-        return out.toString(Charsets.ISO_8859_1).removeSuffix("\r")
-    }
-
-    /** Reads that fail once [deadline] (System.nanoTime) has passed, so a slow server can't hold a fetch past its timeout. */
-    private class Deadlined(private val input: InputStream, private val deadline: Long) : InputStream() {
-        private fun check() {
-            if (System.nanoTime() > deadline) throw SocketTimeoutException("CRL fetch took too long")
-        }
-
-        override fun read(): Int = check().let { input.read() }
-        override fun read(b: ByteArray, off: Int, len: Int): Int = check().let { input.read(b, off, len) }
-    }
+    override fun fetch(url: URI): Fetched = httpUrl(url.toString())?.let(get::get) ?: Fetched.Refused
 
     companion object {
         /** Real mark certificate CRLs are 1 to 16 KB (DigiCert's VMC CA's, 342 entries, the largest, 2026-12-18). */
         const val MAX_BYTES = 256 * 1024
-        private const val MAX_HEADER_BYTES = 16 * 1024
-
-        private fun remainingMillis(deadline: Long): Int =
-            ((deadline - System.nanoTime()) / 1_000_000).coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
 
         /** [s] as a CRL URL Mail fetches: http, a host name (never an address), port 80, no user info; else null. */
         fun httpUrl(s: String): URI? {

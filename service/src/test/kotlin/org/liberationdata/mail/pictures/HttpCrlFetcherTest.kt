@@ -65,7 +65,7 @@ class HttpCrlFetcherTest {
         assertContentEquals(crl, got.bytes)
         assertEquals(listOf(InetSocketAddress(public, 80)), connectedTo)
         val request = requests.single()
-        assertTrue(request.startsWith("GET /ca1.crl?x=1 HTTP/1.0\r\n") && "\r\nHost: crl.example.org\r\n" in request, request)
+        assertTrue(request.startsWith("GET /ca1.crl?x=1 HTTP/1.1\r\n") && "\r\nHost: crl.example.org\r\n" in request, request)
         // No length given: read to the end.
         reply("200 OK", "", crl)
         assertContentEquals(crl, (fetcher().fetch(URI("http://crl.example.org/ca1.crl")) as Fetched.Got).bytes)
@@ -97,13 +97,11 @@ class HttpCrlFetcherTest {
     }
 
     @Test
-    fun `too large, chunked, an error, or no answer - refused or failed`() {
+    fun `too large, an error, or no answer - refused or failed`() {
         reply("200 OK", "Content-Length: 11\r\n", ByteArray(11))
         assertEquals(Fetched.Refused, fetcher(maxBytes = 10).fetch(URI("http://crl.example.org/ca1.crl")))
         reply("200 OK", "", ByteArray(11))
         assertEquals(Fetched.Refused, fetcher(maxBytes = 10).fetch(URI("http://crl.example.org/ca1.crl")))
-        reply("200 OK", "Transfer-Encoding: chunked\r\n", "3\r\nabc\r\n0\r\n\r\n".toByteArray())
-        assertEquals(Fetched.Refused, fetcher().fetch(URI("http://crl.example.org/ca1.crl")))
         reply("404 Not Found")
         assertEquals(Fetched.Refused, fetcher().fetch(URI("http://crl.example.org/ca1.crl")))
         reply("503 Busy")

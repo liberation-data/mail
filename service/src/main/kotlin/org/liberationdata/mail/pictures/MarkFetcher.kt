@@ -1,15 +1,14 @@
 package org.liberationdata.mail.pictures
 
-import java.io.IOException
 import java.io.InputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.time.Duration
+import javax.net.ssl.SSLSocketFactory
 
 /** What fetching a mark certificate gave. */
 sealed interface Fetched {
@@ -26,69 +25,32 @@ fun interface MarkFetcher {
 }
 
 /**
- * Fetches a mark certificate over HTTPS only, as little as it can say about the user: no cookies (the client has no
- * cookie store), no proxy (never the system's: the certificate's server is asked directly), no credentials, and
- * nothing but the URL. At most [maxBytes] (a mark certificate's chain, its logo inside, is 8 to 20 KB), [timeout] for
- * the whole of it. A redirect is followed only to another https URL that [Bimi.httpsUrl] takes, three at most. A host
- * whose name gives an address on this computer or the local network (loopback, private, link-local, carrier-grade
- * NAT, unique-local) is refused, so a record can't make Mail ask a device at home for something.
+ * Fetches a mark certificate over HTTPS only, as little as it can say about the user: no cookies, no proxy (never the
+ * system's: the certificate's server is asked directly), no credentials, and nothing but the URL. At most [maxBytes]
+ * (a mark certificate's chain, its logo inside, is 8 to 20 KB), [timeout] for the whole of it. A redirect is followed
+ * only to another https URL that [Bimi.httpsUrl] takes, three at most. A host whose name gives an address on this
+ * computer or the local network (loopback, private, link-local, carrier-grade NAT, unique-local) is refused, and the
+ * connection is made to the very address checked ([PinnedGet]), so a record can't make Mail connect to a device at home.
  */
 class HttpsMarkFetcher(
-    private val maxBytes: Int = MAX_BYTES,
-    private val timeout: Duration = Duration.ofSeconds(10),
-    private val addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    maxBytes: Int = MAX_BYTES,
+    timeout: Duration = Duration.ofSeconds(10),
+    addresses: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    /** Opens a connection to the address checked; tests give their own, and the certificates they trust. */
+    connect: (InetSocketAddress, Int) -> Socket = PinnedGet.DIRECT,
+    tls: SSLSocketFactory = PinnedGet.SYSTEM_TLS,
 ) : MarkFetcher {
-    private val client = HttpClient.newBuilder()
-        .proxy(HttpClient.Builder.NO_PROXY)
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .connectTimeout(Duration.ofSeconds(5))
-        .build()
+    private val get = PinnedGet(
+        accept = "application/pem-certificate-chain, application/x-pem-file, text/plain;q=0.5, */*;q=0.1",
+        maxBytes, timeout, addresses, connect, tls,
+        redirect = { _, to -> Bimi.httpsUrl(to.toString()) },
+    )
 
-    override fun fetch(url: URI): Fetched {
-        var next = Bimi.httpsUrl(url.toString()) ?: return Fetched.Refused
-        repeat(MAX_REDIRECTS + 1) {
-            val found = try {
-                addresses(next.host)
-            } catch (_: IOException) {
-                return Fetched.Failed
-            }
-            if (found.isEmpty() || found.any(::local)) return Fetched.Refused
-            val request = HttpRequest.newBuilder(next).GET().timeout(timeout).header("Accept", "application/pem-certificate-chain, application/x-pem-file, text/plain;q=0.5, */*;q=0.1").build()
-            val response = try {
-                client.send(request, HttpResponse.BodyHandlers.ofInputStream())
-            } catch (_: IOException) {
-                return Fetched.Failed
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return Fetched.Failed
-            }
-            response.body().use { body ->
-                when (response.statusCode()) {
-                    200 -> {
-                        val length = response.headers().firstValueAsLong("Content-Length").orElse(-1)
-                        if (length > maxBytes) return Fetched.Refused
-                        return try {
-                            readCapped(body, maxBytes)?.let(Fetched::Got) ?: Fetched.Refused
-                        } catch (_: IOException) {
-                            Fetched.Failed
-                        }
-                    }
-                    301, 302, 303, 307, 308 -> {
-                        val location = response.headers().firstValue("Location").orElse(null) ?: return Fetched.Refused
-                        next = runCatching { next.resolve(location) }.getOrNull()?.let { Bimi.httpsUrl(it.toString()) } ?: return Fetched.Refused
-                    }
-                    in 500..599 -> return Fetched.Failed
-                    else -> return Fetched.Refused
-                }
-            }
-        }
-        return Fetched.Refused
-    }
+    override fun fetch(url: URI): Fetched = Bimi.httpsUrl(url.toString())?.let(get::get) ?: Fetched.Refused
 
     companion object {
         /** A mark certificate's chain, PEM: real ones are 8 to 20 KB, their logo (at most 32 KiB, gzipped) inside. */
         const val MAX_BYTES = 64 * 1024
-        const val MAX_REDIRECTS = 3
         private val NAT64 = byteArrayOf(0, 0x64, 0xff.toByte(), 0x9b.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)
 
         /** [input]'s bytes, or null when there are more than [max]. */
