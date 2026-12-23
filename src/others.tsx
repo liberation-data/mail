@@ -25,7 +25,7 @@ import { AddressField } from './addressField'
 import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
-import { droppedFiles, limitWords, MOST_FILES, pastedFiles, pastedName, sendFiles } from './sendFiles'
+import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, sendFiles } from './sendFiles'
 import type { Row } from './sendFiles'
 import { openQuickLook } from './quickLook'
 import { playSound } from './sounds'
@@ -578,9 +578,10 @@ export function Compose() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
   // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
-  // too: the quote is words alone.
+  // too, but for the small ones (`pictures`, below): the quote is words alone.
   const addTheirs = (theirs: readonly Attachment[]) => {
-    files.addReceived(theirs)
+    const full = files.addReceived(theirs)
+    if (full) setProblem(full)
     if (changed.current) save()
   }
   const lookForFiles = () => {
@@ -608,7 +609,12 @@ export function Compose() {
   // once the person has attached one of them again, as its name says.
   const theirFiles = thread?.messages[upTo]?.attachments ?? []
   const theirs = theirFiles.length
-  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && !rows.some(r => r.received || theirFiles.some(f => f.name === r.name))
+  const small = thread?.messages[upTo]?.pictures ?? []
+  const missing = notAmong([...theirFiles, ...small], rows)
+  const noneOfTheirs = theirs > 0 && kept && !kept.attachments.length && !files.forwards && theirFiles.every(f => missing.includes(f))
+  // The original's small pictures, which aren't among its files, as most are logos: said, and attached if wanted (#149).
+  // Not while a file its draft named is still to be looked for: it may be one of them.
+  const pictures = mode === 'forward' && textIn && !files.forwards && !rows.some(r => r.id && !r.file) ? small.filter(p => missing.includes(p)) : []
   // A draft made elsewhere that says more than Compose can hold: it stays as it is, and this is a second one.
   // As its draft was kept when this window opened: one taken back from the Outbox has it too.
   const [draftThen] = useState(() => kept ?? drafts.get(draftId.current))
@@ -616,6 +622,7 @@ export function Compose() {
   const leftOut = apart ? 'Some of this draft’s pictures or formatting can’t be shown here and won’t be sent. Mail leaves the original in Drafts.' : mode === 'forward' && textIn ? [
     ...((thread?.messages[upTo]?.body.length ?? 0) >= TEXT_KEPT ? ['Only the first 100,000 characters of the forwarded message’s text are included.'] : []),
     ...(noneOfTheirs ? [theirs === 1 ? 'The forwarded message’s attachment isn’t included.' : 'The forwarded message’s attachments aren’t included.'] : []),
+    ...(pictures.length ? [pictures.length === 1 ? 'A small picture in the forwarded message’s text isn’t included.' : `${pictures.length} small pictures in the forwarded message’s text aren’t included.`] : []),
   ].join(' ') : ''
 
   const draft = () => {
@@ -1351,6 +1358,18 @@ export function Compose() {
             />
           )}
           {leftOut && <span role="status">{leftOut}</span>}
+          {pictures.length > 0 && !apart && (
+            <Button
+              size="small"
+              onClick={() => {
+                setProblem(files.addReceived(pictures))
+                save()
+                body.current?.focus()
+              }}
+            >
+              {pictures.length === 1 ? 'Attach it' : 'Attach them'}
+            </Button>
+          )}
         </div>,
         editorBox,
       )}

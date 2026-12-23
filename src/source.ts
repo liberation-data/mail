@@ -113,6 +113,7 @@ export interface BodyJson {
   readonly html: string | null
   readonly remoteImages: boolean
   readonly fetched: boolean
+  readonly pictures?: readonly AttachmentJson[]
 }
 export interface HitJson {
   readonly thread: ThreadJson
@@ -152,7 +153,7 @@ export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id
 /** Where the service serves a file's thumbnail: a few KB, for the list, Media and a message's files. */
 export const thumbUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/thumb`
 /** A PDF's pages for Quick Look: how many (`/pages`), and each drawn (`/pages/<n>`). */
-export const pagesUrl = (id: string, n?: number) => `/api/attachments/${encodeURIComponent(id)}/pages${n === undefined ? '' : `/${n}`}`
+export const pagesUrl = (id: string, n?: number) => `${id.startsWith('outgoing:') ? `/api/outgoing/${encodeURIComponent(id.slice('outgoing:'.length))}` : `/api/attachments/${encodeURIComponent(id)}`}/pages${n === undefined ? '' : `/${n}`}`
 
 const addresses = (people: readonly PersonJson[]): string => people.map(p => p.email).join(', ')
 
@@ -806,6 +807,7 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
+        ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : {}),
         ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),
       },
     ]),

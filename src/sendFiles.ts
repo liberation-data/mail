@@ -62,6 +62,8 @@ const keptOf = ({ id, name, type, size: bytes, kind }: KeptJson): Kept => ({
     kind: kind === 'photo' || kind === 'pdf' || kind === 'text' ? kind : 'file',
     size: size(bytes),
     url: `/api/outgoing/${encodeURIComponent(id)}/content`,
+    // A picture is shown itself: it is on this computer.
+    ...(kind === 'pdf' ? { thumbUrl: `/api/outgoing/${encodeURIComponent(id)}/thumb` } : {}),
     local: true,
     mimeType: type,
     tags: [],
@@ -167,8 +169,29 @@ export interface Row {
   readonly again?: boolean
 }
 
+/** A name near enough as the service keeps it (OutgoingFiles.safeName): a received file's own may be written otherwise (é as two characters, say). */
+const asKept = (name: string) => name.split(/[\\/]/).pop()!.normalize('NFC').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+
+/**
+ * Those of a forwarded message's [files] not among [rows]. A draft opened again names its files, not what they were made
+ * of: a row then stands for one file of its name, no more, as several may share one (a picture with none is image.png).
+ */
+export function notAmong(files: readonly Attachment[], rows: readonly Row[]): readonly Attachment[] {
+  const made = new Set(rows.map(r => r.received?.id))
+  const names = rows.filter(r => !files.some(f => f.id === r.received?.id)).map(r => asKept(r.name))
+  return files.filter(f => {
+    if (made.has(f.id)) return false
+    const at = names.indexOf(asKept(f.name))
+    if (at >= 0) names.splice(at, 1)
+    return at < 0
+  })
+}
+
 /** The most files the service takes on a message (its MAX_FILES). */
 export const MOST_FILES = 100
+/** Said when only [taken] of the [given] files fit on a message; null when all did. */
+const notTaken = (given: number, taken: number): string | null =>
+  taken < given ? `A message can have ${MOST_FILES} files at most. ${given - taken === 1 ? 'One wasn’t' : `${given - taken} weren’t`} attached.` : null
 /** How many are copied at a time: the rest wait their turn. */
 const AT_ONCE = 3
 
@@ -197,8 +220,8 @@ export interface MessageFiles {
   subscribe(listener: () => void): () => void
   /** Attaches files a person chose, in their order; gives why some weren't taken, if any. */
   add(files: readonly { readonly file: File; readonly name: string }[]): string | null
-  /** Puts a forwarded message's files on it. */
-  addReceived(files: readonly Attachment[]): void
+  /** Puts a forwarded message's files on it; gives why some weren't taken, if any. */
+  addReceived(files: readonly Attachment[]): string | null
   /** Takes one off (one on its way is cancelled); gives how to put it back. */
   remove(key: string): (() => void) | null
   again(key: string): void
@@ -341,29 +364,34 @@ export function createSendFiles({ backend, drafts, received = id => filesWith(id
           }),
         )
         if (taken.length) told('changed')
-        return taken.length < files.length ? `A message can have ${MOST_FILES} files at most. ${files.length - taken.length === 1 ? 'One wasn’t' : `${files.length - taken.length} weren’t`} attached.` : null
+        return notTaken(files.length, taken.length)
       },
       addReceived(files) {
+        const taken = files.slice(0, Math.max(0, MOST_FILES - rows.length))
         put(
-          files.slice(0, Math.max(0, MOST_FILES - rows.length)).map(file => {
+          taken.map(file => {
             const key = crypto.randomUUID()
             asks.set(key, signal => backend.keepReceived(file, signal))
             return { key, name: file.name, state: 'coming', received: file }
           }),
         )
         list.forwards = false
+        return notTaken(files.length, taken.length)
       },
       remove(key) {
         const at = rows.findIndex(r => r.key === key)
         const row = rows[at]
         if (!row) return null
         const before = rows.slice(0, at)
+        const had = new Set(rows.map(r => r.key))
         stop(key)
         set(rows.filter(r => r.key !== key))
         told('changed')
         if (row.state !== 'kept') return null
         return () => {
           if (rows.some(r => r.key === key) || rows.length >= MOST_FILES) return
+          // Attached again from the forwarded message since (#149): it is on it, once.
+          if (rows.some(r => !had.has(r.key) && r.received && (row.received ? r.received.id === row.received.id : asKept(r.received.name) === asKept(row.name)))) return
           // Where it was: after the nearest file before it that is still there.
           const after = before.findLast(r => rows.some(x => x.key === r.key))
           const to = after ? rows.findIndex(r => r.key === after.key) + 1 : 0

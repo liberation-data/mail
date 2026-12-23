@@ -256,6 +256,23 @@ class ApiServerTest {
         assertFalse("script" in html || "onclick" in html)
         assertTrue("""data-remote-src="https://x.example/t.gif"""" in html)
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
+        // The one in its text that isn't among its files (#149); one with none says nothing of them.
+        assertEquals(listOf("${Ids.message(acct, "m2")}:a:2"), (m2["pictures"] as List<Map<String, Any?>>).map { it["id"] })
+        assertFalse("pictures" in m1)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a body's pictures are only those not among its files, and only pictures`() {
+        val m3 = Ids.message(acct, "m3")
+        val t2 = Ids.thread(acct, "t2")
+        fun file(n: Int, name: String, type: String, listed: Boolean) =
+            AttachmentNode("$m3:a:$n", m3, acct, t2, 2000, "$n", null, name, type, 3, contentId = "c$n", inline = true, listed = listed)
+        store.saveContent(listOf(MailStore.Content(m3, t2, null, listOf(
+            file(1, "photo.jpg", "image/jpeg", true), file(2, "logo.png", "Image/PNG", false), file(3, "style.css", "text/css", false),
+        ))))
+        val message = (get("/api/threads/${enc(t2)}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(listOf("logo.png"), (message["pictures"] as List<Map<String, Any?>>).map { it["name"] })
     }
 
     @Suppress("UNCHECKED_CAST")
