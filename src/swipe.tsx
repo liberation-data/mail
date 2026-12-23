@@ -514,8 +514,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // The live numbers, outside React: position, finger travel, speed (px/s), and the running animation.
   // `leaving`: a removing commit has begun, so a second (a double click on the button) is ignored.
   // `snap`/`snapV`/`snapFrame`: the latch's own spring, 0 (resisting) to 1 (latched), while the fingers are on.
-  // `open`: the side whose button the row is heading to or resting on; `openedAt`: when it came to rest there
-  // (Infinity while it slides), for `clickCommits`.
+  // `open`: the side whose button the row is heading to or resting on; `openedAt`: when it first showed all of that
+  // button (Infinity while it slides open, or the fingers have it), for `clickCommits`.
   const live = useRef({ open: 0, openedAt: 0, x: 0, raw: 0, v: 0, at: 0, frame: 0, latched: false, leaving: false, side: null as 'leading' | 'trailing' | null, snap: 0, snapV: 0, snapFrame: 0, target: 0, chaseFrame: 0 })
   const wheel = useRef<number>(0)
   // This swipe's sideways steps, and whether its glide is being swallowed until the wheel goes quiet.
@@ -650,6 +650,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     const now = performance.now()
     const before = l.x
     const wasLatched = l.latched
+    // The fingers have it again: its button is no longer open to a press until the row is let go (`springTo`).
+    l.openedAt = Infinity
     l.raw = raw
     const x = place()
     // Crossing the latch either way springs the snap; it then redraws on its own while the fingers rest.
