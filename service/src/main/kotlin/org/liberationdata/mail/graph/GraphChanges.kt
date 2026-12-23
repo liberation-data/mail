@@ -276,7 +276,7 @@ class GraphChanges(
                 else store.setLabels(account, mapOf(a.node.id to a.labels()))
             }
             if (now != null) did(a) else if (!so(a)) gone++
-            // A draft flagged is another version there, by its changeKey: until it is stored so, Send would take one opened from it for changed elsewhere (#372).
+            // A draft flagged is another version there, by its changeKey: until it is stored so, one it wasn't noted for above (edited there since) can't be opened as it is now (#372).
             if (now != null && a.role == FolderRole.DRAFTS) behind = true
         }
         // A sync stored the message while Graph was asked, maybe from a listing before the change: it puts that right.

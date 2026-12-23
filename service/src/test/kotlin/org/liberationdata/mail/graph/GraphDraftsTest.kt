@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -882,6 +883,20 @@ class GraphDraftsTest {
             ms.delete("p1")
             sync()
         }
+    }
+
+    @Test
+    fun `a draft flagged from Mail, then written in here to go from another account, is copied there without waiting for its text (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        sync()
+        val other = Ids.account("other@example.com", "microsoft")
+        store.saveAccount(AccountNode(id = other, provider = "microsoft", email = "other@example.com"))
+        save(1, subject = "Edited here", adopt = opened.id)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, account = other))
+        DraftUploader(other, store, GraphDrafts(graph, store, other), nameFor = { null }, log = { logged += it }, quietMillis = 0, maxWaitMillis = 0).round()
+        assertNotNull(store.draftCopy(id, other)?.serverId)
+        assertEquals(setOf("First words", "Edited here"), drafts().map { it.subjectNow }.toSet())
     }
 
     @Test

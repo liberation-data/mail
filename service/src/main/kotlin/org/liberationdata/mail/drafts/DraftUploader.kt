@@ -301,9 +301,9 @@ class DraftUploader(
 
     /**
      * Whether [m], the one made elsewhere [d] was opened from, was flagged from Mail since, its text still to be read as the
-     * version it is now (#379): not taken without it, the copy would be a second draft, so it is waited for.
+     * version it is now (#379): not taken without it, the copy would be a second draft, so it is waited for. Not one of another account's, never taken here.
      */
-    private fun unread(d: DraftNode, m: MessageNode?): Boolean = m != null && m.id != d.adopt && m.bodyFetched == null
+    private fun unread(d: DraftNode, m: MessageNode?): Boolean = m != null && m.account == account && m.id != d.adopt && m.bodyFetched == null
 
     private fun large(d: DraftNode) = d.attachments.isNotEmpty() && filesSize(d) >= LARGE
 
