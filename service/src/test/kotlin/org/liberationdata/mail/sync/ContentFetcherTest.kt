@@ -297,6 +297,8 @@ class ContentFetcherTest {
         val over = java.util.concurrent.CountDownLatch(1)
         val slow = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         slow.createContext("/gmail") { ex -> ex.use { asked.incrementAndGet(); over.await(60, java.util.concurrent.TimeUnit.SECONDS) } }
+        // Its own thread for each, or a second one would never be seen while the first is held.
+        slow.executor = java.util.concurrent.Executors.newCachedThreadPool()
         slow.start()
         try {
             val token = dir.resolve("token.json")
