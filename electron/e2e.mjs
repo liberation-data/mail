@@ -18,7 +18,8 @@
 //      one service and one window however often it is pressed. On Linux, from source, driven over DevTools, as a run
 //      with MAIL_E2E shows no failure;
 //   5. Mail's page dies, for real, and is loaded again (#167), on Linux from source: e2e-page-dies.mjs;
-//   6. Restart to update (#20), with a made-up updater, a message being sent and a draft open: e2e-updates.mjs.
+//   6. Restart to update (#20), with a made-up updater, a message being sent and a draft open: e2e-updates.mjs;
+//   7. how much memory Mail's own processes use, idle and after a session, within its budget (#180): e2e-memory.mjs.
 //
 //   npm run electron:test                 (needs npm run build:electron and npm run service:build first)
 //   MAIL_E2E_SHOTS=<dir>                  also keeps a picture of each run's window there, and of its splash
@@ -41,6 +42,7 @@ import { pageDies } from './e2e-page-dies.mjs'
 import { e2eFolder } from './test-temp.mjs'
 import { XVFB_RUN } from './xvfb-run.mjs'
 import { restartsToUpdate } from './e2e-updates.mjs'
+import { memory } from './e2e-memory.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -393,4 +395,5 @@ if (linux && !packaged) {
   await triedAgain()
   await pageDies()
   await restartsToUpdate()
+  await memory()
 }

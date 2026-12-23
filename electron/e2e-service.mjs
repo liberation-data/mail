@@ -3,6 +3,8 @@
 // holding the answer as long as the test says. Started as `mail-service serve --port <port>` with the database open, so
 // the app finds it as it finds a service started in a terminal (service.cjs findRunning), and leaves it running.
 //
+// MAIL_TEST_LETTERS=<n>: so many more messages in the Inbox, each an HTML letter of some 12 KB, for e2e-memory.mjs.
+//
 //   GET  /test          what it was asked: { sends, drafts }
 //   POST /test          { hold }: sends are held from now on (true), or let go (false); { holdSaves }: drafts' saves
 import { createServer } from 'node:http'
@@ -33,7 +35,14 @@ const thread = (n, name, subject) => {
     messages: [{ id: `gmail:${ME}:m:${n}`, from, to, cc: [], at, snippet: 'Made-up mail', subject, hasAttachments: false, attachments: [], messageId: `<${n}@example.com>` }],
   }
 }
-const THREADS = [thread(1, 'Tess', 'The walk on Saturday'), thread(2, 'Kai', 'Keys for the shed'), thread(3, 'Sam', 'Minutes of the meeting')]
+const LETTERS = Number(process.env.MAIL_TEST_LETTERS ?? 0)
+const THREADS = [thread(1, 'Tess', 'The walk on Saturday'), thread(2, 'Kai', 'Keys for the shed'), thread(3, 'Sam', 'Minutes of the meeting'),
+  ...Array.from({ length: LETTERS }, (_, i) => thread(i + 4, `Writer${i % 40}`, `Letter ${i + 1}`))]
+const letter = id => {
+  const { subject } = THREADS.find(t => t.id === id)
+  const part = n => `<tr><td style="padding:12px;background:#f4f1ea"><h2 style="font:600 18px Georgia">Part ${n}</h2><p style="line-height:1.5">${'Some made-up words about the garden and the weather. '.repeat(10)}</p></td></tr>`
+  return `<h1>${subject}</h1><table width="100%">${Array.from({ length: 18 }, (_, n) => part(n + 1)).join('')}</table>`
+}
 
 const accounts = () => ({ accounts: [{ id: `gmail:${ME}`, email: ME, name: 'Ada', state: 'signed-in', provider: 'gmail' }], canSignIn: true, signIn: null })
 const page = place => ({ me: ME, mine: [ME], threads: place === 'inbox' ? THREADS : [], next: null, total: place === 'inbox' ? THREADS.length : 0 })
@@ -58,7 +67,14 @@ async function answer(method, path, query, body) {
   if (path === '/api/accounts') return [200, accounts()]
   if (path === '/api/preferences') return [200, { ownRepliesRead: false, downloadAttachments: 'opened', pictureLookups: false }]
   if (path === '/api/threads') return [200, page(query.get('place'))]
-  if (path.endsWith('/bodies')) return [200, { messages: [] }]
+  if (path.endsWith('/bodies')) {
+    const id = decodeURIComponent(path.split('/').at(-2))
+    return [200, { messages: LETTERS ? [{ id: id.replace(':t:', ':m:'), text: null, html: letter(id), remoteImages: false, fetched: true }] : [] }]
+  }
+  if (path === '/api/search') {
+    const found = THREADS.filter(t => t.subject.toLowerCase().includes(query.get('q').toLowerCase())).slice(0, Number(query.get('limit')))
+    return [200, { hits: found.map(t => ({ thread: t, score: 1, messageId: t.latest.id, passage: null, from: t.latest.from, at: t.latest.at })), next: null }]
+  }
   if (path === '/api/drafts') return [200, { drafts: [...drafts.values()] }]
   if (path.startsWith('/api/drafts/')) {
     const id = decodeURIComponent(path.slice('/api/drafts/'.length))

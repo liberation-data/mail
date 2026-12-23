@@ -6,7 +6,8 @@ import { lacking, useFold } from './fold'
 
 /*
  * New message's row folds as it is drawn (#440), not at a width guessed for a font. happy-dom lays nothing out, so the
- * row's width and what its words need are given here: `needs[n]` is what the words take with n steps folded.
+ * row's width and what its words need are given here: `needs[n]` is what the words take with n steps folded. New
+ * message's row has three states (#464), so two steps: icons and words, words alone, icons alone.
  */
 
 let width = 0
@@ -97,6 +98,23 @@ describe('a row that folds as it is drawn', () => {
     expect(folded()).toBe(2)
     resize(160)
     expect(folded()).toBe(1)
+    // Both steps back in one resize too.
+    resize(120)
+    resize(300)
+    expect(folded()).toBe(0)
+  })
+
+  it('goes through its three states in order as the row narrows, and back in order as it widens (#464)', () => {
+    width = 300
+    // Icons and words, words alone, icons alone: as New message's row needs them at the default 210px sidebar.
+    needs = [214, 187, 60]
+    const { folded } = mount(2)
+    const seen: number[] = []
+    for (const to of [300, 220, 194, 186, 120, 186, 187, 213, 214, 300]) {
+      resize(to)
+      seen.push(folded())
+    }
+    expect(seen).toEqual([0, 0, 1, 2, 2, 2, 1, 1, 0, 0])
   })
 
   it('stops at its last step, though the words are still cut', () => {
@@ -137,6 +155,32 @@ describe('a row that folds as it is drawn', () => {
     })
     expect(folded()).toBe(1)
     delete document.documentElement.dataset.look
+  })
+
+  it('measures again from nothing folded when a button comes or goes (Invite, with a calendar account)', () => {
+    function Pair({ pair }: { readonly pair: boolean }) {
+      const [folded, row] = useFold(2)
+      return (
+        <div ref={row} data-folded={folded}>
+          <span />
+          {pair && <span />}
+        </div>
+      )
+    }
+    width = 180
+    needs = [150, 100, 60]
+    const { container, rerender } = render(<Pair pair />)
+    const row = container.firstElementChild as HTMLElement
+    const folded = () => Number(row.dataset.folded)
+    const [words, invite] = [...row.children] as HTMLElement[]
+    row.getBoundingClientRect = () => ({ width }) as DOMRect
+    Object.defineProperty(words, 'scrollWidth', { get: () => needs[folded()]! })
+    invite!.getBoundingClientRect = () => ({ width: 50 }) as DOMRect
+    resize(180)
+    expect(folded()).toBe(1)
+    // Invite gone: New message's 150 fits in 180, though the pair needed 200.
+    act(() => void rerender(<Pair pair={false} />))
+    expect(folded()).toBe(0)
   })
 
   it('drops a check still waiting for its frame when the row goes', () => {
