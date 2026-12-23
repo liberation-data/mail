@@ -712,6 +712,38 @@ describe('Mail opens where it was left', () => {
     expect([selected(), unread('in5'), searches().length]).toEqual([['in1'], true, 2])
   })
 
+  it('an unread search the service answers in pages: one read before it answered takes its rank when its page comes (#466)', async () => {
+    for (const i of [1, 2, 3, 5]) mail[i]!.unread = true
+    await start()
+    findsInPages([3, 1], [5, 2])
+    const letGo = hold('the first page')
+    const answering = vi.mocked(fetch).getMockImplementation()!
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (String(url).startsWith('/api/search')) await held[0]!.wait
+      return answering(url, init)
+    })
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    fireEvent.click(row('in5'))
+    await settle()
+    await letGo()
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    await settle()
+    expect([listedNow(), selected(), unread('in5'), unread('in2')]).toEqual([['in3', 'in1', 'in5', 'in2'], ['in5'], false, true])
+  })
+
+  it('an unread search with words: a conversation’s other threads, read with the one chosen, stay too (#466)', async () => {
+    for (const i of [2, 4, 5]) Object.assign(mail[i]!, { unread: true, conversation: i === 5 ? undefined : 'both' })
+    await start()
+    finds(2, 4, 5)
+    await searchFor('unread hello')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await settle()
+    fireEvent.click(row('in4'))
+    await settle()
+    expect([listedNow(), selected(), ['in2', 'in4', 'in5'].map(unread)]).toEqual([['in2', 'in4', 'in5'], ['in4'], [false, false, true]])
+  })
+
   it("what is here already stays when the service's answer lacks it: an unread one below a sender's newest 200", async () => {
     mail[4]!.unread = true
     finds(0, 1)
