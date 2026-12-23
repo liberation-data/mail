@@ -584,9 +584,14 @@ data class DraftCopyNode(
     val rev: Long = NONE,
     /** [DraftNode.says] of the draft as the copy holds it: one kept again since (Undo) may say the same at a newer revision. */
     val says: String? = null,
+    /**
+     * The version being put in the copy's place ([org.liberationdata.mail.gmail.Outgoing.DRAFT_VERSION]), written before the
+     * server is asked, on IMAP, where it is a message beside the copy at first: not null after, its answer was lost, and it may be there (#388).
+     */
+    val making: String? = null,
 ) {
     /** No longer naming a copy on the server; the draft makes a new one once it changes past [rev]. */
-    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null)
+    fun unlinked(rev: Long = this.rev) = copy(messageId = null, serverId = null, serverMessage = null, rev = rev, says = null, making = null)
 
     companion object {
         const val NONE = -1L

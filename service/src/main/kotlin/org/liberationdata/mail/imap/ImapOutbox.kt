@@ -397,7 +397,7 @@ class ImapOutbox(
     private fun append(name: String, mime: MimeMessage, messageId: String): Long? {
         mime.setFlags(Flags(Flags.Flag.SEEN), true)
         fun put(f: IMAPFolder) = f.appendUIDMessages(arrayOf(mime))?.firstOrNull()?.uid?.takeIf { it > 0 }
-        val appended = if (mime is FilesMime) connection.upload(name, ::put) else connection.folder(name, ::put)
+        val appended = if (mime is FilesMime) connection.upload(name, block = ::put) else connection.folder(name, ::put)
         return appended ?: connection.folder(name) { f -> find(f, messageId) }
     }
 

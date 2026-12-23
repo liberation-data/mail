@@ -77,6 +77,15 @@ interface DraftServer {
     /** Puts [m] (carrying [h]'s Message-ID) in place of the copy [h]: the new copy's handle. */
     fun replace(h: CopyHandle, m: CopyMessage): CopyHandle
 
+    /** Whether a new version is a message beside the copy until that is removed: each then says which it is, for [unanswered]. */
+    val versionsApart: Boolean get() = false
+
+    /**
+     * Settles a [replace] of copy [h] with [version] whose answer was lost: the version is removed if it is there beside the copy, or
+     * beside what another app made of it; alone there, it is the copy now, and its handle is given. Null: [h] is as it was before.
+     */
+    fun unanswered(h: CopyHandle, version: String): CopyHandle? = null
+
     /** Removes the copy [h]; one gone already is no error. IMAP removes it by its UID only. */
     fun remove(h: CopyHandle)
 
