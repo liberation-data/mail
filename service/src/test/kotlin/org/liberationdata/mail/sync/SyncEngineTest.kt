@@ -215,7 +215,9 @@ class SyncEngineTest {
         mailbox["m2"] = mailbox["m2"]!!.copy(second = listOf("DRAFT"))
         MailStore(dir.resolve("mail.db")).use { store ->
             engine(store).run()
+            // As a Mail from before answersId left it, and the next start's check finds it (#362).
             store.execForTest("MATCH (m:Message) SET m.answersId = null")
+            store.keepReads()
             fun answers(id: String) = store.messages(listOf(Ids.message(acct, id))).single().answersId
             val before = gets.mapValues { it.value.get() }
             engine(store).run()
@@ -224,6 +226,7 @@ class SyncEngineTest {
             assertEquals(setOf("m2"), gets.filter { it.value.get() != before[it.key] }.keys)
             // Gone from Gmail, or refused: not asked for again.
             store.execForTest("MATCH (m:Message) SET m.answersId = null")
+            store.keepReads()
             mailbox.remove("m2")
             engine(store).run()
             assertEquals(0L, store.threadingUnreadCount(acct))

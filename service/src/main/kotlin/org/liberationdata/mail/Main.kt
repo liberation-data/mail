@@ -212,6 +212,14 @@ fun main(args: Array<String>) {
                     store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
                 }.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
             }
+            // What the sync's own reads find, for a store from before it was kept (#362): made once, in the background; till
+            // then each round reads every message of the account, as before. Once made, checked at each start.
+            Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepReads().takeIf { it > 0 }?.let { say("Kept what the sync reads for $it threads") }
+                }.onFailure { say("Keeping what the sync reads stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {

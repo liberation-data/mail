@@ -133,7 +133,29 @@ class ScaleIndexesTest {
             store.searchesBy("Listingthread", MailStore.LISTINGS_OF_THREADS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
             // The check at each start: a place's listings, and an account's threads.
             store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
-            store.searchesBy("ThreadaccountmailboxlastAt", MailStore.THREADS_TO_LIST, mapOf("a" to acct), equalities = 2)
+            // By account alone, SQLite takes either index that starts with it: the one on account and inConversation (#362), now.
+            store.searchesBy("ThreadaccountinConversation", MailStore.THREADS_TO_LIST, mapOf("a" to acct), equalities = 2)
+        }
+    }
+
+    @Test
+    fun `the sync's own reads find what they want by an index, never every message of the account (#362)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            // What the content fetch takes next, a few spans at a time, and the spans.
+            store.searchesBy("MessageaccountunbodiedSpan", MailStore.UNBODIED_IN, mapOf("a" to acct, "spans" to listOf(1L, 2L), "limit" to 10), equalities = 4)
+            store.searchesBy("UnbodiedSpanaccount", MailStore.UNBODIED_SPANS, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("MessageaccountunbodiedSpan", MailStore.UNBODIED_IN_SPAN, mapOf("a" to acct, "s" to 1L), equalities = 4)
+            // The messages waiting for their threading headers, and how many.
+            store.searchesBy("MessageaccountthreadingUnread", MailStore.THREADING_UNREAD_KEPT, mapOf("a" to acct, "limit" to 10), equalities = 4)
+            store.searchesBy("MessageaccountthreadingUnread", MailStore.THREADING_UNREAD_COUNT, mapOf("a" to acct), equalities = 4)
+            // The domains, and the threads in conversations with others.
+            store.searchesBy("DmarcDomainaccount", MailStore.DMARC_DOMAINS_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadaccountinConversation", MailStore.IN_CONVERSATION, mapOf("a" to acct), equalities = 4)
+            // Kept as the mail is stored: a thread's messages; and each start's check, by account.
+            store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_READS, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
+            store.searchesBy("Messageaccount", MailStore.MESSAGES_OF_ACCOUNT_FOR_READS, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadReadsaccount", MailStore.THREAD_READS_OF_ACCOUNT, mapOf("a" to acct), equalities = 2)
+            store.searchesBy("ThreadaccountinConversation", MailStore.THREADS_FOR_READS, mapOf("a" to acct), equalities = 2)
         }
     }
 

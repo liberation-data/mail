@@ -296,9 +296,10 @@ class MailSearchTest {
             MailStore.NEWEST_FILES to "Attachmentaccount",
             MailStore.newestMessageIdsCypher(false) to "Messageaccount",
             MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",
-            MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountmailbox",
-            MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountmailbox",
-            MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountmailbox",
+            // By account: SQLite takes either index on Thread that starts with it (the one on account and inConversation, #362).
+            MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccount",
+            MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccount",
+            MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccount",
         )
         for ((q, name) in reads) {
             val plan = store.planOf(q, params)

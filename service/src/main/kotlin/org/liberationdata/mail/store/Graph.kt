@@ -22,6 +22,7 @@ import org.drivine.annotation.Unique
  *   (:EventTry)                                                            // a version of one, handed over to be sent ([EventTryNode])
  *   (:Listing), (:ListingSpan)                                             // the threads each place lists, by time ([ListingNode])
  *   (:ThreadPeople), (:Correspondent)                                      // who the mail is from and to ([CorrespondentNode])
+ *   (:ThreadReads), (:UnbodiedSpan), (:DmarcDomain), (:AccountReads)        // what the sync's own reads find by an equality ([Reads])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -91,6 +92,9 @@ data class AccountNode(
 // narrowed to senders), not by reading every message of the account (#298). Drivine's SQL on SQLite looks up only an
 // equality by an index, so both are asked as one (`{account: …, fromEmail: …}`).
 @RangeIndex(properties = ["account", "fromEmail"])
+// What the content fetch and the threading headers' reading take next, found by an equality ([Reads], #362).
+@RangeIndex(properties = ["account", "unbodiedSpan"])
+@RangeIndex(properties = ["account", "threadingUnread"])
 data class MessageNode(
     @NodeId @Unique val id: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
@@ -157,6 +161,13 @@ data class MessageNode(
      * no pass, or not known (mail stored before Mail read the header, IMAP mail).
      */
     @RangeIndex val dmarcDomain: String? = null,
+    /**
+     * Fetched, its body not ([MailStore.unbodied]): the span of its time ([Listings.spanOf]; [Reads.TIMELESS] with none),
+     * else null. Kept by the store ([Reads.unbodiedSpan]), never set from outside it.
+     */
+    val unbodiedSpan: Long? = null,
+    /** Fetched, its threading headers not read ([MailStore.threadingUnread]): true, else null. Kept by the store ([Reads.threadingUnread]). */
+    val threadingUnread: Boolean? = null,
 )
 
 /**
@@ -172,6 +183,8 @@ data class MessageIdNode(
 /** A conversation, with the summary the message list shows, worked out from its messages by [ThreadSummary]. */
 @NodeFragment(labels = ["Thread"])
 @RangeIndex(properties = ["account", "mailbox", "lastAt"])
+// The threads of an account in a conversation with others, found by an equality ([MailStore.threadingComparison], #362).
+@RangeIndex(properties = ["account", "inConversation"])
 data class ThreadNode(
     @NodeId @Unique val id: String,
     val account: String,
@@ -206,6 +219,8 @@ data class ThreadNode(
      * provider's thread itself.
      */
     @RangeIndex val split: String? = null,
+    /** True when [conversation] is set, else null: so an account's threads in conversations are found by an equality. */
+    val inConversation: Boolean? = null,
 )
 
 /**
@@ -281,6 +296,63 @@ data class CorrespondentNode(
 /** That every thread has its [ThreadPeopleNode], by the rules of [id] ([People.KEPT]): a store from before them has none till [MailStore.keepPeople] has run. */
 @NodeFragment(labels = ["PeopleKept"])
 data class PeopleKeptNode(
+    @NodeId @Unique val id: String,
+)
+
+/**
+ * What one thread's mail adds to the sync's reads that count or list an account's mail ([Reads], #362): kept with the
+ * thread's summary ([MailStore.refreshThreads]), so each [AccountReadsNode] and [DmarcDomainNode] is changed by the
+ * difference when the thread is. A thread whose mail adds nothing has none.
+ */
+@NodeFragment(labels = ["ThreadReads"])
+data class ThreadReadsNode(
+    /** The thread's id. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** Some message of it has its threading headers read: [MailStore.threadingComparison] counts it. */
+    val headersRead: Boolean? = null,
+    /** Of those, some no header links to the rest ([Reads.linked]). */
+    val unlinked: Boolean? = null,
+    /** The domains its mail passed DMARC for ([MessageNode.dmarcDomain]), each once, in order; null for none. */
+    val dmarcDomains: List<String>? = null,
+)
+
+/** The sums of an account's [ThreadReadsNode]s, for [MailStore.threadingComparison]: how many threads have headers read, and how many are unlinked. */
+@NodeFragment(labels = ["AccountReads"])
+data class AccountReadsNode(
+    /** The account's id. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val threads: Long,
+    val unlinked: Long,
+)
+
+/** How many threads of one account have mail that passed DMARC for one domain ([MailStore.dmarcDomains]): only a domain with some has one. */
+@NodeFragment(labels = ["DmarcDomain"])
+data class DmarcDomainNode(
+    /** `<account>|<domain>`. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val domain: String,
+    val n: Long,
+)
+
+/**
+ * A span of time ([Listings.spanOf]) some message of an account was waiting for its body in ([MessageNode.unbodiedSpan]):
+ * [MailStore.unbodied] reads those spans, newest first. It may hold none by now (made as a message is, not counted):
+ * each start's check ([MailStore.keepReads]) drops those.
+ */
+@NodeFragment(labels = ["UnbodiedSpan"])
+data class UnbodiedSpanNode(
+    /** `<account>|<span>`. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val span: Long,
+)
+
+/** That every message and thread has its reads kept, by the rules of [id] ([Reads.KEPT]): a store from before them has none till [MailStore.keepReads] has run. */
+@NodeFragment(labels = ["ReadsKept"])
+data class ReadsKeptNode(
     @NodeId @Unique val id: String,
 )
 
