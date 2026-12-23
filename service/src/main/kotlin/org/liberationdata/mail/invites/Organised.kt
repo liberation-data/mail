@@ -134,6 +134,14 @@ class Organised(
         val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
         val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
         again(asked, planned, tries, said)?.let { return it }
+        // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
+        // Not of a version tried already, by a Mail from before this: that one may have gone.
+        if (!planned.allDay && !planned.end!!.atZone(planned.zone).toInstant().isAfter(planned.start!!.atZone(planned.zone).toInstant())) {
+            val more = if (kept?.sendId == asked.sendId || tries.any { it.press == asked.sendId }) "nothing more" else "nothing"
+            // Only a start in the hour skipped comes to this: any other keeps its order.
+            val (from, to) = planned.zone.rules.getTransition(planned.start).let { InviteRequest.TIME.format(it.dateTimeBefore) to InviteRequest.TIME.format(it.dateTimeAfter) }
+            throw SendRefusedException("The clocks go forward from $from to $to that day, which leaves this meeting no length, so $more was sent. Choose a start at $to or later, and an end after it.")
+        }
         val next = update(asked, planned.copy(sequence = above(kept, tries)), kept, unsettled(kept, tries), account)
         return fresh(asked, planned, next, kept, tries, said)
     }
@@ -201,16 +209,33 @@ class Organised(
         }
     }
 
-    /** [p] surely didn't go: forgotten, unless an earlier try of the same may have. */
-    fun notSent(p: Plan) {
-        if (p.fresh) runCatching { store.dropEventTry(p.attempt.id) }
+    /**
+     * The versions a try of which may have gone, or went and isn't kept, in this run, by id: never forgotten by a try that
+     * surely didn't ([notSent]), whichever is told of first, nor for another that took its SEQUENCE meanwhile.
+     */
+    private val maybeGone = HashMap<String, EventTryNode>()
+
+    /** [p] surely didn't go: forgotten, unless another try of the same went, or may have, meanwhile (#314). */
+    fun notSent(p: Plan): Unit = synchronized(counting) {
+        if (!p.fresh) return
+        runCatching {
+            if ((store.organisedEvent(p.event.id)?.sequence ?: -1) >= p.attempt.sequence) return
+            maybeGone[p.attempt.id]?.let(store::saveEventTry) ?: store.dropEventTry(p.attempt.id)
+        }
     }
 
-    /** [p] may have gone: kept still, though another try of the same, over since, surely didn't and dropped it ([notSent]). */
+    /**
+     * [p] may have gone: kept still, though another try of the same, over since, surely didn't and dropped it ([notSent]).
+     * The banners of the version before it are told, since a change made there goes by that ([unsure], #314).
+     */
     fun mayHaveGone(p: Plan): Unit = synchronized(counting) {
         runCatching {
+            val kept = store.organisedEvent(p.event.id)
+            if ((kept?.sequence ?: -1) >= p.attempt.sequence) return
+            maybeGone.putIfAbsent(p.attempt.id, p.attempt)
             // Never in place of another that has its SEQUENCE by now, which may have gone too.
-            if ((store.organisedEvent(p.event.id)?.sequence ?: -1) < p.attempt.sequence && store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
+            if (store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
+            if (kept != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id))
         }
     }
 
@@ -289,12 +314,15 @@ class Organised(
             val counted = guests(now).associateBy { Invites.normal(it.email) }
             e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.copy(email = g.email, name = g.name) ?: g }))
         }
+        // Until it is kept: the disk may be full.
+        maybeGone[p.attempt.id] = p.attempt
         store.transaction {
             store.saveOrganisedEvent(next)
             // Again: another try of it that didn't go may have dropped it meanwhile.
             store.saveEventTry(p.attempt)
             store.dropEventTriesBefore(e.id, e.sequence)
         }
+        maybeGone -= p.attempt.id
         if (now != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(next.id))
         next
     }

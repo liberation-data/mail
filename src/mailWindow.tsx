@@ -34,7 +34,7 @@ import type { Filters, Hit } from './search'
 import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
-import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, useLatest, usePerson, When } from './ui'
+import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { UpdateNotice } from './updatesView'
 import { KeyringNotice } from './keyringView'
 import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
@@ -125,24 +125,12 @@ function Passage({ text, from, topic }: { readonly text: string; readonly from: 
 }
 const FirstName = ({ id }: { readonly id: string }) => <strong>{usePerson(id).name.split(' ')[0]}: </strong>
 
-/** Why a message is in Quiet, and the way out: a line of its own under the subject, so a long subject can't hide it. */
-function QuietReason({ thread, row, onInbox }: { readonly thread: Thread; readonly row: string; readonly onInbox: (t: Thread, row: string) => void }) {
-  return (
-    <div className="reason">
-      {thread.quiet === 'newsletter' ? 'Newsletter' : 'Notification'}
-      <button
-        type="button"
-        className="link"
-        onClick={e => {
-          e.stopPropagation()
-          onInbox(thread, row)
-        }}
-      >
-        Move to Inbox
-      </button>
-    </div>
-  )
-}
+/**
+ * Why a message is in Quiet: a line of its own under the subject, so a long subject can't hide it. The way out is in the
+ * reader (its Quiet bar), the row's menu and Message › Move to Inbox, not on the row, where it was easy to press by accident
+ * while choosing one (#427).
+ */
+const QuietReason = ({ quiet }: { readonly quiet: NonNullable<Thread['quiet']> }) => <div className="reason">{quiet === 'newsletter' ? 'Newsletter' : 'Notification'}</div>
 
 /** No threads. */
 const NONE: ReadonlySet<string> = new Set()
@@ -229,9 +217,10 @@ export function MailWindow({
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const searchField = useRef<HTMLInputElement>(null)
   const mediaSearch = useRef<HTMLInputElement>(null)
-  // New message's row gives up its room as it is drawn (#440): "Invite" first, then New message's icon.
-  const headFolds = onInvite ? 2 : 1
-  const [headFolded, sideHead] = useFold(headFolds)
+  // New message's row gives up its room as it is drawn (#440), both buttons alike (#464): first their icons, so both
+  // show words only, then their words, so both are icons.
+  const [headFolded, sideHead] = useFold(2)
+  const headFold = (['', 'words', 'icons'] as const)[headFolded] || undefined
 
   const filters = useMemo(() => (query.trim() ? understand(query) : null), [query])
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
@@ -598,14 +587,13 @@ export function MailWindow({
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
-  const toInbox = (t: Thread, row: string) => {
+  const toInbox = (t: Thread, row?: string) => {
     leaving(t, row)
     announce(backToInbox(rowThreads(t)))
   }
 
   // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
-  const now = useLatest({ flag, move, trash, toInbox })
-  const moveToInbox = useCallback((t: Thread, row: string) => now.current.toInbox(t, row), [now])
+  const now = useLatest({ flag, move, trash })
   const actions = useCallback((t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
     leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => now.current.flag(t, row) },
     trailing:
@@ -651,10 +639,10 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    // Quiet's Move to Inbox, which the row also shows, from the menu and so from the keyboard too (HIG §6 Lists).
-    ...(placeOf(t) === 'quiet' ? [menuAction('Move to Inbox', () => toInbox(t, row))] : []),
+    // Quiet's Move to Inbox, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
+    ...(placeOf(t) === 'quiet' ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row)) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -676,6 +664,9 @@ export function MailWindow({
 
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
+  // Back to the Inbox from Quiet (with its reason gone) or from the Trash, as the row's menu has it for each.
+  const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
+  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   useCommand(Commands.toggleRead, () => thread && announce(setUnread(rowThreads(thread), !thread.unread)), { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
@@ -760,14 +751,15 @@ export function MailWindow({
   const sidebar = (
     <div className="mail-side">
       {/* A plain button, not the accent's: Return doesn't press it, and the mailbox chosen is what the accent marks (HIG §6). */}
-      <div className="mail-side-head" ref={sideHead} data-invite-icon={onInvite && headFolded >= 1 ? '' : undefined} data-words={headFolded >= headFolds ? '' : undefined}>
-        <Button icon={<Icon name="compose" />} onClick={newMessage}>
+      <div className="mail-side-head" ref={sideHead} data-fold={headFold}>
+        {/* Named "New message" with its words shown or hidden (WCAG 2.5.3); its tooltip says so where only its icon is. */}
+        <Button icon={<Icon name="compose" />} aria-label="New message" title={headFold === 'icons' ? 'New message' : undefined} onClick={newMessage}>
           <span className="new-message-label">New message</span>
         </Button>
-        {/* A button as New message is, its height and edge (#268), and as wide a share of the row (#440). "Invite" beside its
-            calendar wherever both buttons' words fit as drawn, in every look; its icon alone where they don't (useFold), so
-            New message keeps its own. Named "Invite", shown or hidden, so the name starts with what is seen (WCAG 2.5.3); its
-            tooltip says what it makes. */}
+        {/* A button as New message is, its height and edge (#268), and as wide a share of the row (#440). It folds as New
+            message does (#464): icon and word, the word alone, the icon alone, as the row has room for both as drawn
+            (useFold). Named "Invite", shown or hidden, so the name starts with what is seen (WCAG 2.5.3); its tooltip says
+            what it makes. */}
         {onInvite && (
           <Button className="new-invite-button" icon={<Icon name="calendar" />} aria-label="Invite" title="New invitation" onClick={() => { theirs(); onInvite() }}>
             <span className="new-invite-label">Invite</span>
@@ -931,7 +923,7 @@ export function MailWindow({
             {modelDoes('quiet')
               ? `${MODELS.quiet}, on this computer, moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the Inbox, so the Inbox is people writing to you.`
               : 'Gmail puts these in its Promotions, Social, Updates and Forums categories, and Mail keeps those out of the Inbox.'}{' '}
-            Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox brings one back.
+            Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox, at the top of one opened, brings it back.
           </InfoTip>
         </div>
       )}
@@ -992,7 +984,7 @@ export function MailWindow({
         onEndReached={filters ? searchMore : more}
         detail={filters ? detail : undefined}
         extra={hits ? (scope !== 'messages' ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
-        badge={view === 'quiet' && !filters ? (t, row) => t.quiet && <QuietReason thread={t} row={row} onInbox={moveToInbox} /> : undefined}
+        badge={view === 'quiet' && !filters ? t => t.quiet && <QuietReason quiet={t.quiet} /> : undefined}
         empty={listEmpty({
           loaded: placeHere,
           failed: placeFailed,
@@ -1083,6 +1075,7 @@ export function MailWindow({
       draft={thread && madeElsewhere(thread) ? { opening: openingDraft === madeElsewhere(thread)!.id, onOpen: () => openDraft(thread) } : undefined}
       onSplit={splitMessage}
       onMoveBack={moveMessageBack}
+      onQuietToInbox={t => toInbox(t)}
       actions={cardActions}
       back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
       // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),

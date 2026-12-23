@@ -14,6 +14,12 @@ import { plainPreview } from './plainPreview'
 export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
 
 /**
+ * Move to Inbox's key, out of Quiet or the Trash (#427): ⇧⌘J, as Apple Mail's Not Junk sends a message back to the
+ * Inbox; Ctrl+Shift+J elsewhere, which neither Mail nor Desk takes.
+ */
+export const TO_INBOX_KEY = 'mod+shift+j'
+
+/**
  * Attach files' key: ⇧⌘A on a Mac, as in Apple Mail. Elsewhere Ctrl+Shift+A archives, so it is Ctrl+Shift+E, which
  * neither Mail, Desk nor a text field uses.
  */
@@ -49,6 +55,7 @@ export const Commands = {
   forward: 'mail.forward',
   trash: 'mail.trash',
   archive: 'mail.archive',
+  toInbox: 'mail.toInbox',
   flag: 'mail.flag',
   toggleRead: 'mail.toggleRead',
   unreadOnly: 'mail.unreadOnly',
@@ -78,6 +85,7 @@ export const CONVERSATION_COMMANDS = [
   Commands.flag,
   Commands.toggleRead,
   Commands.archive,
+  Commands.toInbox,
   Commands.expandAll,
   Commands.collapseAll,
   Commands.splitOff,

@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
@@ -469,8 +470,8 @@ describe('New Invitation, in its window', () => {
 })
 
 /* New invitation's button (#268, #440): a plain button as New message is, so the same height and edge; "Invite" beside its
-   icon in every look, the Mac's too, wherever the row has room for it as drawn (useFold); named "Invite" (WCAG 2.5.3),
-   the tooltip "New invitation". */
+   icon in every look, the Mac's too, wherever the row has room for it as drawn (useFold), folding as New message does
+   (#464); named "Invite" (WCAG 2.5.3), the tooltip "New invitation". */
 describe('the New invitation button in each look', () => {
   afterEach(() => {
     cleanup()
@@ -493,8 +494,9 @@ describe('the New invitation button in each look', () => {
     })
   }
 
-  // happy-dom lays nothing out: the row's width is given, and each button needs 100px (fold.dom.test.tsx has the measure).
-  it('folds "Invite" first, then New message’s icon, as the row is drawn narrower, and back as it widens (#440)', async () => {
+  // happy-dom lays nothing out: the row's width is given, and what each button needs at each step (fold.dom.test.tsx has
+  // the measure). At every step both buttons show the same: icons and words, words, icons (#464).
+  it('folds both buttons alike as the row is drawn narrower: icons and words, words only, icons only, and back (#440, #464)', async () => {
     const reports: (() => void)[] = []
     let frames: FrameRequestCallback[] = []
     vi.stubGlobal('ResizeObserver', class {
@@ -505,14 +507,27 @@ describe('the New invitation button in each look', () => {
       disconnect() {}
     })
     vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+    // What each step hides, from mail.css's own rules for the row: a part is hidden where a display:none rule matches it
+    // (happy-dom's computed style doesn't follow a change to an ancestor's attribute).
+    const rules = readFileSync('src/mail.css', 'utf8').replace(/\/\*[^]*?\*\//g, '')
+    const hiding = [...rules.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .filter(([, , body]) => /display:\s*none/.test(body!))
+      .flatMap(([, selectors]) => selectors!.split(',').map(selector => selector.trim()))
+      .filter(selector => selector.startsWith('.mail-side-head[data-fold'))
+      // Each a row's attribute and a part in it ("A B"), matched as the two (happy-dom's matches() misses this form).
+      .map(selector => selector.split(/\s+/) as [string, string])
+    expect(hiding.length).toBeGreaterThan(2)
+    const shown = (part: Element) => !hiding.some(([row, own]) => part.matches(own) && part.closest(row) !== null)
     try {
       render(<App />)
       await screen.findByRole('button', { name: 'Invite' })
       const head = document.querySelector<HTMLElement>('.mail-side-head')!
+      // What each button needs: 100 with its icon and words, 80 with its words, 28 with its icon (a square).
+      const need = () => ({ undefined: 100, words: 80, icons: 28 })[String(head.dataset.fold) as 'words']
       let width = 400
       head.getBoundingClientRect = () => ({ width }) as DOMRect
       for (const button of head.children) {
-        button.getBoundingClientRect = () => ({ width: 100 }) as DOMRect
+        button.getBoundingClientRect = () => ({ width: need() }) as DOMRect
         button.getClientRects = () => [{}] as unknown as DOMRectList
         for (const part of button.children) part.getClientRects = () => [] as unknown as DOMRectList
       }
@@ -523,15 +538,22 @@ describe('the New invitation button in each look', () => {
         frames = []
         run.forEach(frame => frame(0))
       })
-      resize(400)
-      expect(head.hasAttribute('data-invite-icon')).toBe(false)
-      expect(head.hasAttribute('data-words')).toBe(false)
-      resize(150)
-      expect(head.hasAttribute('data-invite-icon')).toBe(true)
-      expect(head.hasAttribute('data-words')).toBe(true)
-      resize(400)
-      expect(head.hasAttribute('data-invite-icon')).toBe(false)
-      expect(head.hasAttribute('data-words')).toBe(false)
+      const message = screen.getByRole('button', { name: 'New message' })
+      const invite = screen.getByRole('button', { name: 'Invite' })
+      const icons = () => [message, invite].map(b => shown(b.querySelector('.desk-button-icon')!))
+      const words = () => [message.querySelector('.new-message-label')!, invite.querySelector('.new-invite-label')!].map(shown)
+      const states: [number, string | undefined, boolean, boolean][] = [[400, undefined, true, true], [190, 'words', false, true], [150, 'icons', true, false], [190, 'words', false, true], [400, undefined, true, true]]
+      for (const [to, fold, icon, word] of states) {
+        resize(to)
+        expect(head.dataset.fold).toBe(fold)
+        expect(icons()).toEqual([icon, icon])
+        expect(words()).toEqual([word, word])
+        // Named as they are seen, at every step; New message's tooltip only where its icon is all there is.
+        expect(screen.getByRole('button', { name: 'New message' })).toBe(message)
+        expect(screen.getByRole('button', { name: 'Invite' })).toBe(invite)
+        expect(invite.getAttribute('title')).toBe('New invitation')
+        expect(message.getAttribute('title')).toBe(fold === 'icons' ? 'New message' : null)
+      }
     } finally {
       vi.unstubAllGlobals()
     }

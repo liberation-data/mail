@@ -175,7 +175,7 @@ export function watchAnswers(box: Outbox = outbox) {
 watchAnswers()
 
 /**
- * Guests' answers counted by the service as they came (#244), for [events] (null: any, as after the stream dropped):
+ * Guests' answers counted by the service as they came (#244), or a later version that may have gone (#314), for [events] (null: any, as after the stream dropped):
  * the Sent copies of those asked for again, so a banner shown learns of it without being opened again.
  */
 export function answersCounted(events: readonly string[] | null) {

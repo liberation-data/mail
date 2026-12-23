@@ -1596,7 +1596,7 @@ class ApiServer(
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
      * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, an `answers` event the events
-     * organised here whose guests' answers changed (#244), and a comment every [heartbeatMillis] keeps the stream open.
+     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")

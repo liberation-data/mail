@@ -40,6 +40,9 @@ jobs:
       - run: npm run typecheck
       # Those that need the built service skip here, and run in release.yml.
       - run: npm test
+      # The app's memory within its budget (#180), over made-up mail: the built page, and no service of Mail's own.
+      - run: npm run build:electron
+      - run: node electron/e2e-memory.mjs
 
   service:
     runs-on: ubuntu-24.04
