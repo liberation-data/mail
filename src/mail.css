@@ -121,7 +121,7 @@ textarea {
 
 /* New message and New invitation (#238, #268) share the row's slack evenly, from each one's own width (#440): the pair
    runs edge to edge as the mailboxes under them do, and the calendar is a button beside New message, not a speck at its
-   end. Neither is pushed narrower than its words. */
+   end. Words with no room left, even after the steps below, end in an ellipsis. */
 .mail-side-head > .desk-button {
   flex: 1 1 auto;
   min-inline-size: 0;

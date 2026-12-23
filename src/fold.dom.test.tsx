@@ -98,6 +98,10 @@ describe('a row that folds as it is drawn', () => {
     expect(folded()).toBe(2)
     resize(160)
     expect(folded()).toBe(1)
+    // Both steps back in one resize too.
+    resize(120)
+    resize(300)
+    expect(folded()).toBe(0)
   })
 
   it('goes through its three states in order as the row narrows, and back in order as it widens (#464)', () => {
