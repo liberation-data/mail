@@ -12,7 +12,7 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, placeOf, SPLIT_LABEL, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, pictureOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -207,7 +207,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
       <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
       <span className="message-who">
         <span className="message-from">
-          {isOpen ? <strong><SenderName id={m.from} name={fromName} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
+          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
           {claim && <SentFrom address={person(m.from).email} />}
         </span>
         {isOpen ? (
@@ -424,7 +424,7 @@ export function Reader({
           {people.map((id, i) => (
             <span key={id}>
               {i > 0 && ', '}
-              <SenderName id={id} actions={actions} />
+              <SenderName id={id} picture={pictureOf([thread], id)} actions={actions} />
             </span>
           ))}
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}

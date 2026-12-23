@@ -6,7 +6,7 @@ import { Button, menuAction, PopUpButton, Sheet, Spinner, TextField, useCommand,
 import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
-import { accountHolding, conversationById, latest, messageHolding, newestFirst, threadById, useThreads } from './store'
+import { accountHolding, conversationById, latest, messageHolding, newestFirst, pictureOf, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
@@ -217,7 +217,8 @@ export function PersonPage() {
   return (
     <div className="person">
       <header className="person-head">
-        <Avatar id={p.id} size={64} />
+        {/* Of all their mail, the Trash's too: one there may be what only claims to be from them. */}
+        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} />
         <div>
           <h1>{p.name}</h1>
           <p>{[p.role, p.org].filter(Boolean).join(' · ')}</p>

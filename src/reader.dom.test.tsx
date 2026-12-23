@@ -46,6 +46,40 @@ describe('a message drawn from its HTML', () => {
   })
 })
 
+describe('a sender’s picture (#34)', () => {
+  const message = (id: string, picture?: string) => ({ id, from: 'bank', to: ['me'], at: `2026-12-0${id}T00:00:00Z`, body: 'Hi', ...(picture ? { picture } : {}) })
+  const show = (...messages: ReturnType<typeof message>[]) =>
+    render(<DeskShell desk={createDesk()}><Reader thread={{ id: 't', subject: 'Statement', mailbox: 'inbox', unread: false, flagged: false, messages }} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>)
+  /** The picture on the card a name opens, in the message's head or under the subject. */
+  const onCard = async (within: string) => {
+    act(() => document.querySelector<HTMLButtonElement>(`${within} .sender-name`)!.click())
+    await waitFor(() => expect(document.querySelector('.sender-card .avatar')).not.toBeNull())
+    return document.querySelector('.sender-card .avatar img')?.getAttribute('src')
+  }
+
+  it('is on their card too, from the message’s head and from under the subject', async () => {
+    show(message('1', '/api/pictures/a'))
+    expect(await onCard('.message-from')).toBe('/api/pictures/a')
+    cleanup()
+    show(message('1', '/api/pictures/a'))
+    expect(await onCard('.reader-people')).toBe('/api/pictures/a')
+  })
+
+  it('is not on the card of a message without one, nor under the subject once the newest from there has none', async () => {
+    show(message('1', '/api/pictures/a'), message('2'))
+    expect(await onCard('.message-from')).toBeUndefined()
+    cleanup()
+    show(message('1', '/api/pictures/a'), message('2'))
+    expect(await onCard('.reader-people')).toBeUndefined()
+  })
+
+  it('is not on the card of an older message without one, though a newer one from there has it', async () => {
+    show(message('1'), message('2', '/api/pictures/a'))
+    act(() => document.querySelector<HTMLElement>('[data-message="1"] .message-toggle')!.click())
+    expect(await onCard('[data-message="1"]')).toBeUndefined()
+  })
+})
+
 describe('a meeting invitation (#227)', () => {
   it('shows its banner over the message, and a press of Accept puts one answer in the Outbox, nothing more', async () => {
     const { THREADS } = await import('./data')
