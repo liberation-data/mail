@@ -195,9 +195,9 @@ class GmailClient(
         return n.path("data").asText(null)?.let(Mime::decodeBase64Url)
     }
 
-    /** The display name Gmail sends as for [email] (settings.sendAs, a read), or null when it has none. */
-    fun sendAsName(email: String): String? =
-        get("/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT).path("sendAs")
+    /** The display name Gmail sends as for [email] (settings.sendAs, a read), or null when it has none; a send's read stops at its [deadline]. */
+    fun sendAsName(email: String, deadline: Long? = null): String? =
+        request("GET", "/settings/sendAs", GmailCall.SEND_AS_LIST, URGENT, deadline = deadline).path("sendAs")
             .firstOrNull { it.path("sendAsEmail").asText().equals(email, ignoreCase = true) }
             ?.path("displayName")?.asText(null)?.takeIf { it.isNotBlank() }
 
@@ -311,11 +311,11 @@ class GmailClient(
         return parseMessage(n).headers[header.lowercase()].orEmpty()
     }
 
-    /** A message's Message-ID and References headers, for a reply to it; null when it is gone. */
-    fun replyHeaders(id: String): ReplyHeaders? {
+    /** A message's Message-ID and References headers, for a reply to it; null when it is gone. A send's read stops at its [deadline]. */
+    fun replyHeaders(id: String, deadline: Long? = null): ReplyHeaders? {
         val q = query("format" to "metadata", "metadataHeaders" to "Message-ID,References", "fields" to "id,threadId,payload(headers)")
         val n = try {
-            get("/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT)
+            request("GET", "/messages/${enc(id)}$q", GmailCall.MESSAGES_GET_METADATA, URGENT, deadline = deadline)
         } catch (e: GmailException) {
             if (e.status == 404) return null
             throw e
@@ -607,9 +607,10 @@ class GmailClient(
                     attempt++
                     if (status >= 500) failures++
                     if (givesUp()) throw GmailException(status, "Gmail HTTP $status ${reason(res.body())} after $attempt attempts")
-                    val limited = status != 500 && status != 503
+                    // A gateway's 502 or 504 slows the pace as before; only a rate limit is another's use of the quota.
+                    val limited = status < 500
                     val asked = if (limited) retryAfter(res) else 0L
-                    if (limited) refused(res.body(), asked)
+                    if (limited) refused(res.body(), asked) else if (status != 500 && status != 503) { limiter.slowDown(); explainOnce(res.body()) }
                     again("HTTP $status ${reason(res.body())}", asked = asked)
                 }
                 else -> throw GmailException(status, "Gmail HTTP $status: ${reason(res.body())}")

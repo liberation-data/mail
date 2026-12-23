@@ -267,6 +267,15 @@ class RefusedClientTest {
     }
 
     @Test
+    fun `a gateway's 502 slows the pace as before, and isn't taken for another's use of the quota`() {
+        answers += Triple(502, "30", "Bad gateway")
+        gmail.profile()
+        // Three quarters, and a little back for the success after.
+        assertEquals(GmailClient.UNITS_PER_SECOND * 0.75 + 0.25, limiter.rate)
+        assertTrue(logged.none { it.startsWith("Gmail refused") }, "$logged")
+    }
+
+    @Test
     fun `a Retry-After that makes no sense is none, and a long one is cut to two minutes`() {
         fun words(text: String) = "{\"error\":{\"message\":\"$text\"}}"
         assertEquals(0L, gmail.retryAfter("soon", "{}"))
