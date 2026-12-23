@@ -217,25 +217,32 @@ describe('serviceCommand', () => {
   const jvmArgs = args => args.slice(0, args.indexOf('-cp'))
 
   it('bounds the JVM’s memory and gives unused heap back: -Xmx, G1 with a periodic collection, compact headers on 25', () => {
-    const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42 })
+    const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42, platform: 'darwin' })
     expect(jvmArgs(args)).toEqual([
       '-XX:+UseG1GC', '-Xms64m', '-Xmx2g', '-XX:G1PeriodicGCInterval=60000', '-XX:MaxHeapFreeRatio=30', '-XX:MinHeapFreeRatio=10',
       '-XX:+UseCompactObjectHeaders', '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true',
     ])
   })
 
-  it('leaves compact object headers out on a runtime before 25, or one whose version it can’t read', () => {
+  it('has the JVM give freed native memory back on Linux, where glibc keeps it, and not elsewhere (#485)', () => {
+    const on = platform => jvmArgs(serviceCommand({ env: {}, roots: [staged('25')], port: 6000, parentPid: 42, platform }).args)
+    expect(on('linux')).toContain('-XX:TrimNativeHeapInterval=60000')
+    for (const platform of ['darwin', 'win32']) expect(on(platform).join(' ')).not.toContain('TrimNativeHeap')
+  })
+
+  it('leaves compact object headers and the native trim out on a runtime before 25, or one whose version it can’t read', () => {
     for (const release of ['21.0.5', null]) {
-      const { args } = serviceCommand({ env: {}, roots: [staged(release)], port: 6000, parentPid: 42 })
+      const { args } = serviceCommand({ env: {}, roots: [staged(release)], port: 6000, parentPid: 42, platform: 'linux' })
+      expect(args.join(' ')).not.toContain('TrimNativeHeap')
       expect(args).toContain('-Xmx2g')
       expect(args).not.toContain('-XX:+UseCompactObjectHeaders')
     }
   })
 
   it('adds MAIL_JAVA_OPTS after its own flags, so they win; a collector named there replaces G1', () => {
-    const { args } = serviceCommand({ env: { MAIL_JAVA_OPTS: ' -Xmx4g  -XX:-UseCompactObjectHeaders ' }, roots: [staged('25')], port: 6000, parentPid: 42 })
+    const { args } = serviceCommand({ env: { MAIL_JAVA_OPTS: ' -Xmx4g  -XX:-UseCompactObjectHeaders ' }, roots: [staged('25')], port: 6000, parentPid: 42, platform: 'linux' })
     const jvm = jvmArgs(args)
-    expect(jvm.slice(jvm.indexOf('-XX:+UseCompactObjectHeaders') + 1, jvm.indexOf('--enable-native-access=ALL-UNNAMED'))).toEqual(['-Xmx4g', '-XX:-UseCompactObjectHeaders'])
+    expect(jvm.slice(jvm.indexOf('-XX:TrimNativeHeapInterval=60000') + 1, jvm.indexOf('--enable-native-access=ALL-UNNAMED'))).toEqual(['-Xmx4g', '-XX:-UseCompactObjectHeaders'])
     expect(jvm.indexOf('-Xmx4g')).toBeGreaterThan(jvm.indexOf('-Xmx2g'))
     expect(jvm).toContain('-XX:+UseG1GC')
     const zgc = jvmOptions({ env: { MAIL_JAVA_OPTS: '-XX:+UseZGC' }, version: 25 })

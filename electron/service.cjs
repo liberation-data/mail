@@ -394,20 +394,27 @@ function javaVersion(java, { env = process.env, readFile = fs.readFileSync, real
  *   -XX:MinHeapFreeRatio=10
  *   -XX:+UseCompactObjectHeaders    8-byte object headers rather than 12: a product flag from Java 25 (JEP 519),
  *                                   so given only to a runtime known to be 25 or later
+ *   -XX:TrimNativeHeapInterval=60000
+ *                                   on Linux: once a minute, what the JVM and SQLite have freed goes back to the
+ *                                   system (malloc_trim), which glibc's malloc otherwise keeps: 115 to 165 MB of it at
+ *                                   rest (#485). Java before 21.0.3, and 22.0.0, don't start with it (a product
+ *                                   flag from 21.0.3 and 22.0.1), so given as the headers are. Without glibc (musl) the
+ *                                   JVM warns and goes on without
  *
  * MAIL_JAVA_OPTS adds flags after these (split on spaces), and so overrides them: -Xmx4g, -XX:-UseCompactObjectHeaders.
  * One that chooses a collector (-XX:+UseZGC) replaces G1 rather than clash with it.
  *
- * All but the collector and compact headers are package.json's mailService.jvm.memory, which the terminal launcher
+ * All but the collector, compact headers and the trim are package.json's mailService.jvm.memory, which the terminal launcher
  * (service/build.gradle.kts, applicationDefaultJvmArgs) is given too: one list for both.
  */
-function jvmOptions({ env = process.env, version = null } = {}) {
+function jvmOptions({ env = process.env, version = null, platform = process.platform } = {}) {
   const extra = (env.MAIL_JAVA_OPTS || '').split(/\s+/).filter(Boolean);
   const collector = extra.some(flag => /^-XX:\+Use\w+GC$/.test(flag));
   return [
     ...(collector ? [] : ['-XX:+UseG1GC']),
     ...MEMORY_FLAGS,
     ...(version !== null && version >= 25 ? ['-XX:+UseCompactObjectHeaders'] : []),
+    ...(version !== null && version >= 25 && platform === 'linux' ? ['-XX:TrimNativeHeapInterval=60000'] : []),
     ...extra,
   ];
 }
@@ -453,7 +460,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
   const jvm = [
     ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
-    ...jvmOptions({ env, version: found }),
+    ...jvmOptions({ env, version: found, platform }),
     '--enable-native-access=ALL-UNNAMED',
     '-Djava.awt.headless=true',
   ];
