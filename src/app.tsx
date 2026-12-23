@@ -37,7 +37,7 @@ import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attach
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups } from './ui'
+import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
@@ -404,6 +404,7 @@ function MailMenuBar() {
         menuCommand('Flag', Commands.flag, { shortcut: 'mod+shift+l' }),
         menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
         menuCommand('Archive', Commands.archive, { shortcut: archiveKey() }),
+        menuCommand('Move to Inbox', Commands.toInbox, { shortcut: TO_INBOX_KEY }),
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
         menuSeparator(),
         menuCommand('Move to a new conversation', Commands.splitOff),

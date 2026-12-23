@@ -11,8 +11,9 @@ import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, ModelNote, snippet, When } from './ui'
+import { modelDoes } from './models'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, placeOf, SPLIT_LABEL, threadsShowing } from './store'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
@@ -237,6 +238,24 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
   </div>
 )
 
+/**
+ * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
+ * purpose, rather than on every row of the list. Its buttons sit together at the end, so a second one (telling Mail what
+ * it got wrong, #428) joins Move to Inbox there.
+ */
+export function QuietBar({ quiet, onInbox }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void }) {
+  const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
+  return (
+    <div className="quiet-bar" role="group" aria-label="Quiet">
+      <Icon name="quiet" />
+      <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet}, on this computer, takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
+      <div className="quiet-bar-actions">
+        <Button size="small" onClick={onInbox}>Move to Inbox</Button>
+      </div>
+    </div>
+  )
+}
+
 export function Reader({
   thread,
   wasUnread,
@@ -244,6 +263,7 @@ export function Reader({
   draft,
   onSplit,
   onMoveBack,
+  onQuietToInbox,
   actions,
   back,
   waiting = false,
@@ -258,6 +278,8 @@ export function Reader({
   readonly onSplit?: (id: string) => void
   /** Move back to the original conversation, for a message in a conversation split off another. */
   readonly onMoveBack?: (id: string) => void
+  /** Move to Inbox, for a conversation in Quiet: none, and the reader shows no Quiet bar. */
+  readonly onQuietToInbox?: (t: Thread) => void
   /** What a sender card's New message and Show mail from this sender do. */
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
@@ -386,6 +408,7 @@ export function Reader({
         <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll')}>Reply all</Button>
         <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward')}>Forward</Button>
       </div>
+      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} />}
       <header className="reader-head">
         <h1>{thread.subject}</h1>
         <p className="reader-people">

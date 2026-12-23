@@ -106,7 +106,7 @@ export interface ListProps {
   /** Pictures or files to show under a row, as search results do. */
   readonly extra?: (t: Thread) => readonly Attachment[] | undefined
   /**
-   * A line of its own under the subject, as Quiet's reason and Move to Inbox: never in the subject's line, where a long
+   * A line of its own under the subject, as Quiet's reason: never in the subject's line, where a long
    * subject would clip it out of sight (#339).
    */
   readonly badge?: (t: Thread, row: string) => ReactNode
