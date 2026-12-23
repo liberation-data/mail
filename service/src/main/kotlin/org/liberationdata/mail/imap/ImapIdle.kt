@@ -1,5 +1,6 @@
 package org.liberationdata.mail.imap
 
+import org.liberationdata.mail.accounts.KeyringNotOpenException
 import jakarta.mail.Folder
 import jakarta.mail.event.MessageChangedListener
 import jakarta.mail.event.MessageCountEvent
@@ -39,6 +40,8 @@ class ImapIdle(
     private val steadyMillis: Long = 60_000,
     /** Whether the server offers IDLE: its CAPABILITY. A seam for tests (GreenMail always offers it). */
     private val offersIdle: (ImapConnection) -> Boolean = { it.offers("IDLE") },
+    /** Waited in when the keyring doesn't give the password, until it does, or the stop check says so. */
+    private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
 ) {
     private val name = connection.settings.username
     @Volatile private var stopped = false
@@ -108,15 +111,18 @@ class ImapIdle(
                 } catch (e: ImapSignInException) {
                     if (e.noPassword) {
                         ended = "no-password"
-                        if (!stopped) log("Stopped waiting for new mail for $name: Mail has no password stored for it. Sign in to it again in Settings › Accounts.")
+                        if (!stopped) log("Stopped waiting for new mail for $name: Mail has no password stored for it. Sign in to it again ${connection.signInPlace}.")
                         return
                     }
                     if (e.refused) {
                         ended = "refused"
-                        if (!stopped) log("Stopped waiting for new mail for $name: the server turned down the password. Sign in to it again in Settings › Accounts.")
+                        if (!stopped) log("Stopped waiting for new mail for $name: the server turned down the password. Sign in to it again ${connection.signInPlace}.")
                         return
                     }
                     if (!stopped) log("Couldn't wait for new mail for $name; trying again in ${retry / 1000.0} s")
+                } catch (_: KeyringNotOpenException) {
+                    waitForKeyring { stopped }
+                    retry = firstRetryMillis
                 } catch (e: Exception) {
                     // Only the kind: a server's words can quote what was sent.
                     if (!stopped) log("Waiting for new mail for $name stopped (${e.javaClass.simpleName}); trying again in ${retry / 1000.0} s")

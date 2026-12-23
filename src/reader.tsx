@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, menuAction, useContextMenu, useDesk } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
-import { person, ME } from './data'
+import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
-import { SANDBOX, srcdoc } from './mailHtml'
+import { MessageInvite } from './inviteBanner'
+import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
+import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, SPLIT_LABEL, threadsShowing } from './store'
-import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, when } from './ui'
+import { modelDoes } from './models'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, pictureOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
+import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
@@ -38,13 +41,22 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   useEffect(() => () => observer.current?.disconnect(), [])
   const fit = () => {
     const d = frame.current?.contentDocument
-    // The height of everything shown, including what overflows a body of fixed height.
-    if (d?.body) setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight))))
+    // The height of everything shown, including what overflows a body of fixed height, and the page's own margin
+    // around the body (its padding).
+    if (d?.body) {
+      const pad = d.documentElement.getBoundingClientRect().height - d.body.getBoundingClientRect().height
+      setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
+    }
   }
+  const attached = useRef<Document | null>(null)
   const loaded = () => {
     fit()
     const d = frame.current?.contentDocument
-    if (!d?.body) return
+    if (!d?.body || d === attached.current) return
+    attached.current = d
+    if (frame.current) passKeys(d, frame.current)
+    // A frame keeps its drops to itself too.
+    letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.
     for (const img of d.images) img.addEventListener('load', fit)
     observer.current?.disconnect()
@@ -55,6 +67,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
       observer.current = null
     }
   }
+  // Fitted as soon as the page is parsed, not only at load, which waits for its pictures (whenParsed).
+  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc])
   return (
     <>
       {remote && !images && (
@@ -65,13 +79,17 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
         </div>
       )}
       <iframe
+        // A new frame for each page (Load images), so whenParsed never takes the one it shows for the next.
+        key={doc}
         ref={frame}
         className="mail-html"
         title="Message"
         sandbox={SANDBOX}
         referrerPolicy="no-referrer"
         srcDoc={doc}
-        style={{ blockSize: height }}
+        // Light, as the message is drawn on white: a frame is told its owner's scheme, and the window's dark one made
+        // messages with dark styles of their own (Google Calendar's) use pale text on that white (#225).
+        style={{ blockSize: height, colorScheme: 'light' }}
         onLoad={loaded}
       />
     </>
@@ -178,7 +196,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     ids.map((id, i) => (
       <span key={id}>
         {i > 0 && ', '}
-        <SenderName id={id} actions={here} />
+        <SenderName id={id} name={calledIn(m, id)} actions={here} />
       </span>
     ))
   const to = m.to.filter(id => !cc.has(id))
@@ -189,12 +207,12 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
       <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
       <span className="message-who">
         <span className="message-from">
-          {isOpen ? <strong><SenderName id={m.from} name={fromName} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
+          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
           {claim && <SentFrom address={person(m.from).email} />}
         </span>
         {isOpen ? (
           <span className="message-to">
-            {to.length > 0 && <>To: {names(to)}</>}
+            {m.toNobody ? (m.draft ? 'No recipients' : 'Undisclosed recipients') : to.length > 0 && <>To: {names(to)}</>}
             {to.length > 0 && cc.size > 0 && ' · '}
             {cc.size > 0 && <>Cc: {names([...cc])}</>}
           </span>
@@ -202,7 +220,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
           <span className="message-snippet">{snippet(m)}</span>
         )}
       </span>
-      <time dateTime={m.at} title={fullDate(m.at)}>{when(m.at)}</time>
+      <time dateTime={m.at} title={fullDate(m.at)}><When iso={m.at} /></time>
       {menu && <MessageMore items={menu} from={fromName} />}
     </div>
   )
@@ -220,12 +238,41 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
   </div>
 )
 
+/**
+ * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
+ * purpose, rather than on every row of the list. Its buttons sit together at the end, so a second one (telling Mail what
+ * it got wrong, #428) joins Move to Inbox there.
+ */
+export function QuietBar({ quiet, onInbox }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void }) {
+  const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
+  return (
+    <div className="quiet-bar" role="group" aria-label="Quiet">
+      <Icon name="quiet" />
+      <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet}, on this computer, takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
+      <div className="quiet-bar-actions">
+        <Button
+          size="small"
+          onClick={e => {
+            // To the list, as after Archive: this bar goes, or stays for the next conversation, which Return would move too.
+            e.currentTarget.closest('[data-desk-window]')?.querySelector<HTMLElement>('.list-pane [role="listbox"]')?.focus()
+            onInbox()
+          }}
+        >
+          Move to Inbox
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function Reader({
   thread,
   wasUnread,
   onReply,
+  draft,
   onSplit,
   onMoveBack,
+  onQuietToInbox,
   actions,
   back,
   waiting = false,
@@ -234,10 +281,14 @@ export function Reader({
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
   readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /** It holds a draft made elsewhere (#43): opens it in Compose, saying so while its text is fetched. */
+  readonly draft?: { readonly opening: boolean; readonly onOpen: () => void } | undefined
   /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
   readonly onSplit?: (id: string) => void
   /** Move back to the original conversation, for a message in a conversation split off another. */
   readonly onMoveBack?: (id: string) => void
+  /** Move to Inbox, for a conversation in Quiet: none, and the reader shows no Quiet bar. */
+  readonly onQuietToInbox?: (t: Thread) => void
   /** What a sender card's New message and Show mail from this sender do. */
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
@@ -253,11 +304,12 @@ export function Reader({
   const brands = useBrands()
 
   // Real mail: its bodies, fetched now if the service hasn't yet: those of each thread whose messages it shows, again
-  // when another thread joins the conversation while it is open (loadBodies skips any loaded or loading).
+  // when another thread or message joins the conversation while it is open (loadBodies skips any loaded or loading).
   const showing = thread ? threadsShowing(thread).join('\n') : ''
+  const messageIds = thread ? thread.messages.map(m => m.id).join('\n') : ''
   useEffect(() => {
     if (showing && SOURCE === 'service') for (const id of showing.split('\n')) void loadBodies(id)
-  }, [showing])
+  }, [showing, messageIds])
   // Real mail: which message starts the conversation (`first`, for Move to a new conversation), which list pages
   // leave out: its threads loaded again by id once, and again only if a later page replaces them without it.
   const unmarked = Boolean(thread && thread.messages.length > 1 && thread.messages.some(m => m.first === undefined))
@@ -293,6 +345,22 @@ export function Reader({
     const item = [...(list.current?.children ?? [])].find(e => (e as HTMLElement).dataset.message === id)
     item?.scrollIntoView({ block: 'start' })
   }, [open])
+
+  // A draft changed, or only flagged on a Microsoft account, is stored under another id: open still, if it was (#372).
+  const before = useRef(thread)
+  useEffect(() => {
+    const was = before.current
+    before.current = thread
+    if (!thread || was?.id !== thread.id) return
+    const draftsNotIn = (t: Thread, other: Thread) => t.messages.filter(m => m.draft && !other.messages.some(o => o.id === m.id))
+    const old = draftsNotIn(was, thread)
+    // Each with the version before it: by its Message-ID, else (it may get another) in their order.
+    const pairs = draftsNotIn(thread, was).map((m, i) => ({ now: m.id, old: (old.find(o => o.messageId && o.messageId === m.messageId) ?? old[i])?.id }))
+    if (pairs.some(p => p.old)) setOpen(prev => {
+      const stay = pairs.filter(p => p.old && prev.has(p.old)).map(p => p.now)
+      return stay.length ? new Set([...prev, ...stay]) : prev
+    })
+  }, [thread])
 
   useCommand(Commands.expandAll, () => setOpen(new Set(thread?.messages.map(m => m.id))), { enabled: Boolean(thread && thread.messages.length > 1) })
   // Message › Move to a new conversation, Move back to the original conversation: the message last clicked or
@@ -339,17 +407,24 @@ export function Reader({
             <span className="tools-rule" aria-hidden="true" />
           </>
         )}
+        {draft && (
+          <>
+            <Button intent="quiet" size="small" icon={<Icon name="compose" />} onClick={draft.onOpen}>{draft.opening ? 'Opening…' : 'Open draft'}</Button>
+            <span className="tools-rule" aria-hidden="true" />
+          </>
+        )}
         <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply')}>Reply</Button>
         <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll')}>Reply all</Button>
         <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward')}>Forward</Button>
       </div>
+      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} />}
       <header className="reader-head">
         <h1>{thread.subject}</h1>
         <p className="reader-people">
           {people.map((id, i) => (
             <span key={id}>
               {i > 0 && ', '}
-              <SenderName id={id} actions={actions} />
+              <SenderName id={id} picture={pictureOf([thread], id)} actions={actions} />
             </span>
           ))}
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
@@ -358,7 +433,7 @@ export function Reader({
       {thread.summary && (
         <aside className="summary" aria-label="Summary">
           <p>{thread.summary}</p>
-          <ModelNote model={MODELS.summary} what="Summarised" />
+          <ModelNote job="summary" what="Summarised" />
         </aside>
       )}
       <ol className="messages" ref={list}>
@@ -383,6 +458,7 @@ export function Reader({
               />
               {isOpen && (
                 <div className="message-body">
+                  <MessageInvite m={m} />
                   <Body m={m} />
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="files">
@@ -412,9 +488,10 @@ export function Reader({
           )
         })}
       </ol>
-      {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo')) && (
+      {/* Only made-up pictures are described yet, as in Media's foot (others.tsx). */}
+      {thread.messages.some(m => m.attachments?.some(a => a.kind === 'photo' && a.caption)) && (
         <p className="reader-foot">
-          <ModelNote model={MODELS.vision} what="Pictures described" />
+          <ModelNote job="vision" what="Pictures described" />
         </p>
       )}
     </article>

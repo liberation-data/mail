@@ -5,29 +5,36 @@ import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8')
 
-function load() {
+function load({ argv = [] } = {}) {
   class Element {
     constructor(textField) { this.textField = textField }
     closest() { return this.textField ? this : null }
   }
   const sent = []
+  const invoked = []
   const listeners = {}
   const document = { activeElement: new Element(false) }
   const exposed = {}
+  const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on() {}, removeListener() {}, invoke() {} },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
-  runInNewContext(source, { require: () => electron, process: { platform: 'darwin' }, window, document, Element, setTimeout: fn => fn() })
+  runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
   const focus = textField => {
     const from = document.activeElement
     document.activeElement = textField === null ? { body: true } : new Element(textField)
     if (from !== document.activeElement) listeners.focusout?.()
     if (textField !== null) listeners.focusin?.()
   }
-  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus }
+  return { native: exposed.mailNative, menus: () => sent.filter(([c]) => c === 'mail:menus'), focus, sent, invoked, heard }
 }
+
+it('preload: tells the page to record its swipes only when the app says so (MAIL_SWIPE_LOG)', () => {
+  expect(load().native.swipeLog).toBe(false)
+  expect(load({ argv: ['electron', '--mail-swipe-log'] }).native.swipeLog).toBe(true)
+})
 
 describe('preload: the menus and whether focus is in a text field', () => {
   it('sends the menus with where focus is, and again only when that changes', () => {
@@ -55,5 +62,97 @@ describe('preload: the menus and whether focus is in a text field', () => {
     const { menus, focus } = load()
     focus(true)
     expect(menus()).toEqual([])
+  })
+})
+
+describe('preload: the splash after a failed start', () => {
+  it('asks the app to try again, with nothing of the page’s (#56)', () => {
+    const { native, sent } = load()
+    native.tryAgain('ignored')
+    expect(sent).toEqual([['mail:try-again']])
+  })
+})
+
+describe('preload: the system’s Do Not Disturb', () => {
+  it('asks the app, with nothing of the page’s: it can’t say what is run (#87)', () => {
+    const { native, invoked } = load()
+    native.doNotDisturb('ignored')
+    expect(invoked).toEqual([['mail:do-not-disturb']])
+  })
+})
+
+describe('preload: signing in', () => {
+  it('names the account whose contacts are asked for, and none for a sign-in', () => {
+    const { native, invoked } = load()
+    native.startSignIn()
+    native.startSignIn('gmail:ada@example.org')
+    native.startSignIn(null, 'bob@example.org')
+    expect(invoked).toEqual([['mail:start-sign-in', null, null], ['mail:start-sign-in', 'gmail:ada@example.org', null], ['mail:start-sign-in', null, 'bob@example.org']])
+  })
+
+  it('asks for Microsoft’s sign-in on its own channel, naming the account signed in to again', () => {
+    const { native, invoked } = load()
+    native.startMicrosoftSignIn()
+    native.startMicrosoftSignIn('ada@example.org')
+    expect(invoked).toEqual([['mail:start-microsoft-sign-in', null], ['mail:start-microsoft-sign-in', 'ada@example.org']])
+  })
+})
+
+describe('preload: the sign-in dialog’s Open Settings', () => {
+  it('tells the page, with nothing of the app’s event, until it stops listening', () => {
+    const { native, heard } = load()
+    const told = []
+    native.onOpenAccounts((...args) => told.push(args))
+    heard['mail:open-accounts']({ sender: 'the app' })
+    expect(told).toEqual([[undefined]])
+  })
+})
+
+describe('preload: what leaving would lose', () => {
+  it('tells the app how many messages wait, and how many drafts are too large to save', () => {
+    const { native, sent } = load()
+    native.outbox(2, 1)
+    expect(sent).toEqual([['mail:outbox', 2, 1]])
+  })
+})
+
+describe('preload: messages of a page that died, open again', () => {
+  it('tells the app how many still are', () => {
+    const { native, sent } = load()
+    native.lostStillOpen(1)
+    expect(sent).toEqual([['mail:lost-still-open', 1]])
+  })
+})
+
+describe('preload: saving drafts before closing or quitting', () => {
+  it('answers the app once the page has saved, and when saving failed', async () => {
+    const { native, sent, heard } = load()
+    let saved
+    native.onFlushDrafts(() => new Promise(resolve => (saved = resolve)))
+    heard['mail:flush-drafts']({}, 4)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([])
+    saved()
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed')).toEqual([['mail:drafts-flushed', 4, []]])
+
+    // The service away: the ids of the drafts it didn't take, for the app's log.
+    native.onFlushDrafts(() => Promise.resolve(['d-0000000000000001', 7]))
+    heard['mail:flush-drafts']({}, 6)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 6, ['d-0000000000000001']])
+
+    native.onFlushDrafts(() => Promise.reject(new Error('service away')))
+    heard['mail:flush-drafts']({}, 5)
+    await new Promise(r => setImmediate(r))
+    expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 5, []])
+  })
+})
+
+describe('preload: after a page that died', () => {
+  it('asks the app how many messages waited in its Outbox', () => {
+    const { native, invoked } = load()
+    native.lostOutbox()
+    expect(invoked).toEqual([['mail:lost-outbox']])
   })
 })

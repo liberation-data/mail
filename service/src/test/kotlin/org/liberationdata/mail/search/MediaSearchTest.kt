@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.PageCursor
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -100,7 +101,23 @@ class MediaSearchTest {
         // A narrow search reads on through the batches until a page is found.
         val narrow = MediaSearch(store, batch = 1).find(setOf(acct), MediaKind.PHOTO, "", 1)
         assertEquals(1, narrow.files.size)
-        assertEquals(MediaCursor(1000, narrow.files.single().file.id), narrow.next)
+        assertEquals(PageCursor(1000, narrow.files.single().file.id), narrow.next)
+    }
+
+    @Test
+    fun `pages across accounts - one order, equal times by id, each file once`() {
+        // At the very times of the first account's files, so a page's end falls between the two accounts'.
+        mail(other, "o2", "there", 3000, "Bo <bo@example.net>", "Songs", listOf("b.zip" to "application/zip", "c.zip" to "application/zip"))
+        mail(other, "o3", "there", 1000, "Bo <bo@example.net>", "Songs", listOf("d.zip" to "application/zip"))
+        val both = setOf(acct, other)
+        val all = MediaSearch(store).find(both, MediaKind.ALL, "", 50).files.map { it.file }
+        assertEquals(10, all.size)
+        assertEquals(all.sortedWith(compareByDescending<AttachmentNode> { it.at }.thenByDescending { it.id }).map { it.id }, all.map { it.id })
+        for (batch in listOf(1, 3)) for (limit in listOf(1, 2, 3)) {
+            val search = MediaSearch(store, batch)
+            val pages = generateSequence(search.find(both, MediaKind.ALL, "", limit)) { p -> p.next?.let { search.find(both, MediaKind.ALL, "", limit, it) } }
+            assertEquals(all.map { it.id }, pages.flatMap { p -> p.files.map { it.file.id } }.toList(), "batch $batch, limit $limit")
+        }
     }
 
     @Test
@@ -139,11 +156,11 @@ class MediaSearchTest {
 
     @Test
     fun `a cursor is a time and an id, which may hold colons`() {
-        val c = MediaCursor(1000, "gmail:me@example.com:m:1:a:0")
-        assertEquals(c, MediaCursor.parse(c.toString()))
-        assertNull(MediaCursor.parse("soon:x"))
-        assertNull(MediaCursor.parse("1000"))
-        assertNull(MediaCursor.parse("1000:"))
+        val c = PageCursor(1000, "gmail:me@example.com:m:1:a:0")
+        assertEquals(c, PageCursor.parse(c.toString()))
+        assertNull(PageCursor.parse("soon:x"))
+        assertNull(PageCursor.parse("1000"))
+        assertNull(PageCursor.parse("1000:"))
     }
 
     @Test

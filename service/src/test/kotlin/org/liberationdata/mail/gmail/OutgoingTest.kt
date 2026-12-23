@@ -140,6 +140,43 @@ class OutgoingTest {
     }
 
     @Test
+    fun `a message to Cc alone goes with a Cc and no To, as Apple Mail sends it (#248)`() {
+        val h = headers(Outgoing.rfc5322(message(to = emptyList()).copy(cc = listOf(Address("sam@example.org", null))), date))
+        assertTrue("Cc: sam@example.org" in h)
+        assertFalse(h.any { it.startsWith("To:") })
+    }
+
+    @Test
+    fun `Bcc is a header for Gmail and Outlook to send to and take out, and never over SMTP (#254)`() {
+        val m = message().copy(bcc = listOf(Address("boss@example.com", "The Boss"), Address("ana@example.com", null)))
+        assertTrue("Bcc: \"The Boss\" <boss@example.com>, ana@example.com" in headers(Outgoing.rfc5322(m, date)))
+        val smtp = Outgoing.rfc5322(m, date, boundary = "b", bcc = false)
+        assertFalse(smtp.contains("Bcc", ignoreCase = true))
+        assertFalse(smtp.contains("boss@example.com") || smtp.contains("ana@example.com"))
+        // The same bytes but for that header: the copy kept in Sent is what went, with it.
+        assertEquals(smtp, Outgoing.rfc5322(m, date, boundary = "b").replace(Regex("Bcc: [^\r]*\r\n(?: [^\r]*\r\n)*"), ""))
+        val written = Outgoing.written(m, date, boundary = "b", bcc = false)
+        assertFalse(String(written.bytes(), Charsets.UTF_8).contains("Bcc"))
+    }
+
+    @Test
+    fun `a message to Bcc alone goes with no To or Cc, and its Bcc only where one is written (#254)`() {
+        val m = message(to = emptyList()).copy(bcc = listOf(Address("sam@example.org", null)))
+        val h = headers(Outgoing.rfc5322(m, date))
+        assertTrue("Bcc: sam@example.org" in h)
+        assertFalse(h.any { it.startsWith("To:") || it.startsWith("Cc:") })
+        assertFalse(headers(Outgoing.rfc5322(m, date, bcc = false)).any { it.startsWith("Bcc") })
+        assertFailsWith<IllegalArgumentException> { Outgoing.rfc5322(message(to = emptyList()), date) }
+    }
+
+    @Test
+    fun `a Bcc address can't carry a header of its own (#254)`() {
+        assertFailsWith<IllegalArgumentException> {
+            Outgoing.rfc5322(message().copy(bcc = listOf(Address("boss@example.com\r\nX-Evil: 1", null))), date)
+        }
+    }
+
+    @Test
     fun `raw is the message base64url, for messages send`() {
         val raw = Outgoing.raw(message(), date)
         assertFalse(raw.contains('+') || raw.contains('/') || raw.contains('='))

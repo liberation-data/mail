@@ -1,0 +1,1103 @@
+package org.liberationdata.mail.api
+
+import org.liberationdata.mail.aside
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
+import org.liberationdata.mail.accounts.diskFull
+import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Look
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.NotSentException
+import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.Outbox
+import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.SignInEndedException
+import org.liberationdata.mail.gmail.message
+import org.liberationdata.mail.gmail.recipients
+import org.liberationdata.mail.invites.ICalendar
+import org.liberationdata.mail.invites.Invitation
+import org.liberationdata.mail.invites.EventVersion
+import org.liberationdata.mail.invites.NewEvent
+import org.liberationdata.mail.invites.Organised
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.OrganisedEventNode
+import java.net.ServerSocket
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Invitations sent from Mail (#238): sent once as any send, the event kept, its guests' replies followed, its calendar copy. */
+class ApiOrganisedTest {
+    private val dir = Files.createTempDirectory("api-organised-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val files = ContentFiles(dir.resolve("data"))
+    private val acct = Ids.account("ada.lovelace@example.org")
+    private val secret = "s".repeat(64)
+    private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
+    @Volatile private var refuse: (SendRequest) -> Boolean = { false }
+    @Volatile private var lose: (SendRequest) -> Boolean = { false }
+    @Volatile private var lock: (SendRequest) -> Boolean = { false }
+    @Volatile private var signedOut = false
+    private val inner = object : Outbox {
+        override fun send(account: String, request: SendRequest): String {
+            if (refuse(request)) throw NotSentException("Turned down.")
+            if (signedOut) throw SignInEndedException("invalid_grant")
+            if (lose(request)) throw SendUncertainException("the connection was lost")
+            if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
+            // Written as every account's outbox writes it: what can't be written doesn't go.
+            val mail = Outgoing.raw(request.message(Address(Ids.emailOf(account), null), request.recipients(), messageId = null))
+            assertTrue("; method=${request.calendarMethod}\r\n" in String(Base64.getUrlDecoder().decode(mail)))
+            sent += account to request
+            return "sent${sent.size}"
+        }
+    }
+    private val port = ServerSocket(0).use { it.localPort }
+    private val server = ApiServer(store, null, port, files = files, outbox = OnceOutbox(inner, find = { _, _, _ -> Look() }), secret = secret)
+    private val http = HttpClient.newHttpClient()
+    private val json = jacksonObjectMapper()
+
+    init {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+        server.start()
+    }
+
+    @AfterTest
+    fun stop() {
+        server.stop()
+        store.close()
+    }
+
+    private fun enc(s: String) = URLEncoder.encode(s, Charsets.UTF_8)
+
+    private val meeting = """{"summary":"Planning","date":"2026-12-22","start":"08:00","end":"09:00","zone":"Australia/Sydney","location":"Room 4","note":"Bring the numbers."}"""
+
+    private fun post(body: String, port: Int = this.port): Pair<Int, Map<String, Any?>> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/send")).POST(HttpRequest.BodyPublishers.ofString(body))
+            .header("X-Mail-Secret", secret).header("Content-Type", "application/json").build()
+        val res = http.send(req, HttpResponse.BodyHandlers.ofString())
+        return res.statusCode() to json.readValue(res.body())
+    }
+
+    private fun invite(sendId: String, to: String = "Sushila Rao <sushila.rao@example.com>, bo@example.net", event: String = meeting, extra: String = "") =
+        post("""{"to":"$to","subject":"","text":"","html":"","sendId":"$sendId","account":"ada.lovelace@example.org","event":$event$extra}""")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun banner(id: String): Map<String, Any?>? {
+        val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/invites/${enc(id)}")).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, res.statusCode(), res.body())
+        return json.readValue<Map<String, Any?>>(res.body())["invite"] as Map<String, Any?>?
+    }
+
+    /** A message with a calendar part, from [from], in [labels]. */
+    private fun message(id: String, at: Long, from: String, calendar: String, labels: List<String> = listOf("INBOX"), tell: Boolean = true): String {
+        val m = GmailMessage(id, "t-$id", labels, "", at, 100, "multipart/mixed", mapOf("from" to from, "to" to "ada.lovelace@example.org", "subject" to "Accepted: Planning"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, m)))
+        val mid = Ids.message(acct, id)
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, "t-$id"), null, listOf(
+            AttachmentNode("$mid:a:0", mid, acct, Ids.thread(acct, "t-$id"), at, "0", null, "invite.ics", "text/calendar", calendar.length.toLong(), inline = false, listed = true,
+                localPath = files.saveFile("$mid:a:0", calendar.toByteArray())),
+        ))), tell = tell)
+        return mid
+    }
+
+    /** A guest's reply, as Google writes one: METHOD:REPLY, the UID, and their own ATTENDEE line. */
+    private fun reply(uid: String, vararg attendees: Pair<String, String>) = ICalendar.write(
+        listOf("BEGIN:VCALENDAR", "PRODID:-//Google Inc//Google Calendar 70.9054//EN", "VERSION:2.0", "METHOD:REPLY", "BEGIN:VEVENT", "UID:$uid", "SEQUENCE:0",
+            "DTSTAMP:20261221T100000Z", "ORGANIZER;CN=Ada Lovelace:mailto:ada.lovelace@example.org") +
+            attendees.map { (email, partstat) -> "ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=$partstat;CN=Someone:mailto:$email" } +
+            listOf("SUMMARY:Planning", "END:VEVENT", "END:VCALENDAR"),
+    )
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `sent once - the REQUEST and invite ics written by the service, the event kept, its guests' answers followed`() {
+        val sendId = "0b5b1a52-6c6e-4c1f"
+        val (status, body) = invite(sendId)
+        assertEquals(200, status, body.toString())
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(mapOf("id" to "sent1", "event" to eventId), body)
+        // Asked again (the answer lost): found to have gone, not sent twice.
+        assertEquals(200 to mapOf("id" to "sent1", "event" to eventId, "already" to true), invite(sendId, extra = ""","retry":true"""))
+        val (account, request) = sent.single()
+        assertEquals(acct, account)
+        assertEquals("\"Sushila Rao\" <sushila.rao@example.com>, bo@example.net", request.to)
+        assertTrue(request.subject.startsWith("Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)"), request.subject)
+        assertEquals("REQUEST", request.calendarMethod)
+        assertTrue(request.calendarFile)
+        val invite = assertNotNull(Invitation.read(request.calendar!!.toByteArray(), ZoneId.of("UTC")))
+        assertEquals("$sendId@example.org", invite.uid)
+        assertEquals(listOf("ada.lovelace@example.org", "sushila.rao@example.com", "bo@example.net"), invite.attendees.map { it.party.email })
+        val kept = assertNotNull(store.organisedEvent(eventId))
+        assertEquals(request.calendar, kept.calendar)
+
+        // Its copy in Sent: who was invited, none answered yet; no buttons, and no words of refusal.
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", request.calendar!!, listOf("SENT"))
+        val mine = banner(copy)!!
+        assertEquals(eventId, mine["organised"])
+        assertEquals(false, mine["answerable"])
+        assertNull(mine["why"])
+        assertEquals(listOf(mapOf("email" to "sushila.rao@example.com", "name" to "Sushila Rao", "answer" to null, "passedTo" to null), mapOf("email" to "bo@example.net", "name" to null, "answer" to null, "passedTo" to null)), mine["guestAnswers"])
+
+        // Sushila accepts: her reply's banner says so, and the event's shows it.
+        val uid = invite.uid
+        val yes = message("r1", 2_000_000_100_000, "Sushila Rao <Sushila.Rao@example.com>", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        val said = banner(yes)!!
+        assertEquals("reply", said["method"])
+        assertEquals(mapOf("email" to "sushila.rao@example.com", "name" to "Someone", "answer" to "accepted", "passedTo" to null, "answeredFor" to null), said["reply"])
+        assertEquals("Planning", said["summary"])
+        // Bo's reply that answers for Sushila too counts only for Bo, whose line it doesn't have: nothing changes.
+        message("r2", 2_000_000_200_000, "bo@example.net", reply(uid, "sushila.rao@example.com" to "DECLINED"))
+        // Someone not invited, answering for Sushila: ignored, and no banner.
+        val other = message("r3", 2_000_000_300_000, "Mallory <mallory@example.com>", reply(uid, "sushila.rao@example.com" to "DECLINED", "mallory@example.com" to "ACCEPTED"))
+        assertNull(banner(other))
+        // Bo says maybe, in a reply that lists Sushila as declined as well: only Bo's own line counts.
+        message("r4", 2_000_000_400_000, "Bo <bo@example.net>", reply(uid, "sushila.rao@example.com" to "DECLINED", "bo@example.net" to "TENTATIVE"))
+        val after = banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>
+        assertEquals(listOf("accepted", "tentative"), after.map { it["answer"] })
+        // A later answer of hers takes the place of the first.
+        message("r5", 2_000_000_500_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "DECLINED"))
+        assertEquals(listOf("declined", "tentative"), (banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>).map { it["answer"] })
+
+        // The organiser's own copy for their calendar: PUBLISH, the same UID, no guests to answer.
+        val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/organised/${enc(eventId)}/calendar")).GET().build(), HttpResponse.BodyHandlers.ofString())
+        assertEquals(200, res.statusCode())
+        assertTrue(res.headers().firstValue("Content-Type").get().startsWith("text/calendar"))
+        val publish = res.body()
+        val lines = publish.replace("\r\n ", "").split("\r\n")
+        assertTrue("METHOD:PUBLISH" in lines, publish)
+        assertTrue("UID:$uid" in lines && "SEQUENCE:0" in lines)
+        assertTrue(lines.none { it.startsWith("ATTENDEE") }, publish)
+        assertTrue("ORGANIZER:mailto:ada.lovelace@example.org" in lines, publish)
+        assertTrue("DESCRIPTION:Bring the numbers.\\n\\nInvited: Sushila Rao\\, bo@example.net" in lines, publish)
+        assertTrue(lines.any { it.startsWith("BEGIN:VTIMEZONE") } && "DTSTART;TZID=Australia/Sydney:20261222T080000" in lines)
+        assertEquals(404, http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/organised/${enc("$acct:o:nothing")}/calendar")).GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode())
+    }
+
+    private fun waitFor(what: () -> Boolean) {
+        val until = System.currentTimeMillis() + 20_000
+        while (!what()) {
+            check(System.currentTimeMillis() < until) { "it never came" }
+            Thread.sleep(20)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun answers(copy: String) = (banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>).map { it["answer"] }
+
+    @Test
+    fun `a reply counts as it arrives, its own banner never opened, however many calendar parts come after it (#244)`() {
+        val sendId = "late-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        message("r1", 2_000_000_100_000, "Sushila Rao <sushila.rao@example.com>", reply(uid, "sushila.rao@example.com" to "DECLINED"))
+        // More invitations after it than a banner's look ever read (the latest 200).
+        for (i in 1..210) message("x$i", 2_000_000_200_000 + i * 1000L, "someone@example.com", reply("other-$i@example.com", "ada.lovelace@example.org" to "NEEDS-ACTION").replace("METHOD:REPLY", "METHOD:REQUEST"))
+        waitFor { answers(copy) == listOf("declined", null) }
+    }
+
+    @Test
+    fun `the pass at start waits for the window's first pages, so the accounts have started and the window goes first (#244)`() {
+        val sendId = "start-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // As an older Mail kept it: stored, no one told.
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"), tell = false)
+        fun answers() = Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.answer }
+        val firstPages = FirstPages(fallbackMillis = 60_000)
+        val restarted = ApiServer(store, null, ServerSocket(0).use { it.localPort }, files = files, secret = secret, firstPages = firstPages)
+        try {
+            restarted.start()
+            Thread.sleep(500)
+            assertEquals(listOf(null, null), answers())
+            firstPages.open()
+            waitFor { answers() == listOf("accepted", null) }
+        } finally {
+            restarted.stop()
+        }
+    }
+
+    @Test
+    fun `stopped while the pass at start still waits for the first pages, it stops at once and the pass never comes (#310)`() {
+        val sendId = "stops-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"), tell = false)
+        val restarted = ApiServer(store, null, ServerSocket(0).use { it.localPort }, files = files, secret = secret, firstPages = FirstPages(fallbackMillis = 60_000))
+        restarted.start()
+        Thread.sleep(300)
+        val began = System.nanoTime()
+        restarted.stop()
+        assertTrue(System.nanoTime() - began < TimeUnit.SECONDS.toNanos(5), "stop waited for the first pages")
+        assertTrue(Thread.getAllStackTraces().keys.none { it.name == "guest-replies-start" && it.isAlive })
+        Thread.sleep(300)
+        assertEquals(listOf(null, null), Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.answer })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a guest who passes it on isn't counted, nor is the one they passed it to, and the banners say so (#244)`() {
+        val sendId = "passed-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val passed = message("r1", 2_000_000_100_000, "bo@example.net", reply(uid, "bo@example.net" to "DELEGATED").replace("PARTSTAT=DELEGATED;", "PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:kai@example.com\";"))
+        assertEquals(mapOf("email" to "bo@example.net", "name" to "Someone", "answer" to null, "passedTo" to mapOf("email" to "kai@example.com", "name" to null), "answeredFor" to null), banner(passed)!!["reply"])
+        val forBo = message("r2", 2_000_000_200_000, "kai@example.com", reply(uid, "kai@example.com" to "ACCEPTED").replace("PARTSTAT=ACCEPTED;", "PARTSTAT=ACCEPTED;DELEGATED-FROM=\"mailto:bo@example.net\";"))
+        val said = banner(forBo)!!
+        assertEquals("reply", said["method"])
+        assertEquals(mapOf("email" to "kai@example.com", "name" to "Someone", "answer" to "accepted", "passedTo" to null, "answeredFor" to mapOf("email" to "bo@example.net", "name" to null)), said["reply"])
+        val guests = banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>
+        assertEquals(listOf(null, null), guests.map { it["answer"] })
+        // As the delegate's own reply names them.
+        assertEquals(listOf(null, mapOf("email" to "kai@example.com", "name" to "Someone")), guests.map { it["passedTo"] })
+    }
+
+    @Test
+    fun `refused in words - no guests, only oneself, no title, an end before the start, and never a calendar of the page own`() {
+        // An invitation has no To or Cc to name: its guests are what it has no one in (#248).
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-1", to = ""))
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-11", to = " , "))
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to invite."), invite("refused-0000000-2", to = "ada.lovelace@example.org"))
+        assertEquals("Add what the meeting is, so nothing was sent.", invite("refused-0000000-3", event = meeting.replace("\"Planning\"", "\"  \""))  .second["error"])
+        assertEquals("The meeting ends before it starts, so nothing was sent.", invite("refused-0000000-4", event = meeting.replace("\"09:00\"", "\"07:30\"")).second["error"])
+        // Named as the window names it: an invitation has Guests, not To (#245).
+        assertEquals("Guests has something that isn't an email address: bo", invite("refused-0000000-5", to = "bo").second["error"])
+        assertEquals("Guests has something that isn't an email address: Bo Smith", invite("refused-0000000-12", to = "ada@example.com, Bo Smith").second["error"])
+        assertEquals(400, invite("refused-0000000-6", extra = ""","calendarMethod":"REQUEST"""").first)
+        assertEquals(400, invite("refused-0000000-7", extra = ""","calendarFile":true""").first)
+        assertEquals(400, invite("refused-0000000-8", extra = ""","inReplyTo":"$acct:m:x"""").first)
+        assertEquals(400, invite("refused-0000000-9", extra = ""","cc":"x@example.com"""").first)
+        assertTrue(sent.isEmpty())
+        // An all-day one over two days, from the page's zone or none.
+        assertEquals(200, invite("refused-0000000-10", event = """{"summary":"Picnic","date":"2026-12-26","endDate":"2026-12-27","allDay":true}""").first)
+        assertTrue("DTSTART;VALUE=DATE:20261226\r\nDTEND;VALUE=DATE:20261228\r\n" in sent.single().second.calendar!!)
+    }
+
+    @Test
+    fun `a guest typed twice, in another case, is invited once`() {
+        val (status, body) = invite("twice-00000000-1", to = "Bo <bo@example.net>, BO@Example.net, sushila.rao@example.com")
+        assertEquals(200, status, body.toString())
+        val request = sent.single().second
+        assertEquals("\"Bo\" <bo@example.net>, sushila.rao@example.com", request.to)
+        val invite = assertNotNull(Invitation.read(request.calendar!!.toByteArray(), ZoneId.of("UTC")))
+        assertEquals(listOf("ada.lovelace@example.org", "bo@example.net", "sushila.rao@example.com"), invite.attendees.map { it.party.email })
+    }
+
+    private fun change(sendId: String, eventId: String, sequence: Long, to: String, event: String = meeting, extra: String = "") =
+        invite(sendId, to, event, ""","change":{"event":"$eventId","sequence":$sequence}$extra""")
+
+    private fun cancel(sendId: String, eventId: String, sequence: Long, extra: String = "") =
+        post("""{"to":"","subject":"","text":"","html":"","sendId":"$sendId","cancel":{"event":"$eventId","sequence":$sequence}$extra}""")
+
+    private fun read(r: SendRequest) = assertNotNull(Invitation.read(r.calendar!!.toByteArray(), ZoneId.of("UTC")))
+    private fun guestsOf(r: SendRequest) = read(r).attendees.drop(1).map { it.party.email to it.partstat }
+    private fun answersOf(eventId: String) = Organised(store, { null }).guests(store.organisedEvent(eventId)!!).map { it.email to it.answer }
+
+    @Test
+    fun `changed after a try that went - what it says now follows as a later version, once (#241)`() {
+        val sendId = "edited-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // Taken back from the Outbox's failed list, its time changed and Bo taken out, then sent again with the same send id.
+        fun again() = invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("\"08:00\"", "\"07:00\""), extra = ""","retry":true""")
+        val (status, body) = again()
+        assertEquals(200, status, body.toString())
+        assertEquals(eventId, body["event"])
+        assertEquals(3, sent.size)
+        val (update, removed) = sent.drop(1).map { it.second }
+        assertEquals("REQUEST", update.calendarMethod)
+        assertEquals("$sendId@example.org" to 1L, read(update).let { it.uid to it.sequence })
+        assertEquals(listOf("sushila.rao@example.com" to "NEEDS-ACTION"), guestsOf(update))
+        assertEquals("CANCEL" to "bo@example.net", removed.calendarMethod to removed.to)
+        assertEquals(1, store.organisedEvent(eventId)!!.sequence)
+        assertNull(store.organisedEvent(eventId)!!.untold)
+        // The answer lost again: nothing goes twice.
+        assertEquals(200, again().first)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun `changed - everyone gets the next version, answers kept while the time is the same, a guest taken off told alone (#241)`() {
+        val sendId = "change-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val shown = banner(copy)!!
+        assertEquals(0, shown["sequence"])
+        assertEquals("08:00" to "Australia/Sydney", (shown["planned"] as Map<*, *>).let { it["start"] to it["zone"] })
+        assertEquals("Bring the numbers.", (shown["planned"] as Map<*, *>)["note"])
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        waitFor { answersOf(eventId).first().second == "accepted" }
+
+        // Another room, Bo off, Kai on: the time is as it was.
+        val people = "Sushila Rao <sushila.rao@example.com>, kai@example.com"
+        val (status, body) = change("change-0000000-2", eventId, 0, people, meeting.replace("Room 4", "Room 5"))
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent2", "event" to eventId), status to body)
+        val (update, removed) = sent.drop(1).map { it.second }
+        assertEquals(uid to 1L, read(update).let { it.uid to it.sequence })
+        assertEquals("Room 5", read(update).location)
+        assertEquals(listOf("sushila.rao@example.com" to "ACCEPTED", "kai@example.com" to "NEEDS-ACTION"), guestsOf(update))
+        assertTrue(update.subject.startsWith("Updated invitation: Planning @ "), update.subject)
+        assertTrue(read(removed).cancelled)
+        assertEquals(uid to 1L, read(removed).let { it.uid to it.sequence })
+        assertEquals(listOf("bo@example.net"), guestsOf(removed).map { it.first })
+        assertEquals("bo@example.net", removed.to)
+        assertEquals(listOf("sushila.rao@example.com" to "accepted", "kai@example.com" to null), answersOf(eventId))
+        // The first copy says there is a newer one; Bo's cancellation isn't the event's.
+        val old = banner(copy)!!
+        assertNull(old["organised"])
+        assertEquals("You’ve changed this invitation since. The newest one is in Sent.", old["why"])
+        val off = banner(message("s2", 2_000_000_200_000, "ada.lovelace@example.org", removed.calendar!!, listOf("SENT")))!!
+        assertEquals(false to "You took bo@example.net off this invitation.", off["cancelled"] to off["why"])
+        // An answer to the version before counts: it was to the same time.
+        message("r2", 2_000_000_300_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "TENTATIVE"))
+        waitFor { answersOf(eventId).first().second == "tentative" }
+
+        // Another time: everyone asked again, and an answer to an earlier version no longer counts.
+        assertEquals(200, change("change-0000000-3", eventId, 1, people, meeting.replace("08:00", "07:00")).first)
+        assertEquals(4, sent.size)
+        assertEquals(listOf("NEEDS-ACTION", "NEEDS-ACTION"), guestsOf(sent.last().second).map { it.second })
+        val late = message("r3", 2_000_000_400_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        assertNull(banner(late))
+        assertEquals(listOf(null, null), answersOf(eventId).map { it.second })
+        // From a page that had an older version: refused. Its calendar copy is the newest's.
+        assertEquals(400, change("change-0000000-4", eventId, 1, people).first)
+        assertEquals(4, sent.size)
+        assertTrue("SEQUENCE:2\r\n" in Organised(store, { null }).publish(store.organisedEvent(eventId)!!))
+    }
+
+    @Test
+    fun `a change edited after a try of it that went - it follows as the version after, answers kept, nobody told twice (#241)`() {
+        val sendId = "again-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        waitFor { answersOf(eventId).first().second == "accepted" }
+        val room5 = meeting.replace("Room 4", "Room 5")
+        assertEquals(200, change("again-00000000-2", eventId, 0, "sushila.rao@example.com", room5).first)
+        // Its answer lost, the place changed again: the same send, from the version the page had.
+        fun again() = change("again-00000000-2", eventId, 0, "sushila.rao@example.com", meeting.replace("Room 4", "Room 6"), ""","retry":true""")
+        assertEquals(200 to eventId, again().let { it.first to it.second["event"] })
+        assertEquals(200, again().first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "CANCEL" to 1L, "REQUEST" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(uid to "Room 6", read(sent.last().second).let { it.uid to it.location })
+        assertEquals(listOf("sushila.rao@example.com" to "ACCEPTED"), guestsOf(sent.last().second))
+        assertEquals(2L, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(listOf("sushila.rao@example.com" to "accepted"), answersOf(eventId))
+    }
+
+    @Test
+    fun `an answer that comes while a change of the place is going is kept (#241)`() {
+        val sendId = "during-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        refuse = {
+            message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+            waitFor { answersOf(eventId).first().second == "accepted" }
+            false
+        }
+        assertEquals(200, change("during-0000000-2", eventId, 0, "Sushila Rao <sushila.rao@example.com>, bo@example.net", meeting.replace("Room 4", "Room 5")).first)
+        // Planned before the answer came, and the event kept after it.
+        assertEquals("NEEDS-ACTION", guestsOf(sent.last().second).first().second)
+        assertEquals(1, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(listOf("accepted", null), answersOf(eventId).map { it.second })
+    }
+
+    @Test
+    fun `those taken off can't be told now - Send again tells them, and sends the others nothing twice (#241)`() {
+        val sendId = "untold-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { it.calendarMethod == "CANCEL" }
+        val (status, body) = change("untold-0000000-2", eventId, 0, "sushila.rao@example.com")
+        assertEquals(502 to true, status to body["uncertain"])
+        assertNotNull(store.organisedEvent(eventId)!!.untold)
+        refuse = { false }
+        assertEquals(200, change("untold-0000000-2", eventId, 0, "sushila.rao@example.com", extra = ""","retry":true""").first)
+        assertEquals(listOf("REQUEST", "REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
+        assertNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
+    fun `those taken off told anyway after a change that went - the event stays the version that went (#241)`() {
+        val sendId = "stays-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        fun again(extra: String = "") = change("stays-00000000-2", eventId, 0, "sushila.rao@example.com", extra = extra)
+        lose = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, again().first)
+        assertEquals(true, again(""","retry":true""").second["looked"])
+        lose = { false }
+        assertEquals(200, again(""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "CANCEL" to 1L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals("bo@example.net", sent.last().second.to)
+        assertEquals(1L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        // So its copy in Sent is the newest still, to change or cancel.
+        assertNotNull(banner(message("s2", 2_000_000_000_000, "ada.lovelace@example.org", sent[1].second.calendar!!, listOf("SENT")))!!["planned"])
+    }
+
+    @Test
+    fun `the keyring locked before what was changed can follow - it waits for the keyring, then goes once (#241)`() {
+        val sendId = "waits-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        lock = { true }
+        assertEquals(503 to true, again().let { it.first to it.second["locked"] })
+        lock = { false }
+        assertEquals(200, again().first)
+        assertEquals(200, again().first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `refused - a change with no meeting, a cancellation with one (#241)`() {
+        val version = """{"event":"$acct:o:any","sequence":0}"""
+        fun plain(extra: String) = post("""{"to":"bo@example.net","subject":"","text":"","html":"","sendId":"shape-00000000-1"$extra}""").first
+        assertEquals(400, plain(""","change":$version"""))
+        assertEquals(400, plain(""","cancel":$version,"event":$meeting"""))
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `the keyring locked before those taken off are told - said as the change having gone, not as waiting to go (#241)`() {
+        val sendId = "locked-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        lock = { it.calendarMethod == "CANCEL" }
+        val (status, body) = change("locked-0000000-2", eventId, 0, "sushila.rao@example.com")
+        assertEquals(listOf(502, true, null), listOf(status, body["uncertain"], body["locked"]))
+        assertTrue((body["error"] as String).startsWith("The change was sent, but "), body.toString())
+        assertNotNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
+    fun `changed after a try that may have gone - it goes at once as the version above it, and a guest only that one had is told (#301)`() {
+        val sendId = "edited-0000000-2"
+        lose = { true }
+        assertEquals(502 to true, invite(sendId).let { it.first to it.second["uncertain"] })
+        lose = { false }
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        fun again() = invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        val (status, body) = again()
+        assertEquals(200, status, body.toString())
+        val (request, removed) = sent.map { it.second }
+        assertEquals("REQUEST" to 1L, request.calendarMethod to read(request).sequence)
+        assertEquals("$sendId@example.org", read(request).uid)
+        assertEquals("CANCEL" to "bo@example.net", removed.calendarMethod to removed.to)
+        // The time is the first try's, so an answer to that one counts.
+        assertEquals(1L to 0L, store.organisedEvent(eventId)!!.let { it.sequence to it.askedAt })
+        assertEquals(200, again().first)
+        assertEquals(2, sent.size)
+        assertEquals(1, store.organisedEvent(eventId)!!.sequence)
+        // What went says all the first try did.
+        assertEquals(listOf(1L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `asked again as it was after a try that may have gone - looked for, and sent only when the person says so (#301)`() {
+        val sendId = "same-000000000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        lose = { false }
+        assertEquals(502 to true, invite(sendId, extra = ""","retry":true""").let { it.first to it.second["looked"] })
+        assertTrue(sent.isEmpty())
+        assertEquals(200, invite(sendId, extra = ""","retry":true,"anyway":true""").first)
+        assertEquals(200, invite(sendId, extra = ""","retry":true""").first)
+        assertEquals(listOf(0L), sent.map { read(it.second).sequence })
+        assertTrue(sent.single().second.subject.startsWith("Invitation: "))
+    }
+
+    @Test
+    fun `an invitation says what was set, not what its calendar part reads back as, on every try (#301)`() {
+        val sendId = "asset-00000000-1"
+        // Iceland's time is GMT all year, written in Z; a quote can't be in a CN.
+        val iceland = meeting.replace("Australia/Sydney", "Atlantic/Reykjavik")
+        fun again(extra: String = "") = invite(sendId, to = """\"Bo \\\"Bee\\\" Lee\" <bo@example.net>""", event = iceland, extra = extra)
+        lose = { true }
+        assertEquals(502, again().first)
+        lose = { false }
+        assertEquals(200, again(""","retry":true,"anyway":true""").first)
+        // From a time the clocks skip (Sydney, 4 October 2026, 2:00 to 3:00).
+        val skipped = meeting.replace("2026-12-22", "2026-10-04").replace("08:00", "02:30").replace("09:00", "04:00")
+        lose = { true }
+        assertEquals(502 to true, invite("asset-00000000-2", event = skipped).let { it.first to it.second["uncertain"] })
+        lose = { false }
+        assertEquals(200, invite("asset-00000000-2", event = skipped, extra = ""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (GMT)", "Invitation: Planning @ Sun 4 Oct 2026 2:30 - 4:00 (AEDT)"), sent.map { it.second.subject })
+        assertTrue("Bo \"Bee\" Lee" in sent.first().second.text, sent.first().second.text)
+    }
+
+    @Test
+    fun `asked again with Guests only typed another way - the same version, never an update that changes nothing (#301)`() {
+        val sendId = "retyped-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val (status, body) = invite(sendId, to = "Bo@example.net,  Sushila Rao <sushila.rao@example.com>, ", extra = ""","retry":true""")
+        assertEquals(200 to true, status to body["already"], body.toString())
+        assertEquals(1, sent.size)
+        // A name given is a change: the guests' calendars show it.
+        assertEquals(200, invite(sendId, to = "Sushila Rao <sushila.rao@example.com>, Bo <bo@example.net>", extra = ""","retry":true""").first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `a change that went and couldn't be kept - the next one is above it still, and the guest only it had is told (#301)`() {
+        val sendId = "unkept-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // The disk fills as it goes.
+        refuse = { diskFull(dir, true); false }
+        assertEquals(200, change("unkept-0000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net, kai@example.com").first)
+        refuse = { false }
+        diskFull(dir, false)
+        assertEquals(0L, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(200, change("unkept-0000000-3", eventId, 0, "sushila.rao@example.com, bo@example.net").first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "REQUEST" to 2L, "CANCEL" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals("kai@example.com", sent.last().second.to)
+    }
+
+    @Test
+    fun `a change that may have gone, abandoned - the next one is above it, and the guest only it had is told (#301)`() {
+        val sendId = "abandon-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val copy = message("s1", 2_000_000_000_000, "ada.lovelace@example.org", sent.single().second.calendar!!, listOf("SENT"))
+        assertEquals(false, banner(copy)!!["unsure"])
+        lose = { true }
+        assertEquals(502, change("abandon-000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net, kai@example.com", meeting.replace("Room 4", "Room 5")).first)
+        lose = { false }
+        // The event is still what surely went; the page is told its guests may have more.
+        assertEquals(0L, store.organisedEvent(eventId)!!.sequence)
+        assertEquals(true to 0, banner(copy)!!.let { it["unsure"] to it["sequence"] })
+        // Another press, from the same version, the meeting as it was at first.
+        assertEquals(200, change("abandon-000000-3", eventId, 0, "sushila.rao@example.com, bo@example.net").first)
+        val (request, removed) = sent.drop(1).map { it.second }
+        assertEquals("REQUEST" to 2L, request.calendarMethod to read(request).sequence)
+        assertEquals("Room 4", read(request).location)
+        assertEquals(listOf("CANCEL", "kai@example.com", 2L), listOf(removed.calendarMethod, removed.to, read(removed).sequence))
+        assertEquals(2L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        assertEquals(listOf(2L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `a change that may have gone, abandoned, then the event cancelled - above it, and the guest only it had is told (#301)`() {
+        val sendId = "abandon-000001-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        lose = { true }
+        assertEquals(502, change("abandon-000001-2", eventId, 0, "sushila.rao@example.com, bo@example.net, kai@example.com").first)
+        lose = { false }
+        assertEquals(200, cancel("abandon-000001-3", eventId, 0).first)
+        assertEquals(200 to true, cancel("abandon-000001-3", eventId, 0, ""","retry":true""").let { it.first to it.second["already"] })
+        assertEquals(2, sent.size)
+        assertEquals("CANCEL" to 2L, sent.last().second.let { it.calendarMethod to read(it).sequence })
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net", "kai@example.com"), guestsOf(sent.last().second).map { it.first })
+    }
+
+    @Test
+    fun `a cancellation that may have gone, abandoned, then a change - above it, and everyone is asked again (#301)`() {
+        val sendId = "abandon-000002-1"
+        assertEquals(200, invite(sendId).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply(uid, "sushila.rao@example.com" to "ACCEPTED"))
+        waitFor { answersOf(eventId).first().second == "accepted" }
+        lose = { true }
+        assertEquals(502, cancel("abandon-000002-2", eventId, 0).first)
+        lose = { false }
+        assertEquals(200, change("abandon-000002-3", eventId, 0, "sushila.rao@example.com, bo@example.net").first)
+        assertEquals("REQUEST" to 2L, sent.last().second.let { it.calendarMethod to read(it).sequence })
+        // Their calendars may have dropped it, and their answers with it.
+        assertEquals(listOf("NEEDS-ACTION", "NEEDS-ACTION"), guestsOf(sent.last().second).map { it.second })
+        assertEquals(2L, store.organisedEvent(eventId)!!.askedAt)
+    }
+
+    @Test
+    fun `a change that surely didn't go leaves nothing behind (#301)`() {
+        val sendId = "refused-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { true }
+        val (status, body) = change("refused-000000-2", eventId, 0, "bo@example.net, kai@example.com")
+        assertEquals(502 to null, status to body["uncertain"])
+        refuse = { false }
+        lock = { true }
+        assertEquals(503, change("refused-000000-2", eventId, 0, "bo@example.net, kai@example.com").first)
+        lock = { false }
+        assertEquals(listOf(0L), store.eventTries(eventId).map { it.sequence })
+        // Edited after: the first version still, and Kai, never asked, is told nothing.
+        assertEquals(200, change("refused-000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net", meeting.replace("Room 4", "Room 5"), ""","retry":true""").first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+        // Signed out of its account, they go with it.
+        store.removeAccount(acct)
+        assertTrue(store.eventTries(eventId).isEmpty())
+    }
+
+    @Test
+    fun `what was changed since a try that went can't follow - never told as nothing sent (#241)`() {
+        val sendId = "follow-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        fun again(extra: String = "") = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true$extra""")
+        refuse = { true }
+        val (status, body) = again()
+        assertEquals(502 to true, status to body["uncertain"])
+        assertEquals("Your changes couldn't be sent. Turned down. An earlier try may have sent this invitation as it was before you changed it. Send again sends your changes.", body["error"])
+        refuse = { false }
+        lose = { true }
+        assertEquals(true to null, again().second.let { it["uncertain"] to it["looked"] })
+        lose = { false }
+        assertEquals(true, again().second["looked"])
+        assertEquals(200, again(""","anyway":true""").first)
+        assertEquals(listOf(0L, 1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `what was changed can't be sent, the sign-in withdrawn - it says to sign in again (#301)`() {
+        val sendId = "signin-0000000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        lose = { false }
+        signedOut = true
+        val (status, body) = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        assertEquals(502 to true, status to body["uncertain"])
+        assertTrue("Sign in to ada.lovelace@example.org again in Settings › Accounts. An earlier try may have sent" in body["error"] as String, body.toString())
+    }
+
+    @Test
+    fun `changed after a try that may have gone, the disk full - nothing goes, and it isn't told as surely not sent (#301)`() {
+        val sendId = "diskfull-00000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        lose = { false }
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        diskFull(dir, true)
+        val (status, body) = again()
+        assertEquals(502 to true, status to body["uncertain"])
+        assertTrue((body["error"] as String).startsWith("Mail couldn't write to its store on this computer, so nothing more was sent."), body.toString())
+        assertTrue(sent.isEmpty())
+        diskFull(dir, false)
+        assertEquals(200, again().first)
+        assertEquals(listOf(1L), sent.map { read(it.second).sequence })
+    }
+
+    @Test
+    fun `changed after a try that may have gone, its account not connected now - never told as surely not sent (#301)`() {
+        val sendId = "offline-000000-1"
+        lose = { true }
+        assertEquals(502, invite(sendId).first)
+        val other = ServerSocket(0).use { it.localPort }
+        val unconnected = ApiServer(store, null, other, files = files, secret = secret)
+        try {
+            unconnected.start()
+            val (status, body) = post("""{"to":"bo@example.net","subject":"","text":"","html":"","sendId":"$sendId","account":"ada.lovelace@example.org","event":$meeting,"retry":true}""", other)
+            assertEquals(503 to true, status to body["uncertain"])
+        } finally {
+            unconnected.stop()
+        }
+    }
+
+    @Test
+    fun `signed out and in again since a try that went, then changed - never told as sent (#301)`() {
+        val sendId = "signout-000000-1"
+        assertEquals(200, invite(sendId).first)
+        store.removeAccount(acct)
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+        fun again() = invite(sendId, event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""")
+        repeat(2) {
+            val (status, body) = again()
+            assertEquals(502 to true, status to body["uncertain"])
+            assertTrue("so your changes weren't sent" in body["error"] as String, body.toString())
+        }
+        assertEquals(1, sent.size)
+        assertNull(store.organisedEvent(OrganisedEventNode.idOf(acct, "$sendId@example.org")))
+    }
+
+    @Test
+    fun `asked twice at once, the first surely not sent and the second maybe - it still counts (#301)`() {
+        val sendId = "twotries-00000-1"
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        refuse = { if (tries.incrementAndGet() == 1) { going.countDown(); go.await(20, TimeUnit.SECONDS); true } else false }
+        // The second is lost once the first has been forgotten.
+        lose = { waitFor { store.eventTries(eventId).isEmpty() }; true }
+        val first = aside { invite(sendId) }
+        assertTrue(going.await(20, TimeUnit.SECONDS))
+        val second = aside { invite(sendId, extra = ""","retry":true""") }
+        Thread.sleep(300)
+        go.countDown()
+        assertNull(first.get(30, TimeUnit.SECONDS).second["uncertain"])
+        assertEquals(true, second.get(30, TimeUnit.SECONDS).second["uncertain"])
+        assertEquals(listOf(0L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `asked twice at once, the second gone or maybe before the first is known not to have - its version stays (#314)`() {
+        fun asked(sendId: String) = SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = sendId)
+        val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney")
+        val organised = Organised(store, { null })
+        fun plan(sendId: String) = organised.plan(asked(sendId), event, acct, null, emptySet())
+        for ((sendId, ends) in listOf<Pair<String, (Organised.Plan) -> Unit>>("stalled-00000-1" to { organised.keep(it) }, "stalled-00000-2" to { organised.mayHaveGone(it) })) {
+            val first = plan(sendId)
+            organised.begin(first)
+            ends(plan(sendId))
+            organised.notSent(first)
+            assertEquals(listOf(first.attempt), store.eventTries(first.event.id), sendId)
+            // Asked once more, it is the same version: no update that changes nothing.
+            assertEquals(0L to false, plan(sendId).let { it.event.sequence to it.fresh })
+        }
+        val alone = plan("stalled-00000-3")
+        organised.begin(alone)
+        organised.notSent(alone)
+        assertTrue(store.eventTries(alone.event.id).isEmpty())
+    }
+
+    @Test
+    fun `changed once its first try was forgotten, another try of that going still - what may have gone is kept, not the change that didn't go (#314)`() {
+        val sendId = "crossed-00000-1"
+        val organised = Organised(store, { null })
+        fun plan(to: String) = organised.plan(SendRequest(to = to, subject = "", text = "", html = "", sendId = sendId), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        val (first, second) = plan("bo@example.net") to plan("bo@example.net")
+        organised.begin(first)
+        organised.notSent(first)
+        val changed = plan("kai@example.com")
+        organised.begin(changed)
+        organised.mayHaveGone(second)
+        organised.notSent(changed)
+        assertEquals(listOf(second.attempt), store.eventTries(second.event.id))
+        // Asked again, the change follows as the version above it, and Bo is told he is off it.
+        val again = plan("kai@example.com")
+        assertEquals(listOf(1L, true, true), listOf(again.event.sequence, again.fresh, again.edited))
+        assertEquals("bo@example.net", organised.owed(again.event, again.send)!!.to)
+    }
+
+    @Test
+    fun `asked twice at once, the second gone and not kept, the disk full - the first, known not to have, doesn't forget it (#314)`() {
+        val organised = Organised(store, { null })
+        fun plan() = organised.plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "unkept-0000001-1"), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        val first = plan()
+        organised.begin(first)
+        val second = plan()
+        diskFull(dir, true)
+        assertTrue(runCatching { organised.keep(second) }.isFailure)
+        diskFull(dir, false)
+        organised.notSent(first)
+        assertEquals(listOf(first.attempt), store.eventTries(first.event.id))
+    }
+
+    @Test
+    fun `an invitation at times the clocks skip, tried before those were refused - asked again it is that one still (#314)`() {
+        fun asked(end: String, zone: String) = Organised(store, { null }, here = { ZoneId.of(zone) })
+            .plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "skipped-000001-1"), NewEvent("Planning", "2026-10-04", "02:30", end), acct, null, emptySet())
+        // As an older Mail took it: planned where the clocks skip nothing.
+        val before = asked("03:00", "Asia/Tokyo")
+        Organised(store, { null }).begin(before)
+        assertEquals(before.attempt to false, asked("03:00", "Australia/Sydney").let { it.attempt to it.fresh })
+        // Changed to others like it, it is refused, never as though the first surely hadn't gone.
+        val why = assertFailsWith<SendRefusedException> { asked("03:15", "Australia/Sydney") }.message!!
+        assertTrue("so nothing more was sent" in why, why)
+    }
+
+    @Test
+    fun `an invitation that went, edited, and may have gone - its banners are told, for the next change (#314)`() {
+        val sendId = "retold-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val copy = message("s1", 2_000_000_000_000, "ada.lovelace@example.org", sent.single().second.calendar!!, listOf("SENT"))
+        assertEquals(false, banner(copy)!!["unsure"])
+        val told = java.util.concurrent.CopyOnWriteArrayList<Set<String>>()
+        store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ANSWERS) told += ids }.use {
+            lose = { true }
+            assertEquals(502, invite(sendId, to = "sushila.rao@example.com", extra = ""","retry":true""").first)
+        }
+        assertEquals(listOf(setOf(eventId)), told.toList())
+        assertEquals(true, banner(copy)!!["unsure"])
+    }
+
+    @Test
+    fun `times the clocks skip that leave a meeting no length are refused, and never sent as one no calendar can read (#314)`() {
+        fun at(start: String, end: String, zone: String = "Australia/Sydney", sendId: String) =
+            invite(sendId, event = meeting.replace("Australia/Sydney", zone).replace("2026-12-22", "2026-10-04").replace("08:00", start).replace("09:00", end))
+        val why = "The clocks go forward from 2:00 to 3:00 that day, which leaves this meeting no length, so nothing was sent. Choose a start at 3:00 or later, and an end after it."
+        assertEquals(400 to why, at("02:30", "03:00", sendId = "skipped-000000-1").let { it.first to it.second["error"] })
+        assertEquals(400 to why, at("02:30", "03:30", sendId = "skipped-000000-2").let { it.first to it.second["error"] })
+        assertTrue(sent.isEmpty())
+        assertEquals(200, at("02:30", "03:45", sendId = "skipped-000000-3").first)
+        assertEquals(200, at("02:30", "03:00", "Asia/Tokyo", sendId = "skipped-000000-4").first)
+        assertEquals(200, at("01:30", "03:00", sendId = "skipped-000000-5").first)
+        // Each can be read back, so changed and cancelled from its copy in Sent.
+        sent.forEach { assertNotNull(org.liberationdata.mail.invites.Planned.of(it.second.calendar!!)) }
+    }
+
+    @Test
+    fun `changed while the first try is still going - both go, and the later one is what is kept, whichever ends first (#301)`() {
+        val sendId = "overtake-00000-1"
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        refuse = { if (read(it).sequence == 0L) { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
+        val first = aside { invite(sendId) }
+        try {
+            assertTrue(going.await(20, TimeUnit.SECONDS))
+            assertEquals(200, invite(sendId, to = "sushila.rao@example.com", event = meeting.replace("Room 4", "Room 5"), extra = ""","retry":true""").first)
+        } finally {
+            go.countDown()
+        }
+        assertEquals(200, first.get(20, TimeUnit.SECONDS).first)
+        assertEquals(listOf("REQUEST" to 1L, "CANCEL" to 1L, "REQUEST" to 0L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(1L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        assertEquals(listOf(1L), store.eventTries(eventId).map { it.sequence })
+    }
+
+    @Test
+    fun `the calendar sent is the one kept, however long passes between - invited, asked again, changed, taken off, cancelled (#328)`() {
+        var clock = Instant.parse("2026-12-21T09:30:00Z")
+        val organised = Organised(store, { null }, now = { clock.also { clock = clock.plusSeconds(60) } })
+        val event = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney", location = "Room 4")
+        fun asked(sendId: String, to: String) = SendRequest(to = to, subject = "", text = "", html = "", sendId = sendId)
+        fun plan(asked: SendRequest, e: NewEvent = event) = organised.plan(asked, e, acct, null, emptySet())
+
+        val first = asked("stamp-00000000-1", "sushila.rao@example.com, bo@example.net")
+        val invited = plan(first)
+        assertEquals(invited.event.calendar, invited.send.calendar)
+        organised.begin(invited)
+        assertEquals(invited.event.calendar, plan(first.copy(retry = true)).send.calendar)
+        val kept = organised.keep(invited)
+
+        val change = asked("stamp-00000000-2", "sushila.rao@example.com").copy(change = EventVersion(kept.id, kept.sequence))
+        val changed = plan(change, event.copy(location = "Room 5"))
+        assertEquals(changed.event.calendar, changed.send.calendar)
+        organised.begin(changed)
+        val now = organised.keep(changed)
+        assertEquals(assertNotNull(now.untold), organised.owed(now, change)!!.calendar)
+
+        val version = EventVersion(now.id, now.sequence)
+        val cancel = asked("stamp-00000000-3", "").copy(cancel = version)
+        val cancelled = organised.cancel(cancel, version)
+        assertEquals("CANCEL", cancelled.send.calendarMethod)
+        assertEquals(cancelled.event.calendar, cancelled.send.calendar)
+        organised.begin(cancelled)
+        assertEquals(cancelled.event.calendar, organised.cancel(cancel.copy(retry = true), version).send.calendar)
+    }
+
+    @Test
+    fun `a version isn't handed over when another took its place, or when it can't be kept (#301)`() {
+        val home = Files.createDirectory(dir.resolve("other"))
+        val other = MailStore(home.resolve("mail.db"))
+        try {
+            other.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+            val organised = Organised(other, { null })
+            fun plan(place: String) = organised.plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "begin-00000000-1"),
+                NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney", location = place), acct, null, emptySet())
+            val (a, b) = plan("Room 4") to plan("Room 5")
+            organised.begin(a)
+            assertFailsWith<SendUncertainException> { organised.begin(b) }
+            assertEquals(listOf(a.attempt), other.eventTries(a.event.id))
+            diskFull(home, true)
+            assertFailsWith<NotSentException> { organised.begin(plan("Room 6")) }
+            assertEquals(listOf(a.attempt), other.eventTries(a.event.id))
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `an invitation asked again after another change of it went - never told that nothing was sent at all (#301)`() {
+        val sendId = "stale-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, change("stale-00000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net", meeting.replace("Room 4", "Room 5")).first)
+        val (status, body) = invite(sendId, extra = ""","retry":true""")
+        assertEquals(400 to "This invitation has been changed since, so nothing more was sent. Open the newest one in Sent and change it there.", status to body["error"])
+        assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `those taken off and not told yet are told by a cancellation (#241)`() {
+        val sendId = "owed-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, change("owed-000000000-2", eventId, 0, "sushila.rao@example.com").first)
+        refuse = { false }
+        assertEquals(200, cancel("owed-000000000-3", eventId, 1).first)
+        assertEquals(3, sent.size)
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net"), guestsOf(sent.last().second).map { it.first })
+        assertEquals(2, read(sent.last().second).sequence)
+        // Its answer lost, asked again: Bo is owed nothing by now, so it names other guests, and still nothing goes twice.
+        assertEquals(200 to true, cancel("owed-000000000-3", eventId, 1, ""","retry":true""").let { it.first to it.second["already"] })
+        assertEquals(3, sent.size)
+        assertEquals(2, store.organisedEvent(eventId)!!.sequence)
+    }
+
+    @Test
+    fun `cancelled - a CANCEL to every guest, once, and every copy says so (#241)`() {
+        val sendId = "cancel-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val copy = message("s1", 2_000_000_000_000, "ada.lovelace@example.org", sent.single().second.calendar!!, listOf("SENT"))
+        val yes = message("r1", 2_000_000_100_000, "sushila.rao@example.com", reply("$sendId@example.org", "sushila.rao@example.com" to "ACCEPTED"))
+        assertEquals("reply", banner(yes)!!["method"])
+        assertEquals(400, cancel("cancel-0000000-2", eventId, 0, ""","cc":"x@example.com"""").first)
+        assertEquals(400, cancel("cancel-0000000-2", "$acct:o:nothing", 0).first)
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent2"), cancel("cancel-0000000-2", eventId, 0))
+        assertEquals(200, cancel("cancel-0000000-2", eventId, 0, ""","retry":true""").first)
+        assertEquals(2, sent.size)
+        val gone = sent.last().second
+        assertEquals("CANCEL", gone.calendarMethod)
+        assertTrue(gone.subject.startsWith("Cancelled: Planning @ "), gone.subject)
+        assertEquals("\"Sushila Rao\" <sushila.rao@example.com>, bo@example.net", gone.to)
+        assertTrue(read(gone).cancelled && read(gone).sequence == 1L)
+        assertEquals(true to eventId, banner(copy)!!.let { it["cancelled"] to it["organised"] })
+        assertNull(banner(copy)!!["planned"])
+        // A guest's answer from before still says who answered what.
+        assertEquals("accepted", (banner(yes)?.get("reply") as Map<*, *>?)?.get("answer"))
+        // Nothing more can be made of it.
+        assertEquals("This event was cancelled, so nothing was sent.", change("cancel-0000000-3", eventId, 1, "bo@example.net").second["error"])
+        assertEquals("This event was cancelled, so nothing was sent.", cancel("cancel-0000000-4", eventId, 1).second["error"])
+    }
+
+    @Test
+    fun `changed back to what the first try said, a later one having gone - it follows too, and a guest put back isn't told they are off (#241)`() {
+        val sendId = "back-000000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val both = "Sushila Rao <sushila.rao@example.com>, bo@example.net"
+        // Its answer lost, Bo taken out: that follows, but he can't be told.
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, invite(sendId, to = "sushila.rao@example.com", extra = ""","retry":true""").first)
+        refuse = { false }
+        // Edited: Bo put back. The guests have the one without him.
+        fun again() = invite(sendId, to = both, extra = ""","retry":true""")
+        assertEquals(200, again().first)
+        assertEquals(listOf("REQUEST" to 0L, "REQUEST" to 1L, "REQUEST" to 2L), sent.map { it.second.calendarMethod to read(it.second).sequence })
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net"), guestsOf(sent.last().second).map { it.first })
+        assertEquals(2L to null, store.organisedEvent(eventId)!!.let { it.sequence to it.untold })
+        assertEquals(200, again().first)
+        assertEquals(3, sent.size)
+    }
+
+    @Test
+    fun `a change while the event's cancellation is going is refused, not sent beside it (#241)`() {
+        val sendId = "atonce-0000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val going = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        refuse = { if (it.calendarMethod == "CANCEL") { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
+        val cancelled = aside { cancel("atonce-0000000-2", eventId, 0) }
+        try {
+            assertTrue(going.await(20, TimeUnit.SECONDS))
+            assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
+                change("atonce-0000000-3", eventId, 0, "bo@example.net").let { it.first to it.second["error"] })
+        } finally {
+            go.countDown()
+        }
+        assertEquals(200, cancelled.get(20, TimeUnit.SECONDS).first)
+        assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
+        // Once it has gone, the event is held no longer: refused for what it is now.
+        assertEquals("This event was cancelled, so nothing was sent.", change("atonce-0000000-3", eventId, 0, "bo@example.net").second["error"])
+    }
+
+    @Test
+    fun `a cancellation is answered only once its event is let go (#393)`() {
+        val sendId = "letgo-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        // Letting it go fails: answered before that, it would be told as sent all the same.
+        val stuck = object : ConcurrentHashMap<String, ApiServer.Changing>() {
+            override fun computeIfPresent(key: String, f: java.util.function.BiFunction<in String, in ApiServer.Changing, out ApiServer.Changing?>): ApiServer.Changing? =
+                throw IllegalArgumentException("not let go")
+        }
+        val port = ServerSocket(0).use { it.localPort }
+        val other = ApiServer(store, null, port, files = files, outbox = OnceOutbox(inner, find = { _, _, _ -> Look() }), secret = secret, changing = stuck)
+        try {
+            other.start()
+            assertEquals(500, post("""{"to":"","subject":"","text":"","html":"","sendId":"letgo-00000000-2","cancel":{"event":"$eventId","sequence":0}}""", port).first)
+            assertEquals(listOf("REQUEST", "CANCEL"), sent.map { it.second.calendarMethod })
+        } finally {
+            other.stop()
+        }
+    }
+
+    @Test
+    fun `an event is held until the last try of its change has ended (#398)`() {
+        val sendId = "twotries-000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val turns = List(3) { CountDownLatch(1) to CountDownLatch(1) }
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        // Each try goes in here by itself, and ends when told to.
+        val slow = object : Outbox {
+            override fun send(account: String, request: SendRequest): String {
+                val (going, go) = turns[tries.getAndIncrement()]
+                going.countDown()
+                go.await(20, TimeUnit.SECONDS)
+                throw NotSentException("Turned down.")
+            }
+        }
+        val port = ServerSocket(0).use { it.localPort }
+        val other = ApiServer(store, null, port, files = files, outbox = slow, secret = secret)
+        fun cancelling(id: String) = post("""{"to":"","subject":"","text":"","html":"","sendId":"$id","cancel":{"event":"$eventId","sequence":0}}""", port)
+        val held = "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."
+        try {
+            other.start()
+            val both = turns.take(2).map { (going, _) -> aside { cancelling("twotries-000000-2") }.also { assertTrue(going.await(20, TimeUnit.SECONDS)) } }
+            turns[0].second.countDown()
+            assertEquals(502, both[0].get(20, TimeUnit.SECONDS).first)
+            assertEquals(held, cancelling("twotries-000000-3").second["error"])
+            assertEquals(2, tries.get())
+            turns[1].second.countDown()
+            assertEquals(502, both[1].get(20, TimeUnit.SECONDS).first)
+            // Let go: another goes to be sent.
+            turns[2].second.countDown()
+            assertEquals("Turned down.", cancelling("twotries-000000-4").second["error"])
+            assertEquals(3, tries.get())
+        } finally {
+            turns.forEach { it.second.countDown() }
+            other.stop()
+        }
+    }
+
+    @Test
+    fun `a change that fails in a way Mail has no words for is answered once, and its event let go (#393)`() {
+        val sendId = "fault-00000000-1"
+        assertEquals(200, invite(sendId).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { throw IllegalArgumentException("a fault") }
+        assertEquals(500 to mapOf("error" to "Something went wrong in Mail. Try again in a moment."), change("fault-00000000-2", eventId, 0, "bo@example.net"))
+        refuse = { false }
+        assertEquals(200, change("fault-00000000-3", eventId, 0, "bo@example.net").first)
+    }
+}

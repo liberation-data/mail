@@ -23,6 +23,8 @@ object Gmail {
     val NOTIFICATIONS = setOf("CATEGORY_SOCIAL", UPDATES, "CATEGORY_FORUMS")
     /** Gmail's Primary tab: where a thread taken out of Quiet goes. */
     const val PERSONAL = "CATEGORY_PERSONAL"
+    /** Every label a [Summary] is worked out from, so what decides where a thread shows and how. */
+    val SHOWN = listOf(INBOX, UNREAD, STARRED, TRASH, SPAM, DRAFT, SENT, PROMOTIONS) + NOTIFICATIONS
 }
 
 enum class Place(val id: String) {

@@ -2,11 +2,15 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import org.liberationdata.mail.gmail.Look
+import org.liberationdata.mail.gmail.GmailException
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -76,6 +80,14 @@ class ApiSendTest {
     }
 
     @Test
+    fun `a retry that only finds an earlier try's message says it had gone already`() {
+        val port = serve(outbox = OnceOutbox(outbox, find = { _, _, _ -> Look() }))
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1"), post(port))
+        assertEquals(200 to mapOf<String, Any?>("id" to "sent1", "already" to true), post(port, body = message.replace("}", ""","retry":true}""")))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
     fun `without the secret, or with another, nothing is sent`() {
         val port = serve()
         assertEquals(403, post(port, headers = mapOf("Content-Type" to "application/json")).first)
@@ -123,18 +135,39 @@ class ApiSendTest {
     @Test
     fun `refusals and Gmail's failures are told plainly`() {
         val port = serve()
-        fails = SendRefusedException("Add someone to send this to.")
-        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to."), post(port))
+        fails = SendRefusedException("Add someone to send this to, in To or Cc.")
+        assertEquals(400 to mapOf<String, Any?>("error" to "Add someone to send this to, in To or Cc."), post(port))
         fails = SendUncertainException("Gmail answered HTTP 503")
         val (status, body) = post(port)
         assertEquals(502, status)
         assertEquals(true, body["uncertain"])
         assertTrue((body["error"] as String).contains("Look in Sent; Send again won't send it twice"))
+        assertTrue("looked" !in body)
+        // Looked for and not there: the person is asked.
+        fails = SendUncertainException("The connection was lost. It isn't in Sent", looked = true)
+        val (_, asked) = post(port)
+        assertEquals(true to true, asked["uncertain"] to asked["looked"])
+        assertEquals("The connection was lost. It isn't in Sent. Send again in the Outbox sends it now, a second time if it did.", asked["error"])
         fails = org.liberationdata.mail.gmail.SendTooSlowException()
         val (slowStatus, slow) = post(port)
         assertEquals(503, slowStatus)
         assertTrue((slow["error"] as String).contains("Nothing was sent"))
         assertTrue("uncertain" !in slow)
+    }
+
+    @Test
+    fun `an address the server turned down, with an earlier try that may have gone, is told and not logged`() {
+        val logged = Collections.synchronizedList(mutableListOf<String>())
+        val port = ServerSocket(0).use { it.localPort }
+        val refused = OnceOutbox({ _, _ -> throw fails!! }, find = { _, _, _ -> Look() })
+        servers += ApiServer(store, null, port, outbox = refused, secret = secret, log = { logged += it }).also { it.start() }
+        fails = SendUncertainException("the connection to iCloud Mail was lost while sending")
+        post(port)
+        fails = SendRefusedException("iCloud Mail wouldn't send to tess@example.org. Check the address; nothing was sent.")
+        val (_, body) = post(port, body = message.replace("}", ""","retry":true,"anyway":true}"""))
+        assertTrue((body["error"] as String).startsWith("The first try's answer was lost, and sending it again didn't work. iCloud Mail wouldn't send to tess@example.org. Check the address. Mail didn't find it in Sent"), body.toString())
+        assertEquals(2, logged.count { "may have gone" in it }, logged.toString())
+        assertTrue(logged.none { "tess@" in it }, logged.toString())
     }
 
     @Test
@@ -145,6 +178,26 @@ class ApiSendTest {
         assertEquals(502, status)
         assertTrue((body["error"] as String).contains("sign-in"), body["error"] as String)
         assertTrue("uncertain" !in body)
+    }
+
+    @Test
+    fun `only a sign-in Google withdrew asks to sign in again - a failure of the moment asks to try again`() {
+        val port = serve()
+        fun said(e: Exception): String {
+            fails = e
+            val (status, body) = post(port)
+            assertEquals(502, status)
+            assertTrue("uncertain" !in body)
+            return body["error"] as String
+        }
+        val ended = "Gmail no longer accepts Mail's sign-in, so nothing was sent. Sign in to me@example.com again in Settings › Accounts."
+        assertEquals(ended, said(SignInEndedException("Refreshing the OAuth token failed: HTTP 400 invalid_grant")))
+        assertEquals(ended, said(GmailException(401, "Gmail HTTP 401: authError")))
+        // Google down, or no connection to it.
+        assertEquals("Gmail couldn't check Mail's sign-in just now. Nothing was sent; try again in a moment.", said(IllegalStateException("Refreshing the OAuth token failed: HTTP 503 ")))
+        assertEquals("Mail couldn't reach Gmail. Nothing was sent; try again.", said(java.net.ConnectException()))
+        // A rate limit that outlasted the tries is a 403 too.
+        assertEquals("Gmail didn't send it (HTTP 403). Try again in a moment.", said(GmailException(403, "Gmail HTTP 403 userRateLimitExceeded after 2 attempts")))
     }
 
     @Test

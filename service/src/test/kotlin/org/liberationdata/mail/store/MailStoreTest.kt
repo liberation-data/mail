@@ -10,6 +10,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -38,6 +39,59 @@ class MailStoreTest {
 
     private fun stub(id: String, thread: String, order: Long) =
         MessageNode(id = Ids.message(acct, id), account = acct, providerId = id, threadId = Ids.thread(acct, thread), listOrder = order)
+
+    @Test
+    fun `when Send was first pressed on a draft is known only of one seen before that`() {
+        fun save(id: String, rev: Long, sendId: String?) = store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", sendId = sendId, modifiedAt = 1)).pressedAt
+        val started = System.currentTimeMillis()
+        assertNull(save("d1", 4, null))
+        val pressed = assertNotNull(save("d1", 5, "s1"))
+        assertTrue(pressed >= started)
+        Thread.sleep(5)
+        // Edited and sent again: the first time stays, whatever the page gives.
+        assertEquals(pressed, save("d1", 6, "s1"))
+        assertEquals(pressed, store.draft("d1")!!.pressedAt)
+        assertNotNull(save("d2", 1, "s2"))
+        // Pressed before this store had it: in an account signed out of since, say.
+        assertNull(save("d3", 5, "s3"))
+        assertNull(save("d3", 6, "s3"))
+        // Sent from an account signed out of since, what was kept of it gone, though its draft, of no account, is still here.
+        store.saveDraftIfNewer(DraftNode(id = "d4", rev = 1, kind = "new", route = "new", sendId = "s4", modifiedAt = 1))
+        store.saveDraftIfNewer(DraftNode(id = "d5", rev = 1, kind = "new", route = "new", sendId = "s5", modifiedAt = 1))
+        store.saveSend(SendNode(SendNode.idOf(acct, "s4"), acct, "s4", SendNode.LEFT, "d4", at = 1))
+        store.removeAccount(acct)
+        assertNull(store.draft("d4")!!.pressedAt)
+        assertNotNull(store.draft("d5")!!.pressedAt)
+    }
+
+    @Test
+    fun `how a send went is forgotten once it is old and its draft is gone, and with its account`() {
+        fun sent(id: String, at: Long, state: String, draft: String?) = store.saveSend(SendNode(SendNode.idOf(acct, id), acct, id, state, draft, at = at))
+        store.saveDraftIfNewer(DraftNode(id = "d1", rev = 1, account = acct, kind = "new", route = "new", sendId = "s1", modifiedAt = 1))
+        sent("s1", 1, SendNode.LEFT, "d1")
+        sent("s2", 1, SendNode.FILED, "d2")
+        sent("s3", 1, SendNode.LEFT, null)
+        sent("s4", 9, SendNode.FILED, "d4")
+        store.pruneSends(before = 5)
+        // A draft kept may still be sent: what is known of it stays as long.
+        assertEquals(listOf(true, false, false, true), listOf("s1", "s2", "s3", "s4").map { store.sends(it).isNotEmpty() })
+        store.removeAccount(acct)
+        assertTrue(store.sends("s1").isEmpty())
+        // A send still going as its account was signed out of leaves nothing behind.
+        sent("s5", 9, SendNode.LEFT, null)
+        assertTrue(store.sends("s5").isEmpty())
+    }
+
+    @Test
+    fun `words changed in a message that went are told from what went, though that it went couldn't be written`() {
+        fun draft(rev: Long, html: String) = DraftNode(id = "d1", rev = rev, account = acct, kind = "new", route = "new", html = html, sendId = "s1", modifiedAt = 1)
+        val handed = SendNode.digestOf("s1", acct, "", "", "", "<p>Friday</p>")
+        for (state in listOf(SendNode.LEFT, SendNode.FILED)) {
+            store.saveSend(SendNode(SendNode.idOf(acct, "s1"), acct, "s1", state, "d1", at = 1, digest = handed))
+            store.removeDraft("d1", DraftTombstoneNode.SENT, rev = 1)
+            assertEquals(listOf(false, true), listOf("<p>Friday</p>", "<p>Saturday</p>").map { store.changedSinceSent(draft(2, it)) }, state)
+        }
+    }
 
     @Test
     fun `stubs, then fetched messages, give threads by place`() {
@@ -87,7 +141,7 @@ class MailStoreTest {
     fun `relabelling moves a thread, and paging goes back in time`() {
         store.saveFetched(acct, (1..5).map { Mapping.parse(acct, gm("m$it", "t$it", it * 1000L, listOf("INBOX", "CATEGORY_PERSONAL"))) })
         assertEquals(listOf("t5", "t4", "t3"), store.threads(acct, Place.INBOX, 3, null).map { it.providerId })
-        assertEquals(listOf("t2", "t1"), store.threads(acct, Place.INBOX, 3, 3000).map { it.providerId })
+        assertEquals(listOf("t2", "t1"), store.threads(acct, Place.INBOX, 3, PageCursor.before(3000)).map { it.providerId })
 
         // Archive t5, make t4 a newsletter (Quiet), trash t3.
         store.setLabels(acct, mapOf(
@@ -113,13 +167,40 @@ class MailStoreTest {
     }
 
     @Test
+    fun `askThenWrite gives the write the messages relabelled while it asked, inside alone, and writes nothing when the ask throws (#300)`() {
+        store.saveFetched(acct, (1..3).map { Mapping.parse(acct, gm("m$it", "t$it", it * 1000L, listOf("INBOX"))) })
+        val (m1, m2, m3) = (1..3).map { Ids.message(acct, "m$it") }
+        var other: Thread? = null
+        var otherWrote = false
+        // Before the ask: not counted.
+        store.setLabels(acct, mapOf(m1 to setOf("INBOX", "UNREAD")))
+        val answer = store.askThenWrite({ store.setLabels(acct, mapOf(m2 to setOf("STARRED"))); "answer" }) { said, meanwhile ->
+            assertEquals("answer", said)
+            assertEquals(setOf(m2), meanwhile)
+            // Inside alone: no one else's write can come between this look and the write.
+            other = Thread { store.alone { otherWrote = true } }.apply { start() }
+            other!!.join(200)
+            assertTrue(!otherWrote)
+            store.setLabels(acct, mapOf(m3 to setOf("TRASH")).filterKeys { it !in meanwhile })
+        }
+        assertEquals("answer", answer)
+        other!!.join()
+        assertTrue(otherWrote)
+        assertEquals(setOf("TRASH"), store.labelsOf(listOf(m3))[m3])
+
+        var wrote = false
+        val thrown = runCatching { store.askThenWrite<String>({ throw java.io.IOException("offline") }) { _, _ -> wrote = true } }.exceptionOrNull()
+        assertTrue(thrown is java.io.IOException)
+        assertTrue(!wrote)
+    }
+
+    @Test
     fun `relationships are the graph ARCHITECTURE draws`() {
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX", "UNREAD"), to = "me@example.com, Bo <bo@example.net>"))))
         // Fetched again with other labels: its relationships are replaced, not added to.
         store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX"), to = "me@example.com, Bo <bo@example.net>"))))
-        val c = store.counts(acct)
         // OWNS, IN_THREAD, SENT, 2 TO, 1 LABELLED.
-        assertEquals(6, c.edges)
+        assertEquals(6, store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()))
         assertEquals(false, store.thread(Ids.thread(acct, "t1"))!!.unread)
     }
 
@@ -148,7 +229,7 @@ class MailStoreTest {
         assertEquals(Place.entries.associate { it.id to store.threads(acct, it, 100, null).size.toLong() }, s.places)
         assertEquals(Place.entries.associate { it.id to store.placeCount(acct, it) }, s.places)
         assertEquals(mapOf("inbox" to 1L, "quiet" to 1L, "flagged" to 1L, "sent" to 1L, "drafts" to 0L, "archive" to 1L, "trash" to 1L, "media" to 1L), s.places)
-        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6, edges = shared.edges), s.counts)
+        assertEquals(MailStore.Counts(messages = 6, fetched = 5, unfetchable = 0, threads = 5, people = shared.people, labels = 6), s.counts)
         assertEquals(MailStore.ContentCounts(bodies = 1, bodyless = 1, waiting = 3, attachments = 2, listed = 1, files = 1), s.content)
         assertEquals(s.counts, store.counts(acct))
         assertEquals(s.content, store.contentCounts(acct))
@@ -196,7 +277,7 @@ class MailStoreTest {
             assertEquals(MailStore.Counts(
                 messages = c(""), fetched = c(" AND m.fetched = true"), unfetchable = c(" AND m.fetched = false"),
                 threads = c(" AND t.mailbox IS NOT NULL", "Thread", "t"), people = store.count("MATCH (p:Person) RETURN count(p)", emptyMap()),
-                labels = c("", "Label", "l"), edges = store.count("MATCH ()-[e]->() RETURN count(e)", emptyMap()),
+                labels = c("", "Label", "l"),
             ), s.counts)
             assertEquals(MailStore.ContentCounts(
                 bodies = c(" AND m.bodyFetched = true"), bodyless = c(" AND m.bodyFetched = false"), waiting = c(" AND m.fetched = true AND m.bodyFetched IS NULL"),
@@ -207,5 +288,18 @@ class MailStoreTest {
         // Not all zero: the mixes are there.
         val s = store.stored(acct).content
         assertEquals(listOf(3L, 3L, 3L, 6L, 2L, 3L), listOf(s.bodies, s.bodyless, s.waiting, s.attachments, s.listed, s.files))
+    }
+
+    @Test
+    fun `what is held under a provider id is the account's own, not another's with the same`() {
+        // Two IMAP accounts' folders number their messages alike.
+        val other = Ids.account("other@example.net", "imap")
+        for (a in listOf(acct, other)) store.saveStubs(a, listOf(MessageNode(id = Ids.message(a, "drafts.1.5"), account = a, providerId = "drafts.1.5", threadId = Ids.thread(a, "drafts.1.5"), listOrder = 1)))
+        assertEquals(listOf(Ids.message(other, "drafts.1.5")), store.heldAs(other, listOf("drafts.1.5", "drafts.1.6")))
+        assertEquals(listOf(MailStore.Held(Ids.message(other, "drafts.1.5"), "drafts.1.5", emptySet(), fetched = false)), store.held(other, listOf("drafts.1.5", "drafts.1.6")))
+        // By the provider id's index: by the account's, each id asked for reads every message of the account.
+        val plan = store.planOf(MailStore.HELD_AS, mapOf("ids" to listOf("a", "b")))
+        assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it && "providerId" in it }, plan.joinToString("\n"))
+        assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, plan.joinToString("\n"))
     }
 }

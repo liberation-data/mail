@@ -27,6 +27,7 @@ const TYPES = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
@@ -73,14 +74,30 @@ function assetPath(root, pathname, exists = fs.existsSync) {
 
 /**
  * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, adding an
- * IMAP account (its address and app password, typed in the page), and naming or signing out of an account. Any other
- * write is refused here. (A Google sign-in starts in the app itself, main.cjs, which opens Google's page in the
- * browser.)
+ * IMAP account (its address and app password, typed in the page, or one of GNOME's by its id), naming or signing out of an account (its drafts copied
+ * to its own Drafts first, #66), saving or deleting a draft, keeping a file to attach, and Get new mail (the sync run now). Any other write is refused here. (A Google sign-in starts in
+ * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
-  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap')) return true;
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/drafts$/.test(pathname))) return true;
   if (method === 'PUT' && pathname === '/api/preferences') return true;
-  return (method === 'PUT' || method === 'DELETE') && /^\/api\/accounts\/[^/]+$/.test(pathname);
+  return (method === 'PUT' || method === 'DELETE') && /^\/api\/(accounts|drafts)\/[^/]+$/.test(pathname);
+}
+
+/**
+ * How long the service may take to answer. A message with files takes as long as they take to go: as long here as
+ * the service itself gives it at most (SendTime), so it is the service that says how it went. Five minutes is also the
+ * longest Node's fetch waits for an answer.
+ */
+function patience(pathname, body) {
+  const long = 5 * 60000;
+  if (pathname === '/api/outgoing') return long;
+  if (pathname !== '/api/send') return 60000;
+  try {
+    return JSON.parse(new TextDecoder().decode(body)).attachments?.length > 0 ? long : 60000;
+  } catch {
+    return 60000;
+  }
 }
 
 /**
@@ -102,6 +119,9 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
       const base = service();
       if (!base) return json(503, { error: 'The Mail service is starting' });
       try {
+        // A file to attach goes on as it comes, never held whole here.
+        const streamed = url.pathname === '/api/outgoing';
+        const body = read ? undefined : streamed ? request.body : await request.arrayBuffer();
         // Only what the page asked: no cookies or origin of the app's scheme go to the service.
         const res = await fetcher(`${base}${url.pathname}${url.search}`, {
           method: request.method,
@@ -109,17 +129,20 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
             accept: request.headers.get('accept') ?? 'application/json',
             ...(write ? { 'content-type': request.headers.get('content-type') ?? '', ...(secret ? { 'x-mail-secret': secret } : {}) } : {}),
           },
-          ...(read ? {} : { body: await request.arrayBuffer() }),
-          signal: AbortSignal.timeout(60000),
+          ...(read ? {} : { body }),
+          ...(streamed && body ? { duplex: 'half' } : {}),
+          // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
+          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(url.pathname, body)) }),
         });
         const headers = new Headers();
-        for (const name of ['content-type', 'cache-control']) {
+        // A file's too: its name, and how it may be shown.
+        for (const name of ['content-type', 'cache-control', 'content-disposition', 'content-security-policy', 'x-content-type-options']) {
           const value = res.headers.get(name);
           if (value) headers.set(name, value);
         }
         return new Response(res.body, { status: res.status, headers });
       } catch (error) {
-        // A send may have reached the service, and Gmail, before its answer was lost (or the 60 s ran out).
+        // A send may have reached the service, and Gmail, before its answer was lost (or the time ran out).
         if (send) return json(502, { error: `The Mail service did not answer (${error.name}). Look in Sent; Send again won't send it twice.`, uncertain: true });
         return json(502, { error: `The Mail service did not answer (${error.name})` });
       }
@@ -161,9 +184,11 @@ function ownPage(url, page) {
 /**
  * Keeps the window on the app's own page (Drivine Studio's guardWindow): a link to anything else, or a new window,
  * opens in the browser instead. Only a web page or a mail address is handed to the system: a file: or another scheme
- * could start a program, so it isn't opened at all.
+ * could start a program, so it isn't opened at all. page is the page's address, or a function giving it as it is now:
+ * the splash opens before Mail's page is known (in development, Vite's, main.cjs).
  */
 function guardWindow(contents, page, openExternal) {
+  const current = typeof page === 'function' ? page : () => page;
   const outside = url => {
     if (/^(https?|mailto):/i.test(url)) openExternal(url);
   };
@@ -172,10 +197,10 @@ function guardWindow(contents, page, openExternal) {
     return { action: 'deny' };
   });
   contents.on('will-navigate', event => {
-    if (ownPage(event.url, page)) return;
+    if (ownPage(event.url, current())) return;
     event.preventDefault();
     outside(event.url);
   });
 }
 
-module.exports = { HOST, ORIGIN, PRIVILEGES, SCHEME, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage, pageWrite };
+module.exports = { HOST, ORIGIN, PRIVILEGES, SCHEME, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage, pageWrite, patience };

@@ -1,19 +1,26 @@
 package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.github.javakeyring.PasswordAccessException
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.conversationOf
+import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
+import java.time.Duration
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -48,12 +55,119 @@ class AccountsTest {
             pictureDns = { throw NoClassDefFoundError("made up") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") },
         )
         accounts.migrate(dir.resolve("no-token.json"))
-        accounts.add(SignedIn("ada@example.org", token("ada@example.org")))
+        // Its aliases are asked for after a round too: nowhere, never Google.
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token_uri", "http://127.0.0.1:1/none")))
         val ada = Ids.account("ada@example.org")
         val m = org.liberationdata.mail.gmail.GmailMessage("p1", "t1", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to "News <news@example.com>", "to" to "ada@example.org", "subject" to "Hi"), authResults = "mx.google.com; dmarc=pass header.from=example.com")
         store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, m)))
         accounts.run(ada)!!.afterSync!!.invoke { false }
         assertTrue(logged.any { it.startsWith("Sender pictures failed for $ada") }, logged.toString())
+    }
+
+    @Test
+    fun `an address two accounts have goes out under the name of the one it is sent from (#275)`() {
+        val names = mutableListOf<(String) -> String?>()
+        val list = AccountList(dir.resolve("accounts.json"))
+        val accounts = Accounts(
+            store, secrets, list, ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1") }, signIn = null, sync = false, log = { logged += it },
+            outboxFor = { _, _, nameFor -> names += nameFor; org.liberationdata.mail.gmail.Outbox { _, _ -> "sent" } },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        for ((email, name) in listOf("ada@example.org" to "Ada at work", "ada@example.net" to "Ada")) {
+            val id = accounts.add(SignedIn(email, token(email).put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
+            accounts.rename(id, name)
+        }
+        list.update { all -> all.map { it.copy(aliases = listOf("shop@example.com") + if (it.email == "ada@example.net") listOf("ada@example.org") else emptyList()) } }
+        val (work, home) = names
+        assertEquals(listOf("Ada at work", "Ada"), listOf(work("shop@example.com"), home("shop@example.com")))
+        assertEquals(listOf("Ada at work", "Ada"), listOf(work("ada@example.org"), home("ada@example.org")))
+    }
+
+    @Test
+    fun `an account's aliases are learned after a sync round, kept, and asked for once an hour (#275)`() {
+        var asked = 0
+        var status = 200
+        val sendAs = mutableListOf(
+            mapOf("sendAsEmail" to "ada@example.org", "isPrimary" to true, "treatAsAlias" to false),
+            mapOf("sendAsEmail" to "Ada.L@Example.net", "treatAsAlias" to true, "verificationStatus" to "accepted"),
+            mapOf("sendAsEmail" to "unproven@example.net", "treatAsAlias" to true, "verificationStatus" to "pending"),
+            mapOf("sendAsEmail" to "manager@example.org", "treatAsAlias" to false, "verificationStatus" to "accepted"),
+            // Its false left out, as JSON from Google may have it.
+            mapOf("sendAsEmail" to "team@example.org", "verificationStatus" to "accepted"),
+        )
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            asked++
+            val body = json.writeValueAsBytes(if (status == 200) mapOf("sendAs" to sendAs) else mapOf("error" to mapOf("code" to status)))
+            ex.sendResponseHeaders(status, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            fun service() = Accounts(
+                store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${server.address.port}") }, signIn = null, sync = false, log = { logged += it },
+            )
+            val accounts = service()
+            accounts.migrate(dir.resolve("no-token.json"))
+            val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("expiry", "2999-01-01T00:00:00Z").put("token_uri", "http://127.0.0.1:1/none"))).id
+            val told = mutableListOf<Set<String>>()
+            store.changes.listen { kind, ids -> if (kind == org.liberationdata.mail.store.Changes.Kind.ACCOUNTS) told += ids }
+            // Mail waiting to be fetched goes first.
+            accounts.run(ada)!!.afterSync!!.invoke { true }
+            assertEquals(0, asked)
+            repeat(2) { accounts.run(ada)!!.afterSync!!.invoke { false } }
+            // Neither one not verified, nor one Gmail is told is someone else's.
+            assertEquals(listOf("ada.l@example.net"), accounts.all().single().aliases, logged.toString())
+            // Those are someone else's that Ada may send as: offered in From, and not under Ada's name.
+            assertEquals(listOf("manager@example.org", "team@example.org"), accounts.all().single().sendsAs)
+            assertEquals(setOf("ada.l@example.net", "manager@example.org", "team@example.org"), accounts.sendsFrom(ada))
+            accounts.setName("Ada Lovelace")
+            assertEquals(listOf("Ada Lovelace", "Ada Lovelace", null), listOf("ada@example.org", "Ada.L@example.net", "team@example.org").map(accounts::nameOf))
+            accounts.rename(ada, "Ada at work")
+            assertEquals("Ada at work", accounts.nameOf("ada.l@example.net"))
+            assertEquals(1, asked)
+            assertEquals(listOf(setOf(ada)), told)
+            // Known at the next start before any sync, and kept when they can't be read.
+            status = 403
+            val next = service()
+            next.migrate(dir.resolve("no-token.json"))
+            next.startAll()
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            next.run(ada)!!.afterSync!!.invoke { false }
+            assertEquals(2, asked)
+            assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
+            assertEquals(1, told.size)
+            // Taken away at Gmail, it is no longer the person's own.
+            status = 200
+            sendAs.removeAt(1)
+            val later = service()
+            later.startAll()
+            later.run(ada)!!.afterSync!!.invoke { false }
+            assertEquals(emptyList(), later.aliasesOf(ada))
+            assertEquals(2, told.size)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `an alias, as the account's own address, makes no one the same people (#275)`() {
+        AccountList(dir.resolve("accounts.json")).save(listOf(AccountEntry("ada@example.org", aliases = listOf("ada.l@example.net"))))
+        val ada = Ids.account("ada@example.org")
+        store.saveAccount(AccountNode(ada, "gmail", "ada@example.org"))
+        accounts()
+        fun save(id: String, subject: String, at: Long, from: String, to: String) = store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, org.liberationdata.mail.gmail.GmailMessage(
+            id, "t-$id", listOf("INBOX"), "s", at, 1, "text/plain", mapOf("from" to from, "to" to to, "subject" to subject, "message-id" to "<$id@x>"),
+        ))))
+        fun conversation(id: String) = store.thread(Ids.thread(ada, "t-$id"))!!.conversationOf
+        // One subject sent from the alias to two people apart: Tess's header-less reply answers hers, not Bo's, sent later.
+        save("toTess", "Invoice December 2026", 1000, "ada.l@example.net", "tess@example.com")
+        save("toBo", "Invoice December 2026", 2000, "ada.l@example.net", "bo@example.com")
+        save("fromTess", "Re: Invoice December 2026", 3000, "tess@example.com", "ada.l@example.net")
+        assertEquals(conversation("toTess"), conversation("fromTess"))
+        assertNotEquals(conversation("toBo"), conversation("fromTess"))
     }
 
     @Test
@@ -186,6 +300,156 @@ class AccountsTest {
     }
 
     @Test
+    fun `a file that can't be deleted doesn't stop signing out, nor keep the others`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val files = ContentFiles(dir)
+        val paths = List(150) { files.saveHtml("$ada:m$it", "<p>$it</p>") }
+        store.saveContent(paths.mapIndexed { i, p -> MailStore.Content("$ada:m$i", "t", BodyNode(id = "$ada:m$i", threadId = "t", account = ada, htmlFile = p), emptyList()) })
+        // A folder that isn't empty, in the first one's place.
+        val stuck = dir.resolve(paths.first()).also { Files.delete(it) }
+        Files.createFile(Files.createDirectory(stuck).resolve("x"))
+        assertTrue(accounts.remove(ada))
+        assertTrue(accounts.ids().isEmpty())
+        assertTrue(paths.drop(1).none { Files.exists(dir.resolve(it)) })
+        // For the next start to look again.
+        assertTrue(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
+    fun `a search index that can't be written keeps none of an account's files on the disk`() {
+        val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).also { it.close() }
+        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val adas = bodiesOf(ada, 3)
+        assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertTrue(adas.none(Files::exists))
+        // Its words may be in the index still: it stays in the list, to sign out of again.
+        assertEquals(listOf(ada), accounts.ids())
+        // Shown so too, as needing signing in again, its sign-in gone (#252): not hidden as though still on its way out.
+        assertEquals(listOf(ada to "signed-out"), accounts.all().map { it.id to it.state })
+    }
+
+    @Test
+    fun `an account being signed out of, its sign-in gone but not yet off the list, isn't listed as signed out`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        // Asked as its mail is about to be removed, its sign-in gone and the list still with it: what a window asking then is told (#252).
+        var asked = false
+        var listed: List<String>? = null
+        var between: List<Pair<String, String>>? = null
+        store.arriving = {
+            if (!asked && secrets.get("ada@example.org") == null) {
+                asked = true
+                listed = accounts.ids()
+                between = accounts.all().map { it.id to it.state }
+            }
+        }
+        assertTrue(accounts.remove(ada))
+        assertEquals(listOf(ada, bob), listed)
+        assertEquals(listOf(bob to "signed-in"), between)
+        assertEquals(listOf(bob to "signed-in"), accounts.all().map { it.id to it.state })
+    }
+
+    /** An account's bodies, each with its HTML on the disk, long ago: the files. */
+    private fun bodiesOf(account: String, n: Int): List<java.nio.file.Path> {
+        val files = ContentFiles(dir)
+        val ids = List(n) { "$account:m$it" }
+        val paths = ids.map { files.saveHtml(it, "") }
+        store.saveContent(ids.zip(paths) { id, p -> MailStore.Content(id, "t", BodyNode(id = id, threadId = "t", account = account, htmlFile = p), emptyList()) })
+        return paths.map(dir::resolve).onEach(::old)
+    }
+
+    private fun old(file: java.nio.file.Path) {
+        Files.setLastModifiedTime(file, java.nio.file.attribute.FileTime.fromMillis(0))
+    }
+
+    /** As after Mail was killed while [account]'s files were going: it is signed out of, and every one is there still. */
+    private fun killed(accounts: Accounts, account: String, paths: List<java.nio.file.Path>) {
+        for (p in paths) {
+            // A folder that isn't empty, in its place: not to be deleted.
+            Files.delete(p)
+            Files.createFile(Files.createDirectory(p).resolve("x"))
+        }
+        assertTrue(accounts.remove(account))
+        for (p in paths) {
+            p.toFile().deleteRecursively()
+            Files.createFile(p).also(::old)
+        }
+    }
+
+    @Test
+    fun `files left as Mail stopped partway through signing out go after the next start, however many, and no other account's`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        // Not the store's, and nothing says they were signed out of: a lost store's, put back later.
+        val others = List(150) { dir.resolve(ContentFiles(dir).saveHtml("other$it", "")).also(::old) }
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+        assertTrue(others.all(Files::exists))
+        assertFalse(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
+    fun `a damaged list of what signing out left keeps nothing from going, then or later`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        val mark = dir.resolve(Accounts.SIGNING_OUT)
+        for (damaged in listOf(byteArrayOf(-1, -2, 10), ByteArray(8))) {
+            Files.write(mark, damaged)
+            val left = dir.resolve(ContentFiles(dir).saveHtml("left", "")).also(::old)
+            accounts().sweepFiles(atStart = true)
+            assertFalse(Files.exists(left))
+            assertFalse(Files.exists(mark))
+        }
+        Files.write(mark, byteArrayOf(-1, -2, 10))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+    }
+
+    @Test
+    fun `signed out of again, or of another account, before the next start has looked, the files the first left still go`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        accounts.add(SignedIn("cy@example.org", token("cy@example.org")))
+        val adas = bodiesOf(ada, 150)
+        killed(accounts, ada, adas)
+        // Too new to be taken for left over as Bob is signed out of.
+        val now = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis())
+        adas.forEach { Files.setLastModifiedTime(it, now) }
+        assertTrue(accounts.remove(bob))
+        assertTrue(adas.all(Files::exists))
+        adas.forEach(::old)
+        accounts().sweepFiles(atStart = true)
+        assertTrue(adas.none(Files::exists))
+    }
+
+    @Test
+    fun `signing out of the only account leaves none of its files, however many the store didn't know`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val files = List(150) { i -> dir.resolve(ContentFiles(dir).saveHtml("left$i", "")).also { Files.setLastModifiedTime(it, java.nio.file.attribute.FileTime.fromMillis(0)) } }
+        assertTrue(accounts.remove(ada))
+        assertTrue(files.none(Files::exists))
+        assertFalse(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
     fun `a token refreshed after signing out doesn't bring its sign-in back`() {
         val accounts = accounts()
         accounts.migrate(dir.resolve("no-token.json"))
@@ -210,7 +474,7 @@ class AccountsTest {
         }
         override fun get(name: String): String? = inner.get(name).also { maybeHold("get") }
         override fun put(name: String, value: String) = inner.put(name, value)
-        override fun delete(name: String) {
+        override fun delete(name: String, ask: Boolean) {
             maybeHold("delete")
             inner.delete(name)
         }
@@ -236,6 +500,116 @@ class AccountsTest {
         refresh.join(5000)
         out.join(5000)
         assertNull(held.inner.get("ada@example.org"))
+    }
+
+    /** A keyring that doesn't take a write while it is [locked], as [KeyringSecrets] says it. */
+    private class LockedSecrets(val inner: MemorySecrets = MemorySecrets()) : Secrets by inner {
+        @Volatile var locked = false
+        override fun put(name: String, value: String) = if (locked) throw SecretNotKeptException(IllegalStateException()) else inner.put(name, value)
+    }
+
+    @Test
+    fun `a sign-in the keyring doesn't keep fails with what to do, and the account's work goes on with the one before`() {
+        val keyring = LockedSecrets()
+        val accounts = Accounts(
+            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val run = accounts.run(ada)!!
+        val renewing = accounts.signIns.holder("ada@example.org")
+        val before = keyring.get("ada@example.org")
+        keyring.locked = true
+        for (email in listOf("ada@example.org", "bo@example.org")) {
+            val e = assertFailsWith<SignInFailed> { accounts.add(SignedIn(email, token(email).put("token", "fresh"))) }
+            assertEquals("Mail couldn't keep this sign-in: the system keyring didn't take it. If it is locked, unlock it and try again.", e.message)
+        }
+        assertTrue(accounts.run(ada) === run && !run.stopped)
+        assertEquals(before, keyring.get("ada@example.org"))
+        assertEquals(listOf(ada), accounts.all().map { it.id })
+        // Its own refresh may still be written: no other sign-in has come.
+        keyring.locked = false
+        renewing.write(token("ada@example.org").put("token", "renewed"))
+        assertTrue("renewed" in keyring.get("ada@example.org")!!)
+        // Unlocked, it goes through, and only then does the work before stop.
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token", "fresh")))
+        assertTrue(run.stopped && accounts.run(ada)!!.let { it !== run && !it.stopped })
+    }
+
+    @Test
+    fun `a sign-in kept, and the list that can't be written then, leaves the account's work going on`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val run = accounts.run(ada)!!
+        // A folder with something in it where the list is: nothing can be moved over that.
+        Files.delete(dir.resolve("accounts.json"))
+        Files.createDirectories(dir.resolve("accounts.json/x"))
+        assertTrue(runCatching { accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token", "fresh"))) }.isFailure)
+        assertTrue(accounts.run(ada) === run && !run.stopped)
+    }
+
+    @Test
+    fun `a sign-in from before that the keyring doesn't keep is said, and its account shows as signed out`() {
+        val file = dir.resolve("token.json")
+        Files.writeString(file, token("ada@example.org").toString())
+        val accounts = Accounts(
+            store, LockedSecrets().apply { locked = true }, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        )
+        accounts.migrate(file)
+        assertEquals(listOf("ada@example.org" to "signed-out"), accounts.all().map { it.email to it.state })
+        assertTrue(logged.any { "couldn't be moved into the keyring (SecretNotKeptException)" in it }, logged.toString())
+        assertTrue(logged.none { "rt-" in it })
+    }
+
+    @Test
+    fun `a sign-in the keyring doesn't give takes no other account with it, isn't signed out, and is back with Get new mail`() {
+        var locked = emptySet<String>()
+        val keyring = object : Secrets by secrets {
+            override fun get(name: String) = if (name in locked) throw PasswordAccessException("The keyring didn't give the entry") else secrets.get(name)
+        }
+        val made = { Accounts(
+            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+        ) }
+        made().apply { migrate(dir.resolve("no-token.json")) }.add(SignedIn("ada@example.org", token("ada@example.org")))
+        // Started again, its keyring left locked.
+        val accounts = made()
+        locked = setOf("ada@example.org")
+        accounts.startAll()
+        val ada = Ids.account("ada@example.org")
+        assertNull(accounts.run(ada))
+        // Signing in to another is done, and says so.
+        assertEquals("bo@example.org" to "signed-in", accounts.add(SignedIn("bo@example.org", token("bo@example.org"))).let { it.email to it.state })
+        assertEquals(listOf("ada@example.org" to "signed-in", "bo@example.org" to "signed-in"), accounts.all().map { it.email to it.state })
+        assertEquals("Ada", accounts.rename(ada, "Ada")?.name)
+        assertEquals(SyncProblem.SIGN_IN, accounts.checkNow()["ada@example.org"])
+        locked = emptySet()
+        accounts.checkNow()
+        assertNotNull(accounts.run(ada))
+    }
+
+    @Test
+    fun `with the keyring locked, listing five accounts asks nobody, and says none is signed out`() {
+        assumeTrue(FakeSecretService.canRun, "needs dbus-daemon")
+        FakeSecretService(dir).use { fake ->
+            val names = listOf("ada", "bo", "cy", "di", "ed").map { "$it@example.org" }
+            val list = AccountList(dir.resolve("accounts.json")).apply { save((names + "gone@example.org").map { AccountEntry(it) }) }
+            names.forEach { fake.add(mapOf("service" to "Mail (test)", "account" to it), token(it).toString()) }
+            val accounts = Accounts(
+                store, KeyringSecrets("Mail (test)", null) { SecretService(fake.connect(), Duration.ofSeconds(1)) }, list, ContentFiles(dir), null,
+                gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            )
+            // Opened, and unlocked then.
+            assertEquals("signed-out", accounts.all().last().state)
+            fake.locked = true
+            assertEquals((names + "gone@example.org").map { it to "signed-in" }, accounts.all().map { it.email to it.state })
+            assertEquals(0, fake.asked.get())
+            // Nobody waits for a sign-in yet: nothing to say.
+            assertEquals(KeyringState.OPEN, accounts.keyringState)
+        }
     }
 
     @Test
@@ -322,6 +696,25 @@ class AccountsTest {
         assertNull(accounts.run(ada))
         assertNull(held.inner.get("ada@example.org"))
         assertNotNull(accounts.run(bob))
+    }
+
+    @Test
+    fun `an account whose sign-in couldn't be read at the start (a locked keyring) is started by Get new mail once it can be`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val kept = secrets.get("ada@example.org")!!
+        secrets.delete("ada@example.org")
+        // The next start, with the keyring locked.
+        val next = accounts()
+        next.startAll()
+        assertNull(next.run(ada))
+        assertEquals(mapOf("ada@example.org" to SyncProblem.SIGN_IN), next.checkNow())
+        secrets.put("ada@example.org", kept)
+        next.checkNow()
+        val run = assertNotNull(next.run(ada))
+        next.checkNow()
+        assertTrue(run === next.run(ada))
     }
 
     @Test

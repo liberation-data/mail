@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import svc from './service.cjs'
 
-const { exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, serviceCommand, serviceReady, serviceStatus, signInFromError, stopChild, waitForService } = svc
+const { MICROSOFT_CLIENT_FILE, OAUTH_CLIENT_FILE, exitedBeforeAnswer, findRunning, freePort, holders, installDistJars, javaVersion, jvmOptions, mailCommand, outputTail, paths, refusedIn, serviceCommand, serviceReady, serviceStatus, signInFromAccounts, signInPage, signInQuestion, stopChild, stopRequest, waitForService } = svc
 
 const scratch = () => mkdtempSync(join(tmpdir(), 'mail-electron-'))
 
@@ -44,12 +44,76 @@ describe('paths', () => {
   })
 })
 
-describe('signInFromError', () => {
-  it('reads a refused refresh or a 401 as expired, and anything else as nothing to say', () => {
-    expect(signInFromError('IllegalStateException: Refreshing the OAuth token failed: HTTP 400 invalid_grant').state).toBe('expired')
-    expect(signInFromError('09:00:01 Sync failed: GmailException: HTTP 401 on /profile').state).toBe('expired')
-    expect(signInFromError('Sync failed: IOException: Connection reset')).toBeNull()
-    expect(signInFromError(null)).toBeNull()
+const refusedAda = { email: 'ada@example.org', provider: 'gmail', state: 'refused' }
+
+describe('signInFromAccounts', () => {
+  it('is signed in with any account that gets mail, one refused for sending only too', () => {
+    expect(signInFromAccounts([{ email: 'a@example.org', state: 'send-refused' }])).toEqual({ state: 'signed-in', reason: null, refused: [] })
+    expect(signInFromAccounts([{ email: 'a@example.org', state: 'signed-in' }, { email: 'b@example.org', state: 'signed-out' }]).state).toBe('signed-in')
+  })
+
+  it('is expired with an account the service says is refused, whatever the others are, and names it', () => {
+    const { state, refused } = signInFromAccounts([{ email: 'b@example.org', state: 'signed-in' }, refusedAda])
+    expect(state).toBe('expired')
+    expect(refused).toEqual([{ email: 'ada@example.org', provider: 'gmail' }])
+  })
+
+  it('is signed out with none, or only signed-out ones', () => {
+    for (const none of [[], undefined, [{ email: 'a@example.org', state: 'signed-out' }]]) expect(signInFromAccounts(none).state).toBe('signed-out')
+  })
+})
+
+describe('signInPage', () => {
+  it('opens only the provider’s own sign-in page, over HTTPS', () => {
+    expect(signInPage('https://accounts.google.com/o/oauth2/v2/auth?x=1', 'google')).toBe('https://accounts.google.com/o/oauth2/v2/auth?x=1')
+    expect(signInPage('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1', 'microsoft')).toBe('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?x=1')
+    // Another provider's page, a look-alike, plain HTTP, or nothing a URL: not opened.
+    expect(signInPage('https://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'google')).toBeNull()
+    expect(signInPage('https://accounts.google.com/o/oauth2/v2/auth', 'microsoft')).toBeNull()
+    expect(signInPage('https://login.microsoftonline.com.example.org/authorize', 'microsoft')).toBeNull()
+    expect(signInPage('http://login.microsoftonline.com/common/oauth2/v2.0/authorize', 'microsoft')).toBeNull()
+    expect(signInPage('not a url', 'microsoft')).toBeNull()
+    expect(signInPage(undefined, 'google')).toBeNull()
+  })
+})
+
+describe('refusedIn', () => {
+  it('reads the accounts’ states, never an error’s words', () => {
+    const lastError = 'IllegalStateException: Refreshing the OAuth token failed: HTTP 503'
+    expect(refusedIn({ lastError, accounts: [{ account: 'Ada@example.org', state: 'signed-in', lastError }, { account: null, state: null }] })).toEqual([])
+    expect(refusedIn({ accounts: [{ account: 'Ada@example.org', state: 'refused' }, { account: 'b@example.org', state: 'send-refused' }] })).toEqual(['ada@example.org'])
+  })
+
+  it('is null from a service from before it said them', () => {
+    expect(refusedIn({ lastError: 'invalid_grant', accounts: [{ account: 'ada@example.org', lastError: 'invalid_grant' }] })).toBeNull()
+    expect(refusedIn({ lastError: null })).toBeNull()
+  })
+})
+
+describe('signInQuestion', () => {
+  it('names the account and whose server turned it away, and leads to Settings', () => {
+    expect(signInQuestion([refusedAda])).toEqual({
+      type: 'info',
+      message: 'Sign in to ada@example.org again',
+      detail: 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. The mail already on this computer is still shown.\n\nChoose Sign in again under this account in Settings › Accounts.',
+      buttons: ['Open Settings', 'Not now'],
+      defaultId: 0,
+      cancelId: 1,
+    })
+    expect(signInQuestion([{ ...refusedAda, provider: 'imap' }]).detail).toMatch(/^Its server turned down Mail’s password, so no new mail comes in\./)
+    expect(signInQuestion([{ ...refusedAda, provider: 'microsoft' }]).detail).toMatch(/^Microsoft no longer accepts Mail’s sign-in, so no new mail comes in\./)
+  })
+
+  it('says one from GNOME is signed in to again there', () => {
+    const { refused } = signInFromAccounts([{ email: 'bo@example.net', state: 'refused', provider: 'imap', gnome: true }])
+    expect(signInQuestion(refused).detail).toBe('Its server turned down the password GNOME has, so no new mail comes in. The mail already on this computer is still shown.\n\nSign in to it again in GNOME’s Settings, under Online Accounts.')
+    expect(signInQuestion([refusedAda, ...refused]).detail).toMatch(/Settings › Accounts says under each account how to sign in again\.$/)
+  })
+
+  it('asks once for several', () => {
+    const { message, detail } = signInQuestion([refusedAda, { email: 'b@example.org', provider: 'imap' }])
+    expect(message).toBe('Sign in to 2 accounts again')
+    expect(detail).toBe('No new mail comes in for ada@example.org and b@example.org, as their servers no longer accept Mail’s sign-in. The mail already on this computer is still shown.\n\nChoose Sign in again under each account in Settings › Accounts.')
   })
 })
 
@@ -87,6 +151,34 @@ describe('serviceCommand', () => {
     expect(env.MAIL_SERVICE_SECRET).toBeUndefined()
     // The run's secret goes to the service it starts, for its sends.
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, secret: 'abc' }).env.MAIL_SERVICE_SECRET).toBe('abc')
+  })
+
+  it('passes the installer’s own OAuth client to the service when the staged service has one (#40)', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    const bundled = env => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, version: () => 25 }).env
+    // None staged (a dry run without the secret, or a build from source): nothing passed.
+    expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBeUndefined()
+    // The variable is the app's own: one from the app's environment never reaches the service.
+    expect(bundled({ MAIL_BUNDLED_OAUTH_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_OAUTH_CLIENT).toBeUndefined()
+    writeFileSync(join(root, 'service', OAUTH_CLIENT_FILE), '{"installed":{"client_id":"made-up.apps.googleusercontent.com","client_secret":"made-up"}}')
+    expect(bundled({}).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
+    expect(bundled({ MAIL_BUNDLED_OAUTH_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_OAUTH_CLIENT).toBe(join(root, 'service', 'oauth-client.json'))
+    // A person's own client (MAIL_OAUTH_CLIENT) still goes to the service, which tries it first.
+    expect(bundled({ MAIL_OAUTH_CLIENT: '/mine.json' })).toMatchObject({ MAIL_OAUTH_CLIENT: '/mine.json', MAIL_BUNDLED_OAUTH_CLIENT: join(root, 'service', 'oauth-client.json') })
+  })
+
+  it('passes the installer’s Microsoft client the same way, and none from outside (#217)', () => {
+    const root = scratch()
+    mkdirSync(join(root, 'service', 'lib'), { recursive: true })
+    writeFileSync(join(root, 'service', 'classpath.txt'), 'mail-service.jar\n')
+    const bundled = env => serviceCommand({ env, roots: [root], port: 6000, parentPid: 42, version: () => 25 }).env
+    expect(bundled({}).MAIL_BUNDLED_MICROSOFT_CLIENT).toBeUndefined()
+    expect(bundled({ MAIL_BUNDLED_MICROSOFT_CLIENT: '/elsewhere.json' }).MAIL_BUNDLED_MICROSOFT_CLIENT).toBeUndefined()
+    writeFileSync(join(root, 'service', MICROSOFT_CLIENT_FILE), '{"client_id":"00000000-0000-0000-0000-000000000000"}')
+    expect(bundled({}).MAIL_BUNDLED_MICROSOFT_CLIENT).toBe(join(root, 'service', 'microsoft-client.json'))
+    expect(bundled({ MAIL_MICROSOFT_CLIENT: '/mine.json' })).toMatchObject({ MAIL_MICROSOFT_CLIENT: '/mine.json', MAIL_BUNDLED_MICROSOFT_CLIENT: join(root, 'service', 'microsoft-client.json') })
   })
 
   it('keeps an installed app’s sign-ins in the keyring: MAIL_SECRETS=file only from source or in an end-to-end run', () => {
@@ -151,6 +243,16 @@ describe('serviceCommand', () => {
     expect(zgc.at(-1)).toBe('-XX:+UseZGC')
   })
 
+  it('writes the JVM’s crash report to the crash folder it is given, before MAIL_JAVA_OPTS, and nowhere set without one (#297)', () => {
+    const { args } = serviceCommand({ env: { MAIL_JAVA_OPTS: '-XX:ErrorFile=/elsewhere/%p.log' }, roots: [staged('25')], port: 6000, parentPid: 42, crashDir: '/logs' })
+    const jvm = jvmArgs(args)
+    expect(jvm[0]).toBe(`-XX:ErrorFile=${join('/logs', 'hs_err_pid%p.log')}`)
+    expect(jvm.at(-3)).toBe('-XX:ErrorFile=/elsewhere/%p.log')
+    expect(jvmArgs(serviceCommand({ env: {}, roots: [staged('25')], port: 6000, parentPid: 42 }).args).some(a => a.startsWith('-XX:ErrorFile'))).toBe(false)
+    // A % of the folder's own isn't taken for the pid's.
+    expect(jvmArgs(serviceCommand({ env: {}, roots: [staged('25')], port: 6000, parentPid: 42, crashDir: '/100%p' }).args)[0]).toBe(`-XX:ErrorFile=${join('/100%%p', 'hs_err_pid%p.log')}`)
+  })
+
   // The terminal launcher (service/build.gradle.kts, from package.json's mailService.jvm.memory) gets the same flags.
   const launcher = new URL('../service/build/install/mail-service/bin/mail-service', import.meta.url)
   // Only a launcher built since the list and the Gradle script last changed says anything: an older one is stale.
@@ -167,6 +269,13 @@ describe('serviceCommand', () => {
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, platform: 'linux' }).env.MALLOC_ARENA_MAX).toBe('2')
     expect(serviceCommand({ env: { MALLOC_ARENA_MAX: '4' }, roots: [root], port: 6000, parentPid: 42, platform: 'linux' }).env.MALLOC_ARENA_MAX).toBe('4')
     expect(serviceCommand({ env: {}, roots: [root], port: 6000, parentPid: 42, platform: 'darwin' }).env.MALLOC_ARENA_MAX).toBeUndefined()
+  })
+
+  it('says what to do when Java is too old, rather than start it; one whose version it can’t read is tried', () => {
+    const command = version => () => serviceCommand({ env: { MAIL_JAVA: '/old/bin/java' }, roots: [staged('25')], port: 6000, parentPid: 42, version: () => version })
+    expect(command(17)).toThrow('/old/bin/java is Java 17. Mail needs Java 21 or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.')
+    expect(command(21)).not.toThrow()
+    expect(command(null)).not.toThrow()
   })
 
   it('says how to build the service when there is none', () => {
@@ -324,6 +433,12 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(exitedBeforeAnswer({ code: null, signal: 'SIGKILL', port: 6000, output: '' })).toBe('The Mail service exited (SIGKILL) before it answered on port 6000')
   })
 
+  it('says first what to do when another program holds the database', () => {
+    const output = 'Exception in thread "main" org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked (database is locked)'
+    expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output }))
+      .toBe(`Another program is using Mail’s database. Close it, then try again.\nThe Mail service exited (code 1) before it answered on port 6000. It said:\n${output}`)
+  })
+
   it('puts a service’s last output in the error the wait fails with, as main.cjs wires them', async () => {
     const port = await freePort()
     const child = spawn(process.execPath, ['-e', 'console.log("Starting"); console.error("Exception in thread \\"main\\" java.lang.UnsupportedOperationException\\n\\tat java.base/java.nio.file.Files.setPosixFilePermissions(Unknown Source)"); process.exit(1)'], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -372,17 +487,6 @@ describe('findRunning', () => {
     const older = (req, res) => (req.url === '/api/ready' ? ((res.statusCode = 404), res.end()) : mailService()(req, res))
     url = await listen(older)
     expect((await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve(new URL(url).port) })).reuse).toMatchObject({ pid: 12, url, status: { running: false } })
-  }, 20000)
-
-  it('still carries a reused serve’s lastError, so an expired sign-in shows, though its ready check names none', async () => {
-    const lastError = 'Refreshing the OAuth token failed: HTTP 400 invalid_grant'
-    const url = await listen(mailService({ ...STATUS, lastError }))
-    const serve = async () => ['java', 'org.liberationdata.mail.MainKt', 'serve', '--port', String(new URL(url).port)]
-    asked.length = 0
-    const found = await findRunning('/x/mail.db', { find: async () => [12], argsOf: serve })
-    expect(found.reuse.status.lastError).toBe(lastError)
-    // The light status: lastError without the counts.
-    expect(asked).toEqual(['/api/ready', '/api/sync/status?light=1'])
   })
 
   it('refuses a process that is not Mail, whether it answers /api/ready with 404 or with another shape', async () => {
@@ -409,8 +513,8 @@ describe('findRunning', () => {
 })
 
 describe('stopChild', () => {
-  const child = script => {
-    const c = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const child = (script, stdin = 'ignore') => {
+    const c = spawn(process.execPath, ['-e', script], { stdio: [stdin, 'pipe', 'inherit'] })
     return new Promise(resolve => c.stdout.once('data', () => resolve(c)))
   }
 
@@ -431,5 +535,47 @@ describe('stopChild', () => {
     const c = await child("process.stdout.write('up')")
     await new Promise(resolve => c.once('exit', resolve))
     await stopChild(c)
+  })
+
+  // Windows, where SIGTERM ends a process outright (#483).
+  it('lets one it can ask stop by itself, with no signal', async () => {
+    const c = await child("process.stdin.once('data', () => process.exit(7)); process.stdout.write('up')", 'pipe')
+    await stopChild(c, { graceMs: 5000, ask: async () => c.stdin.write('stop') })
+    expect([c.exitCode, c.signalCode]).toEqual([7, null])
+  })
+
+  it('ends one that can’t be asked, and one that was asked and stays', async () => {
+    const deaf = await child("process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(deaf, { graceMs: 30000, ask: () => Promise.reject(new Error('refused')) })
+    expect(deaf.signalCode).toBe('SIGTERM')
+    const stays = await child("process.stdout.write('up'); setInterval(() => {}, 1000)")
+    await stopChild(stays, { graceMs: 200, ask: async () => {} })
+    expect(stays.signalCode).toBe('SIGKILL')
+  })
+})
+
+describe('stopRequest', () => {
+  it('asks the service on Windows, with this run’s secret', async () => {
+    const got = []
+    const logged = []
+    let status = 202
+    const url = await listen((req, res) => {
+      got.push([req.method, req.url, req.headers['x-mail-secret']])
+      res.statusCode = status
+      res.end('{}')
+    })
+    const ask = stopRequest({ platform: 'win32', url, secret: 's3', log: (...said) => logged.push(said.join(' ')) })
+    await ask()
+    expect(logged).toEqual([])
+    expect(got).toEqual([['POST', '/api/stop', 's3']])
+    status = 403
+    await expect(ask()).rejects.toThrow('403')
+    expect(logged).toEqual(['The Mail service did not take the request to stop: it answered 403'])
+  })
+
+  it('is nothing elsewhere, where SIGTERM does it, or with no service answering yet', () => {
+    expect(stopRequest({ platform: 'linux', url: 'http://127.0.0.1:1', secret: 's' })).toBeNull()
+    expect(stopRequest({ platform: 'darwin', url: 'http://127.0.0.1:1', secret: 's' })).toBeNull()
+    expect(stopRequest({ platform: 'win32', url: null, secret: 's' })).toBeNull()
   })
 })

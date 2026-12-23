@@ -1,0 +1,350 @@
+/*
+ * New invitation (#238): a window in Compose's style for a meeting: what, when (a day and its times, or all day), where
+ * (a place or a meeting link), the guests (suggested from contacts, as To is), a note, and the account it goes from.
+ * GNOME Calendar can't send invitations, so Mail does: Send puts it in the Outbox, where it waits for Undo and goes
+ * once, as any message; the service writes the mail and its calendar part (an iTIP REQUEST) from what is set here. As
+ * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234). A guest that
+ * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245); so
+ * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
+ * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
+ */
+import { useEffect, useId, useRef, useState } from 'react'
+import { formatShortcut } from '@liberation-data/desk'
+import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
+import { AddressField } from './addressField'
+import { entryEnd, notAddressWords, readField } from './addresses'
+import { canSendFrom, useAccounts } from './accounts'
+import { Icon } from './icons'
+import { outbox, takenBack } from './outbox'
+import { changing } from './invites'
+import { fieldShown } from './people'
+import { playSound } from './sounds'
+import { ownAddresses } from './data'
+import { SOURCE } from './source'
+import type { NewEvent } from './source'
+import { Commands, SEND_KEY, sendKeyNamed } from './ui'
+
+/** The route a New Invitation window opens with; one taken back from the Outbox opens with `outbox:<sendId>`. */
+export const INVITE_ROUTE = 'invite'
+/** The route of a window that changes an invitation sent from Mail (#241): `invite:change:<event>`. */
+const CHANGE_ROUTE = `${INVITE_ROUTE}:change:`
+export const changeRoute = (event: string) => `${CHANGE_ROUTE}${event}`
+export const inviteRoute = (route: string | undefined): boolean => route === INVITE_ROUTE || Boolean(route?.startsWith(CHANGE_ROUTE))
+/** The event the window at [route] changes, one taken back from the Outbox too; null for a new invitation. */
+export const changedBy = (route: string): string | null => {
+  const from = route.startsWith('outbox:') ? takenBack.get(route.slice(7))?.route : route
+  return from?.startsWith(CHANGE_ROUTE) ? from.slice(CHANGE_ROUTE.length) : null
+}
+/** Beside Send while the accounts aren't known yet, as Mail starts. */
+const WAITING = 'Getting your accounts…'
+export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
+
+/** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
+export interface InviteForm {
+  readonly summary: string
+  readonly allDay: boolean
+  readonly date: string
+  readonly start: string
+  readonly end: string
+  /** All day: the last day. */
+  readonly lastDay: string
+  readonly location: string
+  readonly guests: string
+  readonly note: string
+}
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const dateText = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+const timeText = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`
+
+/** A new meeting starts at the next whole hour, for an hour; one that wouldn't end by midnight (from 10 pm), at 9 the next morning. */
+export function startingForm(now: Date = new Date()): InviteForm {
+  let start = new Date(now)
+  start.setMinutes(0, 0, 0)
+  start.setHours(start.getHours() + 1)
+  if (start.getDate() !== now.getDate() || start.getHours() >= 23) start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)
+  const end = new Date(start.getTime() + 3_600_000)
+  return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '' }
+}
+
+/**
+ * The most guests the service sends an invitation to (Organised.MAX_GUESTS): kept to it by the table both tests read,
+ * service/src/test/resources/invite-cases.json (InviteCasesTest.kt, newInvite.dom.test.tsx), as its words are.
+ */
+export const MAX_GUESTS = 100
+export const NO_GUESTS = 'Add someone to invite.'
+export const tooManyWords = (guests: number): string => `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out ${guests - MAX_GUESTS}.`
+
+/** An address to compare, as the service compares them (Invites.normal): lower case; at Gmail, dots and a +tag before the @ ignored. */
+export function sameAddress(email: string): string {
+  const e = email.trim().toLowerCase()
+  const at = e.lastIndexOf('@')
+  const local = at < 0 ? e : e.slice(0, at)
+  const domain = at < 0 ? e : e.slice(at + 1)
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return e
+  return `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com`
+}
+
+/** Who an invitation goes to, as the service plans it (Organised.plan): Guests' addresses, [own] (the From account's) left out. */
+export function invitedOf(guests: string, own: readonly string[]): readonly string[] {
+  const mine = new Set(own.map(sameAddress))
+  return readField(guests).emails.filter(e => !mine.has(sameAddress(e)))
+}
+
+/** Minutes since midnight of a `08:30`; null for anything else. */
+const minutes = (t: string): number | null => {
+  const m = /^(\d{2}):(\d{2})$/.exec(t)
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null
+}
+const asTime = (n: number) => `${pad(Math.floor(n / 60))}:${pad(n % 60)}`
+
+/** A new start, the meeting keeping its length; an end that would pass midnight stops at 23:59. */
+export function moveStart(form: InviteForm, start: string): InviteForm {
+  const was = minutes(form.start)
+  const end = minutes(form.end)
+  const now = minutes(start)
+  if (was === null || end === null || now === null || end <= was) return { ...form, start }
+  return { ...form, start, end: asTime(Math.min(now + (end - was), 23 * 60 + 59)) }
+}
+
+/**
+ * What stops it going, by field, in words beside the field: nothing to call it, a guest that isn't an address (read by
+ * the service's rule, as Compose's To is), no guests (nothing typed, commas alone, or only [own], the From account's
+ * addresses, #262), more guests than the service sends to, an end not after its start, no day.
+ */
+export function formProblems(f: InviteForm, own: readonly string[] = []): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
+  const out: Record<string, string> = {}
+  if (!f.summary.trim()) out.summary = 'Add what the meeting is.'
+  const guests = readField(f.guests)
+  if (guests.bad.length) out.guests = notAddressWords(guests.bad)
+  else {
+    const invited = invitedOf(f.guests, own).length
+    if (!invited) out.guests = NO_GUESTS
+    else if (invited > MAX_GUESTS) out.guests = tooManyWords(invited)
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) out.date = 'Choose the day.'
+  if (f.allDay) {
+    if (f.lastDay && /^\d{4}-\d{2}-\d{2}$/.test(f.lastDay) && f.lastDay < f.date) out.lastDay = 'The last day is before the first. Choose a later one.'
+  } else {
+    const s = minutes(f.start)
+    const e = minutes(f.end)
+    if (s === null) out.start = 'Choose when it starts.'
+    if (e === null) out.end = 'Choose when it ends.'
+    else if (s !== null && e <= s) out.end = 'It ends before it starts. Choose a later time.'
+  }
+  return out
+}
+
+/** The meeting as the service takes it ([NewEvent]), in [zone], the person's own. */
+export function eventOf(f: InviteForm, zone: string = Intl.DateTimeFormat().resolvedOptions().timeZone): NewEvent {
+  return {
+    summary: f.summary.trim(),
+    date: f.date,
+    ...(f.allDay ? { allDay: true, ...(f.lastDay && f.lastDay !== f.date ? { endDate: f.lastDay } : {}) } : { start: f.start, end: f.end }),
+    ...(zone ? { zone } : {}),
+    ...(f.location.trim() ? { location: f.location.trim() } : {}),
+    ...(f.note.trim() ? { note: f.note.trim() } : {}),
+  }
+}
+
+/** The form an invitation taken back from the Outbox was sent with. */
+export function formOf(event: NewEvent, guests: string): InviteForm {
+  return {
+    summary: event.summary,
+    allDay: event.allDay === true,
+    date: event.date,
+    start: event.start ?? '09:00',
+    end: event.end ?? '10:00',
+    lastDay: event.endDate ?? event.date,
+    location: event.location ?? '',
+    guests,
+    note: event.note ?? '',
+  }
+}
+
+/** Whether two say the same meeting to the same guests: then there is nothing to send, or nothing was changed. */
+const sameMeeting = (a: NewEvent, aGuests: string, b: NewEvent, bGuests: string): boolean => {
+  const words = (e: NewEvent, guests: string) =>
+    JSON.stringify([e.summary, e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.location ?? '', e.note ?? '', readField(guests).emails.map(sameAddress).sort()])
+  return words(a, aGuests) === words(b, bGuests)
+}
+
+export function NewInvitation() {
+  const [route] = useWindowRoute()
+  const id = useWindowId()
+  const desk = useDesk()
+  // Undo Send, or Edit on one not sent: as it was, with its send id, so it still goes once.
+  const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
+  // One sent already, being changed (#241): as it is now, its times in its own zone, from the account that sent it.
+  const [change] = useState(() => {
+    const event = changedBy(route)
+    return event === null ? undefined : changing.get(event)
+  })
+  const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
+  const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
+  const accounts = useAccounts()
+  const senders = SOURCE === 'service' ? (accounts?.accounts.filter(canSendFrom) ?? []) : []
+  const [from, setFrom] = useState<string | null>(() => restored?.message.account ?? change?.account ?? null)
+  const fromNow = from ?? senders[0]?.email ?? null
+  // Until the accounts are known, neither is whose addresses aren't guests: Send waits for them (#275).
+  const waiting = SOURCE === 'service' && !accounts
+  // Who isn't a guest (#262): the From account's own address and its aliases, as the service leaves out; with no account to go from
+  // (the made-up mail), the addresses Mail calls "me".
+  const own = fromNow ? [fromNow, ...(accounts?.accounts.find(a => a.email === fromNow)?.aliases ?? [])] : [...ownAddresses()]
+  const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
+  // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
+  const [pressed, setPressed] = useState(false)
+  /*
+   * The guests that weren't addresses as Send was last pressed, and how many times it has been (#245): as in Compose,
+   * what is said beside Guests names only those still there, so an entry being typed isn't called wrong mid-word, and
+   * the keyboard goes to the end of the first, so the list of people comes for it again.
+   */
+  const [notAddresses, setNotAddresses] = useState<{ readonly bad: readonly string[]; readonly told: number }>({ bad: [], told: 0 })
+  useEffect(() => {
+    if (!pressed) return
+    const { guests, ...rest } = formProblems(form, own)
+    const bad = readField(form.guests).bad
+    const still = notAddresses.bad.filter(entry => bad.includes(entry))
+    // Lifted for good, as Compose's: one changed, then typed back, isn't said again until Send is pressed.
+    if (still.length < notAddresses.bad.length) setNotAddresses(was => ({ ...was, bad: still }))
+    setShown(still.length ? { ...rest, guests: notAddressWords(still) } : bad.length ? rest : { ...rest, ...(guests ? { guests } : {}) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form, pressed, notAddresses.bad, own.join()])
+  const guestsField = useRef<HTMLInputElement>(null)
+  const [said, setSaid] = useState('')
+  // Send pressed on a change that changes nothing (#241): said, until something is.
+  const [unchanged, setUnchanged] = useState(false)
+  useEffect(() => setUnchanged(false), [form])
+  useEffect(() => {
+    const input = guestsField.current
+    const entry = notAddresses.bad[0]
+    if (!notAddresses.told || !input || entry === undefined) return
+    // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
+    setSaid(document.activeElement === input ? notAddressWords(notAddresses.bad) : '')
+    input.focus()
+    const end = entryEnd(input.value, entry)
+    input.setSelectionRange(end, end)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notAddresses.told])
+  /*
+   * Guests all addresses but no one to invite (only the From account's own) or too many (#262): as for one that isn't
+   * an address, the keyboard goes to the end of Guests, and what is wrong is read out if it is there already.
+   */
+  const [guestsTold, setGuestsTold] = useState<{ readonly words: string; readonly told: number }>({ words: '', told: 0 })
+  useEffect(() => {
+    const input = guestsField.current
+    if (!guestsTold.told || !input) return
+    setSaid(document.activeElement === input ? guestsTold.words : '')
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [guestsTold])
+  useWindowNote(form.summary.trim() || undefined)
+  const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
+  const fromLabel = (email: string) => {
+    const name = senders.find(a => a.email === email)?.name
+    return name ? `${name} <${email}>` : email
+  }
+  const what = useRef<HTMLInputElement>(null)
+  const noteId = useId()
+  useEffect(() => what.current?.focus(), [])
+
+  const close = () => {
+    if (id) desk.close(id)
+  }
+  // The window came back without what it was changing, or what was taken back into it (the page started again): never a
+  // new invitation in its place.
+  const lost = route.startsWith('outbox:') ? !restored : changedBy(route) !== null && !change
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => void (lost && close()), [lost])
+
+  // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
+  const fromFixed = Boolean(restored?.maybe)
+  const zone = change?.event.zone
+  const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
+
+  const send = () => {
+    if (waiting) return
+    setPressed(true)
+    const problems = formProblems(form, own)
+    setShown(problems)
+    const { emails, bad } = readField(form.guests)
+    if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
+    else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
+    if (Object.keys(problems).length) return
+    const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
+    // Once a try of it may have gone, it is sent all the same: the guests may have what that said.
+    if (change && !fromFixed && !change.unsure && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
+    playSound('sent')
+    takenBack.delete(sendId.current)
+    outbox.add({
+      message: {
+        to: form.guests,
+        subject: `${change ? 'Updated invitation' : 'Invitation'}: ${event.summary}`,
+        text: '',
+        html: '',
+        sendId: sendId.current,
+        event,
+        ...(change ? { change: change.version } : {}),
+        ...(fromNow ? { account: fromNow } : {}),
+      },
+      route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
+      toShown: fieldShown(form.guests),
+      tries: restored?.tries ?? 0,
+      ...(restored?.maybe ? { maybe: true } : {}),
+    })
+    close()
+  }
+
+  // Message › Send and its key (#234), as in Compose: what pressing Send does.
+  useCommand(Commands.send, send)
+
+  return (
+    <form
+      className="compose new-invite"
+      onSubmit={e => {
+        e.preventDefault()
+        send()
+      }}
+      // Return in a field never sends (#233): Send is the form's button, and the browser would press it.
+      onKeyDown={e => {
+        if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing && e.keyCode !== 229) e.preventDefault()
+      }}
+    >
+      <div className="compose-fields invite-fields">
+        {!change && !fromFixed && senders.length > 1 && fromNow && (
+          <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
+        )}
+        <TextField ref={what} label="What" value={form.summary} onChange={e => set('summary', e.target.value)} placeholder="Planning" error={shown.summary} />
+        <div className="invite-times">
+          <div className="invite-when-fields">
+            <TextField label={form.allDay ? 'First day' : 'Date'} type="date" value={form.date} onChange={e => setForm(f => ({ ...f, date: e.target.value, lastDay: f.lastDay < e.target.value ? e.target.value : f.lastDay }))} error={shown.date} />
+            {form.allDay ? (
+              <TextField label="Last day" type="date" value={form.lastDay} min={form.date} onChange={e => set('lastDay', e.target.value)} error={shown.lastDay} />
+            ) : (
+              <>
+                <TextField label="Start" type="time" value={form.start} onChange={e => setForm(f => moveStart(f, e.target.value))} error={shown.start} />
+                <TextField label="End" type="time" value={form.end} onChange={e => set('end', e.target.value)} error={shown.end} />
+              </>
+            )}
+          </div>
+          {elsewhere && <p className="invite-zone">{elsewhere}</p>}
+        </div>
+        <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
+        <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
+        <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
+        <div className="desk-field invite-note">
+          <label htmlFor={noteId} className="desk-label">Note</label>
+          <textarea id={noteId} className="desk-input" rows={4} value={form.note} onChange={e => set('note', e.target.value)} />
+        </div>
+      </div>
+      <div className="compose-foot">
+        <span className="visually-hidden" role="status">{said}</span>
+        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : ''}</span>
+        <span className="grow" />
+        <Button onClick={close}>Cancel</Button>
+        {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}
+        <Button type="submit" icon={<Icon name="sent" />} title={`Send (${formatShortcut(SEND_KEY)})`} aria-keyshortcuts={sendKeyNamed()} disabled={waiting}>Send</Button>
+      </div>
+    </form>
+  )
+}

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ME } from './data'
+import { addPeople, ME } from './data'
+import { replyRecipients } from './compose'
+import { draftFromElsewhere } from './drafts'
 import { SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
@@ -26,6 +28,33 @@ describe('the Mail service as a source', () => {
     expect(SOURCE).toBe('fake')
   })
 
+  it('gives a message its Reply-To, and Reply all keeps To and Cc apart, none of your addresses in either (#272)', () => {
+    const ada = { email: 'ada@example.org', name: 'Ada' }
+    const bo = { email: 'bo@example.net', name: 'Bo' }
+    const cy = { email: 'cy@example.net', name: null }
+    const alias = { email: 'Me.Too@Example.com', name: 'Me' }
+    const at = '2026-12-15T09:00:00Z'
+    const page = (messages: ThreadJson['messages']) =>
+      toThreads([{ me: 'me@example.com', mine: ['me@example.com', 'me.too@example.com'], threads: [thread({ messages })], next: null }])
+    const asked = (messages: ThreadJson['messages']) => {
+      const { threads, people } = page(messages)
+      addPeople(people)
+      return threads[0]!
+    }
+    // Sent to you and Bo, Cc you (by your other address) and Cy, Reply-To a list.
+    const t = asked([{ id: 'm1', from: ada, to: [{ email: 'me@example.com', name: null }, bo], cc: [alias, cy], replyTo: [{ email: 'List@Example.org', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(t.messages[0]!.replyTo).toEqual(['list@example.org'])
+    expect(replyRecipients('replyAll', t)).toEqual({ to: 'list@example.org, bo@example.net', cc: 'cy@example.net' })
+    expect(replyRecipients('reply', t)).toEqual({ to: 'list@example.org', cc: '' })
+    // None: no Reply-To, so the sender.
+    const plain = asked([{ id: 'm1', from: ada, to: [bo], cc: [alias, cy], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(plain.messages[0]).not.toHaveProperty('replyTo')
+    expect(replyRecipients('replyAll', plain)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
+    // Your own sent message, from your other address: its To and its Cc as they were; one in both stays in To.
+    const own = asked([{ id: 'm1', from: alias, to: [ada, bo], cc: [bo, cy, { email: 'me@example.com', name: null }], at, snippet: 'Ride?', subject: 'Ride', hasAttachments: false }])
+    expect(replyRecipients('replyAll', own)).toEqual({ to: 'ada@example.org, bo@example.net', cc: 'cy@example.net' })
+  })
+
   it("gives the UI's threads: the account is ME, people by address, bodies are snippets", () => {
     const { threads, people } = toThreads([{ me: 'me@example.com', threads: [thread({})], next: null }])
     expect(threads).toHaveLength(1)
@@ -45,6 +74,18 @@ describe('the Mail service as a source', () => {
     const turned = toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...thread({}).messages[1]!, from: { email: 'x@evil.test', name: 'paypal\u202Emoc.' } }] })], next: null }])
     expect(turned.threads[0]!.messages[0]!.fromName).toBe('paypalmoc.')
     expect(turned.people.find(p => p.id === 'x@evil.test')?.name).toBe('paypalmoc.')
+  })
+
+  it("a draft made elsewhere keeps its own subject and addresses, the account's own too: Compose writes to them", () => {
+    const m = { ...thread({}).messages[0]!, to: [{ email: 'Me@example.com', name: 'Me' }, { email: 'ada@example.org', name: 'Ada' }], subject: null, draft: true }
+    const [t] = toThreads([{ me: 'me@example.com', threads: [thread({ subject: null, messages: [m, { ...m, id: 'm3', draft: undefined }] })], next: null }]).threads
+    expect(t!.messages[0]).toMatchObject({ draft: true, written: { subject: '', to: 'Me@example.com, ada@example.org', cc: 'bo@example.net' } })
+    expect(t!.messages[1]).not.toHaveProperty('written')
+    expect(t!.messages[0]!.written).not.toHaveProperty('answers')
+    // The message it is a reply to, as the service names it.
+    const answers = { id: 'gmail:me@example.com:m:1', thread: 'gmail:me@example.com:t:1' }
+    expect(toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...m, answers }] })], next: null }]).threads[0]!.messages[0]!.written?.answers).toEqual(answers)
+    expect(draftFromElsewhere('m1', { thread: t!, message: t!.messages[0]! })).toMatchObject({ to: 'Me@example.com, ada@example.org', cc: 'bo@example.net', subject: '' })
   })
 
   it('takes each thread once across places, and leaves out what no list shows', () => {
@@ -116,7 +157,7 @@ const fakeFetch = (routes: Record<string, (url: string) => unknown>) => {
   return { f, asked }
 }
 
-const page = (ids: string[], next: number | null, over: Partial<ThreadJson> = {}): ThreadsJson => ({
+const page = (ids: string[], next: string | null, over: Partial<ThreadJson> = {}): ThreadsJson => ({
   me: 'me@example.com',
   threads: ids.map(id => thread({ id, ...over, messages: thread({}).messages.map(m => ({ ...m, id: `${id}-${m.id}` })) })),
   next,
@@ -132,15 +173,28 @@ describe('the service, live', () => {
     store = await import('./store')
   })
 
+  it('hands a page\'s end back whole, whatever its thread\'s id holds (an address with a +, a &)', async () => {
+    const cursor = '1000:gmail:ada+work&co@example.org:t:1'
+    const { f, asked } = fakeFetch({
+      [`/api/threads?place=inbox&limit=100&before=${encodeURIComponent(cursor)}`]: () => page(['old1'], null),
+      '/api/threads?place=inbox': url => (url.includes('before=') ? page([], null) : page(['new1'], cursor)),
+      '/api/threads?place=': () => page([], null),
+    })
+    await source.loadFromService(f)
+    await source.loadMore('inbox', f)
+    expect(store.threadById('old1')).toBeDefined()
+    expect(asked.filter(u => u.includes('before='))).toEqual([`/api/threads?place=inbox&limit=100&before=${encodeURIComponent(cursor)}`])
+  })
+
   it('loads the first page of each place, then the next as a list is scrolled, once at a time', async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1', 'old2'], null),
-      '/api/threads?place=inbox': () => page(['new1'], 1000),
+      '/api/threads?place=inbox': () => page(['new1'], '1000'),
       '/api/threads?place=': () => page([], null),
     })
     expect(await source.loadFromService(f)).toBe(true)
     expect(store.threadById('new1')).toBeDefined()
-    expect(source.placeState('inbox')).toMatchObject({ next: 1000, total: 250 })
+    expect(source.placeState('inbox')).toMatchObject({ next: '1000', total: 250 })
     // Scrolling fires often: one request, however many times it is asked while one runs.
     await Promise.all([source.loadMore('inbox', f), source.loadMore('inbox', f)])
     expect(asked.filter(u => u.includes('before=')).length).toBe(1)
@@ -180,7 +234,7 @@ describe('the service, live', () => {
     const trashAsked = new Promise<void>(r => (trashAnswers = r))
     const { f: quick } = fakeFetch({
       '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], null),
-      '/api/threads?place=inbox': () => page(['new1'], 1000),
+      '/api/threads?place=inbox': () => page(['new1'], '1000'),
       '/api/threads?place=': () => page([], null),
       '/api/search': () => ({ hits: [{ thread: page(['found'], null).threads[0], matched: [] }] }),
     })
@@ -190,7 +244,7 @@ describe('the service, live', () => {
     }) as typeof fetch
     store.replaceThreads([])
     const loading = source.loadFromService(f)
-    await vi.waitFor(() => expect(source.placeState('inbox')).toMatchObject({ next: 1000 }))
+    await vi.waitFor(() => expect(source.placeState('inbox')).toMatchObject({ next: '1000' }))
     // The Inbox scrolled to its end before Trash answered: its next page is asked for, and its cursor moves on.
     await source.loadMore('inbox', f)
     await source.searchService({ topic: ['found'] } as never, new Set(), f).catch(() => {})
@@ -230,13 +284,45 @@ describe('the service, live', () => {
   it('keeps each account’s count of a place, for its mailboxes under it in the sidebar', async () => {
     const { f } = fakeFetch({
       '/api/threads?place=inbox&limit=100&before=1000': () => ({ ...page(['old1'], null), totals: { 'ada@example.org': 3, 'bob@example.org': 2 } }),
-      '/api/threads?place=inbox': () => ({ ...page(['new1'], 1000), totals: { 'ada@example.org': 2, 'bob@example.org': 1 } }),
+      '/api/threads?place=inbox': () => ({ ...page(['new1'], '1000'), totals: { 'ada@example.org': 2, 'bob@example.org': 1 } }),
       '/api/threads?place=': () => page([], null),
     })
     await source.loadFromService(f)
     expect(source.placeState('inbox')?.totals).toEqual({ 'ada@example.org': 2, 'bob@example.org': 1 })
     await source.loadMore('inbox', f)
     expect(source.placeState('inbox')?.totals).toEqual({ 'ada@example.org': 3, 'bob@example.org': 2 })
+  })
+
+  it('a first page down through the message Mail was left on is asked for once, at start; the place’s paging goes on after it, and past it when started again', async () => {
+    const ids = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `t${from + i}`)
+    // Rows t0 to t999, t<i> before every cursor up to i.
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=inbox': url => {
+        const q = new URL(url, 'http://mail').searchParams
+        const from = Number(q.get('before') ?? 0)
+        const to = q.has('through') ? 850 : from + 100
+        return page(ids(from, to), to < 1000 ? String(to) : null)
+      },
+      '/api/threads?place=': () => page([], null),
+    })
+    vi.stubGlobal('localStorage', { getItem: () => JSON.stringify({ place: 'inbox', threads: ['t799', 't,9'] }) })
+    try {
+      await source.loadFromService(f)
+      expect(asked[0]).toBe('/api/threads?place=inbox&limit=100&through=t799,t%2C9')
+      expect(source.placeState('inbox')).toMatchObject({ next: '850', holdsLeft: true })
+      // Its count again: the plain first page, and the rest stays.
+      await source.loadFromService(f, true)
+      expect(source.placeState('inbox')?.next).toBe('850')
+      // As changes may have been missed, the paging starts again: on past every page held, to the first with more.
+      await source.loadFromService(f, true, true)
+      expect(source.placeState('inbox')?.next).toBe('100')
+      expect(store.threadById('t849')).toBeDefined()
+      await source.loadMore('inbox', f)
+      expect([store.threadById('t899')?.id, source.placeState('inbox')?.next]).toEqual(['t899', '900'])
+      expect(asked.filter(u => u.includes('through=')).length).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('takes changes as the service sends them: new mail always, content only for threads it has', async () => {
@@ -268,6 +354,768 @@ describe('the service, live', () => {
     expect(es.close).toHaveBeenCalled()
   })
 
+  it('guests’ answers counted (#244) are told by event, and as any after the stream opens again', async () => {
+    const { f } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const told = vi.fn()
+    source.setAnswersTold(told)
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    listeners.answers!({ data: JSON.stringify({ ids: ['gmail:a@x.org:o:1'] }) })
+    expect(told).toHaveBeenLastCalledWith(['gmail:a@x.org:o:1'])
+    listeners.open!({})
+    expect(told).toHaveBeenLastCalledWith(null)
+    stop()
+  })
+
+  it('all that is held is asked for again when whose mail is the person’s changed (#275), and not for another change of an account', async () => {
+    const { f, asked } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    const before = asked.length
+    source.setAccountsTold(() => Promise.resolve(false))
+    listeners.accounts!({ data: '{}' })
+    await new Promise(r => setTimeout(r))
+    expect(asked.length).toBe(before)
+    source.setAccountsTold(() => Promise.resolve(true))
+    listeners.accounts!({ data: '{}' })
+    await vi.waitFor(() => expect(asked.slice(before).some(u => u.startsWith('/api/threads?place='))).toBe(true))
+    stop()
+  })
+
+  it('mail the service says just arrived has the sound, and nothing else does: not mail changed, nor the pages again after a drop', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+      '/api/threads?place=': () => page(['t1'], null),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const newMail = vi.fn()
+    source.connectEvents(f, () => es as unknown as EventSource, newMail)
+    listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+    listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+    listeners.error!({})
+    listeners.open!({})
+    await vi.waitFor(() => expect(store.threadById('t9')).toBeDefined())
+    expect(newMail).not.toHaveBeenCalled()
+    const before = asked.length
+    listeners.threads!({ data: JSON.stringify({ kind: 'arrived', ids: ['t9'] }) })
+    expect(newMail).toHaveBeenCalledOnce()
+    // Its threads come with their own `mail` event: nothing is asked for again.
+    expect(asked.slice(before).some(u => u.startsWith('/api/threads?ids='))).toBe(false)
+  })
+
+  it('a place’s count follows the mail that comes, though the stream never drops, and a change that could not be fetched is not lost', async () => {
+    vi.useFakeTimers()
+    try {
+      let total = 5
+      let failing = false
+      const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => {
+          if (failing) throw new Error('busy')
+          return page(decodeURIComponent(url.split('ids=')[1]!).split(','), null)
+        },
+        '/api/threads?place=': () => ({ ...page(failing ? ['t1', 'missed'] : ['t1'], null), total }),
+      })
+      await source.loadFromService(f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      total = 6
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')?.total).toBe(6)
+      // Nothing more came: nothing more is asked.
+      const before = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 5)
+      expect(asked.length).toBe(before)
+      failing = true
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['missed'] }) })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.threadById('missed')).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('missed')).toBeDefined()
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      stop()
+      const stopped = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 2)
+      expect(asked.length).toBe(stopped)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stream refused for good, as while the service is away, is opened again until it is back', async () => {
+    vi.useFakeTimers()
+    try {
+      const { f, asked } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+      await source.loadFromService(f)
+      const opened: { listeners: Record<string, (e: unknown) => void>; readyState: number; close: () => void }[] = []
+      const open = () => {
+        const listeners: Record<string, (e: unknown) => void> = {}
+        const es = { listeners, readyState: 0, close: vi.fn(), addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l) }
+        opened.push(es)
+        return es as unknown as EventSource
+      }
+      const stop = source.connectEvents(f, open)
+      // A drop: the browser asks again by itself.
+      opened[0]!.listeners.error!({})
+      await vi.advanceTimersByTimeAsync(source.REOPEN_AFTER * 3)
+      expect(opened.length).toBe(1)
+      // It got a 502: the browser gives up, Mail doesn't.
+      for (const at of [0, 1]) {
+        opened[at]!.readyState = 2
+        opened[at]!.listeners.error!({})
+        await vi.advanceTimersByTimeAsync(source.REOPEN_AFTER)
+        expect(opened.length).toBe(at + 2)
+      }
+      const before = asked.length
+      opened[2]!.listeners.open!({})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(asked.slice(before).some(u => u.startsWith('/api/threads?place=inbox'))).toBe(true)
+      opened[2]!.readyState = 2
+      opened[2]!.listeners.error!({})
+      stop()
+      await vi.advanceTimersByTimeAsync(source.REOPEN_AFTER * 3)
+      expect(opened.length).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  describe('what was missed while the stream was down (#93)', () => {
+    const setUp = (byId: (ids: string[]) => ThreadsJson | null) => {
+      const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => byId(decodeURIComponent(url.split('ids=')[1]!).split(',')),
+        '/api/threads?place=inbox': () => page(['top'], null),
+        '/api/threads?place=': () => page([], null),
+      })
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      const ids = () => asked.filter(u => u.startsWith('/api/threads?ids=')).map(u => decodeURIComponent(u.split('ids=')[1]!).split(','))
+      const drop = async () => {
+        listeners.error!({})
+        listeners.open!({})
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      return { stop, ids, drop }
+    }
+    beforeEach(() => {
+      vi.useFakeTimers()
+      store.replaceThreads([])
+      store.mergeThreads(toThreads([page(['top', 'kept', 'gone'], null)]).threads)
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+
+    it('a conversation deleted meanwhile, below the first page, leaves; the rest stay, and the first page isn’t asked for twice', async () => {
+      const { stop, ids, drop } = setUp(wanted => page(wanted.filter(id => id !== 'gone'), null))
+      await drop()
+      expect(ids()).toEqual([['kept', 'gone']])
+      expect(store.allThreads().map(t => t.id).sort()).toEqual(['kept', 'top'])
+      stop()
+    })
+
+    it('one put in the Trash here meanwhile, its saving still on its way, stays there', async () => {
+      store.setChangeSink(() => new Promise(() => {}), () => {})
+      store.moveTo(['kept'], 'trash')
+      const { stop, drop } = setUp(wanted => page(wanted, null))
+      await drop()
+      expect(store.threadById('kept')!.mailbox).toBe('trash')
+      stop()
+    })
+
+    it('no answer: nothing leaves, and they are asked for again later', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      let away = true
+      const { stop, ids, drop } = setUp(wanted => (away ? null : page(wanted.filter(id => id !== 'gone'), null)))
+      await drop()
+      expect(store.allThreads()).toHaveLength(3)
+      away = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(ids()).toHaveLength(2)
+      expect(store.threadById('gone')).toBeUndefined()
+      stop()
+    })
+
+    it('Media is told once they came too, as they replace the threads it had, an old file’s message among them', async () => {
+      const { stop, drop } = setUp(wanted => page(wanted.filter(id => id !== 'gone'), null))
+      const had: number[] = []
+      const quiet = source.subscribeMail(() => had.push(store.allThreads().length))
+      await drop()
+      await vi.advanceTimersByTimeAsync(source.MAIL_SEEN_EVERY)
+      expect(had.at(-1)).toBe(2)
+      quiet()
+      stop()
+    })
+
+    describe('more held than one request takes', () => {
+      const many = Array.from({ length: 250 }, (_, i) => `h${i}`)
+      /** Each request by id waits until `answer` lets the oldest go. */
+      const slow = () => {
+        const waiting: (() => void)[] = []
+        const { f } = fakeFetch({ '/api/threads?place=': () => page(['top'], null) })
+        const byId: string[][] = []
+        const down = { on: false }
+        const fetcher = ((url: string) => {
+          if (!url.startsWith('/api/threads?ids=')) return down.on ? Promise.reject(new TypeError('away')) : f(url)
+          const ids = decodeURIComponent(url.split('ids=')[1]!).split(',')
+          byId.push(ids)
+          return new Promise(r => waiting.push(() => r(new Response(JSON.stringify(page(ids, null))))))
+        }) as typeof fetch
+        const listeners: Record<string, (e: unknown) => void> = {}
+        const stop = source.connectEvents(fetcher, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }) as unknown as EventSource)
+        const tell = async (kind: string, e: unknown = {}) => {
+          listeners[kind]!(e)
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        const drop = async () => {
+          await tell('error')
+          await tell('open')
+        }
+        const answer = async () => {
+          waiting.shift()!()
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        return { byId, waiting, down, stop, tell, drop, answer }
+      }
+      beforeEach(() => {
+        store.replaceThreads([])
+        store.mergeThreads(toThreads([page(many, null)]).threads)
+      })
+
+      it('all are asked for, each once, but not one an event brought meanwhile', async () => {
+        const { byId, waiting, stop, tell, drop, answer } = slow()
+        await drop()
+        await tell('threads', { data: JSON.stringify({ kind: 'mail', ids: ['h249'] }) })
+        while (waiting.length) await answer()
+        expect(byId.map(ids => ids.length).sort((a, b) => a - b)).toEqual([1, 49, 100, 100])
+        expect(new Set(byId.flat())).toEqual(new Set(many))
+        stop()
+      })
+
+      it('another drop meanwhile: the later run asks for them all, and the earlier asks no more', async () => {
+        const { byId, waiting, stop, drop, answer } = slow()
+        await drop()
+        await drop()
+        while (waiting.length) await answer()
+        expect(byId.map(ids => ids.length)).toEqual([100, 100, 100, 50])
+        stop()
+      })
+
+      it('another drop meanwhile whose first pages fail: the earlier gives way, and all are asked for again later', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const { byId, waiting, down, stop, drop, answer } = slow()
+        await drop()
+        down.on = true
+        await drop()
+        await answer()
+        expect(byId).toHaveLength(1)
+        down.on = false
+        await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+        while (waiting.length) await answer()
+        expect(new Set(byId.flat())).toEqual(new Set(many))
+        expect(byId.slice(1).flat()).toHaveLength(250)
+        stop()
+      })
+
+      it('stopped meanwhile: nothing more is asked', async () => {
+        const { byId, stop, drop, answer } = slow()
+        await drop()
+        stop()
+        await answer()
+        expect(byId).toHaveLength(1)
+      })
+    })
+  })
+
+  describe('answers in order (#84)', () => {
+    /** A fetch whose answers wait until told: `answer(prefix, body)` answers the oldest request still open for it. */
+    const held = () => {
+      const open: { url: string; resolve: (r: Response) => void }[] = []
+      const asked: string[] = []
+      const f = ((input: RequestInfo | URL) =>
+        new Promise<Response>(resolve => {
+          asked.push(String(input))
+          open.push({ url: String(input), resolve })
+        })) as typeof fetch
+      const answer = async (prefix: string, body: unknown) => {
+        const at = open.findIndex(r => r.url.startsWith(prefix))
+        expect(at, `${prefix} asked for`).toBeGreaterThanOrEqual(0)
+        const [r] = open.splice(at, 1)
+        r!.resolve(new Response(JSON.stringify(body), { status: 200 }))
+        await settle()
+      }
+      /** The first pages still asked for, the Inbox's as given and the others empty. */
+      const pages = async (inbox: ThreadsJson) => {
+        await answer('/api/threads?place=inbox&limit=100', inbox)
+        for (const r of open.filter(x => /place=(?!inbox)/.test(x.url))) await answer(r.url, page([], null))
+      }
+      return { f, asked, answer, pages }
+    }
+    const settle = () => new Promise(r => setTimeout(r, 0))
+    const stream = (f: typeof fetch) => {
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource, () => {})
+      const tell = (kind: string) => (...ids: string[]) => listeners.threads!({ data: JSON.stringify({ kind, ids }) })
+      return { listeners, stop, mail: tell('mail'), filled: tell('content') }
+    }
+    const there = (id: string) => store.threadById(id)
+    beforeEach(() => store.replaceThreads([]))
+
+    it('a first page asked for before a change was made and saved here comes after: the change stays', async () => {
+      const { f, pages, answer } = held()
+      store.setChangeSink(async () => [], ids => void source.refreshThreads(ids, f))
+      store.mergeThreads(toThreads([page(['t1', 't2'], null)]).threads)
+      const loading = source.loadFromService(f, true)
+      store.moveTo(['t1'], 'trash')
+      store.setFlagged(['t2'], true)
+      await settle()
+      await settle()
+      await pages(page(['t1', 't2'], null))
+      expect(await loading).toBe(true)
+      expect(there('t1')!.mailbox).toBe('trash')
+      expect(there('t2')!.flagged).toBe(true)
+      // Asked for once they were saved, the service's word is taken, whatever it is.
+      await answer('/api/threads?ids=t1', page(['t1'], null))
+      expect(there('t1')!.mailbox).toBe('inbox')
+    })
+
+    it('files filled in while a conversation was on its way are asked for once it has come, as it was before them (#126)', async () => {
+      const { f, asked, answer, pages } = held()
+      const { filled, stop } = stream(f)
+      const byId = () => asked.filter(u => u.includes('ids='))
+      const loading = source.loadFromService(f)
+      filled('t1', 'elsewhere')
+      expect(byId()).toEqual([])
+      await pages(page(['t1', 't2'], null))
+      await loading
+      expect(byId()).toEqual(['/api/threads?ids=t1'])
+      const with1 = page(['t1'], null)
+      await answer('/api/threads?ids=t1', { ...with1, threads: with1.threads.map(t => ({ ...t, subject: 'Filled in' })) })
+      expect(there('t1')!.subject).toBe('Filled in')
+      // Once; and not one asked for after it was filled in, which came with them.
+      const later = source.refreshThreads(['elsewhere'], f)
+      await answer('/api/threads?ids=elsewhere', page(['elsewhere'], null))
+      await later
+      expect(byId()).toEqual(['/api/threads?ids=t1', '/api/threads?ids=elsewhere'])
+      stop()
+    })
+
+    it('filled in, then brought by an answer too old to be taken: one taken after it is still asked for again', async () => {
+      const { f, asked, answer, pages } = held()
+      const { mail, filled, stop } = stream(f)
+      const searching = source.searchService({ topic: ['t1'] }, undefined, f)
+      const loading = source.loadFromService(f)
+      await pages(page([], null))
+      await loading
+      mail('t1')
+      filled('t1')
+      await answer('/api/search', { hits: page(['t1'], null).threads.map(thread => ({ thread, messages: [] })) })
+      await searching
+      expect(there('t1')).toBeUndefined()
+      await answer('/api/threads?ids=t1', page(['t1'], null))
+      expect(there('t1')).toBeDefined()
+      expect(asked.filter(u => u.includes('ids='))).toEqual(['/api/threads?ids=t1', '/api/threads?ids=t1'])
+      stop()
+    })
+
+    it('a whole mailbox filled in meanwhile: the newest are kept for a page on its way', async () => {
+      const { f, asked, pages } = held()
+      const { filled, stop } = stream(f)
+      const loading = source.loadFromService(f)
+      filled('first')
+      filled(...Array.from({ length: source.FILLED_KEPT - 1 }, (_, i) => `x${i}`))
+      filled('last')
+      await pages(page(['first', 'last'], null))
+      await loading
+      expect(asked.filter(u => u.includes('ids='))).toEqual(['/api/threads?ids=last'])
+      stop()
+    })
+
+    it('a first page that comes while a change is being saved leaves it, and so does one after it failed', async () => {
+      const { f, pages } = held()
+      let saved: (failed: { id: string; error: string }[]) => void = () => {}
+      store.setChangeSink(() => new Promise(r => (saved = r)))
+      store.mergeThreads(toThreads([page(['t1'], null, { unread: false })]).threads)
+      const first = source.loadFromService(f, true)
+      store.moveTo(['t1'], 'archive')
+      await settle()
+      await pages(page(['t1'], null, { unread: true }))
+      await first
+      expect(there('t1')!.mailbox).toBe('archive')
+      const second = source.loadFromService(f, true)
+      saved([{ id: 't1', error: 'no' }])
+      await settle()
+      await pages(page(['t1'], null, { mailbox: 'archive' }))
+      await second
+      expect(there('t1')!.mailbox).toBe('inbox')
+    })
+
+    it('a first page asked for before a changed thread was never replaces it, nor brings back one gone', async () => {
+      const { f, pages, answer } = held()
+      store.mergeThreads(toThreads([page(['t1', 'gone'], null)]).threads)
+      const loading = source.loadFromService(f, true)
+      const { mail, stop } = stream(f)
+      mail('t1', 'gone')
+      await answer('/api/threads?ids=', { ...page(['t1'], null, { unread: false, subject: 'Newer' }), missing: ['gone'] })
+      expect(there('gone')).toBeUndefined()
+      await pages(page(['t1', 'gone', 'other'], null, { subject: 'Older' }))
+      await loading
+      expect(there('t1')).toMatchObject({ unread: false, subject: 'Newer' })
+      expect(there('gone')).toBeUndefined()
+      expect(there('other')!.subject).toBe('Older')
+      stop()
+    })
+
+    it('two answers for a thread that come the wrong way round: the one asked for last stays, there or gone', async () => {
+      const { f, answer } = held()
+      const ids = '/api/threads?ids=t1'
+      const open: ((r: Response) => void)[] = []
+      const later = (() => new Promise<Response>(r => open.push(r))) as typeof fetch
+      const reply = (p: ThreadsJson) => new Response(JSON.stringify(p), { status: 200 })
+      const both = [source.refreshThreads(['t1'], later), source.refreshThreads(['t1'], later)]
+      open[1]!(reply(page(['t1'], null, { subject: 'Newer' })))
+      await settle()
+      // Gone, says the older.
+      open[0]!(reply(page([], null)))
+      await Promise.all(both)
+      expect(there('t1')!.subject).toBe('Newer')
+      // In order, each is taken: gone, then restored (Undo, or another device).
+      const inOrder = [source.refreshThreads(['t1'], f), source.refreshThreads(['t1'], f)]
+      await answer(ids, page([], null))
+      expect(there('t1')).toBeUndefined()
+      await answer(ids, page(['t1'], null, { subject: 'Restored' }))
+      await Promise.all(inOrder)
+      expect(there('t1')!.subject).toBe('Restored')
+    })
+
+    it('a search, older pages and Media asked for before a thread went don’t bring it back, nor list it', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], '1000'))
+      await start
+      const found = source.searchService({ topic: ['plans'] }, undefined, f)
+      const more = source.loadMore('inbox', f)
+      const media = source.mediaPage(f, '/api/media?kind=all')
+      const gone = source.refreshThreads(['t2'], f)
+      await answer('/api/threads?ids=t2', page([], null))
+      await gone
+      await answer('/api/search', { hits: ['t1', 't2'].map(id => ({ thread: page([id], null).threads[0], score: 1, messageId: `${id}-m2`, passage: null, from: null, at: null })) })
+      await answer('/api/threads?place=inbox&limit=100&before=1000', page(['t2', 't3'], null))
+      await answer('/api/media', { me: 'me@example.com', threads: page(['t2'], null).threads, files: [], next: null })
+      expect((await found).hits.map(h => h.thread.id)).toEqual(['t1'])
+      await Promise.all([more, media])
+      expect(there('t2')).toBeUndefined()
+      expect(there('t3')).toBeDefined()
+    })
+
+    it('loaded afresh, an answer asked for before it brings nothing back, during or after', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['kept'], '1000'))
+      await start
+      const during = source.refreshThreads(['signed-out-1'], f)
+      const after = source.refreshThreads(['signed-out-2'], f)
+      const more = source.loadMore('inbox', f)
+      const fresh = source.loadFromService(f)
+      await answer('/api/threads?ids=signed-out-1', page(['signed-out-1'], null))
+      await answer('/api/threads?place=inbox&limit=100&before=', page(['signed-out-3'], null))
+      await pages(page(['kept'], '2000'))
+      expect(await fresh).toBe(true)
+      await answer('/api/threads?ids=signed-out-2', page(['signed-out-2'], null))
+      await Promise.all([during, after, more])
+      expect(store.allThreads().map(t => t.id)).toEqual(['kept'])
+      expect(source.placeState('inbox')).toMatchObject({ next: '2000', loading: false })
+    })
+
+    it('the first-message marks that come after a list page without them still fill in', async () => {
+      const { f, answer } = held()
+      const marked = page(['t1'], null)
+      const marks = { ...marked, threads: marked.threads.map(t => ({ ...t, subject: 'Older', messages: t.messages.map((m, i) => ({ ...m, first: i === 0 })) })) }
+      const starts = source.loadStarts(['t1'], f)
+      store.mergeThreads(toThreads([page(['t1'], null)]).threads)
+      await answer('/api/threads?ids=t1', marks)
+      await starts
+      expect(there('t1')!.messages.map(m => m.first)).toEqual([true, false])
+      expect(there('t1')!.subject).toBe('Plans')
+    })
+
+    it('a place keeps its paging when its first page is loaded again, and its count follows; an older count never replaces it', async () => {
+      const { f, answer, pages, asked } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], '1000'))
+      await start
+      const more = source.loadMore('inbox', f)
+      // The first page again while the next is on its way: the next is still asked for once.
+      const reload = source.loadFromService(f, true)
+      await answer('/api/threads?place=inbox&limit=100&before=1000', { ...page(['old1'], '500'), total: 7 })
+      await more
+      const last = source.loadFromService(f, true)
+      await answer('/api/threads?place=inbox', { ...page(['t1'], '1000'), total: 8 })
+      expect(source.placeState('inbox')).toMatchObject({ next: '500', total: 8, loading: false })
+      await pages({ ...page(['t1'], '1000'), total: 9 })
+      await Promise.all([reload, last])
+      expect(source.placeState('inbox')).toMatchObject({ next: '500', total: 9 })
+      // At the very bottom it stays there: nothing more is asked for.
+      const end = source.loadMore('inbox', f)
+      await answer('/api/threads?place=inbox&limit=100&before=500', page(['old2'], null))
+      await end
+      const again = source.loadFromService(f, true)
+      await pages(page(['t1'], '1000'))
+      await again
+      await source.loadMore('inbox', f)
+      expect(source.placeState('inbox')!.next).toBeNull()
+      expect(asked.filter(u => u.includes('before='))).toHaveLength(2)
+    })
+
+    it('two reloads that answer the wrong way round: the count is the one asked for last', async () => {
+      const open: { url: string; resolve: (r: Response) => void }[] = []
+      const f = ((input: RequestInfo | URL) => new Promise<Response>(resolve => open.push({ url: String(input), resolve }))) as typeof fetch
+      const loads = [source.loadFromService(f, true), source.loadFromService(f, true)]
+      const inbox = open.filter(r => r.url.includes('place=inbox'))
+      inbox[1]!.resolve(new Response(JSON.stringify({ ...page(['t1'], null), total: 2 })))
+      await settle()
+      for (const r of open) r.resolve(new Response(JSON.stringify({ ...page(['t1'], null), total: 1 })))
+      await Promise.all(loads)
+      expect(source.placeState('inbox')!.total).toBe(2)
+    })
+
+    it('two reloads that each start paging again and answer the wrong way round: it goes on from the one asked for last', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], '1000'))
+      await start
+      const open: ((r: Response) => void)[] = []
+      const inbox = ((input: RequestInfo | URL) =>
+        String(input).includes('place=inbox') ? new Promise<Response>(r => open.push(r)) : Promise.resolve(new Response(JSON.stringify(page([], null))))) as typeof fetch
+      const both = [source.loadFromService(inbox, true, true), source.loadFromService(inbox, true, true)]
+      open[1]!(new Response(JSON.stringify(page(['t2'], '3000'))))
+      await settle()
+      open[0]!(new Response(JSON.stringify(page(['t1'], '2000'))))
+      await Promise.all(both)
+      expect(source.placeState('inbox')!.next).toBe('3000')
+      const more = source.loadMore('inbox', f)
+      await answer('/api/threads?place=inbox&limit=100&before=3000', page(['t1'], null))
+      await more
+    })
+
+    it('paging started again goes on past the pages already here at one scroll, to what is new', async () => {
+      const { f, asked } = fakeFetch({
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], '800'),
+        '/api/threads?place=inbox&limit=100&before=800': () => page(['old2'], '600'),
+        '/api/threads?place=inbox&limit=100&before=600': () => page(['old3'], '400'),
+        '/api/threads?place=inbox&limit=100&before=400': () => page(['old4'], '200'),
+        '/api/threads?place=': () => page(['t1'], '1000'),
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      await source.loadMore('inbox', f)
+      await source.loadFromService(f, true, true)
+      expect(source.placeState('inbox')!.next).toBe('1000')
+      await source.loadMore('inbox', f)
+      expect(there('old3')).toBeDefined()
+      expect(source.placeState('inbox')).toMatchObject({ next: '400', loading: false })
+      // Then a page a scroll, as before.
+      expect(asked.some(u => u.endsWith('before=400'))).toBe(false)
+    })
+
+    it('the rows down to a message further down (#109): asked for only when it is below the pages here; paging goes on after them, unless it started again since', async () => {
+      const { f, answer, pages, asked } = held()
+      const at = (t: string) => ({ ...thread({}).latest, at: t })
+      const dated = (id: string, t: string) => ({ ...page([id], null).threads[0]!, latest: at(t), messages: [] })
+      const of = (threads: ThreadJson[], next: string | null) => ({ ...page([], next), threads })
+      const [top, end, low] = [dated('top', '2026-12-09T00:00:00.000Z'), dated('end', '2026-12-08T00:00:00.000Z'), dated('low', '2026-12-01T00:00:00.000Z')]
+      const start = source.loadFromService(f)
+      await pages(of([top, end], '8:end'))
+      await start
+      store.mergeThreads(toThreads([of([low], null)]).threads)
+      const through = '/api/threads?place=inbox&limit=100&through='
+      await source.loadThrough('inbox', ['end'], f)
+      await source.loadThrough('inbox', ['gone'], f)
+      expect(asked.filter(u => u.startsWith(through))).toEqual([])
+      const reach = source.loadThrough('inbox', ['low'], f)
+      // Nothing else is asked for meanwhile.
+      await source.loadMore('inbox', f)
+      await answer(through, of([top, end, low], '1:low'))
+      await reach
+      expect(source.placeState('inbox')).toMatchObject({ next: '1:low', loading: false, reaching: false })
+      expect(asked.filter(u => /before=|through=/.test(u))).toHaveLength(1)
+      const again = source.loadFromService(f, true, true)
+      await pages(of([top, end], '8:end'))
+      await again
+      const slow = held()
+      const late = source.loadThrough('inbox', ['low'], slow.f)
+      const restart = source.loadFromService(f, true, true)
+      await pages(of([top], '9:top'))
+      await restart
+      await slow.answer(through, of([top, end, low], '1:low'))
+      await late
+      expect(source.placeState('inbox')).toMatchObject({ next: '9:top', loading: false })
+    })
+
+    it('after a drop, when changes may have been missed, paging starts again; a page asked for before it doesn’t move it', async () => {
+      const { f, answer, pages } = held()
+      const start = source.loadFromService(f)
+      await pages(page(['t1'], '1000'))
+      await start
+      const { listeners, stop } = stream(f)
+      const more = source.loadMore('inbox', f)
+      listeners.error!({})
+      listeners.open!({})
+      await answer('/api/threads?place=inbox&limit=100&before=1000', page(['old1'], '500'))
+      await more
+      const late = source.loadMore('inbox', f)
+      await pages(page(['t9'], '3000'))
+      expect(source.placeState('inbox')).toMatchObject({ next: '3000', loading: false })
+      await answer('/api/threads?place=inbox&limit=100&before=500', page(['old2'], null))
+      await late
+      expect(there('old2')).toBeDefined()
+      expect(source.placeState('inbox')).toMatchObject({ next: '3000', loading: false })
+      stop()
+    })
+  })
+
+  it('a minute after mail changes, a place goes on from where it was; after a change that could not be fetched, from its second page', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      let failing = false
+      let down = false
+      const { f } = fakeFetch({
+        '/api/threads?ids=': url => {
+          if (failing) throw new Error('busy')
+          return page(decodeURIComponent(url.split('ids=')[1]!).split(','), null)
+        },
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], '500'),
+        '/api/threads?place=': () => {
+          if (down) throw new Error('busy')
+          return page(['t1'], '1000')
+        },
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      const mail = () => listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      mail()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe('500')
+      failing = down = true
+      mail()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe('500')
+      // The reload failed too: still to be done at the next.
+      down = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(source.placeState('inbox')!.next).toBe('1000')
+      stop()
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  describe('what may have been missed is asked for again (#84)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+    const stream = (f: typeof fetch) => {
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(f, () => es as unknown as EventSource)
+      return { listeners, stop }
+    }
+
+    it('mail that came after the first pages and before the stream opened comes within a minute, and further down on scrolling', async () => {
+      let inbox = ['t1']
+      const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => page(decodeURIComponent(url.split('ids=')[1]!).split(','), null),
+        '/api/threads?place=inbox&limit=100&before=1000': () => page(['old1'], '500'),
+        '/api/threads?place=': () => page(inbox, '1000'),
+      })
+      await source.loadFromService(f)
+      await source.loadMore('inbox', f)
+      inbox = ['between', 't1']
+      const { listeners, stop } = stream(f)
+      listeners.open!({})
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('between')).toBeDefined()
+      expect(source.placeState('inbox')!.next).toBe('1000')
+      // Once: nothing more came, so nothing more is asked.
+      const before = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 5)
+      expect(asked.length).toBe(before)
+      stop()
+    })
+
+    it('a reload that fails as the stream comes back is tried again, though no more mail comes', async () => {
+      let down = false
+      let inbox = ['t1']
+      const { f, asked } = fakeFetch({
+        '/api/threads?place=': () => {
+          if (down) throw new Error('busy')
+          return page(inbox, null)
+        },
+      })
+      await source.loadFromService(f)
+      const { listeners, stop } = stream(f)
+      inbox = ['meanwhile', 't1']
+      down = true
+      listeners.error!({})
+      listeners.open!({})
+      await vi.advanceTimersByTimeAsync(0)
+      down = false
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('meanwhile')).toBeDefined()
+      // One that fails as Mail stops watching is not.
+      down = true
+      listeners.error!({})
+      listeners.open!({})
+      stop()
+      await vi.advanceTimersByTimeAsync(0)
+      const before = asked.length
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER * 2)
+      expect(asked.length).toBe(before)
+    })
+
+    it('a changed thread whose fetch fails only after the minute’s reload began is asked for again', async () => {
+      let refuse: (e: Error) => void = () => {}
+      const { f: pages } = fakeFetch({ '/api/threads?place=': () => page(['t1'], '1000') })
+      let inbox = 0
+      const f = ((input: RequestInfo | URL) => {
+        if (String(input).startsWith('/api/threads?ids=')) return new Promise<Response>((_, no) => (refuse = no))
+        if (String(input).includes('place=inbox')) inbox++
+        return pages(input)
+      }) as typeof fetch
+      await source.loadFromService(f)
+      const { listeners, stop } = stream(f)
+      listeners.threads!({ data: JSON.stringify({ kind: 'mail', ids: ['t9'] }) })
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(inbox).toBe(2)
+      refuse(new Error('busy'))
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(inbox).toBe(3)
+      stop()
+    })
+  })
+
   it("a thread's bodies come when it is opened, once", async () => {
     const { f, asked } = fakeFetch({
       '/api/threads?place=': () => page(['t1'], null),
@@ -290,34 +1138,204 @@ describe('the service, live', () => {
     expect(asked.filter(u => u.endsWith('/bodies')).length).toBe(1)
   })
 
+  it("a body the service couldn't fetch isn't taken as loaded: the snippet stays, and it is asked for again", async () => {
+    let fetched = false
+    const { f } = fakeFetch({
+      '/api/threads?place=': () => page(['t1'], null),
+      '/api/threads/t1/bodies': () => ({ thread: 't1', messages: [{ id: 't1-m2', text: fetched ? 'All of it' : null, html: null, remoteImages: false, fetched }] }),
+    })
+    await source.loadFromService(f)
+    await source.loadBodies('t1', f)
+    const m2 = () => store.threadById('t1')!.messages.find(m => m.id === 't1-m2')!
+    expect(m2().loaded).toBe(false)
+    fetched = true
+    await source.loadBodies('t1', f)
+    expect(m2()).toMatchObject({ body: 'All of it', loaded: true })
+  })
+
+  it('a draft said to lack words while its body couldn’t be fetched isn’t once it has come whole (#438)', async () => {
+    let fetched = false
+    const { f } = fakeFetch({
+      '/api/threads?place=': () => page(['t1'], null),
+      // Its HTML lost from the disk, only its words are kept until it is fetched again.
+      '/api/threads/t1/bodies': () => ({ thread: 't1', messages: [{ id: 't1-m2', text: 'All of it', html: fetched ? '<p>All of it</p>' : null, remoteImages: false, fetched, ...(fetched ? {} : { apart: true }) }] }),
+    })
+    await source.loadFromService(f)
+    await source.loadBodies('t1', f)
+    fetched = true
+    await source.loadBodies('t1', f)
+    const thread = store.threadById('t1')!
+    const draft = draftFromElsewhere('t1-m2', { thread, message: thread.messages.find(m => m.id === 't1-m2')! })
+    expect(draft).toMatchObject({ server: 't1-m2', html: '<p>All of it</p>' })
+    expect(draft).not.toHaveProperty('apart')
+  })
+
+  it("a body that couldn't be fetched as its message was opened is shown once the service has it, the message still open", async () => {
+    let fetched = false
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': () => page(['t1'], null),
+      '/api/threads?place=': () => page(['t1'], null),
+      '/api/threads/t1/bodies': () => ({ thread: 't1', messages: ['t1-m1', 't1-m2'].map(id => ({ id, text: fetched ? 'All of it' : null, html: null, remoteImages: false, fetched })) }),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const stop = source.connectEvents(f, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }) as unknown as EventSource)
+    await source.loadBodies('t1', f)
+    fetched = true
+    const content = () => listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['t1'] }) })
+    content()
+    await vi.waitFor(() => expect(store.threadById('t1')!.messages.map(m => m.body)).toEqual(['All of it', 'All of it']))
+    // Whole now: not asked for again.
+    content()
+    await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toHaveLength(2))
+    expect(asked.filter(u => u.endsWith('/bodies'))).toHaveLength(2)
+    stop()
+  })
+
+  it('mail from you: asked for by your addresses, as "from me" or by one of them (#133)', async () => {
+    const sent = (id: string, email: string): HitJson => {
+      const t = thread({ id })
+      const from = { email, name: 'You' }
+      return { thread: { ...t, messages: t.messages!.map(m => ({ ...m, from })) }, score: 1, messageId: `${id}-m1`, passage: null, from, at: null }
+    }
+    const { f, asked } = fakeFetch({
+      '/api/threads?place=': () => ({ ...page([], null), me: 'me@example.org', mine: ['me@example.org', 'Work@example.org'] }),
+      '/api/search': url => ({ hits: url.includes('me%40') || url.includes('q=kiwi') ? [sent('h1', 'me@example.org'), sent('h2', 'work@example.org')] : [sent('h2', 'work@example.org')] }),
+    })
+    await source.loadFromService(f)
+    const { understand } = await import('./search')
+    const search = async (q: string) => (await source.searchService(understand(q), undefined, f)).hits.map(h => h.thread.id)
+    expect(await search('from me')).toEqual(['h1', 'h2'])
+    expect(await search('from:work@example.org')).toEqual(['h2'])
+    expect(asked.filter(u => u.startsWith('/api/search')).map(u => decodeURIComponent(u.split('&from=')[1]!))).toEqual(['me@example.org,work@example.org', 'work@example.org'])
+    // With words too, and in the threads already here: from that address only.
+    expect(await search('from:work@example.org kiwi')).toEqual(['h2'])
+    const { search: here } = await import('./search')
+    expect(here(store.allThreads(), understand('from:work@example.org')).map(h => h.thread.id)).toEqual(['h2'])
+    expect(here(store.allThreads(), understand('from me')).length).toBe(2)
+  })
+
+  it('asks for the 20 addresses the service takes, however many senders a word names', async () => {
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
+    const ids = Array.from({ length: 900 }, (_, i) => `person${i}@example.org`)
+    await source.searchService({ from: { label: 'Example', ids }, topic: [] }, undefined, f)
+    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 20))
+  })
+
   it('searches every body on the service, narrowed here by what it does not filter', async () => {
     const hit = (id: string, over: Partial<ThreadJson> = {}): HitJson => ({
       thread: thread({ id, ...over }),
       score: 3,
       messageId: `${id}-m2`,
-      passage: 'the kiwi plan',
+      passage: 'the *kiwi* plan',
       from: { email: 'ada@example.org', name: 'Ada' },
       at: '2026-12-15T09:00:00Z',
     })
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [hit('h1'), hit('h2', { unread: false }), hit('h3', { mailbox: 'spam' })] }) })
-    const found = await source.searchService({ topic: ['kiwi', 'plan'] }, undefined, f)
+    const { hits: found } = await source.searchService({ topic: ['kiwi', 'plan'] }, undefined, f)
     expect(asked).toEqual(['/api/search?q=kiwi%20plan&limit=60'])
     expect(found.map(h => h.thread.id)).toEqual(['h1', 'h2'])
     expect(found[0]!.passage).toEqual({ text: 'the kiwi plan', from: 'ada@example.org', at: '2026-12-15T09:00:00Z' })
     // The threads found can be opened like any other.
     expect(store.threadById('h1')).toBeDefined()
-    const unread = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
+    const { hits: unread } = await source.searchService({ topic: ['kiwi'], unread: true }, new Set(['h2']), f)
     expect(unread.map(h => h.thread.id)).toEqual(['h1', 'h2'])
-    expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).length).toBe(0)
+    expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).hits.length).toBe(0)
   })
 
   it('a search by sender alone asks the service for their mail', async () => {
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
     await source.searchService({ from: { label: 'ada@example.org', ids: ['ada@example.org'] }, topic: [] }, undefined, f)
     expect(asked).toEqual(['/api/search?q=&limit=200&from=ada%40example.org'])
-    // With words too, the words are searched and the sender narrows here, as before.
     await source.searchService({ from: { label: 'Ada', ids: ['ada@example.org'] }, topic: ['kiwi'] }, undefined, f)
-    expect(asked[1]).toBe('/api/search?q=kiwi&limit=200')
+    expect(asked[1]).toBe('/api/search?q=kiwi&limit=200&from=ada%40example.org')
+    // More senders than it takes: with words, the first 20's mail would leave the others' out, so they narrow here.
+    const ids = Array.from({ length: 21 }, (_, i) => `person${i}@example.org`)
+    await source.searchService({ from: { label: 'Example', ids }, topic: ['kiwi'] }, undefined, f)
+    expect(asked[2]).toBe('/api/search?q=kiwi&limit=200')
+  })
+
+  it('asks the service to narrow by all a search names, with words and without (#135)', async () => {
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
+    const june = { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') }
+    const ada = { label: 'ada@example.org', ids: ['ada@example.org'] }
+    for (const topic of [[], ['kiwi']]) {
+      await source.searchService({ topic, from: ada, since: june, unread: true, flagged: true, has: 'photo' }, undefined, f)
+      const url = new URL(asked.at(-1)!, 'http://mail')
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        q: topic.join(' '), limit: '200', files: '1', from: 'ada@example.org', since: '2026-06-01T00:00:00.000Z', until: '2026-07-01T00:00:00.000Z', unread: '1', flagged: '1', kind: 'photo',
+      })
+    }
+    await source.searchService({ topic: [], since: { label: 'Since June', at: june.at } }, undefined, f)
+    expect(asked.at(-1)).toBe('/api/search?q=&limit=200&since=2026-06-01T00%3A00%3A00.000Z')
+    const nothing = { label: 'Someone', ids: ['p-1'] }
+    expect([{ topic: ['kiwi'] }, { topic: [], unread: true }, { topic: [], flagged: true }, { topic: [], since: june }, { topic: [], has: 'pdf' as const }, { topic: [], from: ada }].map(source.asksService)).toEqual(Array(6).fill(true))
+    expect([{ topic: [] }, { topic: [], from: nothing }].map(source.asksService)).toEqual([false, false])
+  })
+
+  it('an older service, which narrows by none of it: its hits are narrowed here, one message meeting the sender, the date and the kind', async () => {
+    const message = (id: string, email: string, at: string, kind?: string) => ({
+      ...thread({}).messages[0]!, id, at, from: { email, name: null },
+      ...(kind ? { hasAttachments: true, attachments: [{ id: `${id}:a`, name: 'x', mimeType: '', size: 3, inline: false, local: true, kind }] } : {}),
+    })
+    const hit = (id: string, messages: ReturnType<typeof message>[], over: Partial<ThreadJson> = {}): HitJson => ({ thread: thread({ id, messages, ...over }), score: 1, messageId: messages[0]!.id, passage: null, from: null, at: null })
+    const [ada, bo] = ['ada@example.org', 'bo@example.net']
+    const hits = [
+      hit('both', [message('m1', ada, '2026-06-10T09:00:00.000Z', 'pdf')]),
+      hit('apart', [message('m2', ada, '2026-05-10T09:00:00.000Z', 'pdf'), message('m3', bo, '2026-06-10T09:00:00.000Z', 'pdf')]),
+      hit('other kind', [message('m4', ada, '2026-06-10T09:00:00.000Z', 'photo')]),
+      hit('read', [message('m5', ada, '2026-06-10T09:00:00.000Z', 'pdf')], { unread: false }),
+    ]
+    const { f } = fakeFetch({ '/api/search': () => ({ hits }) })
+    const { hits: found } = await source.searchService({
+      topic: ['kiwi'], unread: true, has: 'pdf', from: { label: ada!, ids: [ada!] }, since: { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') },
+    }, undefined, f)
+    expect(found.map(h => h.thread.id)).toEqual(['both'])
+  })
+})
+
+describe("the service's search, a page at a time (#285)", () => {
+  let source: typeof import('./source')
+  let store: typeof import('./store')
+  beforeEach(async () => {
+    vi.resetModules()
+    source = await import('./source')
+    store = await import('./store')
+  })
+  const hit = (id: string): HitJson => ({ thread: thread({ id }), score: 1, messageId: `${id}-m2`, passage: null, from: null, at: null })
+
+  it('asks for the page after with the next the page before gave, and says when there are no more', async () => {
+    const { f, asked } = fakeFetch({
+      '/api/search?q=kiwi&limit=60&after=': () => ({ hits: [hit('p2'), hit('p3')], next: null }),
+      '/api/search': () => ({ hits: [hit('p1')], next: '1800000000000:60' }),
+    })
+    const first = await source.searchService({ topic: ['kiwi'] }, undefined, f)
+    expect(first.hits.map(h => h.thread.id)).toEqual(['p1'])
+    expect(first.next).toBe('1800000000000:60')
+    const second = await source.searchService({ topic: ['kiwi'] }, undefined, f, undefined, first.next)
+    expect(asked).toEqual(['/api/search?q=kiwi&limit=60', '/api/search?q=kiwi&limit=60&after=1800000000000%3A60'])
+    expect(second).toMatchObject({ next: null })
+    expect(second.hits.map(h => h.thread.id)).toEqual(['p2', 'p3'])
+    // An older service gives one page and no next: that page is all.
+    const { f: older } = fakeFetch({ '/api/search': () => ({ hits: [hit('p1')] }) })
+    expect((await source.searchService({ topic: ['kiwi'] }, undefined, older)).next).toBeNull()
+  })
+
+  it('a page asked for no more by the time it comes is dropped, its threads not taken', async () => {
+    const abort = new AbortController()
+    const f = (async () => {
+      abort.abort()
+      return Response.json({ hits: [hit('late')], next: null })
+    }) as typeof fetch
+    await expect(source.searchService({ topic: ['kiwi'] }, undefined, f, abort.signal)).rejects.toThrow('aborted')
+    expect(store.threadById('late')).toBeUndefined()
+  })
+
+  it('pages put together hold each thread once, the first page\'s place kept', async () => {
+    const { f } = fakeFetch({ '/api/search': () => ({ hits: [hit('a'), hit('b'), hit('c')] }) })
+    const [a, b, c] = (await source.searchService({ topic: ['kiwi'] }, undefined, f)).hits
+    expect(source.withNextPage([a!, b!], [b!, c!]).map(h => h.thread.id)).toEqual(['a', 'b', 'c'])
+    expect(source.withNextPage([], [c!]).map(h => h.thread.id)).toEqual(['c'])
   })
 })
 
@@ -1064,6 +2082,22 @@ describe('changes saved through the service', () => {
     expect(failed.at(-1)).toEqual({ id: `t${CHANGE_CHUNK * 2}`, error: 'Mail couldn’t reach its service.' })
   })
 
+  it('names the step a change is of, and to take one back names it alone', async () => {
+    const { sendChanges } = await import('./source')
+    const bodies: unknown[] = []
+    const f = (async (_: RequestInfo | URL, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init!.body)))
+      return Response.json({ failed: [] })
+    }) as typeof fetch
+    await sendChanges(['t1'], { mailbox: 'archive' }, f, { id: 's1' })
+    await sendChanges(['t1'], { mailbox: 'inbox' }, f, { id: 's1', undo: true })
+    expect(bodies).toEqual([{ threads: ['t1'], mailbox: 'archive', step: 's1' }, { threads: ['t1'], undo: 's1' }])
+    // Fewer at a time: it is a call or two for each message.
+    bodies.length = 0
+    await sendChanges(['t1', 't2', 't3', 't4', 't5', 't6'], {}, f, { id: 's1', undo: true })
+    expect(bodies).toEqual([{ threads: ['t1', 't2', 't3', 't4', 't5'], undo: 's1' }, { threads: ['t6'], undo: 's1' }])
+  })
+
   it('a refusal without words still says what the service answered', async () => {
     const { sendChanges } = await import('./source')
     const f = (async () => new Response('not json', { status: 502 })) as typeof fetch
@@ -1102,6 +2136,63 @@ describe('the first message of a conversation', () => {
     answer()
     await first
     expect(asked).toEqual(['/api/threads?ids=t1,t2'])
+  })
+})
+
+describe('a draft made elsewhere, opened', () => {
+  it('names the message it answers as the service holds it now: come, or moved on its server, since the draft was listed', async () => {
+    const { loadDraft } = await import('./source')
+    const { mergeThreads, threadById } = await import('./store')
+    const d = { ...thread({}).messages[0]!, id: 'm-reply', draft: true }
+    const listed = thread({ id: 't-reply', messages: [{ ...d, answers: { id: 'old', thread: 't-old' } }] })
+    const now = { ...listed, messages: [{ ...d, answers: { id: 'new', thread: 't-new' } }] }
+    const page = (t: typeof listed) => ({ me: 'me@example.com', threads: [t], next: null, missing: [] })
+    mergeThreads(toThreads([page(listed)]).threads)
+    const asked: string[] = []
+    let down = false
+    const f = (async (url: RequestInfo | URL) => {
+      asked.push(String(url))
+      if (down) throw new TypeError('Failed to fetch')
+      return new Response(JSON.stringify(String(url).endsWith('/bodies') ? { messages: [{ id: 'm-reply', text: 'Yes', html: null, fetched: true, remoteImages: false }] } : page(now)), { status: 200 })
+    }) as typeof fetch
+    await loadDraft('t-reply', f)
+    // Asked again once read, as only then does the service know its files (below).
+    expect(asked).toEqual(['/api/threads?ids=t-reply', '/api/threads/t-reply/bodies', '/api/threads?ids=t-reply'])
+    const held = () => threadById('t-reply')!.messages[0]!
+    expect(held()).toMatchObject({ body: 'Yes', loaded: true, written: { answers: { id: 'new', thread: 't-new' } } })
+    // The service away: opened as it is here.
+    down = true
+    expect(await loadDraft('t-reply', f)).toBe(true)
+    expect(held()).toMatchObject({ body: 'Yes', loaded: true })
+    mergeThreads([], ['t-reply'])
+  })
+
+  it('shows the files the service found as it read it just now; and says so when they can’t be known (#157)', async () => {
+    const { loadDraft } = await import('./source')
+    const { mergeThreads, threadById } = await import('./store')
+    const d = { ...thread({}).messages[0]!, id: 'm-files', draft: true }
+    const page = (read: boolean) => ({ me: 'me@example.com', threads: [thread({ id: 't-files', messages: [read ? { ...d, attachments: [{ id: 'a:1', name: 'plan.pdf', mimeType: 'application/pdf', size: 2048, inline: false, local: false }] } : d] })], next: null, missing: [] })
+    let read = false
+    let downOnceRead = true
+    const f = (async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/bodies')) {
+        read = true
+        return Response.json({ messages: [{ id: 'm-files', text: 'Yes', html: null, fetched: true, remoteImages: false }] })
+      }
+      if (read && downOnceRead) throw new TypeError('Failed to fetch')
+      return Response.json(page(read))
+    }) as typeof fetch
+    const held = () => threadById('t-files')!.messages[0]!
+    mergeThreads(toThreads([page(false)]).threads)
+    expect(await loadDraft('t-files', f)).toBe(false)
+    expect(held().attachments).toBeUndefined()
+    // Again, the service still away: read already, but its files still not known.
+    expect(await loadDraft('t-files', f)).toBe(false)
+    downOnceRead = false
+    // Tried again: told again by the service, which knows them now.
+    expect(await loadDraft('t-files', f)).toBe(true)
+    expect(held()).toMatchObject({ loaded: true, attachments: [{ id: 'a:1', name: 'plan.pdf' }] })
+    mergeThreads([], ['t-files'])
   })
 })
 

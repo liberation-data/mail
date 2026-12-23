@@ -119,7 +119,7 @@ class RevokeTest {
         // The keyring turns the delete down once (locked, say): the sign-out fails, and nothing is withdrawing.
         var refuse = true
         val flaky = object : Secrets by secrets {
-            override fun delete(name: String) {
+            override fun delete(name: String, ask: Boolean) {
                 if (refuse) { refuse = false; throw IllegalStateException("keyring locked") }
                 secrets.delete(name)
             }

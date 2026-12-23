@@ -293,19 +293,40 @@ describe('threads from the service', () => {
     store.undo()
     expect(get('g2').messages[0]!.body).toBe('Body two')
   })
+
+  it("the version a draft is now is found by its Outlook id, never another draft's (#379)", () => {
+    const draft = (id: string) => real({ id: `t-${id}`, mailbox: 'drafts', messages: [{ id, from: 'me', to: ['ada@example.org'], at: '2026-12-15T08:00:00Z', body: '', draft: true }] })
+    const outlook = 'microsoft:a~b@example.org:m:'
+    store.replaceThreads([draft(`${outlook}AAkB~00000000000000b1`), draft(`${outlook}AAk~00000000000000a2`), draft('gmail:a~b@example.org:m:18c0000000000001')])
+    expect(store.draftVersionNow(`${outlook}AAk~00000000000000a1`)).toBe(`${outlook}AAk~00000000000000a2`)
+    expect(store.draftVersionNow(`${outlook}AAk~00000000000000a2`)).toBeUndefined()
+    expect(store.draftVersionNow(`${outlook}gone~00000000000000a1`)).toBeUndefined()
+    // No version of one: another draft of an account with a ~ in its address.
+    expect(store.draftVersionNow('gmail:a~b@example.org:m:18c0000000000002')).toBeUndefined()
+    expect(store.draftVersionNow(`${outlook}AAk`)).toBeUndefined()
+  })
 })
 
 describe('saving changes to Gmail', () => {
-  type Sent = { ids: readonly string[]; change: import('./store').Change }
-  const sink = (answer: (s: Sent) => readonly { id: string; error: string }[] = () => []) => {
+  type Sent = { ids: readonly string[]; change: import('./store').Change; undo?: true | undefined; step?: string }
+  const sink = (answer: (s: Sent) => readonly import('./store').Failed[] = () => []) => {
     const sent: Sent[] = []
-    store.setChangeSink(async (ids, change) => {
-      sent.push({ ids, change })
-      return answer({ ids, change })
+    store.setChangeSink(async (ids, change, step) => {
+      const s: Sent = { ids, change, undo: step?.undo }
+      // Kept, but not compared: ids are made up.
+      Object.defineProperty(s, 'step', { value: step?.id, enumerable: false })
+      sent.push(s)
+      return answer(s)
     })
     return sent
   }
   const settle = () => new Promise(r => setTimeout(r, 0))
+  /** The keyring found open: every change waiting for it is told. */
+  const opens = () => {
+    const waiting: (() => void)[] = []
+    store.setKeyringOpens(() => new Promise<void>(done => waiting.push(done)))
+    return () => waiting.splice(0).forEach(done => done())
+  }
 
   it('sends what changed, one request for threads changed together, and Undo sends it back', async () => {
     const sent = sink()
@@ -316,8 +337,11 @@ describe('saving changes to Gmail', () => {
     expect(sent).toEqual([
       { ids: ['t-falls', 't-ride'], change: { mailbox: 'archive' } },
       { ids: ['t-falls'], change: { flagged: true } },
-      { ids: ['t-falls'], change: { flagged: false } },
+      { ids: ['t-falls'], change: { flagged: false }, undo: true },
     ])
+    // Undo names the step it takes back, and each step has a name of its own.
+    expect(sent[2]!.step).toBe(sent[1]!.step)
+    expect(sent[0]!.step).not.toBe(sent[1]!.step)
   })
 
   it('marks read on opening, and sends nothing when nothing changed', async () => {
@@ -353,6 +377,115 @@ describe('saving changes to Gmail', () => {
     expect(get('t-ride').mailbox).toBe('trash')
     expect(said[0]).toBe('A conversation couldn’t be changed in Gmail, so it is back as it was: Gmail didn’t make the change (HTTP 400).')
     expect(asked).toEqual([get('t-falls').account])
+  })
+
+  it('keeps a change the keyring kept from being made, says nothing, and makes it once that is open', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    let open: () => void = () => {}
+    store.setKeyringOpens(() => new Promise<void>(done => (open = done)))
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    const unread = THREADS.find(t => t.unread)!
+    store.markRead(unread.id)
+    await settle()
+    expect(get(unread.id).unread).toBe(false)
+    expect(said).toEqual([])
+    expect(sent).toHaveLength(1)
+    locked = false
+    open()
+    await settle()
+    await settle()
+    expect(sent).toEqual([{ ids: [unread.id], change: { unread: false } }, { ids: [unread.id], change: { unread: false } }])
+    expect(get(unread.id).unread).toBe(false)
+  })
+
+  it('makes a kept change before one made after it, so marking it unread again while locked stays unread', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    let open: () => void = () => {}
+    store.setKeyringOpens(() => new Promise<void>(done => (open = done)))
+    const unread = THREADS.find(t => t.unread)!
+    store.markRead(unread.id)
+    await settle()
+    store.setUnread([unread.id], true)
+    await settle()
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.map(s => s.change)).toEqual([{ unread: false }, { unread: false }, { unread: true }])
+    expect(get(unread.id).unread).toBe(true)
+  })
+
+  it('replays the changes kept for the keyring once, each thread’s in order, showing them made meanwhile', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    const open = opens()
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.markRead('t-falls')
+    store.moveTo(['t-falls', 't-ride'], 'trash')
+    store.setFlagged(['t-ride'], true)
+    store.undo()
+    store.moveTo(['t-banksia'], 'archive')
+    store.undo()
+    for (let i = 0; i < 5; i++) await settle()
+    // Shown as made, nothing said.
+    expect([get('t-falls').unread, get('t-falls').mailbox, get('t-ride').mailbox, get('t-ride').flagged, get('t-banksia').mailbox]).toEqual([false, 'trash', 'trash', false, 'inbox'])
+    expect(said).toEqual([])
+    const before = sent.length
+    locked = false
+    open()
+    for (let i = 0; i < 10; i++) await settle()
+    const replayed = sent.slice(before)
+    const of = (id: string) => replayed.filter(s => s.ids.includes(id)).map(s => s.change)
+    expect(of('t-falls')).toEqual([{ unread: false }, { mailbox: 'trash' }])
+    expect(of('t-ride')).toEqual([{ mailbox: 'trash' }, { flagged: true }, { flagged: false }])
+    expect(of('t-banksia')).toEqual([{ mailbox: 'archive' }, { mailbox: 'inbox' }])
+    // Each once: none of them is asked again.
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.length).toBe(before + replayed.length)
+    expect([get('t-falls').unread, get('t-falls').mailbox, get('t-ride').mailbox, get('t-ride').flagged, get('t-banksia').mailbox]).toEqual([false, 'trash', 'trash', false, 'inbox'])
+    expect(said).toEqual([])
+  })
+
+  it('puts back a kept change that fails once replayed, and says nothing of a conversation gone meanwhile', async () => {
+    let locked = true
+    sink(({ ids }) =>
+      ids.map(id => (locked ? { id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true } : { id, error: id === 't-ride' ? 'That conversation is gone.' : 'The server said no.' })),
+    )
+    const open = opens()
+    const said: string[] = []
+    store.onChangeFailed(m => said.push(m))
+    store.setFlagged(['t-falls'], true)
+    store.setFlagged(['t-ride'], true)
+    await settle()
+    // Gone from the window meanwhile: its account signed out of, say.
+    store.mergeThreads([], ['t-ride'])
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(get('t-falls').flagged).toBe(false)
+    expect(said).toEqual(['A conversation couldn’t be changed, so it is back as it was: The server said no.'])
+  })
+
+  it('locked again as it replays, a kept change waits for the next unlock, and is made once', async () => {
+    let locked = true
+    const sent = sink(({ ids }) => (locked ? ids.map(id => ({ id, error: 'Your keyring is locked. Unlock it, then try again.', waits: true })) : []))
+    const open = opens()
+    store.setFlagged(['t-falls'], true)
+    await settle()
+    // Unlocked, and locked again before the replay reaches the service.
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent).toHaveLength(2)
+    locked = false
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    open()
+    for (let i = 0; i < 5; i++) await settle()
+    expect(sent.map(s => s.change)).toEqual([{ flagged: true }, { flagged: true }, { flagged: true }])
+    expect(get('t-falls').flagged).toBe(true)
   })
 
   it('names no place when the failed threads’ accounts are on different services', async () => {
@@ -414,6 +547,171 @@ describe('saving changes to Gmail', () => {
     store.setFlagged([t.id], t.flagged ?? false)
     store.mergeThreads([{ ...t, flagged: !t.flagged }])
     expect(get(t.id).flagged).toBe(!t.flagged)
+  })
+
+  // The service never shows sent mail as unread on an IMAP or Outlook account, though its server has it so (#333).
+  it('Undo has the service take the step back, though nothing shows it any more', async () => {
+    const sent = sink()
+    const t = THREADS.find(x => x.mailbox === 'sent' && !x.unread)!
+    store.setUnread([t.id], true)
+    await settle()
+    // Sent mail on an IMAP or Outlook account is never shown unread.
+    store.mergeThreads([t])
+    store.undo()
+    await settle()
+    expect(sent).toEqual([
+      { ids: [t.id], change: { unread: true } },
+      { ids: [t.id], change: {}, undo: true },
+    ])
+    expect(get(t.id).unread).toBe(false)
+  })
+
+  it('Undo puts back only what the step changed: a flag, or mail not read, that came since stays (#336)', async () => {
+    const sent = sink()
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    store.mergeThreads([{ ...get('t-falls'), flagged: true, unread: true }])
+    store.undo()
+    await settle()
+    expect(get('t-falls')).toMatchObject({ mailbox: 'inbox', flagged: true, unread: true })
+    expect(sent.at(-1)).toEqual({ ids: ['t-falls'], change: { mailbox: 'inbox' }, undo: true })
+  })
+
+  it('Undo leaves a conversation where it was moved since, or where a reply has brought it', async () => {
+    const t = THREADS.find(x => x.mailbox === 'sent')!
+    sink()
+    for (const [id, to, since] of [['t-falls', 'archive', 'trash'], [t.id, 'trash', 'inbox']] as const) {
+      store.moveTo([id], to)
+      await settle()
+      store.mergeThreads([{ ...get(id), mailbox: since }])
+      store.undo()
+      await settle()
+      expect(get(id).mailbox).toBe(since)
+    }
+  })
+
+  it('Undo of a step the service has forgotten says so in its own words, and shows it as it is', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    sink(s => (s.undo ? s.ids.map(id => ({ id, error: 'Can’t undo this now: Mail restarted since.', forgotten: true })) : []))
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    store.undo()
+    expect(get('t-falls').mailbox).toBe('inbox')
+    await settle()
+    expect([get('t-falls').mailbox, get('t-ride').mailbox]).toEqual(['archive', 'archive'])
+    expect(said).toEqual(['Can’t undo this now: Mail restarted since.'])
+    off()
+  })
+
+  it('Undo that left a message moved on another device says just that, not that nothing was changed, and apart from one not made (#353)', async () => {
+    const left = 'A message was moved since, so Undo left it where it is.'
+    for (const [failed, words] of [
+      [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: left, left: true }], [left]],
+      [[{ id: 't-falls', error: left, left: true }, { id: 't-ride', error: 'No.' }], [left, 'A conversation couldn’t be changed, so it is back as it was: No.']],
+    ] as const) {
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      const loaded: string[] = []
+      store.setChangeSink((_, __, step) => Promise.resolve(step?.undo ? failed : []), ids => loaded.push(...ids))
+      store.moveTo(['t-falls', 't-ride'], 'archive')
+      await settle()
+      loaded.length = 0
+      store.undo()
+      await settle()
+      expect(said).toEqual(words)
+      // Shown as the provider holds them.
+      expect(loaded.sort()).toEqual(['t-falls', 't-ride'])
+      off()
+      store.moveTo(['t-falls', 't-ride'], 'inbox')
+      await settle()
+    }
+  })
+
+  it('Undo names only the threads its step asked the service to change, not one that was so already', async () => {
+    const sent = sink()
+    store.setFlagged(['t-falls'], true)
+    await settle()
+    store.setFlagged(['t-falls', 't-ride'], true)
+    await settle()
+    store.undo()
+    await settle()
+    expect(sent.slice(1)).toEqual([
+      { ids: ['t-ride'], change: { flagged: true } },
+      { ids: ['t-ride'], change: { flagged: false }, undo: true },
+    ])
+    expect([get('t-falls').flagged, get('t-ride').flagged]).toEqual([true, false])
+  })
+
+  // On an IMAP account one moved in another app comes back as another conversation.
+  it('Undo of a step on a conversation gone since says so, and takes back the rest', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    const sent = sink()
+    store.moveTo(['t-falls', 't-ride'], 'archive')
+    await settle()
+    store.mergeThreads([], ['t-falls'])
+    store.undo()
+    await settle()
+    expect(said).toEqual(['Can’t undo this for a conversation moved or deleted since.'])
+    expect(sent.slice(1)).toEqual([{ ids: ['t-ride'], change: { mailbox: 'inbox' }, undo: true }])
+    off()
+  })
+
+  // The service answers for several threads at once: a sync can take one from the window before that.
+  it('Undo that fails on a conversation gone while it was asked says so, unless its account was signed out of', async () => {
+    for (const signedOut of [false, true]) {
+      const said: string[] = []
+      const off = store.onChangeFailed(m => said.push(m))
+      let answer: (failed: readonly import('./store').Failed[]) => void = () => {}
+      store.setChangeSink((_, __, step) => (step?.undo ? new Promise(done => (answer = done)) : Promise.resolve([])))
+      store.moveTo(['t-ride'], 'archive')
+      await settle()
+      store.undo()
+      await settle()
+      if (signedOut) store.dropThreadsBefore(store.asking())
+      else store.mergeThreads([], ['t-ride'])
+      answer([{ id: 't-ride', error: 'That message isn’t there.' }])
+      await settle()
+      expect(said).toEqual(signedOut ? [] : ['Can’t undo this for a conversation moved or deleted since.'])
+      off()
+      store.replaceThreads(THREADS)
+    }
+  })
+
+  it('Undo of a step that never reached the service says nothing more', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    sink(s => s.ids.map(id => ({ id, error: 'no', ...(s.undo ? { forgotten: true } : {}) })))
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    expect(said.length).toBe(1)
+    store.undo()
+    await settle()
+    expect(said.length).toBe(1)
+    expect(get('t-falls').mailbox).toBe('inbox')
+    // The service restarted as it made one: shown made since, so that Undo can't take it back is said.
+    store.moveTo(['t-falls'], 'archive')
+    await settle()
+    store.mergeThreads([{ ...get('t-falls'), mailbox: 'archive' }])
+    store.undo()
+    await settle()
+    expect(said.slice(2)).toEqual(['no'])
+    expect(get('t-falls').mailbox).toBe('archive')
+    off()
+  })
+
+  it('Undo pressed before its step is said to have failed says nothing more, and leaves it as it was', async () => {
+    const said: string[] = []
+    const off = store.onChangeFailed(m => said.push(m))
+    sink(s => s.ids.map(id => ({ id, error: s.undo ? 'forgotten' : 'too slow', ...(s.undo ? { forgotten: true } : {}) })))
+    store.moveTo(['t-falls'], 'archive')
+    store.undo()
+    await settle()
+    await settle()
+    expect(said).toEqual([expect.stringContaining('too slow')])
+    expect(get('t-falls').mailbox).toBe('inbox')
+    off()
   })
 
   it('Undo of an Archive sends the Inbox back, not a Quiet category Gmail still has', async () => {
@@ -491,6 +789,37 @@ describe('conversations', () => {
     expect(rows[0]).toBe(other)
   })
 
+  it('the same threads are the same row, so a list needn’t draw it again; one changed, or one more, is another', () => {
+    const [first, second] = [store.asOne([home, work]), store.asOne([home, work])]
+    expect(second).toBe(first)
+    expect(store.asOne([home])).not.toBe(first)
+    const flagged = store.asOne([home, { ...work, flagged: true }])
+    expect(flagged).not.toBe(first)
+    expect(flagged.flagged).toBe(true)
+    expect(store.asOne([home, work])).toBe(first)
+  })
+
+  it('a place’s count, made without its list, is that of its rows', () => {
+    const threads = [home, work, reply, other, { ...other, id: 'q', quiet: 'newsletter' as const, unread: true }, { ...work, id: 's', mailbox: 'archive' as const, also: ['sent' as const], unread: true }, ...THREADS]
+    for (const view of ['inbox', 'quiet', 'flagged', 'media', 'drafts', 'sent', 'archive', 'trash'] as const) {
+      const rows = store.asConversations(store.threadsIn(threads, view))
+      expect(store.conversationsIn(threads, view)).toBe(rows.length)
+      expect(store.conversationsIn(threads, view, true)).toBe(rows.filter(t => t.unread).length)
+    }
+  })
+
+  it('of one time, in the order the service pages threads: the greatest id first, a conversation where its newest thread is', () => {
+    const at = '2026-12-04T00:00:00.000Z'
+    const same = (id: string, over: Partial<Thread> = {}) => thread(id, { messages: [msg(`${id}-m`, at, `${id}@y`)], ...over })
+    // Its row goes by the id 'c1', its newest thread is 'c5'; 'c9' is of the conversation too, and older.
+    const of = [same('c5', { conversation: 'c1' }), thread('c9', { conversation: 'c1' })]
+    const here = [same('c3'), ...of, same('c8'), thread('late', { messages: [msg('late-m', '2026-12-04T00:00:00.500Z')] }), same('c4')]
+    for (const threads of [here, [...here].reverse()]) {
+      expect(store.threadsIn(threads, 'inbox').map(t => t.id)).toEqual(['late', 'c8', 'c5', 'c4', 'c3', 'c9'])
+      expect(store.asConversations(threads).map(t => t.id)).toEqual(['late', 'c8', 'c1', 'c4', 'c3'])
+    }
+  })
+
   it('in one account, only its own threads join; a lone member keeps the conversation as its row id', () => {
     const rows = store.asConversations([work, other])
     expect(rows.map(r => r.id)).toEqual(['o', 'h'])
@@ -537,7 +866,7 @@ describe('conversations', () => {
     expect(read.mailbox).toBe('inbox')
     // It reads as the whole conversation, the reply in the Trash too, but acts on the Inbox's threads only.
     expect(read.messages.map(m => m.messageId)).toEqual(['a@x', 'b@x'])
-    expect(read.members).toEqual(['h', 'w'])
+    expect(read.members).toEqual(['w', 'h'])
   })
 
   it('finds the row holding a thread, or a conversation a row stood for before more threads joined it', () => {
@@ -560,9 +889,9 @@ describe('conversations', () => {
     store.replaceThreads([home, work, trashed, other])
     const row = store.asConversations(store.threadsIn([home, work, trashed, other], 'inbox')).find(r => r.id === 'h')!
     const read = store.readerThread(row, null)!
-    expect([...store.threadsShowing(read)].sort()).toEqual(['h', 'r'])
+    expect([...store.threadsShowing(read)].sort()).toEqual(['r', 'w'])
     // A search's hit, one thread, reads as its whole conversation.
-    expect([...store.threadsShowing(store.readerThread(work, null)!)].sort()).toEqual(['h', 'r'])
+    expect([...store.threadsShowing(store.readerThread(work, null)!)].sort()).toEqual(['r', 'w'])
   })
 
   it('counts the threads a list\'s rows stand for, to tell whether every thread of a place is here', () => {

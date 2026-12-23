@@ -46,8 +46,8 @@ export function inReadingOrder<T>(messages: readonly T[], newest: boolean): read
 }
 
 /**
- * Load pictures from the web in every message, as Apple Mail's "Load remote content": off by default, as a sender
- * can tell when a picture of theirs is fetched. Kept on this computer.
+ * Settings › Privacy › Load pictures from the web, in every message, as Apple Mail's "Load remote content": off by
+ * default, as a sender can tell when a picture of theirs is fetched. Kept on this computer.
  */
 const IMAGES_KEY = 'mail.loadImages'
 const imagesListeners = new Set<() => void>()

@@ -3,10 +3,26 @@
 :root {
   --desk-accent: #2f7ff0;
   --mail-flag: #f29a1f;
-  --mail-unread: var(--desk-accent);
+  /* The flag drawn on a row: its hue, dark enough on light's white to be seen (3.5:1, where the flag's own is 2.2:1). */
+  --mail-flag-mark: #c37902;
+  /* The unread dot is a mark: Desk's accent mark, which holds 3:1 on every opaque ground for any accent (HIG §2). */
+  --mail-unread: var(--desk-accent-mark);
   --mail-selected: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-surface));
-  --mail-selected-focus: var(--desk-accent);
+  /* Dark's sidebar, under Desk's recessed ground, which is see-through in dark (desk#391). */
   --mail-side: color-mix(in srgb, var(--desk-ground) 55%, var(--desk-surface));
+  /* The first row of the main window's panes: a Desk toolbar's height, more in large text. */
+  --mail-top-row: calc(max(var(--desk-control-height), var(--desk-text-body) * 1.45 + 2px) + var(--desk-space-2) * 2 + 1px);
+}
+
+/* Dark, as Desk tells it: there the flag's own colour stands out. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --mail-flag-mark: var(--mail-flag);
+  }
+}
+
+:root[data-theme="dark"] {
+  --mail-flag-mark: var(--mail-flag);
 }
 
 html,
@@ -51,6 +67,19 @@ textarea {
   background: none;
 }
 
+/* On a Mac the window's own controls are over the first row, which drags the window, its whole height (app.tsx,
+   macWindow); the sidebar's part of it is theirs alone (.mail-side-head). */
+.mail-stage[data-host-frame] {
+  --desk-host-bar-height: var(--mail-top-row);
+}
+
+/* Messages scrolled up under the reader's buttons don't take the row from the window: nothing in them (a page, a head's
+   button, a file) can be pressed there. Over Desk's rule, which keeps their clicks under the controls' row. */
+.mail-stage[data-host-frame] .reader > .reader-tools ~ * * {
+  -webkit-app-region: initial;
+  app-region: initial;
+}
+
 .empty {
   position: absolute;
   inset: 40% auto auto 50%;
@@ -67,14 +96,136 @@ textarea {
 
 .mail-side {
   block-size: 100%;
-  background: var(--mail-side);
+  /* The recessed ground in light, as Desk's Sidebar under it; Mail's own sidebar tone shows through it in dark. */
+  background: linear-gradient(var(--desk-recess) 0 0), var(--mail-side);
   display: flex;
   flex-direction: column;
 }
 
-.mail-side > * {
+.mail-side > .desk-sidebar {
   flex: 1;
   min-block-size: 0;
+}
+
+/* New message, on the row of the search field and the reader's buttons: the padding a Desk toolbar has, above a control
+   of its height. The mailboxes scroll under it. On a Mac the window's own controls are over the first row (app.tsx,
+   macWindow), so there it is theirs alone, as in Apple Mail, and New message is on the row under it (#440): the empty
+   row is the top of the stage, which drags the window (Desk's host strip). */
+.mail-side-head {
+  flex: none;
+  padding: calc(var(--desk-space-2) + var(--desk-host-bar-height)) var(--desk-space-2) 0;
+  font-size: var(--desk-text-body);
+  display: flex;
+  gap: var(--desk-space-1);
+}
+
+/* New message and New invitation (#238, #268) share the row's slack evenly, from each one's own width (#440): the pair
+   runs edge to edge as the mailboxes under them do, and the calendar is a button beside New message, not a speck at its
+   end. Words with no room left, even after the steps below, end in an ellipsis. */
+.mail-side-head > .desk-button {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+}
+
+/* Their icons are never squeezed: the words give way, and then the steps (useFold), which read the icons as drawn. */
+.mail-side-head .desk-button-icon {
+  flex: none;
+}
+
+.new-message-label,
+.new-invite-label {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The two fold together (#464), so they always match, in whatever font the machine has (mailWindow, useFold): where
+   both icons and words don't fit, both show their words alone, still sharing the row's slack evenly... */
+.mail-side-head[data-fold="words"] .desk-button-icon {
+  display: none;
+}
+
+/* ...and where their words don't fit either, both are their icons alone, each a square at the control's height, one
+   gap apart, at the row's start as the mailboxes' icons are. */
+.mail-side-head[data-fold="icons"] > .desk-button {
+  flex: none;
+  inline-size: var(--desk-control-height);
+  min-inline-size: var(--desk-control-height);
+  padding: 0;
+}
+
+.mail-side-head[data-fold="icons"] .new-message-label,
+.mail-side-head[data-fold="icons"] .new-invite-label {
+  display: none;
+}
+
+/* A new version (updatesView.tsx), under the mailboxes, which scroll above it. */
+.update-notice {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-3);
+  border-block-start: 1px solid var(--desk-rule);
+  font-size: var(--desk-text-small);
+}
+
+.update-notice p,
+.update-how p {
+  margin: 0;
+}
+
+.update-notice-words {
+  inline-size: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-1);
+}
+
+.update-notice-close {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 24px;
+  block-size: 24px;
+  margin-inline-end: calc(var(--desk-space-1) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--desk-radius-small, 6px);
+  background: none;
+  color: var(--desk-muted);
+}
+
+/* 44 px to hit, away from the button below it. */
+.update-notice-close::after {
+  content: "";
+  position: absolute;
+  inset: -12px -10px -8px;
+}
+
+.update-notice-close:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.update-how {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-3);
+  min-inline-size: 0;
+}
+
+.update-notice a,
+.update-how a {
+  color: var(--desk-link);
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-3);
 }
 
 /* ---- List ---- */
@@ -91,29 +242,35 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-2);
+  /* Ends in line with the rows, which keep clear of a Mac's scroll bar (Desk's HIG §2, #169). */
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-3);
   border-block-end: 1px solid var(--desk-rule);
+  /* The list's title and search on the header band, over its white rows (desk#391). */
+  background: var(--desk-band);
 }
 
 .search {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: var(--desk-space-2);
   padding: 0 var(--desk-space-2);
-  block-size: var(--desk-control-height);
+  min-block-size: var(--desk-control-height);
+  border: 1px solid var(--desk-control-edge, color-mix(in srgb, var(--desk-ink) 55%, var(--desk-surface)));
   border-radius: var(--desk-control-radius);
   background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
   color: var(--desk-muted);
 }
 
 .search:focus-within {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 0;
 }
 
 .search input {
   flex: 1;
   min-inline-size: 0;
+  padding-block: 0;
   border: 0;
   background: none;
   outline: none;
@@ -148,6 +305,11 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-1);
+}
+
+/* In a narrow list the scope goes under what was searched. */
+.understood .list-title {
+  flex-wrap: wrap;
 }
 
 .chips {
@@ -192,13 +354,20 @@ textarea {
   border: 0;
   padding: 0;
   background: none;
-  color: var(--desk-accent);
+  /* Desk's link: the accent held dark enough for 4.5:1 on white, the band and the recess, lightened in dark (desk#391). */
+  color: var(--desk-link);
   cursor: pointer;
   text-align: start;
 }
 
 .link:hover {
   text-decoration: underline;
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--desk-focus-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .list {
@@ -208,6 +377,20 @@ textarea {
   overflow-x: hidden;
   outline: none;
   overscroll-behavior-x: none;
+  /* What its moving rows are placed in and layered within. */
+  position: relative;
+  isolation: isolate;
+}
+
+/* A search's Top hits and its results: Desk's sidebar heading (small, uppercase, muted), lined up with the rows'
+   text (past the unread gutter) and set apart by space, not a rule; the second section's heading has more space above. */
+.list-section-heading {
+  margin: 0;
+  padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1) calc(var(--desk-space-1) + 14px + var(--desk-space-2));
+}
+
+.list-section + .list-section .list-section-heading {
+  padding-block-start: var(--desk-space-5);
 }
 
 .list-empty {
@@ -230,35 +413,88 @@ textarea {
   border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
 }
 
+/* Coming in, from behind the row above; or gone, under those that slide over its place (listMotion.ts). */
+.row[data-moving] {
+  content-visibility: visible;
+  position: relative;
+  z-index: -1;
+  /* Beside a column of fractional width, it would show past the rows over it by a hair. */
+  clip-path: inset(0 1px 0 0);
+}
+
+.row[data-moving="out"] {
+  position: absolute;
+  inset-inline: 0;
+  pointer-events: none;
+  overflow-anchor: none;
+}
+
 .swipe {
   position: relative;
   overflow: hidden;
   /* The browser keeps vertical scrolling; a sideways touch is ours, not a pointercancel mid-swipe. */
   touch-action: pan-y;
-  transition: block-size 160ms var(--desk-ease); /* FOLD_MS in swipe.tsx */
 }
 
 .swipe-content {
   position: relative;
   background: var(--desk-surface);
+}
+
+/* Not at rest: a layer within a row that slides shows a seam along its edge (Chromium). */
+.swipe:not([data-phase="rest"]) .swipe-content {
   will-change: transform;
 }
 
+/*
+ * On the selection the text is ink, never muted (HIG §2 Colour): the summary, time and count keep their smaller size
+ * and are set apart by that. Muted is ink here, so whatever in the row reads it (a passage, a reason) follows.
+ */
 .row[aria-selected="true"] .swipe-content {
   background: var(--mail-selected);
+  --desk-muted: var(--desk-ink);
 }
 
 .list:focus-visible .row[aria-selected="true"] .swipe-content {
-  background: var(--mail-selected-focus);
+  /* Desk's accent fill (the list is .desk-accent-filled): the accent held dark enough for white words at 4.5:1 or more,
+     5.4:1 on Mail's blue, where on the accent itself they are 3.9:1. */
+  background: var(--desk-accent-filled);
   color: var(--desk-on-accent);
+  --desk-muted: var(--desk-on-accent);
 }
 
-.list:focus-visible .row[aria-selected="true"] :is(.row-when, .row-snippet, .row-count) {
-  color: color-mix(in srgb, var(--desk-on-accent) 80%, transparent);
+/* The unread dot, the flag and a link are drawn in the row's ink too: in their own colours they fade into the fill. */
+.row[aria-selected="true"] .dot {
+  background: currentColor;
 }
 
-.list:focus-visible .row[aria-selected="true"] .dot {
-  background: var(--desk-on-accent);
+.row[aria-selected="true"] :is(.flag-mark, .link) {
+  color: inherit;
+}
+
+.row[aria-selected="true"] .link {
+  text-decoration: underline;
+}
+
+/* On the selection's accent-tinted fill an accent ring would fade: in the row's ink, as the link is. */
+.row[aria-selected="true"] .link:focus-visible {
+  outline-color: currentColor;
+}
+
+/* A passage's marked words on the focused selection: the mark's tint with black in it, white words on it at 6:1. */
+.list:focus-visible .row[aria-selected="true"] .passage mark {
+  background: color-mix(in srgb, var(--mail-flag) 30%, black 20%);
+}
+
+/* A forced palette replaces the fill: the selection is Highlight, and everything on it HighlightText. */
+@media (forced-colors: active) {
+  .row[aria-selected="true"] .swipe-content,
+  .list:focus-visible .row[aria-selected="true"] .swipe-content {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    --desk-muted: HighlightText;
+  }
 }
 
 .swipe-actions {
@@ -281,7 +517,7 @@ textarea {
 }
 
 .swipe-actions[data-tone="neutral"] {
-  background: #2470dc; /* the accent, dark enough for white words at 4.7:1 */
+  background: var(--desk-accent-filled);
 }
 
 .swipe-button {
@@ -334,7 +570,7 @@ textarea {
   grid-template-columns: 14px auto 1fr;
   align-items: start;
   gap: var(--desk-space-2);
-  padding: var(--desk-space-2) var(--desk-space-3) var(--desk-space-2) var(--desk-space-1);
+  padding: var(--desk-space-2) var(--desk-scroll-room) var(--desk-space-2) var(--desk-space-1);
 }
 
 .row-gutter {
@@ -353,7 +589,7 @@ textarea {
 }
 
 .flag-mark {
-  color: var(--mail-flag);
+  color: var(--mail-flag-mark);
   line-height: 0;
 }
 
@@ -434,13 +670,15 @@ textarea {
   background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
 }
 
+/* Quiet's reason: its own line under the subject, which clips a long subject without it (#339). The snippet gives up its
+   second line for it, so the row keeps the height of the others. */
 .reason {
-  display: inline-flex;
-  gap: var(--desk-space-2);
-  margin-inline-start: var(--desk-space-2);
   font-size: var(--desk-text-caption);
-  font-weight: 400;
   color: var(--desk-muted);
+}
+
+.reason + .row-snippet {
+  -webkit-line-clamp: 1;
 }
 
 /* ---- Avatars ---- */
@@ -479,11 +717,13 @@ textarea {
 
 /* ---- Reader ---- */
 
+/* Light reads in layers (desk#391): the messages, white cards, stand on the recessed ground, under a header band with the
+   buttons, the subject and who is in it. Both are see-through in dark, where the page under them keeps its own look. */
 .reader,
 .reader-empty {
   block-size: 100%;
   overflow-y: auto;
-  background: var(--desk-page, var(--desk-surface));
+  background: linear-gradient(var(--desk-recess) 0 0), var(--desk-page, var(--desk-surface));
 }
 
 .reader-empty {
@@ -498,14 +738,45 @@ textarea {
   inset-block-start: 0;
   z-index: 1;
   display: flex;
+  align-items: center;
   gap: var(--desk-space-1);
+  /* As tall as the row beside it with New message and the search field. */
+  box-sizing: border-box;
+  min-block-size: var(--mail-top-row);
   padding: var(--desk-space-2) var(--desk-space-4);
-  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  background: linear-gradient(var(--desk-band) 0 0), color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
 }
 
 /* As Apple Mail: the message uses the pane, with a window's own margin; only prose keeps to the measure. */
+/* Why a conversation is in Quiet, and Move to Inbox (#427): the top of the reader's head band, a rule under it. */
+.quiet-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-4);
+  background: var(--desk-band);
+  border-block-end: 1px solid var(--desk-rule);
+  font-size: var(--desk-text-small);
+}
+
+.quiet-bar > svg {
+  flex: none;
+  color: var(--desk-muted);
+}
+
+.quiet-bar p {
+  flex: 1;
+  margin: 0;
+}
+
+.quiet-bar-actions {
+  display: flex;
+  flex: none;
+  gap: var(--desk-space-2);
+}
+
 .reader-head,
 .summary,
 .messages,
@@ -513,8 +784,13 @@ textarea {
   padding-inline: var(--desk-space-4);
 }
 
+.reader-head {
+  padding-block: var(--desk-space-5) var(--desk-space-3);
+  background: var(--desk-band);
+}
+
 .reader-head h1 {
-  margin: var(--desk-space-5) 0 var(--desk-space-1);
+  margin: 0 0 var(--desk-space-1);
   font-size: var(--desk-text-display);
   line-height: 1.2;
 }
@@ -534,7 +810,7 @@ textarea {
   padding: var(--desk-space-3) var(--desk-space-4);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
-  border-inline-start: 3px solid var(--desk-accent);
+  border-inline-start: 3px solid var(--desk-accent-mark);
 }
 
 .messages {
@@ -551,6 +827,8 @@ textarea {
   border: 1px solid var(--desk-rule);
   border-radius: var(--desk-radius);
   background: var(--desk-surface);
+  /* A card has no Desk part of its own: the surface, the rule and the raised shadow (none in dark). */
+  box-shadow: var(--desk-shadow-raised);
 }
 
 .message-head {
@@ -580,7 +858,7 @@ textarea {
 }
 
 .message-toggle:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -640,7 +918,7 @@ textarea {
 }
 
 .sender-name:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
@@ -790,7 +1068,7 @@ textarea {
 .mail-quote {
   margin: 0 0 var(--desk-space-3);
   padding-inline-start: var(--desk-space-3);
-  border-inline-start: 2px solid var(--desk-accent);
+  border-inline-start: 2px solid var(--desk-accent-mark);
   color: var(--desk-muted);
 }
 
@@ -1104,8 +1382,9 @@ img.quicklook-picture.photo {
   display: flex;
   gap: var(--desk-space-3);
   align-items: center;
-  padding: var(--desk-space-3) var(--desk-space-4);
-  background: color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
+  padding: var(--desk-space-2) var(--desk-space-4);
+  /* On the header band in light, as the list's and the reader's bars it stands in for (desk#391); dark's as before. */
+  background: linear-gradient(var(--desk-band) 0 0), color-mix(in srgb, var(--desk-page, var(--desk-surface)) 85%, transparent);
   backdrop-filter: blur(12px);
   border-block-end: 1px solid var(--desk-rule);
 }
@@ -1155,7 +1434,7 @@ img.quicklook-picture.photo {
 
 .tile:hover .tile-picture,
 .tile:focus-visible .tile-picture {
-  outline: 3px solid var(--desk-accent);
+  outline: 3px solid var(--desk-focus-ring);
 }
 
 .tile-name {
@@ -1237,6 +1516,8 @@ img.quicklook-picture.photo {
 /* ---- Compose ---- */
 
 .compose {
+  position: relative;
+  container: compose / size;
   block-size: 100%;
   display: flex;
   flex-direction: column;
@@ -1246,8 +1527,82 @@ img.quicklook-picture.photo {
 .compose-fields {
   display: flex;
   flex-direction: column;
-  gap: var(--desk-space-2);
-  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-space-2);
+  gap: var(--desk-field-gap);
+  padding: var(--desk-space-4) var(--desk-space-4) var(--desk-field-gap);
+}
+
+/*
+ * An address field (To, Cc, Bcc) in Compose, and Add Bcc (#254), which shows the Bcc field: a quiet button at the end of
+ * Cc's label line (Cc always shows, #269), where Gmail and Outlook have theirs, so it takes no line of its own. Centred on
+ * that line: the small control is taller than the label, and reaches as far into the gap above as below.
+ */
+.compose-address {
+  position: relative;
+}
+
+.compose-bcc-hint {
+  position: absolute;
+  inset-block-start: calc((var(--desk-text-small) * 1.4 - var(--desk-control-height-small)) / 2);
+  inset-inline-end: 0;
+}
+
+/* People suggested under To and Cc (addressField.tsx): Desk's pop-up list, in the body, as wide as the field and placed by
+   script. Over the windows (1000) and beneath a popover (1350). */
+.desk-popup-list.people-list {
+  position: fixed;
+  z-index: 1250;
+  min-width: 0;
+  max-width: none;
+  font-family: var(--desk-font);
+  color: var(--desk-ink);
+}
+
+.people-list .desk-popup-option {
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+  cursor: pointer;
+}
+
+.people-list .desk-popup-option:not([data-active]):hover {
+  background: color-mix(in srgb, var(--desk-ink) 8%, transparent);
+}
+
+.people-name {
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Never cut: where an address ends says whose it is. */
+.people-address {
+  overflow-wrap: anywhere;
+}
+
+/* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
+.people-list .desk-popup-option:is([data-active], :hover) .people-address {
+  color: inherit;
+}
+
+.people-list mark {
+  background: none;
+  color: inherit;
+  font-weight: 600;
+}
+
+/* A forced palette would draw it in MarkText, black on black in a dark one: a letter of an address gone. */
+@media (forced-colors: active) {
+  .people-list mark {
+    color: CanvasText;
+    forced-color-adjust: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .people-list .desk-popup-option {
+    min-block-size: 44px;
+  }
 }
 
 .compose-body {
@@ -1255,11 +1610,340 @@ img.quicklook-picture.photo {
   overflow: auto;
 }
 
+/* A forward's text on its way, or not to be had, just below what is written; and files left behind. Always in view: the text scrolls. */
+.compose-body:has(> .compose-note) {
+  overflow: hidden;
+}
+
+.compose-body:has(> .compose-note) .desk-editor-text {
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.compose-body:has(> .compose-note[data-missing]) .desk-editor-text {
+  flex: 0 1 auto;
+}
+
+.compose-note {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-2) var(--desk-space-3);
+  color: var(--desk-muted);
+}
+
+/* Each sentence on a line of its own, its buttons together below it. */
+.compose-note > span:not(.desk-spinner) {
+  flex-basis: 100%;
+}
+
+/* New invitation (newInvite.tsx): Compose's fields, the day and its times on one row where they fit; the note grows. */
+.new-invite .invite-fields {
+  flex: 1;
+  overflow: auto;
+}
+
+.invite-when-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--desk-field-gap);
+}
+
+/* A change of one set in another zone (#241): whose clock its times are, close under them. */
+.invite-times {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+}
+
+.invite-zone {
+  margin: 0;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-unchanged {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-note textarea {
+  resize: vertical;
+  min-block-size: calc(var(--desk-control-height) * 2.5);
+  font: inherit;
+}
+
 .compose-foot {
   display: flex;
   align-items: center;
   gap: var(--desk-space-2);
   padding: var(--desk-space-3) var(--desk-space-4);
+}
+
+/* The files on a message being written, under its subject: each a row, two or more across where there is room. */
+.attached {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
+/* Three rows and a little of the next, which says there are more: the message keeps the rest of its window. The ring of
+   the file that has the keyboard needs the room round it, which the margin takes back. */
+.attached-list {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+  /* As tall as its words: a row isn't squashed to fit more in. */
+  grid-auto-rows: max-content;
+  gap: var(--desk-space-2);
+  max-block-size: min(calc(11rem * var(--desk-text-scale)), 32cqb);
+  margin: calc(-1 * var(--desk-space-1));
+  padding: var(--desk-space-1);
+  overflow: auto;
+}
+
+/* A shade at an edge with more past it: a Mac hides its scroll bars. The first two, which scroll, cover it at either end. */
+.attached-list,
+.compose-fields {
+  background:
+    linear-gradient(var(--desk-surface) 40%, transparent) 0 0 / 100% 24px no-repeat local,
+    linear-gradient(transparent, var(--desk-surface) 60%) 0 100% / 100% 24px no-repeat local,
+    linear-gradient(color-mix(in srgb, var(--desk-ink) 16%, transparent), transparent) 0 0 / 100% 8px no-repeat scroll,
+    linear-gradient(transparent, color-mix(in srgb, var(--desk-ink) 16%, transparent)) 0 100% / 100% 8px no-repeat scroll;
+}
+
+/* A short window: what is over the message scrolls, its files with it, so Send stays in sight. Labels go beside their
+   fields, so a whole file is in sight too in the smallest. */
+@container compose (max-block-size: 30rem) {
+  .compose-fields > .desk-field,
+  .compose-address > .desk-field {
+    display: grid;
+    grid-template-columns: calc(3.5rem * var(--desk-text-scale)) minmax(0, 1fr);
+    align-items: center;
+  }
+
+  .compose-fields > .desk-field > :not(:first-child),
+  .compose-address > .desk-field > :not(:first-child) {
+    grid-column: 2;
+  }
+
+  /* Labels beside their fields leave no line above: Add Bcc goes after the field, in its row. */
+  .compose-address:has(> .compose-bcc-hint) {
+    display: flex;
+    align-items: start;
+    gap: var(--desk-space-2);
+  }
+
+  .compose-address > .desk-field {
+    flex: 1;
+    min-inline-size: 0;
+  }
+
+  .compose-address > .compose-bcc-hint {
+    position: static;
+    margin-block-start: calc((var(--desk-control-height) - var(--desk-control-height-small)) / 2);
+  }
+
+  .compose-fields:has(.attached) {
+    flex: 0 1 auto;
+    min-block-size: 6rem;
+    overflow: auto;
+    scroll-padding-block: var(--desk-space-6);
+  }
+
+  /* What Send waits for, or why it won't go, stays in sight, over the files that scroll. */
+  .attached > :last-child:not(.attached-list) {
+    position: sticky;
+    inset-block-end: calc(-1 * var(--desk-field-gap));
+    padding-block: var(--desk-space-1);
+    background: var(--desk-surface);
+  }
+
+  .attached-waiting:has(> .desk-spinner) {
+    flex-wrap: nowrap;
+  }
+
+  /* What the editor is in, and the editor: two lines of it at least, and more with a note in it. */
+  .compose-fields:has(.attached) + * {
+    flex-shrink: 0;
+    min-block-size: calc(var(--desk-control-height) * 3);
+  }
+
+  .compose-fields:has(.attached) + :not(:has(.compose-note)),
+  .compose-fields:has(.attached) + * > .compose-body:not(:has(.compose-note)) {
+    min-block-size: calc(var(--desk-control-height) * 2);
+  }
+
+  .attached-list {
+    max-block-size: none;
+  }
+}
+
+.attached-file {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-1);
+  min-inline-size: 0;
+  min-block-size: 44px;
+  padding-inline-end: var(--desk-space-2);
+  border: 1px solid var(--desk-rule);
+  border-radius: var(--desk-control-radius);
+}
+
+/* Why one isn't attached is a sentence, and needs the width. */
+.attached-file:is([data-state="failed"], [data-state="gone"]) {
+  grid-column: 1 / -1;
+}
+
+.attached-open {
+  flex: 1;
+  min-inline-size: 0;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-1);
+  border: none;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+}
+
+button.attached-open {
+  cursor: zoom-in;
+}
+
+button.attached-open:hover {
+  background: color-mix(in srgb, var(--desk-ink) 6%, transparent);
+}
+
+button.attached-open:focus-visible {
+  outline: 2px solid var(--desk-focus-ring);
+  outline-offset: 2px;
+}
+
+.attached-thumb {
+  flex: none;
+  inline-size: 40px;
+  block-size: 40px;
+  border-radius: var(--desk-radius-small, 6px);
+  object-fit: cover;
+}
+
+/* A white page has an edge on the white card. */
+.attached-thumb.page {
+  outline: 1px solid var(--desk-rule);
+  outline-offset: -1px;
+}
+
+.attached-doc {
+  display: grid;
+  place-content: center;
+  color: var(--desk-muted);
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.attached-text {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.attached-name {
+  display: flex;
+  font-size: var(--desk-text-small);
+  font-weight: 600;
+  white-space: pre;
+}
+
+.attached-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attached-name > :nth-child(2) {
+  flex: none;
+}
+
+.attached-meta,
+.attached-meta .desk-spinner {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+}
+
+.attached-error {
+  font-size: var(--desk-text-caption);
+  color: var(--desk-bad);
+}
+
+.attached-error svg {
+  vertical-align: -1px;
+}
+
+.attached-file > .desk-button {
+  flex: none;
+}
+
+.attached-note {
+  margin: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--desk-space-1);
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.attached-note[data-over] {
+  color: var(--desk-bad);
+}
+
+.attached-note svg {
+  flex: none;
+  position: relative;
+  inset-block-start: 2px;
+}
+
+.attached-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+  color: var(--desk-muted);
+}
+
+/* While files are over the window: the whole message takes them. Its words sit on the surface, not on what they cover. */
+.attached-drop {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  pointer-events: none;
+  border: 2px dashed var(--desk-accent-mark);
+  border-radius: var(--desk-control-radius);
+  background: color-mix(in srgb, var(--desk-surface) 80%, transparent);
+}
+
+.attached-drop p {
+  display: flex;
+  align-items: center;
+  gap: var(--desk-space-2);
+  margin: 0;
+  padding: var(--desk-space-3) var(--desk-space-4);
+  border-radius: var(--desk-control-radius);
+  background: var(--desk-surface);
+  box-shadow: var(--desk-shadow-floating);
+  font-size: var(--desk-text-lead);
+  font-weight: 600;
+}
+
+.has-files {
+  display: inline-flex;
+  color: var(--desk-muted);
 }
 
 .compose-ai {
@@ -1339,19 +2023,12 @@ img.quicklook-picture.photo {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .swipe,
   .swipe-label {
     transition: none;
   }
 }
 
 /* ---- Search in place ---- */
-
-.found {
-  margin-inline-start: auto;
-  font-size: var(--desk-text-caption);
-  color: var(--desk-muted);
-}
 
 .passage mark {
   background: color-mix(in srgb, var(--mail-flag) 30%, transparent);
@@ -1414,35 +2091,39 @@ img.quicklook-picture.photo {
 }
 
 .icon-button:focus-visible {
-  outline: 2px solid var(--desk-accent);
+  outline: 2px solid var(--desk-focus-ring);
   outline-offset: 2px;
 }
 
-.list-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--desk-space-2);
-}
-
-.list-tools .search {
-  flex: 1;
-  min-inline-size: 0; /* the field gives way, so the labelled button stays whole at the list's narrowest */
-}
-
-.list-tools > button {
-  flex: none;
-}
-
 /* The Outbox: messages waiting to go, or not sent. */
+/* Drafts written here, above those written elsewhere in Drafts (draftsView.tsx). */
+.saved-drafts { flex: none; max-height: 50%; overflow: auto; border-bottom: 1px solid var(--desk-rule); }
+.saved-drafts-title { margin: var(--desk-space-3) var(--desk-space-4) var(--desk-space-1); font-size: var(--desk-text-small); font-weight: 600; color: var(--desk-muted); }
+.saved-drafts ul { list-style: none; margin: 0; padding: 0; }
+.draft-row { display: flex; align-items: center; gap: var(--desk-space-2); padding-right: var(--desk-scroll-room); border-top: 1px solid var(--desk-rule); }
+.draft-row:first-child { border-top: none; }
+/* Its focus ring, 2 px out, stays inside its row: a margin of 4 holds it, the padding keeps the text where it was. */
+.draft-open { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-direction: column; gap: var(--desk-space-1); margin: var(--desk-space-1); padding: var(--desk-space-2) var(--desk-space-3); border: none; background: none; color: inherit; font: inherit; text-align: start; cursor: default; border-radius: var(--desk-radius-small, 6px); }
+.draft-open:hover { background: var(--desk-hover, color-mix(in srgb, currentColor 6%, transparent)); }
+.draft-open:focus-visible { outline: 2px solid var(--desk-focus-ring); outline-offset: 2px; }
+.draft-line { display: flex; gap: var(--desk-space-2); align-items: baseline; }
+.draft-to { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draft-when { display: inline-flex; align-items: center; gap: var(--desk-space-1); flex: none; color: var(--desk-muted); font-size: var(--desk-text-small); font-variant-numeric: tabular-nums; }
+.draft-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.draft-words { color: var(--desk-muted); }
+/* Whole, on lines of its own: it says what isn't so elsewhere. */
+.draft-kept { color: var(--desk-muted); font-size: var(--desk-text-small); }
+/* The Outbox: messages waiting to go, or not sent. In a narrow list the buttons go under the words, which are read first. */
 .outbox-list { list-style: none; margin: 0; padding: 0; overflow: auto; flex: 1; }
 .outbox-empty { margin: var(--desk-space-4); color: var(--desk-muted); }
-.outbox-row { display: flex; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
-.outbox-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
-.outbox-to { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--desk-space-3); padding: var(--desk-space-3) var(--desk-space-4); border-bottom: 1px solid var(--desk-rule); }
+.outbox-text { flex: 1 1 12rem; min-width: 0; display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.outbox-line { display: flex; align-items: center; gap: var(--desk-space-2); }
+.outbox-to { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .outbox-status { color: var(--desk-muted); font-variant-numeric: tabular-nums; }
 .outbox-status.bad { color: var(--desk-bad); }
-.outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; }
+.outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; margin-left: auto; }
 
 /* First run: no account yet. One thing to do (HIG §8). */
 .welcome {
@@ -1456,7 +2137,7 @@ img.quicklook-picture.photo {
   text-align: center;
   color: var(--desk-ink);
 }
-.welcome > svg { color: var(--desk-accent); }
+.welcome > svg { color: var(--desk-accent-mark); }
 .welcome h1 { margin: 0; font-size: var(--desk-text-display); }
 .welcome p { margin: 0; max-width: var(--desk-measure); }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
@@ -1473,7 +2154,11 @@ img.quicklook-picture.photo {
 .account, .account-add { border-block-start: 1px solid var(--desk-rule); padding-block-start: var(--desk-space-5); }
 .account .settings-rows { gap: var(--desk-space-3); }
 .account-add { display: flex; flex-direction: column; gap: var(--desk-space-2); }
-.account-add p { margin: 0; }
+.account-add p, .gnome-accounts p { margin: 0; }
+.gnome-accounts ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--desk-space-3); }
+.gnome-accounts li { display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.gnome-account { display: flex; align-items: center; justify-content: space-between; gap: var(--desk-space-3); }
+.gnome-account > div { display: flex; flex-direction: column; min-inline-size: 0; overflow-wrap: anywhere; }
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
 .settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
 
@@ -1496,3 +2181,404 @@ img.quicklook-picture.photo {
 .app-password-help { display: flex; flex-direction: column; gap: var(--desk-space-2); margin-top: calc(-1 * var(--desk-space-3)); }
 .app-password-help ol { margin: 0; padding-left: var(--desk-space-5); }
 .account-kind { margin: 0; }
+
+/*
+ * The desktop app's splash while the Mail service starts (start.tsx, #51, #57), and where a start that failed says so:
+ * Mail's artwork filling a 640×400 window, the name and tagline over its sky, a footer on Desk's surface, as Mail's
+ * window is, and a thin progress line along the bottom edge. On Linux the window is transparent and the splash is drawn
+ * inside it with its own corners and shadow (.splash-own-edge), or square where no window can be; a Mac and Windows round and shadow the window themselves.
+ */
+:root.splash-page,
+:root.splash-page body {
+  background: transparent;
+  overflow: hidden;
+}
+
+.splash-window {
+  box-sizing: border-box;
+  height: 100%;
+  transition: opacity 150ms var(--desk-ease);
+}
+
+/* Mail's window has shown: the splash fades out before the app closes it (main.cjs fadeSplash). */
+.splash-window.splash-leaving {
+  opacity: 0;
+}
+
+.splash {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  isolation: isolate;
+  background: #c9b8e6;
+  /* The footer's height while starting: the art ends where it begins. */
+  --splash-footer: 44px;
+  user-select: none;
+  /* Dragging the art moves the window; the failure's buttons and words are its own (below). */
+  -webkit-app-region: drag;
+}
+
+/*
+ * Its own corners and shadow: the outer ring is dark and drawn outside the clip, so the antialiased corner meets a
+ * shadow, never the clear window (a light hairline), and nothing sits on the bottom edge but the art and the footer.
+ */
+.splash-own-edge {
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 22%), 0 10px 22px rgb(0 0 0 / 30%);
+}
+
+.splash-art {
+  position: absolute;
+  inset: 0 0 var(--splash-footer) 0;
+  width: 100%;
+  height: calc(100% - var(--splash-footer));
+  object-fit: cover;
+  /* The ranges and the sun above the footer, the eagle's wingtip in: what is cropped is mostly sky. */
+  object-position: center 80%;
+  pointer-events: none;
+}
+
+/*
+ * The art is the same light or dark (it is a picture), and so are the words over its sky: deep indigo, 7.5:1 or better
+ * against every pixel behind them, no scrim needed (measured on the 1280×800 art as cropped here: the sky there is
+ * 0.44–0.56 relative luminance; white would be 2.2:1 at best).
+ */
+.splash-title {
+  position: absolute;
+  inset: var(--desk-space-5) auto auto var(--desk-space-5);
+  color: #231a3f;
+}
+
+.splash-title h1 {
+  margin: 0;
+  font-size: var(--desk-text-hero);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.splash-title p {
+  margin: var(--desk-space-1) 0 0;
+  font-size: var(--desk-text-lead);
+  font-weight: 500;
+}
+
+/*
+ * What is happening and the version, on Desk's surface as Mail's window is: no tint from the art. One row, always as
+ * high: what a slow start adds goes beside "Starting Mail", in room that was there, so nothing moves (#63).
+ */
+.splash-footer {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-4);
+  box-sizing: border-box;
+  height: var(--splash-footer);
+  padding: var(--desk-space-3) var(--desk-space-5);
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+  --desk-muted: var(--desk-ink);
+}
+
+.splash-loading.desk-loading {
+  flex-direction: row;
+  align-items: baseline;
+  line-height: 20px;
+  min-height: 0;
+  gap: var(--desk-space-4);
+  padding: 0;
+  text-align: start;
+  white-space: nowrap;
+}
+
+/* The progress line says it is busy (breathing, under less motion, as Desk's ring does); the words say what. */
+.splash-loading .desk-spinner-ring {
+  display: none;
+}
+
+.splash-loading .desk-loading-label {
+  font-size: var(--desk-text-small);
+  font-weight: 500;
+}
+
+.splash-loading .desk-loading-slow {
+  max-width: none;
+  opacity: 1;
+}
+
+.splash-version {
+  flex: none;
+  font-size: var(--desk-text-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Indeterminate: a short accent run along the bottom edge, from one side to the other, with no track under it. At an even
+ * pace, as Desk's ring turns: with Desk's ease it crossed in a third of the cycle, then crept at the right edge and was
+ * gone for half a second, which reads as stopped.
+ */
+.splash-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2px;
+  overflow: hidden;
+}
+
+.splash-progress::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--desk-accent);
+  animation: splash-progress 1.6s linear infinite;
+}
+
+@keyframes splash-progress {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+
+/* A failed start, on Desk's surface over the art's lower part, under the name. */
+.splash-failed {
+  position: absolute;
+  inset: auto 0 0 0;
+  max-height: calc(100% - 104px);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+  padding: var(--desk-space-4) var(--desk-space-5);
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+  overflow: auto;
+  -webkit-app-region: no-drag;
+  user-select: text;
+}
+
+.splash-failed h2 {
+  margin: 0;
+  font-size: var(--desk-text-title);
+  font-weight: 600;
+}
+
+.splash-failed p {
+  margin: 0;
+}
+
+.splash-failed .start-error {
+  max-height: 5.5em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-window { transition: none; }
+  /* Nothing travels: the whole line breathes, Desk's reduced-motion ring (desk.css), so the wait never looks stopped. */
+  .splash-progress::before { width: 100%; animation: desk-spinner-breathe 1.8s ease-in-out infinite; }
+}
+
+@media (forced-colors: active) {
+  .splash-own-edge { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .splash-title { color: CanvasText; background: Canvas; padding: 4px 8px; }
+  .splash-footer, .splash-failed { background: Canvas; color: CanvasText; border-top: 1px solid CanvasText; }
+  .splash-progress::before { background: Highlight; }
+}
+
+/* The service's own words, often a path or a command's output: kept as written, and selectable to copy. */
+.start-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+  user-select: text;
+}
+
+.start-log {
+  color: var(--desk-muted);
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.start-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--desk-space-2);
+}
+
+/* The keyring line in Settings › Accounts: as the notice at the foot of the mailboxes, at the top of the list. */
+.keyring-settings {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-3);
+  font-size: var(--desk-text-small);
+}
+
+.keyring-notice p {
+  margin: 0;
+}
+
+/* A meeting invitation over its message (inviteBanner.tsx): what, when, where, who, and the answers. */
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--desk-space-3);
+  margin-block-end: var(--desk-space-3);
+  padding: var(--desk-space-3) var(--desk-space-4);
+  border: 1px solid var(--desk-rule);
+  border-inline-start: 3px solid var(--desk-accent-mark);
+  border-radius: var(--desk-radius);
+  background: color-mix(in srgb, var(--desk-accent) 6%, var(--desk-surface));
+}
+
+.invite.cancelled {
+  border-inline-start-color: var(--desk-muted);
+  background: var(--desk-surface);
+}
+
+.invite-icon {
+  flex: none;
+  color: var(--desk-accent-mark);
+}
+
+.invite.cancelled .invite-icon {
+  color: var(--desk-muted);
+}
+
+.invite-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+  flex: 1 1 16rem;
+  min-inline-size: 0;
+}
+
+.invite-main p {
+  margin: 0;
+}
+
+.invite-kind {
+  font-size: var(--desk-text-caption);
+  font-weight: 600;
+  color: var(--desk-muted);
+}
+
+.invite.cancelled .invite-kind {
+  color: var(--desk-bad);
+}
+
+.invite-title {
+  margin: 0;
+  font-size: var(--desk-text-lead);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.invite.cancelled .invite-title {
+  text-decoration: line-through;
+  color: var(--desk-muted);
+}
+
+.invite-when {
+  font-size: var(--desk-text-body);
+}
+
+.invite-there {
+  display: block;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-where,
+.invite-who {
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  overflow-wrap: anywhere;
+}
+
+/* Mail's accent as a link is under 4.5:1 on light (3.6 on the banner's tint): ink is mixed in, 5:1 or more on both grounds. */
+.invite-where a {
+  color: color-mix(in srgb, var(--desk-link) 75%, var(--desk-ink));
+}
+
+.invite-answer {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--desk-space-1);
+  margin-inline-start: auto;
+}
+
+.invite-buttons {
+  display: flex;
+  gap: var(--desk-space-1);
+}
+
+/* The answer given: pressed, so it reads as chosen without words being the only sign (the line below says it too). */
+.invite-buttons [aria-pressed='true'] {
+  background: color-mix(in srgb, var(--desk-accent) 18%, var(--desk-surface));
+  border-color: var(--desk-accent-mark);
+  font-weight: 600;
+}
+
+/* Add to calendar beside an answer (#289): its own pair, set apart from the answer above it. */
+.invite-add {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--desk-space-1);
+  padding-block-start: var(--desk-space-2);
+}
+
+/* .invite: over .message-body p, whose margin and measure would otherwise space and size these lines. */
+.invite .invite-said,
+.invite .invite-why {
+  margin: 0;
+  max-inline-size: 22rem;
+  font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+  text-align: end;
+}
+
+/* An invitation sent from Mail (#238): its guests, each with their answer in words; a reply's one line. */
+.invite-guests {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) max-content;
+  column-gap: var(--desk-space-3);
+  row-gap: var(--desk-space-1);
+  margin: var(--desk-space-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--desk-text-small);
+}
+
+.invite-guests > li {
+  display: contents;
+}
+
+.invite-guest {
+  overflow-wrap: anywhere;
+}
+
+.invite-guest-answer {
+  color: var(--desk-muted);
+}
+
+/* An answer given reads at full strength; one still to come stays muted. Words carry it, never the colour alone. */
+.invite-guests > li:not([data-answer='none']) > .invite-guest-answer {
+  color: var(--desk-ink);
+  font-weight: 500;
+}
+
+.invite-reply {
+  font-size: var(--desk-text-body);
+  overflow-wrap: anywhere;
+}
+
+@media (forced-colors: active) {
+  .invite-buttons [aria-pressed='true'] {
+    border-color: Highlight;
+  }
+}

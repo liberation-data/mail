@@ -5,11 +5,30 @@
 import { useEffect, useState } from 'react'
 import { Button, useToast } from '@liberation-data/desk/react'
 import { Icon } from './icons'
-import { outbox, reopen, UNDO_SECONDS, useOutbox } from './outbox'
+import { unlockKeyring } from './accounts'
+import { drafts } from './drafts'
+import { editable, openKept, outbox, reopen, UNDO_SECONDS, UNREAD_MS, useOutbox, watchCameBack } from './outbox'
 import { SOURCE } from './source'
+import { HasFiles } from './ui'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, canAddToCalendar, handOverAnswer, handOverFailedWords } from './invites'
 import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
+
+/** After Mail's window died with messages in the Outbox: they are open in Compose again (outbox.ts, tellCameBack). */
+export const cameBackWords = (messages: number): string =>
+  messages === 1
+    ? 'Mail’s window stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
+    : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
+
+/**
+ * What is said once an invitation sent from Mail has gone, with Add to calendar beside it (#238); null for any other
+ * message, and where there is nothing to add it with (a browser tab).
+ */
+export function invitationSentWords(item: Queued, organised: string | undefined, can: boolean = canAddToCalendar()): string | null {
+  if (!item.message.event || !organised || !can) return null
+  return `${item.message.change ? 'Change' : 'Invitation'} sent to ${item.toShown}. Add to calendar ${ADD_TO_CALENDAR_HELP.charAt(0).toLowerCase()}${ADD_TO_CALENDAR_HELP.slice(1)}`
+}
 
 /**
  * Tells what happens to each message: going (with Undo), sent, or not sent (with Edit). One for the app, inside its
@@ -19,27 +38,57 @@ export function OutboxToasts() {
   const toast = useToast()
   useEffect(
     () =>
-      outbox.watch(({ kind, item }) => {
+      outbox.watch(e => {
+        const { kind, item, already, draft, organised } = e
         const id = toastId(item)
+        // An answer, yes or maybe, gone (#289): its event to the calendar app, which asks; said only when it couldn't go.
+        void handOverAnswer(e)?.then(why => why && toast.show({ message: handOverFailedWords(why), tone: 'bad' }))
         if (kind === 'added') {
           toast.show({
             id,
-            message: `Sending to ${item.toShown}…`,
+            message: `Sending ${item.message.cancel ? 'the cancellation ' : ''}to ${item.toShown}…`,
             action: { label: 'Undo', onSelect: () => undo(item) },
             duration: UNDO_SECONDS * 1000,
           })
         } else if (kind === 'taken') {
           // Taken back from the Outbox's list: its Sending toast's Undo has nothing left to undo.
           toast.dismiss(id)
+        } else if (kind === 'sent' && invitationSentWords(item, organised)) {
+          // An invitation sent from Mail (#238): offered once, now, for the person's own calendar; never added unasked.
+          toast.show({
+            id,
+            message: invitationSentWords(item, organised)!,
+            tone: 'ok',
+            action: { label: 'Add to calendar', onSelect: () => void addToCalendar(organised!).then(why => why && toast.show({ message: why, tone: 'bad' })) },
+            duration: 10_000,
+          })
         } else if (kind === 'sent') {
           const prototype = SOURCE === 'service' ? '' : ' (a prototype: nothing left this computer)'
-          toast.show({ id, message: `Sent to ${item.toShown}${prototype}`, tone: 'ok', duration: 3000 })
+          // Found to have gone before, as it was then: who it goes to may have been changed since, so nobody is named.
+          const message = !already
+            ? `${item.message.cancel ? 'Cancellation sent' : 'Sent'} to ${item.toShown}${prototype}`
+            : draft
+              ? "An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message."
+              : "An earlier try had sent this message, so it wasn't sent again. See it in Sent."
+          // Changes that didn't go are told until that is read: the person pressed Send for them.
+          const open = draft && { action: { label: 'Open draft', onSelect: () => openKept(draft.id) } }
+          toast.show({ id, message, ...open, tone: 'ok', duration: draft ? 0 : already ? 10_000 : 3000 })
+        } else if (kind === 'held' && item.state.k === 'held') {
+          toast.show({
+            id,
+            message: `Not sent yet to ${item.toShown}. ${heldWords(item.state.keyring)}`,
+            ...(item.state.keyring === 'locked' ? { action: { label: 'Unlock', onSelect: () => void unlockKeyring() } } : {}),
+            duration: 10_000,
+          })
         } else if (item.state.k === 'failed') {
           toast.show({
             id,
-            message: `Not sent to ${item.toShown}. ${item.state.error}`,
+            message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            action: { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
+            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again.
+            action: !editable(item)
+              ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
+              : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read.
             duration: item.state.uncertain ? 0 : 10_000,
           })
@@ -48,13 +97,26 @@ export function OutboxToasts() {
     [toast],
   )
 
-  // The desktop app asks before closing or quitting while messages wait (electron/outbox-guard.cjs).
+  // Stays until it is read: the person had pressed Send.
+  useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
+
+  // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
+  // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number) => void } }).mailNative
     if (!native?.outbox) return
-    const tell = () => native.outbox?.(outbox.items.length)
+    let told = ''
+    const tell = () => {
+      const large = drafts.tooLargeIds.length
+      // Drafts tell of every change to any of them.
+      const now = `${outbox.items.length} ${large}`
+      if (now === told) return
+      told = now
+      native.outbox?.(outbox.items.length, large)
+    }
     tell()
-    return outbox.subscribe(tell)
+    const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]
+    return () => offs.forEach(off => off())
   }, [])
 
   const undo = (item: Queued) => {
@@ -62,6 +124,10 @@ export function OutboxToasts() {
   }
   return null
 }
+
+/** Why a message waits, and what then. */
+export const heldWords = (keyring: 'locked' | 'missing'): string =>
+  keyring === 'locked' ? 'Your keyring is locked. It goes once you unlock it.' : 'Your keyring isn’t answering. It goes once it does.'
 
 /** What a message in the Outbox is doing, in words. */
 export function outboxStatus(item: Queued, now: number): string {
@@ -73,10 +139,33 @@ export function outboxStatus(item: Queued, now: number): string {
     }
     case 'sending':
       return 'Sending…'
+    case 'held':
+      return item.state.keyring === 'locked' ? 'Waiting for your keyring to be unlocked' : 'Waiting for your keyring'
     case 'failed':
-      return `Not sent. ${item.state.error}`
+      return `${item.state.uncertain ? 'May have been sent' : 'Not sent'}. ${item.state.error}`
   }
 }
+
+/**
+ * Send again: disabled for UNREAD_MS after it is shown to have been looked for and not found, as outbox.retry does nothing
+ * then. Counted from when that is on the screen, however slow the computer.
+ */
+function SendAgain({ item, about }: { readonly item: Queued; readonly about: string }) {
+  const [ready, setReady] = useState(() => item.state.k !== 'failed' || !item.state.looked || Date.now() - (item.toldAt ?? 0) >= UNREAD_MS)
+  useEffect(() => {
+    if (ready) return
+    const timer = setTimeout(() => setReady(true), UNREAD_MS)
+    return () => clearTimeout(timer)
+  }, [ready])
+  return (
+    <Button size="small" icon={<Icon name="sent" />} aria-describedby={about} disabled={!ready} onClick={() => outbox.retry(item.message.sendId)}>
+      Send again
+    </Button>
+  )
+}
+
+/** Edit opens a message in Compose again; an invitation's answer or an event's cancellation, which has nothing to edit, is only taken out. */
+const editLabel = (item: Queued) => (editable(item) ? 'Edit' : 'Remove')
 
 /** The Outbox's list: each message with what it is doing, and Undo, Edit or Send again. */
 export function OutboxList() {
@@ -103,11 +192,17 @@ export function OutboxList() {
       {items.map(item => {
         const id = item.message.sendId
         const failed = item.state.k === 'failed'
+        // The buttons are named by the app, never by the message's own words (HIG §6, Name the control, not its
+        // contents); who it goes to and its subject describe them, so a screen reader still tells the rows apart.
+        const about = `outbox-${id}-to outbox-${id}-subject`
         return (
           <li key={id} className="outbox-row">
             <div className="outbox-text">
-              <div className="outbox-to">{item.toShown}</div>
-              <div className="outbox-subject">{item.message.subject || 'No subject'}</div>
+              <div className="outbox-line">
+                <div id={`outbox-${id}-to`} className="outbox-to">{item.toShown}</div>
+                {item.message.attachments && <HasFiles />}
+              </div>
+              <div id={`outbox-${id}-subject`} className="outbox-subject">{item.message.subject || 'No subject'}</div>
               {/* Not a live region: its countdown would be read out each second; the toasts say what happens. */}
               <div className={failed ? 'outbox-status bad' : 'outbox-status'}>
                 {outboxStatus(item, now)}
@@ -115,18 +210,28 @@ export function OutboxList() {
             </div>
             <div className="outbox-actions">
               {item.state.k === 'waiting' && (
-                <Button size="small" aria-label={`Undo: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
+                <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
                   Undo
                 </Button>
               )}
+              {item.state.k === 'held' && (
+                <>
+                  <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
+                    {editLabel(item)}
+                  </Button>
+                  {item.state.keyring === 'locked' && (
+                    <Button size="small" aria-describedby={about} onClick={() => void unlockKeyring()}>
+                      Unlock
+                    </Button>
+                  )}
+                </>
+              )}
               {failed && (
                 <>
-                  <Button size="small" aria-label={`Edit: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => reopen(id)}>
-                    Edit
+                  <Button size="small" aria-describedby={about} onClick={() => reopen(id)}>
+                    {editLabel(item)}
                   </Button>
-                  <Button size="small" icon={<Icon name="sent" />} aria-label={`Send again: ${item.message.subject || 'No subject'}, to ${item.toShown}`} onClick={() => outbox.retry(id)}>
-                    Send again
-                  </Button>
+                  <SendAgain item={item} about={about} />
                 </>
               )}
             </div>

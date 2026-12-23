@@ -1,0 +1,221 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+/* Compose's From on real mail's path, against a made-up service: an account's aliases, and someone else's addresses (#275). */
+
+const ADA = 'ada@example.org'
+const SHOP = 'shop@example.net'
+const BOSS = 'boss@example.org'
+const THREAD = `gmail:${ADA}:t:1`
+
+describe('From, with aliases', () => {
+  let to: { email: string; name: null }[]
+  /** Null: they can't be read. */
+  let accounts: object[] | null
+  let kept: Record<string, unknown>[]
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    localStorage.clear()
+    to = [{ email: 'bo@example.net', name: null }, { email: 'Shop@Example.net', name: null }]
+    accounts = [{ id: `gmail:${ADA}`, email: ADA, name: 'Ada', state: 'signed-in', provider: 'gmail', aliases: ['ada.l@example.net', SHOP], sendsAs: [BOSS] }]
+    kept = []
+    vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      const url = decodeURIComponent(input)
+      if (url === '/api/accounts' && accounts) return Response.json({ accounts, canSignIn: true, signIn: null })
+      if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `gmail:${ADA}:m:1`, text: 'Hi', html: null, remoteImages: false, fetched: true }] })
+      if (url.startsWith('/api/threads')) {
+        const tess = { email: 'tess@example.com', name: 'Tess' }
+        const m = { id: `gmail:${ADA}:m:1`, from: tess, to, cc: [], at: '2026-12-21T08:00:00Z', snippet: 'Hi', subject: 'Order', hasAttachments: false }
+        const thread = { id: THREAD, subject: 'Order', mailbox: 'inbox', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, latest: m, messages: [m], account: ADA }
+        return Response.json({ me: ADA, mine: [ADA, 'ada.l@example.net', SHOP], threads: [thread], next: null, total: 1, totals: { [ADA]: 1 } })
+      }
+      if (url === '/api/drafts') return Response.json({ drafts: kept })
+      if (url.startsWith('/api/drafts/') && init?.method === 'PUT') return Response.json(JSON.parse(init.body as string))
+      return new Response('{}', { status: 404 })
+    }))
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+  })
+  const compose = async (route: string) => {
+    const app = await import('./app')
+    const { outbox } = await import('./outbox')
+    const { threadById } = await import('./store')
+    render(<app.App />)
+    await waitFor(() => expect(threadById(THREAD)).toBeTruthy())
+    act(() => {
+      const id = app.desk.openInstance('compose', { route })
+      app.desk.setRoute(id, route)
+    })
+    await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
+    const form = within(document.querySelector<HTMLElement>('form.compose')!)
+    return { form, outbox, from: () => form.getByRole('button', { name: /^From/ }) }
+  }
+  /** Types in the body, as a browser does, then sends. */
+  const send = async () => {
+    const form = document.querySelector<HTMLElement>('form.compose')!
+    await act(async () => {
+      form.querySelector('.ProseMirror p')!.textContent = 'Thanks'
+      await new Promise(r => setTimeout(r, 50))
+    })
+    fireEvent.click(within(form).getByRole('button', { name: 'Send' }))
+  }
+  const options = () => [...document.querySelectorAll('.desk-popup-list [role=option]')].map(o => o.textContent!.replace('✓', ''))
+
+  it('a reply starts from the alias its message was sent to, and sends from it', async () => {
+    const { outbox, from } = await compose(`reply:${THREAD}`)
+    await waitFor(() => expect(from().textContent).toContain(SHOP))
+    fireEvent.click(from())
+    expect(options()).toEqual([`Ada <${ADA}>`, 'Ada <ada.l@example.net>', `Ada <${SHOP}>`, `${BOSS}Someone else’s address. ${ADA} can send as it.`])
+    fireEvent.click(from())
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP, to: 'tess@example.com' })
+  })
+
+  it('a new reply isn’t sent before the accounts are known, as it would go from another address than its message was sent to', async () => {
+    let answer = () => {}
+    const asked = globalThis.fetch
+    const held = new Promise<void>(r => (answer = r))
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/accounts') await held
+      return asked(input, init)
+    }))
+    const { outbox, from } = await compose(`reply:${THREAD}`)
+    await send()
+    await waitFor(() => expect(document.body.textContent).toContain('Not sent yet. Mail is still getting your accounts. Try again in a moment.'))
+    expect(outbox.items).toHaveLength(0)
+    await act(async () => answer())
+    await waitFor(() => expect(from().textContent).toContain(SHOP))
+    fireEvent.click(document.querySelector<HTMLElement>('form.compose')!.querySelector('button[type=submit]')!)
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.fromAddress).toBe(SHOP)
+  })
+
+  it('a new reply in an account that can’t send now still goes from the alias its message was sent to, once it can', async () => {
+    accounts = [{ ...accounts![0], state: 'refused' }]
+    const { outbox } = await compose(`reply:${THREAD}`)
+    const { refreshAccounts } = await import('./accounts')
+    await act(async () => void (await refreshAccounts()))
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP })
+  })
+
+  it('a new reply sent when the accounts couldn’t be read asks for them again', async () => {
+    const good = accounts
+    accounts = null
+    const { from } = await compose(`reply:${THREAD}`)
+    accounts = good
+    await send()
+    await waitFor(() => expect(document.body.textContent).toContain('Not sent yet.'))
+    await waitFor(() => expect(from().textContent).toContain(SHOP))
+  })
+
+  it('an address Gmail has for someone else’s that is another account of the person’s is their own, under that account’s name', async () => {
+    accounts = [...accounts!, { id: `gmail:${BOSS}`, email: BOSS, name: 'Ada, the boss', state: 'signed-in', provider: 'gmail' }]
+    const { from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    fireEvent.click(from())
+    expect(options()).toEqual([`Ada <${ADA}>`, 'Ada <ada.l@example.net>', `Ada <${SHOP}>`, `Ada, the boss <${BOSS}>Sent by ${ADA}.`, `Ada, the boss <${BOSS}>Sent by ${BOSS}.`])
+  })
+
+  it('a reply to mail sent to someone else’s address starts from the account’s own, which goes as no other', async () => {
+    to = [{ email: BOSS, name: null }]
+    const { outbox, from } = await compose(`reply:${THREAD}`)
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    await send()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.fromAddress).toBeUndefined()
+  })
+
+  it('a new message starts from the account’s own; the address chosen is kept with its draft', async () => {
+    const { drafts } = await import('./drafts')
+    const { from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    fireEvent.click(from())
+    fireEvent.click([...document.querySelectorAll('.desk-popup-list [role=option]')].at(-1)!)
+    expect(from().textContent).toContain(BOSS)
+    await waitFor(() => expect(drafts.items.map(d => [d.account, d.fromAddress])).toEqual([[ADA, BOSS]]))
+  })
+
+  it('an address two accounts have goes from the one it was chosen under, there and back, by the keyboard too', async () => {
+    const BOB = 'bob@example.org'
+    accounts = [...accounts!, { id: `imap:${BOB}`, email: BOB, name: 'Bob', state: 'signed-in', provider: 'imap', aliases: [SHOP] }]
+    const { drafts } = await import('./drafts')
+    const { from } = await compose('new')
+    await waitFor(() => expect(from().textContent).toContain(ADA))
+    const pick = (key: string, times: number) => {
+      fireEvent.keyDown(from(), { key: 'ArrowDown' })
+      for (let i = 0; i < times; i++) fireEvent.keyDown(document.querySelector('.desk-popup-list')!, { key })
+      fireEvent.keyDown(document.querySelector('.desk-popup-list')!, { key: 'Enter' })
+    }
+    const goes = () => drafts.items.map(d => [d.account, d.fromAddress])
+    pick('ArrowDown', 4)
+    expect(from().textContent).toContain(`Bob <${SHOP}>`)
+    await waitFor(() => expect(goes()).toEqual([[BOB, SHOP]]))
+    pick('ArrowUp', 2)
+    expect(from().textContent).toContain(`Ada <${SHOP}>`)
+    await waitFor(() => expect(goes()).toEqual([[ADA, SHOP]]))
+    pick('ArrowUp', 2)
+    await waitFor(() => expect(goes()).toEqual([[ADA, null]]))
+  })
+
+  it('a draft kept from the account’s own stays so, whichever alias its message was sent to; one from an alias since gone goes to the account’s', async () => {
+    const draft = (id: string, fromAddress: string | null) => ({ id, rev: 1, account: ADA, fromAddress, kind: 'reply', route: `reply:${THREAD}`, threadId: THREAD, inReplyTo: `gmail:${ADA}:m:1`, to: 'tess@example.com', cc: '', bcc: '', subject: 'Re: Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
+    kept = [draft('d-own', null), draft('d-gone', 'gone@example.net'), draft('d-alias', 'ada.l@example.net')]
+    const { drafts, draftRoute } = await import('./drafts')
+    const app = await import('./app')
+    render(<app.App />)
+    await act(() => drafts.load())
+    expect(drafts.items).toHaveLength(3)
+    for (const [id, shown] of [['d-own', `<${ADA}>`], ['d-gone', `<${ADA}>`], ['d-alias', '<ada.l@example.net>']] as const) {
+      act(() => {
+        const w = app.desk.openInstance('compose', { route: draftRoute(id) })
+        app.desk.setRoute(w, draftRoute(id))
+      })
+      await waitFor(() => expect(within([...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)!).getByRole('button', { name: /^From/ }).textContent).toContain(shown))
+    }
+  })
+
+  it('while the accounts aren’t known, or its own can’t send now, a draft from an alias stays from it, saved and sent', async () => {
+    const good = accounts!
+    for (const now of [null, [{ ...good[0], state: 'refused' }]]) {
+      vi.resetModules()
+      accounts = now
+      kept = [{ id: 'd-alias', rev: 1, account: ADA, fromAddress: SHOP, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.com', cc: '', bcc: '', subject: 'Order', html: '<p>Yes</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 }]
+      const { drafts, draftRoute } = await import('./drafts')
+      const { outbox } = await import('./outbox')
+      const app = await import('./app')
+      render(<app.App />)
+      await act(async () => void (await drafts.load()))
+      act(() => {
+        const w = app.desk.openInstance('compose', { route: draftRoute('d-alias') })
+        app.desk.setRoute(w, draftRoute('d-alias'))
+      })
+      await waitFor(() => expect(document.querySelector('form.compose')).toBeTruthy())
+      fireEvent.change(within(document.querySelector<HTMLElement>('form.compose')!).getByLabelText('Subject'), { target: { value: 'Orders' } })
+      await waitFor(() => expect(drafts.items.map(d => [d.subject, d.fromAddress])).toEqual([['Orders', SHOP]]))
+      await send()
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      expect(outbox.items[0]!.message).toMatchObject({ account: ADA, fromAddress: SHOP })
+      cleanup()
+    }
+  })
+
+  it('with one account and no other address there is no From, as before; a reply in one of two accounts shows it fixed', async () => {
+    accounts = [{ id: `gmail:${ADA}`, email: ADA, name: 'Ada', state: 'signed-in' }]
+    const { form } = await compose(`reply:${THREAD}`)
+    expect(form.queryByText('From')).toBeNull()
+    cleanup()
+    vi.resetModules()
+    accounts = [...accounts!, { id: 'gmail:bob@example.org', email: 'bob@example.org', name: null, state: 'signed-in' }]
+    const two = await compose(`reply:${THREAD}`)
+    expect((await two.form.findByRole('group', { name: 'From' })).textContent).toContain(`Ada <${ADA}>`)
+  })
+})

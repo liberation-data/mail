@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { NOW, THREADS } from './data'
 import type { Thread } from './data'
-import { chips, isQuestion, marks, search, understand } from './search'
+import { chips, foundLabel, hitSections, isQuestion, marks, nothingFound, search, sections, standOut, understand } from './search'
 
 const ids = (q: string, threads: readonly Thread[] = THREADS) => search(threads, understand(q)).map(h => h.thread.id)
 
@@ -31,6 +31,17 @@ describe('understand', () => {
     expect(understand('from my brother').from?.ids).toEqual(['sam'])
     // The look-alike sender borrows the bank's name, so a search by the name finds it too, as real mail's would.
     expect(understand('from the bank').from?.ids).toEqual(['bank', 'lookalike'])
+  })
+
+  it('"from me" is the mail you sent, not names with "me" in them (#133)', () => {
+    expect(understand('from me about brakes')).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['brakes'] })
+    expect(understand('From me, this week').since?.label).toBe('Last 7 days')
+    // "my" goes with the word after it.
+    expect(understand('from my brother').from?.ids).toEqual(['sam'])
+    expect(understand('from melanie').from).toBeUndefined()
+    const sent = search(THREADS, understand('from me'))
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.every(h => h.thread.messages.some(m => m.from === 'me'))).toBe(true)
   })
 
   it('names a sender shared by several people by the word typed', () => {
@@ -99,6 +110,12 @@ describe('chips', () => {
     expect(chips({ topic: [] })).toEqual([])
     expect(chips({ has: 'pdf', topic: [] })).toEqual(['Has PDFs'])
     expect(chips({ has: 'attachment', topic: [] })).toEqual(['Has attachments'])
+  })
+
+  it('a search with nothing found says what to try: fewer words only when it has words (#135)', () => {
+    expect(nothingFound(understand('unread kiwis'))).toBe('Nothing matches. Try fewer words.')
+    expect(nothingFound(understand('unread flagged'))).toBe('No mail matches all of these. Try fewer.')
+    expect(nothingFound(understand('unread'))).toBe('No mail matches. Try another search.')
   })
 })
 
@@ -274,5 +291,90 @@ describe('months', () => {
     const { understand } = await import('./search')
     expect(understand('may i ask').since).toBeUndefined()
     expect(understand('receipts in may').since?.label).toBe('May')
+  })
+})
+
+describe('Top hits, then every result (issues #44, #285)', () => {
+  type R = { id: string; score: number; at: string }
+  const r = (id: string, score: number, day: number): R => ({ id, score, at: `2026-12-${String(day).padStart(2, '0')}T09:00:00Z` })
+  const split = (rs: readonly R[], ranked = true) => sections(rs, x => x.at, x => x.id, ranked)
+  const ids = (rs: readonly R[]) => rs.map(x => x.id)
+  // A person's name: many messages match about equally, a few by subject and sender too.
+  const pack = Array.from({ length: 20 }, (_, i) => r(`p${i}`, 5 + (i % 5) * 0.1, (i % 9) + 1))
+
+  it('lists every result, Top hits included: a search with words in the order ranked, one without newest first (#285)', () => {
+    const rs = [r('best', 40, 2), r('next', 30, 12), ...pack]
+    const { top, all } = split(rs)
+    expect(ids(top)).toEqual(['best', 'next'])
+    // As the scorer gave them: a later page of the service's goes below, though its mail is newer.
+    expect(ids(all)).toEqual(ids(rs))
+    const plain = split(rs, false).all
+    expect(plain).toHaveLength(rs.length)
+    for (let i = 1; i < plain.length; i++) expect(plain[i - 1]!.at >= plain[i]!.at).toBe(true)
+    expect(ids(plain)[0]).toBe('next')
+  })
+
+  it('keeps one order for equal dates: the better score, then the id', () => {
+    const { all } = split([r('b', 1, 3), r('a', 1, 3), r('c', 2, 3), r('d', 9, 1)], false)
+    expect(ids(all)).toEqual(['c', 'a', 'b', 'd'])
+    expect(ids(split([r('d', 9, 1), r('a', 1, 3), r('c', 2, 3), r('b', 1, 3)], false).all)).toEqual(['c', 'a', 'b', 'd'])
+  })
+
+  it('has no Top hits when every result is about as good', () => {
+    expect(split(pack).top).toEqual([])
+    expect(split(Array.from({ length: 10 }, (_, i) => r(`e${i}`, 3, i + 1))).top).toEqual([])
+    // Evenly spread scores: the best is better, but not apart from the rest.
+    expect(split(Array.from({ length: 10 }, (_, i) => r(`s${i}`, 10 - i, i + 1))).top).toEqual([])
+  })
+
+  it('gives at most three Top hits, best first', () => {
+    const { top } = split([...pack, r('a', 20, 1), r('b', 50, 1), r('c', 30, 1), r('d', 25, 1)])
+    expect(ids(top)).toEqual(['b', 'c', 'd'])
+  })
+
+  it('stands on scores relative to each other: any scale or offset gives the same Top hits', () => {
+    const rs = [...pack, r('best', 40, 2)]
+    const moved = rs.map(x => ({ ...x, score: x.score * 0.013 + 0.6 }))
+    expect(ids(split(moved).top)).toEqual(ids(split(rs).top))
+    expect(ids(split(rs).top)).toEqual(['best'])
+  })
+
+  it('a result above a pack of equal scores stands out; one only a little above a spread pack does not', () => {
+    expect(ids(split([...Array.from({ length: 8 }, (_, i) => r(`q${i}`, 2, i + 1)), r('own', 4, 1)]).top)).toEqual(['own'])
+    expect(split([...pack, r('near', 5.6, 1)]).top).toEqual([])
+  })
+
+  it('has none for a few results, or a search with no words to rank by', () => {
+    expect(split([r('a', 1, 1), r('b', 1, 2), r('c', 90, 3)]).top).toEqual([])
+    expect(split([...pack, r('best', 40, 2)], false).top).toEqual([])
+  })
+
+  it('a score that is not a number (a scorer’s 0/0) neither stands out nor hides the others that do', () => {
+    const rs = [...Array.from({ length: 8 }, (_, i) => r(`q${i}`, 2, i + 1)), r('own', 4, 1)]
+    for (const bad of [NaN, Infinity, undefined as unknown as number]) {
+      const { top, all } = split([...rs, r('bad', bad, 5)])
+      expect(ids(top)).toEqual(['own'])
+      expect(all).toHaveLength(rs.length + 1)
+    }
+  })
+
+  it('standOut is 0 for every score when all are the same', () => {
+    expect(standOut([3, 3, 3, 3])).toEqual([0, 0, 0, 0])
+    expect(standOut([])).toEqual([])
+  })
+
+  it('the stand-in search: results newest first, with no Top hits for a search by sender alone', () => {
+    const { top, all } = hitSections(search(THREADS, understand('from Tess')), false)
+    expect(top).toEqual([])
+    for (let i = 1; i < all.length; i++) expect(all[i - 1]!.thread.messages.at(-1)!.at >= all[i]!.thread.messages.at(-1)!.at).toBe(true)
+  })
+
+  it('counts each result once, a Top hit too', () => {
+    const found = split([...pack, r('best', 40, 2)])
+    expect(found.top).toHaveLength(1)
+    expect(foundLabel('all', 0, found)).toBe('21 found')
+    expect(foundLabel('messages', 0, found)).toBe('21 found')
+    expect(foundLabel('media', 7, found)).toBe('7 files')
+    expect(foundLabel('all', 0, null)).toBe('0 found')
   })
 })

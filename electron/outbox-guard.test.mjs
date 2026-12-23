@@ -20,6 +20,11 @@ describe('leaving with messages in the Outbox', () => {
     expect(q.cancelId).toBe(q.defaultId)
   })
 
+  it('promises no wait of seconds: a message may be held for the keyring, or have failed', () => {
+    expect(outboxQuestion(1, 'quit').detail).toBe("If you quit Mail now, it won't be sent. Open the Outbox to see what it waits for.")
+    expect(outboxQuestion(2, 'close').detail).toBe("If you close Mail now, they won't be sent. Open the Outbox to see what they wait for.")
+  })
+
   it('leaves on Quit anyway, and asks only once on the way out', () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
@@ -40,6 +45,19 @@ describe('leaving with messages in the Outbox', () => {
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
+  it('asks again about one sent after the person chose to leave the others, not as those go', () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    g.report(2)
+    g.mayLeave('quit')
+    g.report(1)
+    g.mayLeave('quit')
+    expect(ask).toHaveBeenCalledTimes(1)
+    g.report(2)
+    g.mayLeave('quit')
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
   it('says while messages wait, so the page is not reloaded under them', () => {
     const g = createOutboxGuard(() => 0)
     expect(g.waiting()).toBe(false)
@@ -52,13 +70,154 @@ describe('leaving with messages in the Outbox', () => {
   it("ignores a count that isn't a whole number", () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
-    for (const bad of [-1, 1.5, '3', null, 1e9]) g.report(bad)
+    for (const bad of [-1, 1.5, '3', null, 1e9]) {
+      g.report(bad)
+      g.report(0, bad)
+    }
     expect(g.mayLeave('quit')).toBe(true)
+  })
+
+  it('asks about a draft too large to save, which nothing keeps, and both in one question (#454)', () => {
+    const ask = vi.fn(() => 0)
+    const g = createOutboxGuard(ask)
+    g.report(0, 1)
+    expect(g.waiting()).toBe(true)
+    expect(g.mayLeave('quit')).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 1))
+    g.report(2, 1)
+    expect(g.mayLeave('close')).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(2, 'close', 1))
+    g.report(0, 0)
+    expect(g.waiting()).toBe(false)
+    expect(g.mayLeave('quit')).toBe(true)
+  })
+
+  it('asks again about a draft found too large as the drafts are saved, not about one agreed to', () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    g.report(1, 0)
+    expect(g.mayLeave('quit')).toBe(true)
+    g.report(1, 1)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+    // The message goes meanwhile: the draft was agreed to.
+    g.report(0, 1)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it('forgets drafts too large with their page', () => {
+    for (const end of ['gone', 'reset']) {
+      const ask = vi.fn(() => 0)
+      const g = createOutboxGuard(ask)
+      g.report(0, 1)
+      g[end]()
+      expect(g.mayLeave('quit')).toBe(true)
+      expect(g.lost).toBe(0)
+      expect(ask).not.toHaveBeenCalled()
+    }
+  })
+
+  it('says what is lost of drafts too large, one or several, alone or with messages', () => {
+    expect(outboxQuestion(0, 'quit', 1)).toMatchObject({
+      message: 'A draft is too large to save.',
+      detail: "If you quit Mail now, what wasn't saved of it will be lost. Shorten it, or attach the long part as a file.",
+      buttons: ['Cancel', 'Quit anyway'],
+      defaultId: 0,
+    })
+    expect(outboxQuestion(0, 'close', 2)).toMatchObject({
+      message: '2 drafts are too large to save.',
+      detail: "If you close Mail now, what wasn't saved of them will be lost. Shorten them, or attach the long part as a file.",
+    })
+    expect(outboxQuestion(1, 'quit', 1)).toMatchObject({
+      message: 'A message is still in the Outbox, and a draft is too large to save.',
+      detail: "If you quit Mail now, the message won't be sent, and what wasn't saved of the draft will be lost. Open the Outbox to see what it waits for.",
+    })
+    expect(outboxQuestion(3, 'quit', 2).message).toBe('3 messages are still in the Outbox, and 2 drafts are too large to save.')
   })
 
   it('says close or quit, and one or several', () => {
     expect(outboxQuestion(1, 'close')).toMatchObject({ message: 'A message is still in the Outbox.', buttons: ['Cancel', 'Close anyway'] })
     expect(outboxQuestion(3, 'quit').message).toBe('3 messages are still in the Outbox.')
     expect(outboxQuestion(3, 'quit').detail).toContain("they won't be sent")
+  })
+
+  it('never asks once the page has died, and says how many messages waited there, across deaths, once', () => {
+    const ask = vi.fn(() => 0)
+    const g = createOutboxGuard(ask)
+    g.report(2)
+    expect(g.gone()).toBe(2)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(g.mayLeave('close')).toBe(true)
+    expect(ask).not.toHaveBeenCalled()
+    expect(g.waiting()).toBe(false)
+    g.report(1)
+    g.gone()
+    expect(g.lost).toBe(3)
+    expect(g.takeLost()).toBe(3)
+    expect(g.takeLost()).toBe(0)
+  })
+
+  it('says it again when the page that was told dies too, which takes the notice with it', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(1)
+    g.gone()
+    expect(g.takeLost()).toBe(1)
+    g.report(0)
+    expect(g.gone()).toBe(0)
+    expect(g.lost).toBe(1)
+    expect(g.takeLost()).toBe(1)
+    // Sent again since: what waits now is all that is said.
+    g.report(1)
+    g.gone()
+    expect(g.lost).toBe(1)
+    g.takeLost()
+    g.report(1)
+    g.report(0)
+    g.gone()
+    expect(g.lost).toBe(0)
+  })
+
+  it('never says it again for a message dealt with since: gone meanwhile, discarded, or its window closed', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(2)
+    g.gone()
+    g.takeLost()
+    g.stillOpen(1)
+    g.gone()
+    expect(g.lost).toBe(1)
+    g.takeLost()
+    g.stillOpen(5)
+    g.stillOpen('none')
+    g.gone()
+    expect(g.lost).toBe(1)
+    g.takeLost()
+    g.stillOpen(0)
+    g.gone()
+    expect(g.lost).toBe(0)
+  })
+
+  it('keeps what a dead page held for the next window (a Mac: closed while dead, opened again from the dock)', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(1)
+    g.gone()
+    g.reset()
+    expect(g.waiting()).toBe(false)
+    expect(g.takeLost()).toBe(1)
+    // Told, then closed as any window: not said again.
+    g.reset()
+    g.gone()
+    expect(g.lost).toBe(0)
+  })
+
+  it('asks again for what the page loaded again puts in its Outbox, whatever was answered before', () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    g.report(1)
+    g.mayLeave('quit')
+    g.gone()
+    g.report(1)
+    g.mayLeave('quit')
+    expect(ask).toHaveBeenCalledTimes(2)
   })
 })

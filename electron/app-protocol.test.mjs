@@ -3,13 +3,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { ORIGIN, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage } from './app-protocol.cjs'
+import { ORIGIN, appHandler, assetPath, contentSecurityPolicy, guardWindow, ownPage, patience } from './app-protocol.cjs'
 
 const ui = () => {
   const root = mkdtempSync(join(tmpdir(), 'mail-ui-'))
   mkdirSync(join(root, 'assets'))
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>Mail</title>')
   writeFileSync(join(root, 'assets', 'app.js'), 'console.log(1)')
+  writeFileSync(join(root, 'assets', 'sent.mp3'), 'ID3')
   writeFileSync(join(root, 'favicon.svg'), '<svg/>')
   return root
 }
@@ -46,6 +47,7 @@ describe('appHandler', () => {
     expect(res.headers.get('content-security-policy')).toContain("default-src 'self'")
     expect(await res.text()).toContain('<title>Mail</title>')
     expect((await handle(new Request(`${ORIGIN}/assets/app.js`))).headers.get('content-type')).toMatch(/javascript/)
+    expect((await handle(new Request(`${ORIGIN}/assets/sent.mp3`))).headers.get('content-type')).toBe('audio/mpeg')
     expect((await handle(new Request(`${ORIGIN}/nope.js`))).status).toBe(404)
     expect((await handle(new Request('mail-app://elsewhere/'))).status).toBe(404)
   })
@@ -63,6 +65,21 @@ describe('appHandler', () => {
     expect(await res.json()).toEqual({ threads: [] })
   })
 
+  it('passes on what the service says of a file: its name, and how it may be shown', async () => {
+    const said = { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'inline; filename="notes.txt"', 'content-security-policy': "sandbox; default-src 'none'", 'x-content-type-options': 'nosniff' }
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher: async () => new Response('Hi', { headers: { ...said, 'set-cookie': 'x=1' } }) })
+    const res = await handle(new Request(`${ORIGIN}/api/attachments/a1/content`))
+    expect(Object.fromEntries(res.headers)).toEqual(said)
+  })
+
+  it('never cuts the events stream off, as it does a slow answer: what came while it was away would have no sound', async () => {
+    const fetcher = vi.fn(async () => new Response('', { status: 200 }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', fetcher })
+    await handle(new Request(`${ORIGIN}/api/events`))
+    await handle(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    expect(fetcher.mock.calls.map(([, init]) => init.signal instanceof AbortSignal)).toEqual([false, true])
+  })
+
   it('sends with this run’s secret, which the page never gives or sees, and makes no other change', async () => {
     const fetcher = vi.fn(async () => new Response('{"id":"sent1"}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
@@ -77,11 +94,52 @@ describe('appHandler', () => {
     // Reads never carry it.
     await handle(new Request(`${ORIGIN}/api/threads`))
     expect(fetcher.mock.calls[1][1].headers).toEqual({ accept: 'application/json' })
+    // Get new mail: the same way, with nothing in it.
+    expect((await handle(new Request(`${ORIGIN}/api/sync`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[2][0]).toBe('http://127.0.0.1:6123/api/sync')
+    expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
+    // Unlock, for the keyring: the same.
+    expect((await handle(new Request(`${ORIGIN}/api/keyring/unlock`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/threads', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
+    const seen = []
+    const fetcher = vi.fn(async (url, init) => {
+      seen.push(init.body ? await new Response(init.body).text() : null)
+      return new Response('{"id":"f1"}', { status: 200, headers: { 'content-type': 'application/json' } })
+    })
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const body = new Blob(['made-up ', 'bytes'])
+    expect((await handle(new Request(`${ORIGIN}/api/outgoing?name=plan%20%26.pdf`, { method: 'POST', body }))).status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(url).toBe('http://127.0.0.1:6123/api/outgoing?name=plan%20%26.pdf')
+    expect(init.headers['x-mail-secret']).toBe('the-secret')
+    expect(init.body).toBeInstanceOf(ReadableStream)
+    expect(init.duplex).toBe('half')
+    // Made from a received file: nothing in it.
+    expect((await handle(new Request(`${ORIGIN}/api/outgoing?attachment=a1`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[1][1].duplex).toBeUndefined()
+    expect(seen).toEqual(['made-up bytes', null])
+    for (const [path, method] of [['/api/outgoing', 'PUT'], ['/api/outgoing/f1', 'DELETE'], ['/api/outgoing/f1/content', 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : 'x' }))).status).toBe(405)
+    }
     expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits as long for a message with files as the service may take, and as before for any other', () => {
+    const asked = body => patience('/api/send', new TextEncoder().encode(body))
+    expect(asked('{"attachments":["f1"]}')).toBe(5 * 60000)
+    expect(asked('{"attachments":[]}')).toBe(60000)
+    expect(asked('{}')).toBe(60000)
+    expect(asked('not JSON')).toBe(60000)
+    expect(patience('/api/outgoing')).toBe(5 * 60000)
+    expect(patience('/api/threads')).toBe(60000)
   })
 
   it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {
@@ -108,13 +166,38 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}`, { method: 'DELETE' }))).status).toBe(200)
     // An IMAP account is added from the page: its address and app password go to the service, with the secret.
     expect((await handle(new Request(`${ORIGIN}/api/accounts/imap`, { method: 'POST', body: '{"email":"ada@example.org"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    // One of GNOME's, by its id there.
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/gnome`, { method: 'POST', body: '{"id":"account_1"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    // Asked before signing out: its drafts copied to its own Drafts (#66).
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}/drafts`, { method: 'POST' }))).status).toBe(200)
     for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
       `PUT http://127.0.0.1:6123/api/accounts/${id}`,
       `DELETE http://127.0.0.1:6123/api/accounts/${id}`,
       'POST http://127.0.0.1:6123/api/accounts/imap',
+      'POST http://127.0.0.1:6123/api/accounts/gnome',
+      `POST http://127.0.0.1:6123/api/accounts/${id}/drafts`,
     ])
-    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST']]) {
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST'], [`/api/accounts/${id}/drafts`, 'DELETE'], [`/api/accounts/${id}/drafts`, 'PUT'], [`/api/accounts/${id}/drafts/x`, 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it('saves and deletes a draft with the secret, and makes no other change to drafts', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const id = '7f1c2d9e-0a4b-4c55-9d1e-3b2a1f0e9c8d'
+    expect((await handle(new Request(`${ORIGIN}/api/drafts/${id}`, { method: 'PUT', body: '{}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect((await handle(new Request(`${ORIGIN}/api/drafts/${id}`, { method: 'DELETE' }))).status).toBe(200)
+    // Listing them is a read: no secret goes with it.
+    expect((await handle(new Request(`${ORIGIN}/api/drafts`))).status).toBe(200)
+    expect(fetcher.mock.calls.map(([url, init]) => [`${init.method} ${url}`, init.headers['x-mail-secret']])).toEqual([
+      [`PUT http://127.0.0.1:6123/api/drafts/${id}`, 'the-secret'],
+      [`DELETE http://127.0.0.1:6123/api/drafts/${id}`, 'the-secret'],
+      ['GET http://127.0.0.1:6123/api/drafts', undefined],
+    ])
+    for (const [path, method] of [['/api/drafts', 'DELETE'], ['/api/drafts', 'POST'], [`/api/drafts/${id}/x`, 'PUT'], [`/api/drafts/${id}`, 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(3)
@@ -167,5 +250,19 @@ describe('guardWindow', () => {
     expect(stay.preventDefault).not.toHaveBeenCalled()
     expect(leave.preventDefault).toHaveBeenCalled()
     expect(open.mock.calls).toEqual([['https://example.com/'], ['mailto:someone@example.com']])
+  })
+
+  it('keeps the window on the page as it is now, given a function: the splash comes before it is known (#51)', () => {
+    const contents = new EventEmitter()
+    contents.setWindowOpenHandler = () => {}
+    let page = `${ORIGIN}/`
+    guardWindow(contents, () => page, vi.fn())
+    page = 'http://localhost:5199/'
+    const dev = { url: 'http://localhost:5199/inbox', preventDefault: vi.fn() }
+    contents.emit('will-navigate', dev)
+    expect(dev.preventDefault).not.toHaveBeenCalled()
+    const app = { url: `${ORIGIN}/x`, preventDefault: vi.fn() }
+    contents.emit('will-navigate', app)
+    expect(app.preventDefault).toHaveBeenCalled()
   })
 })

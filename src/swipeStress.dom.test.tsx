@@ -1,0 +1,152 @@
+// @vitest-environment happy-dom
+import { readFileSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { logSwipesTo } from './swipe'
+import { rowsAre, rowsBack, stress } from './swipeStress'
+import { KINDS, type Labelled, type Outcome, label } from './swipeStrokes'
+
+/*
+ * Every swipe recorded on a real Magic Mouse (#397, part of #220), played through real rows as recorded and then with
+ * the page held up after each commit and anywhere, its events late, bunched or lost, the frame rate and the hand's
+ * speed changed (swipeStress.tsx). A row the person didn't swipe must never move or be removed (a carry-over); a stroke
+ * the person committed should still commit (a dead swipe is less bad: they can swipe again).
+ *
+ * The recordings: src/fixtures/swipe-capture-1/-2/-3.jsonl (3 as `reported-3`) and src/fixtures/swipe-stress/*.jsonl (records only: times,
+ * sizes, row numbers and the log's fixed words). capture-6 was two sessions of the app, so 6a and 6b; capture-28 holds
+ * capture-27, the carry-over reported onto "the row above". Those without commits (3, 8, 22, 23, 25b, 29, 30, 31) still must not carry over.
+ * 29 to 32 came after the notch rule (#395) was tuned on the others, and were left out of it: scrolling with a few
+ * sideways notches (31 none), and one swipe that commits (32).
+ *
+ * The normal run plays each recording once per kind (one seed). MAIL_SWIPE_STRESS=<n> plays n seeds of each and writes
+ * the table to MAIL_SWIPE_STRESS_OUT (a JSON file), failing on any carry-over.
+ */
+
+const fixture = (path: string) => readFileSync(path, 'utf8')
+export const RECORDINGS: Record<string, string> = {
+  'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
+  'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
+  // The carry-over reported after those (a session of its own, not swipe-stress/capture-3.jsonl).
+  'reported-3': 'src/fixtures/swipe-capture-3.jsonl',
+  ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '3', '8', '22', '23', '25b', '29', '30', '31', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+})
+afterEach(() => {
+  rowsBack()
+  logSwipesTo(null)
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const labelled = new Map<string, Labelled>()
+const rec = (name: string) => {
+  if (!labelled.has(name)) labelled.set(name, label(fixture(RECORDINGS[name]!)))
+  return labelled.get(name)!
+}
+const run = (name: string, kind: string, seed: number): Outcome => {
+  const r = rec(name)
+  rowsAre(r.width)
+  return stress(r, KINDS[kind]!(seed))
+}
+
+describe('the labels, from the raw steps', () => {
+  it('known carry-overs: capture-2’s 7th commit (#220), capture-27’s 3rd, “the row above”, and the reported 3rd', () => {
+    expect(rec('reported-3').commits.map(c => c.carryOver)).toEqual([false, false, true])
+    expect(rec('capture-2').commits.map(c => c.carryOver)).toEqual([false, false, false, false, false, false, true])
+    expect(rec('capture-28').commits.map(c => c.carryOver)).toEqual([false, false, true])
+  })
+  it('every other recorded commit was meant', () => {
+    for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
+  })
+})
+
+/** One line of the table: what came of a recording under a kind of perturbation, over its seeds. */
+interface Cell {
+  plays: number
+  commits: number
+  meant: number
+  carryOvers: number
+  carryCommits: number
+  dead: number
+  extra: number
+  /** The plays with a carry-over or a dead stroke, by seed, for a failing case to be played again. */
+  failing: { seed: number; carry: Outcome['carryOvers']; dead: Outcome['dead'] }[]
+}
+const tally = (cell: Cell, seed: number, meant: number, o: Outcome) => {
+  cell.plays++
+  cell.commits += o.commits.length
+  cell.meant += meant
+  cell.carryOvers += o.carryOvers.length
+  cell.carryCommits += o.carryOvers.filter(c => c.kind === 'commit').length
+  cell.dead += o.dead.length
+  cell.extra += o.extra.length
+  if (o.carryOvers.length || o.dead.length) cell.failing.push({ seed, carry: o.carryOvers, dead: o.dead })
+}
+
+/**
+ * The fast run's cases the swipe is known to get wrong (#220), each marked to fail as expected, so a change that fixes
+ * one says so and the case moves to the passing ones. Key: "recording / kind". None since the notch rule (#395): the
+ * seven main got wrong all pass.
+ */
+const KNOWN: Record<string, string> = {}
+
+const FAST = ['none', 'stall after commit, lost', 'everything']
+describe('every recording, as recorded and with the page held up (one seed each)', () => {
+  for (const name of Object.keys(RECORDINGS))
+    for (const kind of FAST) {
+      const key = `${name} / ${kind}`
+      // Perturbed, a meant swipe can stay dead (a stall that loses the fingers' travel makes it shorter): the table says
+      // how often; only a carry-over fails here.
+      ;(KNOWN[key] ? it.fails : it)(`${key}: no carry-over${kind === 'none' ? ', every meant swipe lands' : ''}${KNOWN[key] ? ` (known, #220: ${KNOWN[key]})` : ''}`, { timeout: 30_000 }, () => {
+        const o = run(name, kind, 1)
+        expect(o.carryOvers).toEqual([])
+        if (kind === 'none') expect(o.dead).toEqual([])
+      })
+    }
+})
+
+describe('the measure', () => {
+  it('a row the stroke drew before its commit, springing back to rest after it, is no carry-over (capture-24, stalls anywhere, seed 12)', { timeout: 30_000 }, () => {
+    // A 181 ms stall in stroke 29 moved the pointer from row 50 (drawn to 35 px) on to row 49, which went; row 50 was at
+    // 6.8 px at the commit and settled to rest. Only a move away from rest is the stroke moving it.
+    expect(run('capture-24', 'stalls anywhere', 12).carryOvers).toEqual([])
+  })
+})
+
+/**
+ * Plays from the full stress run (MAIL_SWIPE_STRESS=12) that carry over when the notch rule's pause is cut (swipe.tsx,
+ * REST_MS): only that run found them, so the quickest of them are played here too.
+ */
+const TIMING: [string, string, number, string][] = [
+  ['capture-2', 'stalls anywhere', 9, 'REST_MS at 100'],
+  ['capture-1', 'everything', 12, 'REST_MS at 100'],
+  ['capture-28', 'stalls anywhere', 7, 'REST_MS at 160'],
+  ['capture-24', 'stalls anywhere', 5, 'REST_MS at 200'],
+]
+describe('the notch rule’s pause, at plays the full stress run found', () => {
+  for (const [name, kind, seed, cut] of TIMING)
+    it(`${name} / ${kind}, seed ${seed}: no carry-over (carries over with ${cut})`, { timeout: 30_000 }, () => {
+      expect(run(name, kind, seed).carryOvers).toEqual([])
+    })
+})
+
+const STRESS = Number(process.env.MAIL_SWIPE_STRESS ?? 0)
+describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many seeds', () => {
+  const only = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')
+  const kinds = process.env.MAIL_SWIPE_STRESS_KINDS?.split(';') ?? Object.keys(KINDS)
+  const table: Record<string, Record<string, Cell>> = {}
+  for (const name of Object.keys(RECORDINGS).filter(n => !only || only.includes(n)))
+    for (const kind of kinds)
+      it(`${name} / ${kind}`, { timeout: 24 * 3600_000 }, () => {
+        const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, failing: [] })
+        for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) {
+          tally(cell, seed, rec(name).intended.size, run(name, kind, seed))
+        }
+        if (process.env.MAIL_SWIPE_STRESS_OUT) writeFileSync(process.env.MAIL_SWIPE_STRESS_OUT, JSON.stringify(table, null, 1))
+        expect(cell.carryOvers).toBe(0)
+      })
+})

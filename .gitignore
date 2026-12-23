@@ -5,3 +5,6 @@ shots
 electron/ui
 electron/service
 release
+electron/electron-updater.bundle.cjs
+# The JVM's crash report, where a service run from a checkout dies in native code (#297): it names an account.
+hs_err_pid*.log

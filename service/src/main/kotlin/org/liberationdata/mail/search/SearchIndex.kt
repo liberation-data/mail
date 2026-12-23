@@ -4,6 +4,7 @@ import org.liberationdata.mail.store.BodyNode
 import java.nio.file.Path
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.PreparedStatement
 
 /*
  * Full-text search over message bodies, subjects and senders, ranked by BM25.
@@ -13,6 +14,10 @@ import java.sql.DriverManager
  * measured 2-12 s a query over 30k bodies. So by default the same text is also kept in an SQLite FTS5 index in its
  * own file (search.db, beside mail.db), which answers in milliseconds, and is built again from the Body nodes when
  * it is missing. The graph stays the record; this file can be deleted at any time.
+ *
+ * A search with words ranks by one score (#285): the words' BM25 over one plus the message's age in months
+ * ([SearchIndex.ranking]), so of two messages that match alike the newer comes first, and a recent one rises past old
+ * ones that say the words more often.
  */
 
 data class SearchHit(val messageId: String, val threadId: String, val score: Double, val passage: String?)
@@ -23,12 +28,37 @@ data class FileHit(val attachmentId: String, val messageId: String, val threadId
 /** What a file is found by: its own name, and its message's subject and sender. */
 data class FileDoc(val attachmentId: String, val messageId: String, val threadId: String, val name: String, val subject: String?, val sender: String?)
 
+/** Every match of a search, best first, ranked once and read some at a time. */
+fun interface Ranking {
+    /** At most [n] more; null: that was all. */
+    fun next(n: Int): List<SearchHit>?
+}
+
+/**
+ * Where a search takes [since] and [until] (epoch millis: from, and before; null: any), an index that keeps no time for a
+ * message gives it whatever they are: whoever asks looks at the message's own too.
+ */
 interface Search {
-    /** The best [limit] messages for [query], best first. */
+    /** The best [limit] messages for [query], best first, by the words alone. */
     fun search(query: String, limit: Int): List<SearchHit>
 
-    /** The best [limit] files for [query], best first; none where files aren't indexed. */
-    fun searchFiles(query: String, limit: Int): List<FileHit> = emptyList()
+    /** As [search], of those times, with no passages where [passages] gives them. */
+    fun best(query: String, limit: Int, since: Long? = null, until: Long? = null): List<SearchHit> = search(query, limit)
+
+    /**
+     * Every message for [query] of those times, by the one score a search ranks by (the words' relevance and how recent,
+     * as of [now]), with no passages where [passages] gives them. Where the index keeps no dates: by the words alone.
+     */
+    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null): Ranking {
+        var read = 0
+        return Ranking { n -> search(query, read + n).drop(read).also { read += it.size }.ifEmpty { null } }
+    }
+
+    /** The passage around [query]'s words in each of [messageIds] whose text has one, by its id: those [best] and [ranking] left out. */
+    fun passages(query: String, messageIds: Collection<String>): Map<String, String> = emptyMap()
+
+    /** The best [limit] files for [query], on messages of those times, best first; none where files aren't indexed. */
+    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null): List<FileHit> = emptyList()
 }
 
 /** FTS5's query for [words]: every word, the last a prefix (a search typed so far). Quoted, so nothing typed is syntax. */
@@ -45,10 +75,15 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     init {
         conn.createStatement().use { st ->
             st.execute("PRAGMA journal_mode=WAL")
-            st.execute("CREATE TABLE IF NOT EXISTS doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL)")
+            // `at`: the message's time, for the score (#285). An index from before it had none: it is added, and the
+            // index is built again from the Body nodes, as a missing one is (ContentFetcher), while it is searched as it
+            // is (a message not yet dated counts as from 1970).
+            st.execute("CREATE TABLE IF NOT EXISTS doc (rowid INTEGER PRIMARY KEY, mid TEXT NOT NULL UNIQUE, tid TEXT NOT NULL, at INTEGER)")
+            val dated = st.executeQuery("PRAGMA table_info(doc)").use { rs -> generateSequence { if (rs.next()) rs.getString("name") else null }.any { it == "at" } }
             st.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(subject, sender, text, tokenize = 'unicode61 remove_diacritics 2')",
             )
+            if (!dated) st.execute("ALTER TABLE doc ADD COLUMN at INTEGER")
             // Files: a name like "Invoice_2026-03.pdf" is split at _ - . so each part is a word.
             st.execute("CREATE TABLE IF NOT EXISTS fdoc (rowid INTEGER PRIMARY KEY, aid TEXT NOT NULL UNIQUE, mid TEXT NOT NULL, tid TEXT NOT NULL)")
             // Files are forgotten by their message when it is deleted.
@@ -58,6 +93,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             )
         }
     }
+
+    /** The highest row `doc` has had: SQLite gives a deleted last row's number to the next one, which a [Ranking] still held would take for its match. */
+    private var lastRow = conn.createStatement().use { st -> st.executeQuery("SELECT coalesce(max(rowid), 0) FROM doc").use { it.next(); it.getLong(1) } }
 
     override fun close() = conn.close()
 
@@ -108,6 +146,19 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     @Synchronized
     fun count(): Long = conn.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM doc").use { it.next(); it.getLong(1) } }
 
+    /**
+     * Whether the index was built in full from the Body nodes (ContentFetcher), with their times: false for a new one, one
+     * from before times were kept, and one whose build was stopped part way, so each is built again.
+     */
+    @Synchronized
+    fun built(): Boolean = conn.createStatement().use { st -> st.executeQuery("PRAGMA user_version").use { it.next(); it.getInt(1) >= BUILT } }
+
+    /** Says the index was built in full ([built]). */
+    @Synchronized
+    fun builtInFull() {
+        conn.createStatement().use { it.execute("PRAGMA user_version = $BUILT") }
+    }
+
     @Synchronized
     fun fileCount(): Long = conn.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM fdoc").use { it.next(); it.getLong(1) } }
 
@@ -144,17 +195,20 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
 
     /** Files for [query]: the name counts five times the message's subject, the sender twice. */
     @Synchronized
-    override fun searchFiles(query: String, limit: Int): List<FileHit> {
+    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?): List<FileHit> {
         val words = queryWords(query)
         if (words.isEmpty()) return emptyList()
+        // A file's time is its message's: looked up for every match, so only where one is asked for.
+        val dated = since != null || until != null
         val sql = """
             SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0) AS s
-            FROM file JOIN fdoc ON fdoc.rowid = file.rowid
-            WHERE file MATCH ? ORDER BY s LIMIT ?
+            FROM file JOIN fdoc ON fdoc.rowid = file.rowid ${if (dated) "LEFT JOIN doc ON doc.mid = fdoc.mid" else ""}
+            WHERE file MATCH ? ${if (dated) "AND $WITHIN" else ""} ORDER BY s LIMIT ?
         """.trimIndent()
         return conn.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
-            st.setInt(2, limit)
+            if (dated) st.within(2, since, until)
+            st.setInt(if (dated) 4 else 2, limit)
             st.executeQuery().use { rs ->
                 val out = mutableListOf<FileHit>()
                 while (rs.next()) out += FileHit(rs.getString(1), rs.getString(2), rs.getString(3), -rs.getDouble(4))
@@ -170,17 +224,20 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         conn.autoCommit = false
         try {
             val find = conn.prepareStatement("SELECT rowid FROM doc WHERE mid = ?")
-            val addDoc = conn.prepareStatement("INSERT INTO doc (mid, tid) VALUES (?, ?)")
+            val addDoc = conn.prepareStatement("INSERT INTO doc (rowid, mid, tid, at) VALUES (1 + max(?, (SELECT coalesce(max(rowid), 0) FROM doc)), ?, ?, ?)")
+            val redate = conn.prepareStatement("UPDATE doc SET at = ? WHERE rowid = ?")
             val drop = conn.prepareStatement("DELETE FROM body WHERE rowid = ?")
             val add = conn.prepareStatement("INSERT INTO body (rowid, subject, sender, text) VALUES (?, ?, ?, ?)")
             for (b in bodies) {
                 find.setString(1, b.id)
                 val existing = find.executeQuery().use { if (it.next()) it.getLong(1) else null }
                 val rowid = if (existing != null) {
-                    drop.setLong(1, existing); drop.executeUpdate(); existing
+                    drop.setLong(1, existing); drop.executeUpdate()
+                    redate.setObject(1, b.at); redate.setLong(2, existing); redate.executeUpdate()
+                    existing
                 } else {
-                    addDoc.setString(1, b.id); addDoc.setString(2, b.threadId); addDoc.executeUpdate()
-                    conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }
+                    addDoc.setLong(1, lastRow); addDoc.setString(2, b.id); addDoc.setString(3, b.threadId); addDoc.setObject(4, b.at); addDoc.executeUpdate()
+                    conn.createStatement().use { st -> st.executeQuery("SELECT last_insert_rowid()").use { it.next(); it.getLong(1) } }.also { lastRow = it }
                 }
                 add.setLong(1, rowid); add.setString(2, b.subject ?: ""); add.setString(3, b.sender ?: ""); add.setString(4, b.text ?: "")
                 add.executeUpdate()
@@ -198,25 +255,123 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      * Every word must be there; the last may be the start of one, as a search typed so far is. Subject counts three
      * times a body word, the sender twice. The passage is FTS5's snippet of the body around the words.
      */
-    @Synchronized
     override fun search(query: String, limit: Int): List<SearchHit> {
+        val best = best(query, limit)
+        val passages = passages(query, best.map { it.messageId })
+        return best.map { it.copy(passage = passages[it.messageId]) }
+    }
+
+    @Synchronized
+    override fun best(query: String, limit: Int, since: Long?, until: Long?): List<SearchHit> {
         val words = queryWords(query)
         if (words.isEmpty()) return emptyList()
-        val match = ftsMatch(words)
+        // bm25() is lower for better; the hits are given as positive scores, best first.
         val sql = """
-            SELECT doc.mid, doc.tid, bm25(body, 3.0, 2.0, 1.0) AS s, snippet(body, 2, '', '', '…', 28)
+            SELECT doc.mid, doc.tid, bm25(body, 3.0, 2.0, 1.0) AS s
             FROM body JOIN doc ON doc.rowid = body.rowid
-            WHERE body MATCH ? ORDER BY s LIMIT ?
+            WHERE body MATCH ? AND $WITHIN ORDER BY s LIMIT ?
         """.trimIndent()
         return conn.prepareStatement(sql).use { st ->
-            st.setString(1, match)
-            st.setInt(2, limit)
+            st.setString(1, ftsMatch(words))
+            st.within(2, since, until)
+            st.setInt(4, limit)
             st.executeQuery().use { rs ->
                 val out = mutableListOf<SearchHit>()
-                // bm25() is lower for better; the hits are given as positive scores, best first.
-                while (rs.next()) out += SearchHit(rs.getString(1), rs.getString(2), -rs.getDouble(3), rs.getString(4)?.takeIf { it.isNotBlank() })
+                while (rs.next()) out += SearchHit(rs.getString(1), rs.getString(2), -rs.getDouble(3), null)
                 out
             }
         }
+    }
+
+    /**
+     * Asked for the few that are shown (#361): in the query that finds the best, FTS5 makes one for every match first. In
+     * one pass of the matches (`+` keeps SQLite from looking each up): looked up one by one, a common word's are read again for each.
+     */
+    @Synchronized
+    override fun passages(query: String, messageIds: Collection<String>): Map<String, String> {
+        val words = queryWords(query)
+        if (words.isEmpty() || messageIds.isEmpty()) return emptyMap()
+        val sql = """
+            SELECT doc.mid, snippet(body, 2, '', '', '…', 28) FROM body JOIN doc ON doc.rowid = body.rowid
+            WHERE body MATCH ? AND +body.rowid IN (SELECT rowid FROM doc WHERE mid IN (${messageIds.joinToString { "?" }}))
+        """.trimIndent()
+        return conn.prepareStatement(sql).use { st ->
+            st.setString(1, ftsMatch(words))
+            messageIds.forEachIndexed { i, id -> st.setString(i + 2, id) }
+            st.executeQuery().use { rs ->
+                val out = HashMap<String, String>()
+                while (rs.next()) rs.getString(2)?.takeIf { it.isNotBlank() }?.let { out[rs.getString(1)] = it }
+                out
+            }
+        }
+    }
+
+    /**
+     * As [search] matches, ranked by one score: the words' BM25 over one plus the message's age in months as of [now]
+     * (a month old counts half, two months a third, a year about a thirteenth; [MailSearch.MONTH]). It falls off
+     * slowly, so a much better old match still comes before a weak new one, but of two alike the newer is first, and a
+     * recent message rises past old ones that say the words more often. Ties: the newer, then the order indexed, so
+     * pages of it follow on from each other. A message with no time counts as from 1970.
+     *
+     * Every match is scored whatever is read of them, which is most of what a search costs: so once, and kept as numbers (#361).
+     */
+    @Synchronized
+    override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking {
+        val words = queryWords(query)
+        if (words.isEmpty()) return Ranking { null }
+        val sql = """
+            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0) / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
+            FROM body JOIN doc ON doc.rowid = body.rowid
+            WHERE body MATCH ? AND $WITHIN ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
+        """.trimIndent()
+        var rows = LongArray(1024)
+        var scores = DoubleArray(1024)
+        var n = 0
+        conn.prepareStatement(sql).use { st ->
+            st.setLong(1, now)
+            st.setDouble(2, MailSearch.MONTH.toDouble())
+            st.setString(3, ftsMatch(words))
+            st.within(4, since, until)
+            st.executeQuery().use { rs ->
+                while (rs.next()) {
+                    if (n == rows.size) {
+                        rows = rows.copyOf(n * 2)
+                        scores = scores.copyOf(n * 2)
+                    }
+                    rows[n] = rs.getLong(1)
+                    scores[n++] = rs.getDouble(2)
+                }
+            }
+        }
+        return Ranked(rows.copyOf(n), scores.copyOf(n))
+    }
+
+    /** What [ranking] gives: the matches' rows in `doc`, and their scores. One deleted since is left out. */
+    private inner class Ranked(private val rows: LongArray, private val scores: DoubleArray) : Ranking {
+        private var read = 0
+
+        override fun next(n: Int): List<SearchHit>? = synchronized(this@SearchIndex) {
+            if (read == rows.size) return null
+            val to = minOf(rows.size, read + n)
+            conn.prepareStatement("SELECT mid, tid FROM doc WHERE rowid = ?").use { st ->
+                (read until to).mapNotNull { i ->
+                    st.setLong(1, rows[i])
+                    st.executeQuery().use { rs -> if (rs.next()) SearchHit(rs.getString(1), rs.getString(2), scores[i], null) else null }
+                }
+            }.also { read = to } // Not before: a read that failed is asked for again.
+        }
+    }
+
+    /** Sets [WITHIN]'s two times, the first of them parameter [at]. */
+    private fun PreparedStatement.within(at: Int, since: Long?, until: Long?) {
+        setLong(at, since ?: Long.MIN_VALUE)
+        setLong(at + 1, until ?: Long.MAX_VALUE)
+    }
+
+    private companion object {
+        /** The `user_version` of an index built in full, with messages' times (#285). */
+        const val BUILT = 1
+        /** Of the times asked for ([within]), or with none kept. */
+        const val WITHIN = "(doc.at IS NULL OR (doc.at >= ? AND doc.at < ?))"
     }
 }

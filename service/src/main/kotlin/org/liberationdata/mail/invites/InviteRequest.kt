@@ -1,0 +1,340 @@
+package org.liberationdata.mail.invites
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.zone.ZoneOffsetTransition
+import java.time.zone.ZoneOffsetTransitionRule
+import java.time.zone.ZoneRules
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * A meeting Mail sends invitations to (#238), as the person set it: an all-day one by its first day and the day after
+ * its last, else by its wall times in [zone] (the person's own). [guests] never holds the organiser.
+ */
+data class Planned(
+    val uid: String,
+    val sequence: Long,
+    val summary: String,
+    val allDay: Boolean,
+    val startDate: LocalDate?,
+    /** The day after the last: DTEND is exclusive (RFC 5545 §3.6.1). */
+    val endDate: LocalDate?,
+    val start: LocalDateTime?,
+    val end: LocalDateTime?,
+    val zone: ZoneId,
+    /** A place, or a meeting link, as typed. */
+    val location: String?,
+    val note: String?,
+    val organizer: Party,
+    val guests: List<Party>,
+    /** The guests' answers so far, by address: what an update says of each (#241). None: not answered. */
+    val answers: Map<String, Answer> = emptyMap(),
+) {
+    /** When it is, whatever zone it was set in: what everyone is asked again for when it changes (#241). */
+    val time: Pair<Any, Any> get() =
+        if (allDay) startDate!! to endDate!! else start!!.atZone(zone).toInstant() to end!!.atZone(zone).toInstant()
+
+    /** As New invitation sets it, so it can be changed there. All day it has no zone: given times, it is in the person's own. */
+    fun event(): NewEvent = NewEvent(
+        summary = summary,
+        date = (startDate ?: start!!.toLocalDate()).toString(),
+        start = start?.toLocalTime()?.toString(),
+        end = end?.toLocalTime()?.toString(),
+        endDate = (endDate?.minusDays(1) ?: end!!.toLocalDate()).takeIf { it != (startDate ?: start!!.toLocalDate()) }?.toString(),
+        allDay = allDay,
+        zone = zone.id.takeIf { !allDay },
+        location = location,
+        note = note,
+    )
+
+    companion object {
+        /** The meeting an [InviteRequest] of Mail's own says, read back; its guests, everyone on it but the organiser. */
+        fun of(calendar: String): Planned? {
+            val i = Invitation.read(calendar.toByteArray(), ZoneOffset.UTC) ?: return null
+            val organizer = i.organizerParty ?: return null
+            // Mail wrote the TZID, a zone Java knows; [Invitation] names none for one with no slash in it (EST5EDT, CET).
+            val zone = i.start.zone ?: i.start.tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
+            fun wall(t: EventTime) = t.local ?: t.instant?.atZone(zone)?.toLocalDateTime()
+            return Planned(
+                uid = i.uid,
+                sequence = i.sequence,
+                summary = i.summary ?: "(no title)",
+                allDay = i.allDay,
+                startDate = i.start.date,
+                endDate = i.end.date,
+                start = wall(i.start),
+                end = wall(i.end),
+                // ZoneOffset.UTC's own id is "Z", which no page names a zone by.
+                zone = if (zone == ZoneOffset.UTC) ZoneId.of("UTC") else zone,
+                location = i.location,
+                note = i.event.first("DESCRIPTION")?.value?.let(ICalendar::text)?.trim()?.ifEmpty { null },
+                organizer = organizer,
+                guests = i.attendees.map { it.party }.filter { !it.email.equals(organizer.email, ignoreCase = true) },
+            )
+        }
+    }
+}
+
+/**
+ * The invitation (iTIP REQUEST, RFC 5546 §3.2.2, by mail as RFC 6047). Google Calendar's own shape: times at a TZID that is an IANA name with its VTIMEZONE (Outlook
+ * reads the zone from that block; Google and Apple by the name), the organiser among the attendees as ACCEPTED, each
+ * guest REQ-PARTICIPANT, NEEDS-ACTION, RSVP=TRUE. Written by [ICalendar.write]: folded at 75 bytes, and no control
+ * character typed can start a line of its own.
+ */
+object InviteRequest {
+    private val STAMP = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+    private val LOCAL = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
+    private val DATE = DateTimeFormatter.ofPattern("uuuuMMdd")
+
+    /** The REQUEST's calendar part: CRLF line ends, folded. The organiser's own copy is made from it ([Organised.publish]). */
+    fun request(p: Planned, now: Instant = Instant.now()): String = ICalendar.write(lines(p, now, cancel = false))
+
+    /**
+     * The CANCEL's calendar part (RFC 5546 §3.2.5, #241): the same event with its higher SEQUENCE, STATUS:CANCELLED, and
+     * the guests it is cancelled for: all of them, or only those taken off it.
+     */
+    fun cancel(p: Planned, now: Instant = Instant.now()): String = ICalendar.write(lines(p, now, cancel = true))
+
+    private fun lines(p: Planned, now: Instant, cancel: Boolean): List<String> = buildList {
+        add("BEGIN:VCALENDAR")
+        add("PRODID:${InviteReply.PRODID}")
+        add("VERSION:2.0")
+        add("CALSCALE:GREGORIAN")
+        add(if (cancel) "METHOD:CANCEL" else "METHOD:REQUEST")
+        val utc = p.zone.normalized() == ZoneOffset.UTC
+        if (!p.allDay && !utc) addAll(Zones.vtimezone(p.zone, p.start!!.atZone(p.zone).toInstant()))
+        add("BEGIN:VEVENT")
+        add("UID:${p.uid}")
+        add("SEQUENCE:${p.sequence}")
+        add("DTSTAMP:${STAMP.format(now)}")
+        when {
+            p.allDay -> {
+                add("DTSTART;VALUE=DATE:${DATE.format(p.startDate)}")
+                add("DTEND;VALUE=DATE:${DATE.format(p.endDate)}")
+            }
+            utc -> {
+                add("DTSTART:${STAMP.format(p.start!!.toInstant(ZoneOffset.UTC))}")
+                add("DTEND:${STAMP.format(p.end!!.toInstant(ZoneOffset.UTC))}")
+            }
+            else -> {
+                add("DTSTART;TZID=${p.zone.id}:${LOCAL.format(p.start)}")
+                add("DTEND;TZID=${p.zone.id}:${LOCAL.format(p.end)}")
+            }
+        }
+        add("SUMMARY:${ICalendar.escape(p.summary)}")
+        p.location?.let { add("LOCATION:${ICalendar.escape(it)}") }
+        link(p.location)?.let { add("URL:$it") }
+        p.note?.let { add("DESCRIPTION:${ICalendar.escape(it)}") }
+        add("ORGANIZER${cn(p.organizer)}:mailto:${p.organizer.email}")
+        add("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED${cn(p.organizer)}:mailto:${p.organizer.email}")
+        for (g in p.guests) {
+            val partstat = p.answers[g.email]?.partstat ?: "NEEDS-ACTION"
+            // Nothing is asked of anyone by a cancellation.
+            add("ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=$partstat${if (cancel) "" else ";RSVP=TRUE"}${cn(g)}:mailto:${g.email}")
+        }
+        add(if (cancel) "STATUS:CANCELLED" else "STATUS:CONFIRMED")
+        add("TRANSP:OPAQUE")
+        add("END:VEVENT")
+        add("END:VCALENDAR")
+    }
+
+    private fun cn(p: Party) = p.name?.takeIf { it.isNotBlank() }?.let { ";CN=" + ICalendar.paramValue(it) }.orEmpty()
+
+    /** Where it is, when that is a meeting link: an https address alone. */
+    fun link(location: String?): String? =
+        location?.trim()?.takeIf { it.startsWith("https://", ignoreCase = true) && it.length <= 2048 && it.none { c -> c.isWhitespace() || c == '"' || c == '<' || c == '>' } }
+
+    // ---- words -------------------------------------------------------------------------------------------------------
+
+    private val DAY = DateTimeFormatter.ofPattern("EEE d MMM uuuu", Locale.ENGLISH)
+    private val DAY_ONLY = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
+    internal val TIME = DateTimeFormatter.ofPattern("H:mm", Locale.ENGLISH)
+
+    /** When, in the organiser's zone: "Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", "Sat 26 Dec 2026", "Sat 26 Dec - Sun 27 Dec 2026". */
+    fun whenWords(p: Planned): String {
+        if (p.allDay) {
+            val first = p.startDate!!
+            val last = p.endDate!!.minusDays(1)
+            if (last <= first) return DAY.format(first)
+            return "${if (first.year == last.year) DAY_ONLY.format(first) else DAY.format(first)} - ${DAY.format(last)}"
+        }
+        val start = p.start!!
+        val end = p.end!!
+        val name = Zones.shortName(p.zone, start.atZone(p.zone).toInstant())
+        val ends = if (end.toLocalDate() == start.toLocalDate()) TIME.format(end) else "${DAY.format(end)} ${TIME.format(end)}"
+        return "${DAY.format(start)} ${TIME.format(start)} - $ends ($name)"
+    }
+
+    /** What a message about the event is: a new invitation, a change of one, or its cancellation (#241). */
+    enum class Kind(val subject: String, val says: String) {
+        NEW("Invitation", "has invited you to"),
+        CHANGED("Updated invitation", "has changed"),
+        CANCELLED("Cancelled", "has cancelled"),
+        /** To those taken off it: the event goes on without them. */
+        REMOVED("Cancelled", "has taken you off the guest list for"),
+    }
+
+    /** "Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", as Google's own begin. */
+    fun subject(p: Planned, kind: Kind = Kind.NEW): String = "${kind.subject}: ${p.summary} @ ${whenWords(p)}"
+
+    /** The invitation in words, for a person and for a mail app that shows no calendar part. */
+    fun words(p: Planned, kind: Kind = Kind.NEW): List<String> = buildList {
+        add("${p.organizer.name ?: p.organizer.email} ${kind.says}: ${p.summary}")
+        add("When: ${whenWords(p)}")
+        p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
+        if (kind == Kind.CANCELLED || kind == Kind.REMOVED) return@buildList
+        add("Guests: " + (listOf(p.organizer) + p.guests).joinToString(", ") { it.name ?: it.email })
+        p.note?.let { add(it) }
+    }
+
+    fun text(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("\n\n")
+
+    fun html(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("") { para ->
+        "<p>" + para.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("\n", "<br>") + "</p>"
+    }
+}
+
+/**
+ * A VTIMEZONE (RFC 5545 §3.6.5) made from Java's zone rules: the IANA name as TZID and X-LIC-LOCATION (as Google writes
+ * it), standard and daylight time each a yearly rule from 1970, the shape Google's, Apple's and Outlook's have. A zone
+ * whose rules a yearly RRULE can't say (none for the years ahead, a change at 24:00) gets instead each change from the
+ * year before the event to two after it; one with no changes, one STANDARD. What is made is read back with Mail's own
+ * reader ([Invitation.offsetAt]) an hour each side of every change in those years, and the plain changes are written
+ * when it disagrees.
+ */
+object Zones {
+    private val LOCAL = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
+    private val DAYS = mapOf(
+        java.time.DayOfWeek.MONDAY to "MO", java.time.DayOfWeek.TUESDAY to "TU", java.time.DayOfWeek.WEDNESDAY to "WE",
+        java.time.DayOfWeek.THURSDAY to "TH", java.time.DayOfWeek.FRIDAY to "FR", java.time.DayOfWeek.SATURDAY to "SA",
+        java.time.DayOfWeek.SUNDAY to "SU",
+    )
+
+    /** "AEDT" at [at], as TZNAME has it; "UTC+0530" when Java knows no name. */
+    fun shortName(zone: ZoneId, at: Instant): String = name(zone, zone.rules.isDaylightSavings(at))
+
+    /** [zone]'s VTIMEZONE lines for an event at [around], checked against Java's rules for the years about it. */
+    fun vtimezone(zone: ZoneId, around: Instant): List<String> = vtimezone(zone, zone.rules, around)
+
+    /** As above, from [rules] given: the tests try a zone's rules as a newer tzdata has them. */
+    internal fun vtimezone(zone: ZoneId, rules: ZoneRules, around: Instant): List<String> {
+        val from = around.atZone(ZoneOffset.UTC).year - 1
+        val checks = changes(rules, from, from + 3)
+        val yearly = yearly(zone, rules)
+        if (yearly != null && agrees(yearly, checks, rules, from)) return yearly
+        return plain(zone, rules, around, checks)
+    }
+
+    /** The zone's changes from the start of [from] to the start of [until]. */
+    private fun changes(rules: ZoneRules, from: Int, until: Int): List<ZoneOffsetTransition> {
+        val out = mutableListOf<ZoneOffsetTransition>()
+        val end = LocalDate.of(until, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant()
+        var t = rules.nextTransition(LocalDate.of(from, 1, 1).atStartOfDay(ZoneOffset.UTC).toInstant().minusSeconds(1))
+        while (t != null && t.instant < end) {
+            out += t
+            t = rules.nextTransition(t.instant)
+        }
+        return out
+    }
+
+    /** The zone's present rules as yearly observances; null when they can't be said so. */
+    private fun yearly(zone: ZoneId, rules: ZoneRules): List<String>? {
+        val list = rules.transitionRules
+        if (list.isEmpty()) return null
+        return buildList {
+            add("BEGIN:VTIMEZONE")
+            add("TZID:${zone.id}")
+            add("X-LIC-LOCATION:${zone.id}")
+            for (r in list.sortedBy { it.month }) {
+                if (r.isMidnightEndOfDay) return null
+                val byDay = byDay(r) ?: return null
+                val kind = if (r.offsetAfter.totalSeconds > r.standardOffset.totalSeconds) "DAYLIGHT" else "STANDARD"
+                add("BEGIN:$kind")
+                add("TZOFFSETFROM:${offset(r.offsetBefore)}")
+                add("TZOFFSETTO:${offset(r.offsetAfter)}")
+                add("TZNAME:${name(zone, kind == "DAYLIGHT")}")
+                add("DTSTART:${LOCAL.format(r.createTransition(1970).dateTimeBefore)}")
+                add("RRULE:FREQ=YEARLY;BYMONTH=${r.month.value}$byDay")
+                add("END:$kind")
+            }
+            add("END:VTIMEZONE")
+        }
+    }
+
+    /** A rule's day in RRULE's words: `;BYDAY=1SU`, `;BYDAY=-1SU`, `;BYMONTHDAY=8,…,14;BYDAY=SU`, or nothing (DTSTART's date). */
+    private fun byDay(r: ZoneOffsetTransitionRule): String? {
+        val d = r.dayOfMonthIndicator
+        val dow = r.dayOfWeek ?: return if (d > 0) "" else null
+        val day = DAYS.getValue(dow)
+        return when {
+            d == -1 -> ";BYDAY=-1$day"
+            d > 0 && (d - 1) % 7 == 0 -> ";BYDAY=${(d - 1) / 7 + 1}$day"
+            // Java keeps a month's last such day as the first on or after its 25th (of 31) or 24th (of 30).
+            d > 0 && r.month != java.time.Month.FEBRUARY && d + 6 == r.month.maxLength() -> ";BYDAY=-1$day"
+            d in 1..22 -> ";BYMONTHDAY=${(d..d + 6).joinToString(",")};BYDAY=$day"
+            else -> null
+        }
+    }
+
+    /** Each of [changes] an observance of its own, after one for the offset before the first. */
+    private fun plain(zone: ZoneId, rules: ZoneRules, around: Instant, changes: List<ZoneOffsetTransition>): List<String> = buildList {
+        add("BEGIN:VTIMEZONE")
+        add("TZID:${zone.id}")
+        add("X-LIC-LOCATION:${zone.id}")
+        val first = changes.firstOrNull()
+        val offsetFirst = first?.offsetBefore ?: rules.getOffset(around)
+        val daylightFirst = rules.isDaylightSavings(first?.instant?.minusSeconds(1) ?: around)
+        val base = if (daylightFirst) "DAYLIGHT" else "STANDARD"
+        add("BEGIN:$base")
+        add("TZOFFSETFROM:${offset(offsetFirst)}")
+        add("TZOFFSETTO:${offset(offsetFirst)}")
+        add("TZNAME:${name(zone, daylightFirst)}")
+        add("DTSTART:19700101T000000")
+        add("END:$base")
+        for (c in changes) {
+            val daylight = rules.isDaylightSavings(c.instant)
+            val kind = if (daylight) "DAYLIGHT" else "STANDARD"
+            add("BEGIN:$kind")
+            add("TZOFFSETFROM:${offset(c.offsetBefore)}")
+            add("TZOFFSETTO:${offset(c.offsetAfter)}")
+            add("TZNAME:${name(zone, daylight)}")
+            add("DTSTART:${LOCAL.format(c.dateTimeBefore)}")
+            add("END:$kind")
+        }
+        add("END:VTIMEZONE")
+    }
+
+    /**
+     * Whether Mail's own reader gives the zone's offset from [lines] an hour each side of each of [changes], and at noon
+     * (UTC) each day of the three years from [from]: yearly rules may say a change in a year that has none (Cuba skips
+     * 2026's in tzdata 2026f, its rules starting again later), which the changes alone can't show.
+     */
+    private fun agrees(lines: List<String>, changes: List<ZoneOffsetTransition>, rules: ZoneRules, from: Int): Boolean {
+        val cal = ICalendar.parse(ICalendar.write(listOf("BEGIN:VCALENDAR") + lines + "END:VCALENDAR").toByteArray()) ?: return false
+        val tz = cal.children("VTIMEZONE").singleOrNull() ?: return false
+        val start = LocalDate.of(from, 1, 1)
+        val days = (0 until java.time.temporal.ChronoUnit.DAYS.between(start, start.plusYears(3))).map { start.plusDays(it).atTime(12, 0).toInstant(ZoneOffset.UTC) }
+        for (at in changes.flatMap { listOf(it.instant.minusSeconds(3600), it.instant.plusSeconds(3600)) } + days) {
+            val want = rules.getOffset(at)
+            if (Invitation.offsetAt(tz, LocalDateTime.ofInstant(at, want)) != want) return false
+        }
+        return true
+    }
+
+    private fun name(zone: ZoneId, daylight: Boolean): String {
+        val n = TimeZone.getTimeZone(zone).getDisplayName(daylight, TimeZone.SHORT, Locale.ENGLISH)
+        return if (n.startsWith("GMT") && n.length > 3) "UTC" + n.substring(3).replace(":", "") else n
+    }
+
+    private fun offset(o: ZoneOffset): String {
+        val s = o.totalSeconds
+        val a = kotlin.math.abs(s)
+        val base = "%s%02d%02d".format(Locale.ROOT, if (s < 0) "-" else "+", a / 3600, a / 60 % 60)
+        return if (a % 60 != 0) base + "%02d".format(Locale.ROOT, a % 60) else base
+    }
+}

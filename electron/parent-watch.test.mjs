@@ -58,4 +58,24 @@ describe.runIf(process.platform === 'linux').each(ways)('the Mail service under 
       if (alive(jvm)) process.kill(jvm, 'SIGKILL')
     }
   }, 90000)
+
+  // How the app quits it on Windows (#483): asked, not signalled. Its shutdown runs, as an exit of its own shows.
+  it.runIf(ready)('stops by itself when the app that started it asks, and for no one else', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mail-stop-'))
+    const port = await svc.freePort()
+    const url = `http://127.0.0.1:${port}`
+    const secret = 's'.repeat(64)
+    const { command, args, env } = svc.serviceCommand({ roots, port, parentPid: process.pid, sync: false, secret,
+      env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json') } })
+    const child = spawn(command, args, { env, stdio: 'ignore' })
+    try {
+      await svc.waitForService(url, { timeoutMs: 60000, stopped: () => (child.exitCode === null && child.signalCode === null ? null : 'the service exited') })
+      await expect(svc.stopRequest({ platform: 'win32', url, secret: 'x'.repeat(64) })()).rejects.toThrow('403')
+      expect(await svc.serviceStatus(url, 5000)).not.toBeNull()
+      await svc.stopChild(child, { graceMs: 15000, ask: svc.stopRequest({ platform: 'win32', url, secret }) })
+      expect([child.exitCode, child.signalCode]).toEqual([0, null])
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 90000)
 })

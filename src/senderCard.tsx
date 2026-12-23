@@ -1,14 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { PointerEvent } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Popover, useDesk } from '@liberation-data/desk/react'
-import { knownPeople, ME, person } from './data'
+import { knownPeople, ME, peopleChanged, person, subscribePeople } from './data'
 import type { Message } from './data'
 import { Icon } from './icons'
 import { brandsOf, domainsOf, nameClaim, needsHistory, shownName, showsAddress } from './senderCheck'
 import type { Brands, Claim } from './senderCheck'
 import { earlierMail } from './source'
-import { useThreads } from './store'
 import { Avatar } from './ui'
 
 /*
@@ -35,11 +34,12 @@ export interface CardActions {
 
 /**
  * A person's name as a button that opens their card. `name`: the name this message gives them, when it isn't their
- * usual one. `claim`: why their address is shown beside the name already (senderCheck.ts), said again in the card.
+ * usual one. `picture`: theirs, as this message (or the conversation, pictureOf) has it. `claim`: why their address is shown beside the name already (senderCheck.ts), said again in the card.
  */
-export function SenderName({ id, name, actions, claim, className }: {
+export function SenderName({ id, name, picture, actions, claim, className }: {
   readonly id: string
-  readonly name?: string
+  readonly name?: string | undefined
+  readonly picture?: string | undefined
   readonly actions: CardActions
   readonly claim?: Claim | null
   readonly className?: string
@@ -133,16 +133,17 @@ export function SenderName({ id, name, actions, claim, className }: {
       )}
     >
       <div ref={cardBox} className="sender-card" onPointerEnter={() => open && clearTimeout(timer.current)} onPointerLeave={hoverOut}>
-        <Card id={id} name={shown} actions={actions} claim={claim ?? null} close={() => change(false)} />
+        <Card id={id} name={shown} picture={picture} actions={actions} claim={claim ?? null} close={() => change(false)} />
       </div>
     </Popover>
   )
 }
 
 /** The card's words, buttons and a status line that says Copied aloud. */
-function Card({ id, name, actions, claim, close }: {
+function Card({ id, name, picture, actions, claim, close }: {
   readonly id: string
   readonly name: string
+  readonly picture: string | undefined
   readonly actions: CardActions
   readonly claim: Claim | null
   readonly close: () => void
@@ -172,7 +173,7 @@ function Card({ id, name, actions, claim, close }: {
   return (
     <>
       <div className="sender-card-who">
-        <Avatar id={id} size={40} name={name} />
+        <Avatar id={id} size={40} name={name} picture={picture} />
         <div>
           <p className="sender-card-name">{name}</p>
           <p className="sender-card-address" ref={addressText}>{shownName(address) || 'No address'}</p>
@@ -206,8 +207,8 @@ function why(claim: Claim, address: string): string {
 
 /** The brands mail has come from, for `nameClaim`: every sender's domain this window knows, kept as mail comes. */
 export function useBrands(): Brands {
-  const threads = useThreads()
-  return useMemo(() => brandsOf(domainsOf(knownPeople().map(p => p.email).filter(Boolean))), [threads])
+  const known = useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+  return useMemo(() => brandsOf(domainsOf(knownPeople().map(p => p.email).filter(Boolean))), [known])
 }
 
 /** Copies of one message in two accounts arrive a moment apart: mail this close before it is not "earlier". */

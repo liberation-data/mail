@@ -1,6 +1,7 @@
 // Adapted from Drivine Studio's native-menus.test.mjs, as native-menus.cjs is from its native-menus.cjs.
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { accelerator, menuTemplate, offMacKey, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle } from './native-menus.cjs'
+import { accelerator, menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle } from './native-menus.cjs'
 
 describe('showsSublabels', () => {
   it('is true on a Mac from macOS 14.4, where Electron draws a sublabel', () => {
@@ -42,6 +43,12 @@ describe('pageItems', () => {
     item.click(drawn)
     expect(drawn.checked).toBe(true)
   })
+})
+
+it('only File › Attach files… is taken for something done in the page, by the name the page gives it', () => {
+  expect(opensChooser('file:4:Attach files…')).toBe(true)
+  for (const id of ['file:0:New message', 'message:2:Archive', 'window:5:Attach files…', 'file:4:', undefined]) expect(opensChooser(id)).toBe(false)
+  expect(readFileSync(new URL('../src/app.tsx', import.meta.url), 'utf8')).toMatch(/id: 'file',[^]*?menuCommand\('Attach files…', Commands\.attachFiles/)
 })
 
 describe('menuTemplate', () => {
@@ -117,10 +124,11 @@ function mailMenus(editing) {
     ] },
     { id: 'view', label: 'View', items: [
       it('view', 'Show unread only', 'mod+shift+u', { checked: false }), it('view', 'Media', 'mod+alt+t'), sep,
+      it('view', 'Show Bcc field', 'mod+alt+b', { checked: false, enabled: editing }), sep,
       it('view', 'Expand all messages', 'mod+alt+arrowright'), it('view', 'Collapse all messages', 'mod+alt+arrowleft'),
     ] },
     { id: 'format', label: 'Format', items: [it('format', 'Bold', 'mod+b'), it('format', 'Italic', 'mod+i'), sep, it('format', 'Increase quote level', "mod+'")] },
-    { id: 'message', label: 'Message', items: [it('message', 'Reply', 'mod+r'), it('message', 'Reply all', 'mod+shift+r'), it('message', 'Archive', 'mod+ctrl+a'), it('message', 'Move to Trash', 'mod+backspace')] },
+    { id: 'message', label: 'Message', items: [it('message', 'Send', 'mod+shift+d', { enabled: editing }), sep, it('message', 'Reply', 'mod+r'), it('message', 'Reply all', 'mod+shift+r'), it('message', 'Archive', 'mod+ctrl+a'), it('message', 'Move to Trash', 'mod+backspace')] },
     { id: 'window', label: 'Window', items: [it('window', 'Minimize', 'mod+m'), it('window', 'Zoom'), it('window', 'Arrange', 'mod+alt+a'), sep, it('window', 'Liberation Mail', 'mod+alt+0')] },
   ]
 }
@@ -177,7 +185,7 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
 
       it('has the page’s View items first, then the app’s zoom, developer tools and full screen', () => {
         expect(names(menu(bar, 'View'))).toEqual([
-          'Show unread only', 'Media', '|', 'Expand all messages', 'Collapse all messages', '|',
+          'Show unread only', 'Media', '|', 'Show Bcc field', '|', 'Expand all messages', 'Collapse all messages', '|',
           'toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen',
         ])
       })
@@ -221,7 +229,7 @@ describe('the menu bar while typing in a text field', () => {
   for (const editing of [false, true]) {
     it(`leaves no item acting on messages a key, and no page item a key the field uses (${editing ? 'body' : 'search'})`, () => {
       const items = all(bar(mailMenus(editing)))
-      for (const { menu, item } of items.filter(({ menu }) => menu === 'Message')) {
+      for (const { menu, item } of items.filter(({ menu, item }) => menu === 'Message' && item.label && item.label !== 'Send')) {
         expect(item.accelerator, item.label).toBeUndefined()
         expect(item.enabled, item.label).toBe(true)
       }
@@ -232,6 +240,23 @@ describe('the menu bar while typing in a text field', () => {
       expect(items.find(({ item }) => item.role === 'selectAll')).toBeDefined()
     })
   }
+
+  it('keeps Send’s key (⇧⌘D) in a field, in To, Subject or the body: it acts on the message being written, not the selection (#234)', () => {
+    for (const inField of [true, false]) {
+      const message = bar(mailMenus(true), inField).find(m => m.label === 'Message').submenu
+      expect(message[0]).toMatchObject({ label: 'Send', accelerator: 'CmdOrCtrl+Shift+D', enabled: true })
+      expect(message[1]).toEqual({ type: 'separator' })
+      // Reply's goes in a field still: it would answer the message selected behind the one being written.
+      expect(message.find(i => i.label === 'Reply').accelerator).toBe(inField ? undefined : 'CmdOrCtrl+R')
+    }
+  })
+
+  it('keeps View › Show Bcc field’s key (⌥⌘B) in a field: it acts on the message being written, which To and Bcc are (#254)', () => {
+    for (const inField of [true, false]) {
+      const view = bar(mailMenus(true), inField).find(m => m.label === 'View').submenu
+      expect(view.find(i => i.label === 'Show Bcc field')).toMatchObject({ accelerator: 'CmdOrCtrl+Alt+B', type: 'checkbox', checked: false })
+    }
+  })
 
   it('keeps the keys of items that act on the field or the app (Bold, Paste as quotation, Settings…)', () => {
     const items = all(bar(mailMenus(true))).map(({ item }) => item)

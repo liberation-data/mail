@@ -1,0 +1,459 @@
+package org.liberationdata.mail.search
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.MailStore
+import java.nio.file.Files
+import java.time.Instant
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The mail search, narrowed by the service (#135), over a temp store of made-up mail. */
+class MailSearchTest {
+    private val dir = Files.createTempDirectory("mail-search-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val index = SearchIndex(dir.resolve("search.db"))
+    private val acct = Ids.account("me@example.com")
+    private val work = Ids.account("work@example.com")
+    private val other = Ids.account("other@example.com")
+    private val ada = "ada@example.org"
+    private val bo = "bo@example.net"
+
+    /** A message in [thread], indexed, with [files] (name to MIME type). */
+    private fun mail(id: String, thread: String, at: Long, from: String, text: String, vararg files: Pair<String, String>, labels: List<String> = listOf("INBOX"), account: String = acct) {
+        store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage(id, thread, labels, "snippet", at, 100, "multipart/mixed", mapOf("from" to from, "to" to "me@example.com", "subject" to "About $thread")))))
+        val m = Ids.message(account, id)
+        val t = Ids.thread(account, thread)
+        val body = BodyNode(m, t, account, at, "About $thread", from, text, true)
+        val attachments = files.mapIndexed { i, (name, type) -> AttachmentNode("$m:a:$i", m, account, t, at, "$i", null, name, type, 3, inline = false, listed = true) }
+        store.saveContent(listOf(MailStore.Content(m, t, body, attachments)))
+        index.index(listOf(body))
+        index.indexFiles(attachments.map { FileDoc(it.id, m, t, it.name!!, "About $thread", from) })
+    }
+
+    init {
+        for (a in listOf(acct, work, other)) store.saveAccount(AccountNode(id = a, provider = "gmail", email = Ids.emailOf(a), phase = "ready", historyId = "1"))
+        mail("a1", "bills", 1000, ada, "The invoice for spring", "Invoice_01.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
+        mail("a2", "bills", 2000, bo, "Thanks, paid", "receipt.jpg" to "image/jpeg")
+        mail("b1", "trip", 3000, bo, "An invoice for the trip", labels = listOf("INBOX", "STARRED"))
+        mail("c1", "lunch", 4000, ada, "Lunch, and the invoice", "menu.txt" to "text/plain", labels = listOf("UNREAD", "STARRED"))
+        // Never found: in the Trash or Spam (a thread, or one message of a live one), or another account's.
+        mail("x1", "binned", 5000, ada, "An old invoice", "Invoice_02.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD", "STARRED"))
+        mail("x2", "junk", 5100, ada, "Your invoice!", "Invoice_03.pdf" to "application/pdf", labels = listOf("SPAM", "UNREAD", "STARRED"))
+        mail("x3", "trip", 5200, ada, "The wrong invoice", "Invoice_04.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
+        mail("o1", "theirs", 6000, ada, "Their invoice", "Invoice_05.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD", "STARRED"), account = other)
+        // A second account shown.
+        mail("w1", "payroll", 2500, ada, "Payroll", "payroll.pdf" to "application/pdf", account = work)
+    }
+
+    @AfterTest
+    fun close() {
+        index.close()
+        store.close()
+    }
+
+    private val search = MailSearch(store, index)
+
+    /** The threads found, by their short names, in order. */
+    private fun found(words: String, narrow: Narrow, limit: Int = 50, by: MailSearch = search, accounts: Set<String> = setOf(acct), files: Boolean = false) =
+        by.find(accounts, words, narrow, limit, files).map { it.thread.id.substringAfterLast(':') }
+
+    @Test
+    fun `with words alone, the threads that hold them, best first, outside the Trash, Spam and other accounts`() {
+        assertEquals(setOf("bills", "trip", "lunch"), found("invoice", Narrow()).toSet())
+        assertEquals(emptyList(), found("", Narrow()))
+        val scores = search.find(setOf(acct), "invoice", Narrow(), 50).map { it.score }
+        assertEquals(scores.sortedDescending(), scores)
+        assertTrue(search.find(setOf(acct), "invoice", Narrow(), 50).all { "invoice" in it.passage!! })
+    }
+
+    @Test
+    fun `each filter alone, with words`() {
+        assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(from = setOf(ada))).toSet())
+        assertEquals(setOf("trip", "lunch"), found("invoice", Narrow(since = 3000)).toSet())
+        // The end isn't in the span.
+        assertEquals(listOf("bills"), found("invoice", Narrow(until = 3000)))
+        assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(unread = true)).toSet())
+        assertEquals(setOf("trip", "lunch"), found("invoice", Narrow(flagged = true)).toSet())
+        assertEquals(listOf("bills"), found("invoice", Narrow(kind = HasFile.PDF)))
+        assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(kind = HasFile.ATTACHMENT)).toSet())
+        assertEquals(emptyList(), found("invoice", Narrow(kind = HasFile.PHOTO)))
+    }
+
+    @Test
+    fun `each filter alone, with no words, newest first`() {
+        assertEquals(listOf("lunch", "bills"), found("", Narrow(from = setOf(ada))))
+        assertEquals(listOf("lunch", "trip", "bills"), found("", Narrow(since = 2000)))
+        assertEquals(listOf("bills"), found("", Narrow(until = 3000)))
+        assertEquals(listOf("lunch", "bills"), found("", Narrow(unread = true)))
+        assertEquals(listOf("lunch", "trip"), found("", Narrow(flagged = true)))
+        assertEquals(listOf("bills"), found("", Narrow(kind = HasFile.PDF)))
+        assertEquals(listOf("bills"), found("", Narrow(kind = HasFile.PHOTO)))
+        assertEquals(listOf("lunch", "bills"), found("", Narrow(kind = HasFile.ATTACHMENT)))
+    }
+
+    @Test
+    fun `filters together, the sender, the date and the kind met by one message`() {
+        for (words in listOf("", "invoice")) {
+            assertEquals(listOf("lunch"), found(words, Narrow(unread = true, flagged = true)), words)
+            assertEquals(listOf("lunch"), found(words, Narrow(from = setOf(ada), since = 2000, unread = true, flagged = true, kind = HasFile.ATTACHMENT)), words)
+            // bills: Ada wrote at 1000, with the PDF; Bo at 2000, with the photo.
+            assertEquals(listOf("bills"), found(words, Narrow(from = setOf(ada), until = 2000, kind = HasFile.PDF)), words)
+            assertEquals(emptyList(), found(words, Narrow(from = setOf(ada), since = 2000, until = 3000)), words)
+            assertEquals(emptyList(), found(words, Narrow(from = setOf(bo), kind = HasFile.PDF)), words)
+            assertEquals(emptyList(), found(words, Narrow(since = 1500, kind = HasFile.PDF)), words)
+        }
+        assertEquals(listOf("trip", "bills"), found("", Narrow(from = setOf(bo, "nobody@example.org"))))
+    }
+
+    @Test
+    fun `what is found names the messages that match, and for words the files`() {
+        val bills = search.find(setOf(acct), "", Narrow(until = 3000), 50).single()
+        assertEquals(Ids.message(acct, "a2"), bills.messageId)
+        assertEquals(listOf("a2", "a1").map { Ids.message(acct, it) }, bills.messages.toList())
+        val pdf = search.find(setOf(acct), "invoice", Narrow(kind = HasFile.PDF), 50).single()
+        assertEquals(setOf("${Ids.message(acct, "a1")}:a:0"), pdf.files)
+        // Files with no kind, as an older window asks: any listed file.
+        assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(), files = true).toSet())
+    }
+
+    @Test
+    fun `every account shown, together, and only those`() {
+        val both = setOf(acct, work)
+        assertEquals(listOf("lunch", "payroll", "bills"), found("", Narrow(from = setOf(ada)), accounts = both))
+        assertEquals(listOf("payroll", "bills"), found("", Narrow(kind = HasFile.PDF), accounts = both))
+        assertEquals(listOf("payroll"), found("payroll", Narrow(from = setOf(ada)), accounts = both))
+        assertEquals(listOf("theirs"), found("", Narrow(unread = true), accounts = setOf(other)))
+    }
+
+    @Test
+    fun `narrowed before the limit - the oldest match is found, whatever matches the words better`() {
+        for (i in 1..30) mail("n$i", "more$i", 10_000L + i, bo, "invoice invoice invoice")
+        assertEquals(listOf("bills"), found("invoice", Narrow(until = 2000), limit = 1))
+        assertEquals(listOf("more30", "more29"), found("", Narrow(from = setOf(bo)), limit = 2))
+        assertEquals(listOf("bills"), found("", Narrow(until = 2500), limit = 2))
+        assertEquals(2, found("", Narrow(flagged = true), limit = 2).size)
+        // The index's best matches looked through are capped: of the dates asked for, as it knows them.
+        val few = MailSearch(store, index, candidates = 5)
+        assertEquals(listOf("bills"), found("invoice", Narrow(until = 2000), by = few))
+        assertEquals(listOf("bills"), found("invoice", Narrow(until = 2000), by = few, files = true))
+        assertEquals(emptyList(), found("invoice", Narrow(from = setOf(ada), unread = true), by = few))
+    }
+
+    @Test
+    fun `a match deleted while its search is paged is left out, and those after it still come (#361)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L + i, bo, "heron")
+        val by = MailSearch(store, index, batch = 2)
+        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000).map { it.thread.id }
+        assertEquals(9, all.size)
+        assertEquals(all.take(2), by.find(setOf(acct), "heron", Narrow(), 2, now = 20_000).map { it.thread.id })
+        // A whole batch of them, too: none read isn't the end.
+        val gone = all.slice(listOf(2, 3, 6))
+        index.removeMessages((1..9).filter { Ids.thread(acct, "heron$it") in gone }.map { Ids.message(acct, "d$it") })
+        assertEquals(all.drop(2) - gone.toSet(), by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000).map { it.thread.id })
+    }
+
+    @Test
+    fun `a message indexed after the last was deleted isn't taken for it by a search being paged (#361)`() {
+        for (i in 1..4) mail("d$i", "heron$i", 10_000L - i, bo, "heron")
+        // The last indexed is the last found.
+        val first = search.find(setOf(acct), "heron", Narrow(), 2, now = 20_000).map { it.thread.id }
+        assertEquals(listOf("heron1", "heron2").map { Ids.thread(acct, it) }, first)
+        // Read a match at a time, so the rest are still to be read.
+        val by = MailSearch(store, index, batch = 1)
+        by.find(setOf(acct), "heron", Narrow(), 2, now = 20_000)
+        index.removeMessages(listOf(Ids.message(acct, "d4")))
+        mail("late", "unrelated", 11_000, bo, "Nothing of it")
+        assertEquals(listOf(Ids.thread(acct, "heron3")), by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000).map { it.thread.id })
+    }
+
+    @Test
+    fun `a ranking of thousands of matches keeps each, in order (#361)`() {
+        index.index((1..2500).map { BodyNode("k$it", "t$it", acct, it.toLong(), "Hello", "Ada", "kestrel", true) })
+        val ranking = index.ranking("kestrel", 3000)
+        // Alike in words: the newer first.
+        val hits = ranking.next(3000)!!
+        assertEquals((2500 downTo 1).map { "k$it" }, hits.map { it.messageId })
+        assertEquals(hits.map { it.score }.sortedDescending(), hits.map { it.score })
+        assertEquals(null, ranking.next(1))
+    }
+
+    @Test
+    fun `a page whose read failed is read from the start when asked again, none left out (#361)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L + i, bo, "heron")
+        var fails = false
+        val failing = object : Search by index {
+            override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking {
+                val all = index.ranking(query, now, since, until)
+                return Ranking { n -> all.next(n).also { if (fails) throw IllegalStateException("the disk") } }
+            }
+        }
+        val by = MailSearch(store, failing, batch = 2)
+        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000).map { it.thread.id }
+        assertEquals(all.take(2), by.find(setOf(acct), "heron", Narrow(), 2, now = 20_000).map { it.thread.id })
+        fails = true
+        assertFailsWith<IllegalStateException> { by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000) }
+        fails = false
+        assertEquals(all.drop(2), by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000).map { it.thread.id })
+    }
+
+    @Test
+    fun `a page after the first gives its threads as they are now, without those gone or that no longer match (#361)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = listOf("INBOX", "UNREAD"))
+        val cases = listOf("" to Narrow(unread = true), "" to Narrow(from = setOf(bo), unread = true), "" to Narrow(since = 9000, unread = true), "heron" to Narrow(unread = true))
+        // All nine are read for the first page, or two at a time, so the others not yet when they change.
+        val searches = listOf(search, MailSearch(store, index, batch = 2))
+        for (by in searches) {
+            val firsts = cases.map { (words, narrow) -> by.find(setOf(acct), words, narrow, 2, now = 20_000).map { it.thread.id } }
+            assertEquals(List(cases.size) { listOf("heron1", "heron2").map { Ids.thread(acct, it) } }, firsts)
+        }
+        // Since then: one read, one deleted, one flagged.
+        store.setLabels(acct, mapOf(Ids.message(acct, "d3") to setOf("INBOX"), Ids.message(acct, "d6") to setOf("INBOX", "UNREAD", "STARRED")))
+        store.deleteMessages(listOf(Ids.message(acct, "d4")))
+        for (by in searches) for ((words, narrow) in cases) {
+            fun page(offset: Int) = by.find(setOf(acct), words, narrow, 3, offset = offset, now = 20_000).map { it.thread.id.substringAfterLast(':') to it.thread.flagged }
+            // Asked for twice, it is the same page, and the next follows on from it.
+            repeat(2) { assertEquals(listOf("heron5" to false, "heron6" to true, "heron7" to false), page(2), "'$words' $narrow") }
+            assertEquals(listOf("heron8", "heron9"), page(5).map { it.first }.filter { it.startsWith("heron") }, "'$words' $narrow")
+        }
+    }
+
+    @Test
+    fun `pages of one search asked for at the same time are each as they are one after another (#361)`() {
+        for (i in 1..60) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = listOf("INBOX", "UNREAD"))
+        for ((words, narrow) in listOf("" to Narrow(unread = true), "" to Narrow(since = 9000), "heron" to Narrow())) {
+            val by = MailSearch(store, index, batch = 3)
+            val all = search.find(setOf(acct), words, narrow, 1000, now = 20_000).map { it.thread.id }
+            by.find(setOf(acct), words, narrow, 5, now = 20_000)
+            val pages = (5 until 60 step 5).toList().parallelStream().map { by.find(setOf(acct), words, narrow, 5, offset = it, now = 20_000).map { f -> f.thread.id } }.toList()
+            assertEquals(all.drop(5).take(55), pages.flatten(), "'$words' $narrow")
+        }
+    }
+
+    @Test
+    fun `a sender with more mail than is read at once still narrows the words, without their ids (#361)`() {
+        for (files in listOf(false, true)) for (by in listOf(search, MailSearch(store, index, scan = 1))) {
+            assertEquals(setOf("bills", "lunch"), found("invoice", Narrow(from = setOf(ada)), by = by, files = files).toSet(), "$files")
+        }
+    }
+
+    @Test
+    fun `a thread's older matches are named with its newest, though a page of threads comes between (#361)`() {
+        mail("old", "album", 10_000, bo, "The first", "first.jpg" to "image/jpeg")
+        for (i in 1..70) mail("e$i", "each$i", 10_000L + i, bo, "One", "one.jpg" to "image/jpeg")
+        mail("new", "album", 20_000, bo, "The last", "last.jpg" to "image/jpeg")
+        for (narrow in listOf(Narrow(kind = HasFile.PHOTO), Narrow(since = 9000), Narrow(from = setOf(bo), since = 9000))) {
+            val album = search.find(setOf(acct), "", narrow, 2).first()
+            assertEquals(listOf("new", "old").map { Ids.message(acct, it) }, album.messages.toList(), "$narrow")
+        }
+    }
+
+    @Test
+    fun `words with no letter or digit find nothing, narrowed or not`() {
+        for (narrow in listOf(Narrow(), Narrow(since = 1), Narrow(kind = HasFile.PDF))) assertEquals(emptyList(), found("?!", narrow))
+    }
+
+    @Test
+    fun `Drivine's own index, which ranks by the words alone, is paged and narrowed too, each find with the passage it gave`() {
+        for (i in 1..7) mail("v$i", "heron$i", 10_000L + i, bo, "Good day. The heron of day $i.")
+        val by = MailSearch(store, DrivineSearch(store), batch = 2)
+        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000)
+        assertEquals((1..7).map { Ids.thread(acct, "heron$it") }.toSet(), all.map { it.thread.id }.toSet())
+        for (f in all) assertEquals("The heron of day ${f.messageId.substringAfterLast('v')}.", f.passage)
+        assertEquals(all, (0..8 step 3).flatMap { by.find(setOf(acct), "heron", Narrow(), 3, offset = it, now = 20_000) })
+        assertEquals(setOf("heron6", "heron7"), found("heron", Narrow(since = 10_006), by = by).toSet())
+    }
+
+    @Test
+    fun `passages are made for the threads given, each its best message's, and for none found by a file's name (#361)`() {
+        for (i in 1..9) mail("p$i", "heron$i", 10_000L + i, bo, "The heron of day $i", "plan$i.pdf" to "application/pdf")
+        mail("pn", "byname", 10_100, bo, "Nothing of it", "heron.pdf" to "application/pdf")
+        val asked = ArrayList<String>()
+        val counted = object : Search by index {
+            override fun passages(query: String, messageIds: Collection<String>) = index.passages(query, messageIds).also { asked += messageIds }
+        }
+        val by = MailSearch(store, counted, batch = 3)
+        val page = by.find(setOf(acct), "heron", Narrow(), 2, offset = 3, now = 20_000)
+        assertEquals(page.map { it.messageId }, asked)
+        for (f in page) assertEquals("The heron of day ${f.messageId.substringAfterLast('p')}", f.passage)
+        asked.clear()
+        val (named, said) = by.find(setOf(acct), "heron", Narrow(), 50, files = true).partition { it.thread.id.endsWith("byname") }
+        assertEquals(listOf(null), named.map { it.passage })
+        assertEquals(9, said.count { it.passage!!.startsWith("The heron of day ") })
+        assertEquals(said.map { it.messageId }, asked)
+    }
+
+    @Test
+    fun `messages are read a batch at a time until the limit or the end, of the newest ids up to the cap`() {
+        for (batch in 1..4) {
+            val by = MailSearch(store, index, batch = batch)
+            assertEquals(listOf("lunch", "bills"), found("", Narrow(from = setOf(ada)), by = by), "$batch")
+            assertEquals(listOf("lunch", "trip"), found("", Narrow(since = 1500), limit = 2, by = by), "$batch")
+            assertEquals(listOf("lunch", "bills"), found("", Narrow(kind = HasFile.ATTACHMENT), by = by), "$batch")
+            assertEquals(listOf("lunch"), found("", Narrow(since = 3000, kind = HasFile.ATTACHMENT), by = by), "$batch")
+            assertEquals(listOf("bills"), found("", Narrow(from = setOf(ada), unread = true, until = 4000, kind = HasFile.PDF), limit = 1, by = by), "$batch")
+        }
+        // Newest first: x3, x2 and x1, in the Trash and Spam, are read too, then c1.
+        assertEquals(emptyList(), found("", Narrow(from = setOf(ada)), by = MailSearch(store, index, batch = 2, scan = 3)))
+        assertEquals(listOf("lunch"), found("", Narrow(from = setOf(ada)), by = MailSearch(store, index, batch = 2, scan = 4)))
+        assertEquals(listOf("lunch"), found("", Narrow(kind = HasFile.ATTACHMENT), by = MailSearch(store, index, batch = 2, scan = 4)))
+    }
+
+    private val day = 86_400_000L
+
+    @Test
+    fun `recent mail rises - the newest from the person named is on the first page, though hundreds match the name better`() {
+        val now = System.currentTimeMillis()
+        // Three years ago, 300 messages that say the name over and over; yesterday, a short one from that person.
+        for (i in 1..300) mail("q$i", "quill$i", now - 3 * 365 * day - i * day, bo, "Quill said quill, and Quill again: the quill notes, quill")
+        mail("wren", "latest", now - day, "Wren Quill <wren@example.org>", "See you on Friday")
+        val wren = Ids.message(acct, "wren")
+        assertTrue(index.search("quill", 1000).indexOfFirst { it.messageId == wren } >= 30, "on its words alone it ranks below the first 30")
+        assertEquals("latest", found("quill", Narrow(), limit = 30).first())
+    }
+
+    @Test
+    fun `one score - the words' relevance over one plus the months since, so of two alike the newer comes first`() {
+        val now = 1_800_000_000_000L
+        mail("old", "older", now - 2 * MailSearch.MONTH, bo, "The heron report")
+        mail("new", "newer", now - MailSearch.MONTH / 2, bo, "The heron report")
+        val words = index.search("heron", 10).associate { it.messageId to it.score }
+        val found = search.find(setOf(acct), "heron", Narrow(), 10, now = now)
+        assertEquals(listOf("newer", "older"), found.map { it.thread.id.substringAfterLast(':') })
+        assertEquals(words.getValue(Ids.message(acct, "new")) / 1.5, found[0].score, 1e-9)
+        assertEquals(words.getValue(Ids.message(acct, "old")) / 3.0, found[1].score, 1e-9)
+    }
+
+    @Test
+    fun `every match, a page at a time - each thread once across the pages, none left out, in the order of one long page`() {
+        val now = 1_800_000_000_000L
+        // 120 threads of three messages each, at times far apart, so one thread's messages rank far apart too; one in the
+        // Trash, and one of another account's, never found.
+        for (t in 1..120) for (k in 0..2) mail("h$t-$k", "heron$t", now - (k * 120L + t) * day, ada, "heron " + "word ".repeat((t + k) % 9))
+        mail("hx", "heronbin", now, ada, "heron", labels = listOf("TRASH"))
+        mail("ho", "herontheirs", now, ada, "heron", account = other)
+        for (by in listOf(search, MailSearch(store, index, batch = 7))) {
+            val all = by.find(setOf(acct), "heron", Narrow(), 1000, now = now).map { it.thread.id }
+            assertEquals(120, all.size)
+            assertEquals(all, all.distinct())
+            for (size in listOf(1, 25, 60)) {
+                val pages = generateSequence(0) { it + size }.map { by.find(setOf(acct), "heron", Narrow(), size, offset = it, now = now) }.takeWhile { it.isNotEmpty() }.toList()
+                assertTrue(pages.dropLast(1).all { it.size == size })
+                assertEquals(all, pages.flatten().map { it.thread.id }, "pages of $size")
+            }
+            // Each page read again from the start, as when the search that went before isn't kept: the same threads.
+            val afresh = (0 until 120 step 25).flatMap { MailSearch(store, index, batch = 7).find(setOf(acct), "heron", Narrow(), 25, offset = it, now = now) }
+            assertEquals(all, afresh.map { it.thread.id })
+        }
+        // Pages read on from where the page before stopped are the mail as it was then; a first page is the mail as it is now.
+        val before = search.find(setOf(acct), "heron", Narrow(), 1000, now = now).map { it.thread.id }
+        val first = search.find(setOf(acct), "heron", Narrow(), 10, now = now)
+        mail("hy", "heronlate", now, ada, "heron heron heron")
+        assertEquals(before.drop(10).take(10), search.find(setOf(acct), "heron", Narrow(), 10, offset = 10, now = now).map { it.thread.id })
+        assertEquals("heronlate", search.find(setOf(acct), "heron", Narrow(), 10, now = now).first().thread.id.substringAfterLast(':'))
+        assertTrue(first.none { it.thread.id.endsWith("heronlate") })
+        // Without words too, and narrowed: a page after a page.
+        val newest = search.find(setOf(acct), "", Narrow(from = setOf(ada)), 1000).map { it.thread.id }
+        assertEquals(newest, (0 until newest.size step 50).flatMap { search.find(setOf(acct), "", Narrow(from = setOf(ada)), 50, offset = it).map { f -> f.thread.id } })
+        val narrowed = search.find(setOf(acct), "heron", Narrow(since = now - 100 * day), 1000, now = now).map { it.thread.id }
+        assertEquals(narrowed, (0 until narrowed.size step 30).flatMap { search.find(setOf(acct), "heron", Narrow(since = now - 100 * day), 30, offset = it, now = now).map { f -> f.thread.id } })
+    }
+
+    @Test
+    fun `threads with files, a page at a time - by name and by the words of their messages, each thread once (#285)`() {
+        for (t in 1..40) mail("f$t", "heronfile$t", 10_000L + t, ada, "heron " + "word ".repeat(t % 7), "heron_$t.pdf" to "application/pdf")
+        for ((files, narrow) in listOf(true to Narrow(), false to Narrow(kind = HasFile.PDF))) {
+            val all = search.find(setOf(acct), "heron", narrow, 1000, files = files).map { it.thread.id }
+            assertEquals(40, all.size)
+            assertEquals(all, (0 until 40 step 7).flatMap { search.find(setOf(acct), "heron", narrow, 7, files = files, offset = it).map { f -> f.thread.id } }, "$narrow")
+        }
+    }
+
+    @Test
+    fun `with no words, pages hold each thread once, though a thread's latest message isn't the one that matches`() {
+        mail("r1", "revived", 500, ada, "A question")
+        mail("r2", "revived", 9000, bo, "An answer, much later")
+        val narrow = Narrow(from = setOf(ada))
+        val all = found("", narrow)
+        assertEquals(setOf("revived", "lunch", "bills"), all.toSet())
+        assertEquals(all, all.indices.flatMap { search.find(setOf(acct), "", narrow, 1, offset = it).map { f -> f.thread.id.substringAfterLast(':') } })
+    }
+
+    @Test
+    fun `every search, a page at a time, gives the threads of one long page - each once, none skipped (#285)`() {
+        // More of each kind, some at the same time as each other, across two accounts shown.
+        for (t in 1..9) {
+            val labels = listOf("INBOX") + (if (t % 2 == 0) listOf("UNREAD") else emptyList()) + (if (t % 3 == 0) listOf("STARRED") else emptyList())
+            mail("p$t", "paged$t", 1500L + (t / 2) * 100, if (t % 2 == 0) ada else bo, "An invoice, page $t", "Invoice_p$t.pdf" to "application/pdf", labels = labels, account = if (t % 4 == 0) work else acct)
+        }
+        val shown = setOf(acct, work)
+        val narrows = listOf(
+            Narrow(unread = true), Narrow(flagged = true), Narrow(unread = true, flagged = true), Narrow(from = setOf(ada)),
+            Narrow(since = 1500), Narrow(kind = HasFile.PDF), Narrow(kind = HasFile.ATTACHMENT, from = setOf(ada)),
+            Narrow(from = setOf(ada), unread = true), Narrow(kind = HasFile.PDF, flagged = true),
+        )
+        for (by in listOf(search, MailSearch(store, index, batch = 2, scan = 40))) {
+            for (words in listOf("", "invoice")) for (narrow in narrows + listOf(Narrow())) for (files in listOf(false, true)) {
+                if (words.isEmpty() && narrow == Narrow()) continue
+                val all = by.find(shown, words, narrow, 1000, files = files, now = 10_000).map { it.thread.id }
+                assertEquals(all, all.distinct(), "$words $narrow $files")
+                for (size in listOf(1, 2)) {
+                    val paged = (0 until all.size + size step size).flatMap { by.find(shown, words, narrow, size, files = files, offset = it, now = 10_000).map { f -> f.thread.id } }
+                    assertEquals(all, paged, "'$words' $narrow files=$files pages of $size")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `a message moved to a conversation of its own is found there`() {
+        store.splitOff(Ids.message(acct, "a2"))
+        val paid = search.find(setOf(acct), "paid", Narrow(from = setOf(bo)), 50).single()
+        assertEquals(store.messages(listOf(Ids.message(acct, "a2"))).single().threadId, paid.thread.id)
+        assertTrue(paid.thread.id != Ids.thread(acct, "bills"))
+    }
+
+    @Test
+    fun `the parameters - addresses in any case, ISO times, and a value that can't be read is refused`() {
+        val june = Instant.parse("2026-06-01T00:00:00Z").toEpochMilli()
+        assertEquals(
+            Narrow(setOf(ada, bo), june, june + 1, unread = true, flagged = true, kind = HasFile.PHOTO),
+            Narrow.of(mapOf("from" to "ADA@example.org, $bo,", "since" to "2026-06-01T00:00:00.000Z", "until" to "2026-06-01T00:00:00.001Z", "unread" to "1", "flagged" to "1", "kind" to "photo")),
+        )
+        assertEquals(Narrow.NOTHING, Narrow.of(mapOf("q" to "kiwi", "from" to "")))
+        assertEquals(20, Narrow.of(mapOf("from" to (1..30).joinToString(",") { "p$it@example.org" })).from.size)
+        for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada")) {
+            assertFailsWith<IllegalArgumentException>("$name=$value") { Narrow.of(mapOf(name to value)) }
+        }
+    }
+
+    @Test
+    fun `with no words each read finds an account's nodes by index, never by a scan of every node of the label`() {
+        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10, "spans" to listOf(0L, 1L))
+        val reads = listOf(
+            MailStore.LISTED_FILES to "Attachmentaccount",
+            MailStore.NEWEST_FILES to "Attachmentaccount",
+            MailStore.newestMessageIdsCypher(false) to "Messageaccount",
+            MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",
+            MailStore.MESSAGES_IN_SPANS to "MessageaccounttimeSpan",
+            MailStore.FILES_IN_SPANS to "AttachmentaccounttimeSpan",
+            MailStore.SENT_IN_SPANS to "MessageaccounttimeSpan",
+            MailStore.SENT_WITHIN to "Messageaccount",
+            MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
+            MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
+            MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",
+        )
+        for ((q, name) in reads) {
+            val plan = store.planOf(q, params)
+            assertTrue(plan.any { it.trim().startsWith("SEARCH") && "USING INDEX" in it && name in it }, "$q\n${plan.joinToString("\n")}")
+            assertTrue(plan.none { it.trim().startsWith("SCAN") && "VIRTUAL TABLE" !in it }, "$q\n${plan.joinToString("\n")}")
+        }
+    }
+}

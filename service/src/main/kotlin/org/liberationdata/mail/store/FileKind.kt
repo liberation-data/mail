@@ -31,6 +31,46 @@ enum class FileKind(val json: String) {
         /** Shown as text by name, whatever the type (unless it is HTML). */
         private val TEXT_ENDINGS = setOf("txt", "text", "log", "csv", "tsv", "md", "markdown", "json", "xml", "yml", "yaml", "ics", "vcf")
 
+        /** A type that says nothing: just bytes. */
+        const val BYTES = "application/octet-stream"
+
+        /** The types of a file to send, by its name's ending, where its content doesn't say. Any other: [BYTES]. */
+        private val TYPES = mapOf(
+            "txt" to "text/plain", "text" to "text/plain", "log" to "text/plain", "csv" to "text/csv", "tsv" to "text/tab-separated-values",
+            "md" to "text/markdown", "markdown" to "text/markdown", "htm" to "text/html", "html" to "text/html", "ics" to "text/calendar", "vcf" to "text/vcard",
+            "json" to "application/json", "xml" to "application/xml", "eml" to "message/rfc822", "rtf" to "application/rtf",
+            "doc" to "application/msword", "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" to "application/vnd.ms-excel", "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" to "application/vnd.ms-powerpoint", "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "odt" to "application/vnd.oasis.opendocument.text", "ods" to "application/vnd.oasis.opendocument.spreadsheet", "odp" to "application/vnd.oasis.opendocument.presentation",
+            "zip" to "application/zip", "gz" to "application/gzip", "epub" to "application/epub+zip", "svg" to "image/svg+xml", "heic" to "image/heic", "tif" to "image/tiff", "tiff" to "image/tiff",
+            "mp3" to "audio/mpeg", "m4a" to "audio/mp4", "wav" to "audio/wav", "mp4" to "video/mp4", "mov" to "video/quicktime",
+        )
+
+        /** How much of a file's start [typeOf] looks at. */
+        const val HEAD = 1024
+
+        /**
+         * The type of a file to send: by its content ([head], its first [HEAD] bytes) for the pictures and PDFs Mail
+         * shows, whatever its name; else by its name's ending. One named as such a picture or PDF whose content isn't is [BYTES].
+         */
+        fun typeOf(name: String, head: ByteArray): String {
+            val start = String(head, Charsets.ISO_8859_1)
+            val ending = ending(name)
+            return when {
+                start.startsWith("%PDF-") || (ending == "pdf" && "%PDF-" in start) -> "application/pdf"
+                start.startsWith("\u00ff\u00d8\u00ff") -> "image/jpeg"
+                start.startsWith("\u0089PNG\r\n\u001a\n") -> "image/png"
+                start.startsWith("GIF87a") || start.startsWith("GIF89a") -> "image/gif"
+                start.startsWith("RIFF") && start.startsWith("WEBP", 8) -> "image/webp"
+                start.startsWith("ftypavif", 4) || start.startsWith("ftypavis", 4) -> "image/avif"
+                // Too short a mark to go by alone.
+                ending == "bmp" && start.startsWith("BM") -> "image/bmp"
+                ending == "ico" && start.startsWith("\u0000\u0000\u0001\u0000") -> "image/vnd.microsoft.icon"
+                else -> TYPES[ending] ?: BYTES
+            }
+        }
+
         private fun ending(name: String?): String {
             val n = name.orEmpty()
             return if ('.' in n) n.substringAfterLast('.').lowercase(Locale.ROOT) else ""
@@ -39,7 +79,7 @@ enum class FileKind(val json: String) {
         /** A type as it is read: trimmed, lower case, no parameters (what the content endpoint checks and sends). */
         fun type(mimeType: String?): String = mimeType.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
 
-        private fun loose(type: String) = type == "" || type == "application/octet-stream"
+        private fun loose(type: String) = type == "" || type == BYTES
 
         fun of(mimeType: String?, name: String?): FileKind {
             val type = type(mimeType)

@@ -8,6 +8,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.Samples
@@ -31,7 +32,10 @@ class ApiServerTest {
     private val port = ServerSocket(0).use { it.localPort }
     private val files = ContentFiles(dir.resolve("data"))
     private val index = SearchIndex(dir.resolve("search.db"))
-    private val server = ApiServer(store, null, port, files = files, search = index, heartbeatMillis = 200, coalesceMillis = 50)
+    private val server = ApiServer(store, null, port, files = files, search = index, heartbeatMillis = 200, coalesceMillis = 50,
+        gather = { millis -> burst?.await(20, java.util.concurrent.TimeUnit.SECONDS) ?: Thread.sleep(millis) })
+    /** Set: the events stream gathers until it opens, not for its 50 ms, so a burst written on a loaded machine is still one (#346). */
+    @Volatile private var burst: java.util.concurrent.CountDownLatch? = null
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
 
@@ -94,6 +98,17 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a message's Reply-To is given by address, only when it has one (#272)`() {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m9", "t9", listOf("INBOX"), "s", 9000, 100, "text/plain",
+            mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "reply-to" to "List <List@example.org>", "subject" to "Rides")))))
+        val threads = get("/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
+        val messages = threads.flatMap { it["messages"] as List<Map<String, Any?>> }.associateBy { it["id"] }
+        assertEquals(listOf(mapOf("email" to "list@example.org", "name" to null)), messages[Ids.message(acct, "m9")]!!["replyTo"])
+        assertFalse(messages[Ids.message(acct, "m1")]!!.containsKey("replyTo"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `threads by place, newest first, with their messages`() {
         val (status, body) = get("/api/threads?place=inbox&limit=1")
         assertEquals(200, status)
@@ -107,10 +122,10 @@ class ApiServerTest {
         val messages = t["messages"] as List<Map<String, Any?>>
         assertEquals(listOf("snippet m1", "snippet m2"), messages.map { it["snippet"] })
         assertEquals(mapOf("email" to "ada@example.org", "name" to "Ada"), messages[0]["from"])
-        // A recipient's name comes from the Person node.
-        assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me")), messages[0]["to"])
-        assertEquals("1970-01-01T00:00:03Z", (t["latest"] as Map<String, Any?>)["at"])
-        assertEquals(3000, body["next"])
+        // A recipient's name comes from the Person node; what the message itself calls them is given beside it.
+        assertEquals(listOf(mapOf("email" to "me@example.com", "name" to "Me", "given" to "Me")), messages[0]["to"])
+        assertEquals("1970-01-01T00:00:03.000Z", (t["latest"] as Map<String, Any?>)["at"])
+        assertEquals("3000:" + Ids.thread(acct, "t1"), body["next"])
         assertEquals(2, body["total"])
 
         val page2 = get("/api/threads?place=inbox&limit=1&before=3000").second["threads"] as List<Map<String, Any?>>
@@ -121,6 +136,42 @@ class ApiServerTest {
         val (one, thread) = get("/api/threads/" + java.net.URLEncoder.encode(Ids.thread(acct, "t2"), Charsets.UTF_8))
         assertEquals(200, one)
         assertEquals("About t2", thread["subject"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a place's first page through a thread far down - one run of rows, the next page after it, and the plain page when it can't be reached`() {
+        // t1 (3000) is above these, t3 (500) below them; two of them at one time.
+        store.saveFetched(acct, (1..600).map { i ->
+            Mapping.parse(acct, GmailMessage("n$i", "n$i", listOf("INBOX"), "s", 2900L - (if (i == 70) 69 else i), 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "me@example.com", "subject" to "N $i")))
+        })
+        fun page(through: String, rest: String = "&limit=20") = get("/api/threads?place=inbox$rest&through=$through").second
+        fun ids(body: Map<String, Any?>) = (body["threads"] as List<Map<String, Any?>>).map { it["id"] as String }
+        fun t(id: String) = enc(Ids.thread(acct, id))
+        val plain = ids(get("/api/threads?place=inbox&limit=20").second)
+        assertEquals(20, plain.size)
+
+        val body = page(t("n69"))
+        assertEquals(true, body["through"])
+        // t1, n1 to n70 (as old as n69), and 50 after.
+        assertEquals(listOf(Ids.thread(acct, "t1")) + (1..68).map { Ids.thread(acct, "n$it") }, ids(body).take(69))
+        assertEquals(listOf(Ids.thread(acct, "n70"), Ids.thread(acct, "n69")), ids(body).subList(69, 71))
+        assertEquals(71 + 50, ids(body).size)
+        val after = ids(get("/api/threads?place=inbox&limit=20&before=${enc(body["next"] as String)}").second)
+        assertEquals(Ids.thread(acct, "n121"), after.first())
+        // A row's threads: its newest, as that is where the row is. Near the top, no fewer than a page.
+        assertEquals(1 + 30 + 50, ids(page("${t("n300")},${t("gone")},${t("n30")}")).size)
+        assertEquals(1 + 2 + 50, ids(page(t("n2"))).size)
+        assertEquals(100, ids(page(t("n2"), "&limit=100")).size)
+        // As far down as it goes, and one further; not in this place; gone; not a first page.
+        assertEquals(500 + 50, ids(page(t("n499"))).size)
+        for (b in listOf(page(t("n500")), page(t("t2")), page(t("gone")))) {
+            assertEquals(false, b["through"])
+            assertEquals(plain, ids(b))
+            assertEquals("2881:" + Ids.thread(acct, "n19"), b["next"])
+        }
+        assertEquals(20, ids(page(t("n69"), "&limit=20&before=2890")).size)
+        assertFalse("through" in get("/api/threads?place=inbox&limit=20").second)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -178,6 +229,17 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a message whose HTML is gone from the disk still lists its files, whether it can be fetched again or not`() {
+        fun listed() = ((get("/api/threads?ids=${enc(Ids.thread(acct, "t1"))}").second["threads"] as List<Map<String, Any?>>).single()["messages"] as List<Map<String, Any?>>).last()["attachments"] as List<*>
+        val m2 = Ids.message(acct, "m2")
+        store.forgetHtml(listOf(m2))
+        assertEquals(4, listed().size)
+        store.markBodyless(listOf(m2))
+        assertEquals(4, listed().size)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `bodies come made safe, with pictures of its own served here`() {
         val (status, body) = get("/api/threads/${enc(Ids.thread(acct, "t1"))}/bodies")
         assertEquals(200, status)
@@ -194,6 +256,69 @@ class ApiServerTest {
         assertFalse("script" in html || "onclick" in html)
         assertTrue("""data-remote-src="https://x.example/t.gif"""" in html)
         assertTrue("""src="/api/attachments/${enc("${Ids.message(acct, "m2")}:a:2")}/content"""" in html, html)
+        // The one in its text that isn't among its files (#149); one with none says nothing of them.
+        assertEquals(listOf("${Ids.message(acct, "m2")}:a:2"), (m2["pictures"] as List<Map<String, Any?>>).map { it["id"] })
+        assertFalse("pictures" in m1)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a body's pictures are only those not among its files, and only pictures`() {
+        val m3 = Ids.message(acct, "m3")
+        val t2 = Ids.thread(acct, "t2")
+        fun file(n: Int, name: String, type: String, listed: Boolean) =
+            AttachmentNode("$m3:a:$n", m3, acct, t2, 2000, "$n", null, name, type, 3, contentId = "c$n", inline = true, listed = listed)
+        store.saveContent(listOf(MailStore.Content(m3, t2, null, listOf(
+            file(1, "photo.jpg", "image/jpeg", true), file(2, "logo.png", "Image/PNG", false), file(3, "style.css", "text/css", false),
+        ))))
+        val message = (get("/api/threads/${enc(t2)}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(listOf("logo.png"), (message["pictures"] as List<Map<String, Any?>>).map { it["name"] })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a message whose body can't be had counts as fetched, so its snippet is all there is, but a draft doesn't, so it isn't opened as if whole`() {
+        val parsed = Mapping.parse(acct, GmailMessage("d1", "t4", listOf("DRAFT"), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))
+        store.saveFetched(acct, listOf(parsed))
+        store.markBodyless(listOf(Ids.message(acct, "d1"), Ids.message(acct, "m4")))
+        fun fetched(thread: String) = (get("/api/threads/${enc(Ids.thread(acct, thread))}/bodies").second["messages"] as List<Map<String, Any?>>).single()["fetched"]
+        assertEquals(true, fetched("t3"))
+        assertEquals(false, fetched("t4"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a draft made elsewhere with words that aren't in what is given says so, so Compose can (#438)`() {
+        val d1 = Ids.message(acct, "d1")
+        val t4 = Ids.thread(acct, "t4")
+        val html = files.saveHtml(d1, "<p>Hi Tess</p>")
+        val body = BodyNode(id = d1, threadId = t4, account = acct, text = "Hi Tess", plain = true)
+        val whole = "x".repeat(org.liberationdata.mail.sync.ContentFetcher.MAX_TEXT - 1)
+        fun apart(b: BodyNode, label: String = "DRAFT"): Any? {
+            store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("d1", "t4", listOf(label), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))))
+            store.saveContent(listOf(MailStore.Content(d1, t4, b, emptyList())))
+            return (get("/api/threads/${enc(t4)}/bodies").second["messages"] as List<Map<String, Any?>>).single()["apart"]
+        }
+        assertEquals(null, apart(body))
+        assertEquals(null, apart(body.copy(text = whole)))
+        assertEquals(true, apart(body.copy(text = whole + "x")))
+        assertEquals(true, apart(body.copy(plain = false)))
+        // Beside HTML, which is kept whole: only words that aren't in it, once that was noted.
+        assertEquals(null, apart(body.copy(htmlFile = html, text = whole + "x")))
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = false)))
+        assertEquals(true, apart(body.copy(htmlFile = html, textApart = true)))
+        // Not a draft: nothing is written on from it.
+        assertEquals(null, apart(body.copy(htmlFile = html, textApart = true), label = "INBOX"))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a message whose text part is blank has the words of its HTML, not only its snippet`() {
+        val m4 = Ids.message(acct, "m4")
+        val html = files.saveHtml(m4, "<p>Every word,</p><p>to the last.</p>")
+        store.saveContent(listOf(MailStore.Content(m4, Ids.thread(acct, "t3"), BodyNode(id = m4, threadId = Ids.thread(acct, "t3"), account = acct, text = "\r\n", plain = true, htmlFile = html), emptyList())))
+        val m = (get("/api/threads/${enc(Ids.thread(acct, "t3"))}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals("Every word,\nto the last.", m["text"])
     }
 
     @Test
@@ -243,6 +368,49 @@ class ApiServerTest {
         assertEquals(emptyList<Any>(), get("/api/search?q=").second["hits"])
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search gives every match a page at a time - next says where the page after starts, null at the end`() {
+        val t1 = Ids.thread(acct, "t1")
+        // Two more threads with the word, so three in all, a page of one at a time.
+        index.index(listOf(BodyNode(Ids.message(acct, "m3"), Ids.thread(acct, "t2"), acct, 2000, "About t2", "News", "A kiwi sale", true)))
+        index.index(listOf(BodyNode(Ids.message(acct, "m4"), Ids.thread(acct, "t3"), acct, 500, "About t3", "Bo", "kiwi", true)))
+        val threads = mutableListOf<Any?>()
+        var after: String? = null
+        do {
+            val (status, body) = get("/api/search?q=kiwi&limit=1" + (after?.let { "&after=${enc(it)}" } ?: ""))
+            assertEquals(200, status)
+            threads.addAll((body["hits"] as List<Map<String, Any?>>).map { (it["thread"] as Map<String, Any?>)["id"] })
+            after = body["next"] as String?
+        } while (after != null)
+        assertEquals(3, threads.size)
+        assertEquals(setOf(t1, Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), threads.toSet())
+        assertEquals(null, get("/api/search?q=kiwi").second["next"])
+        for (bad in listOf("1000", "x:1", "1000:-1", "1000:")) assertEquals(400, get("/api/search?q=kiwi&after=${enc(bad)}").first, bad)
+    }
+
+    @Test
+    fun `who to write to, as it is typed - by name and address, not who is in Quiet, in the field already or oneself`() {
+        fun ask(q: String, not: String = "") = get("/api/people?q=${enc(q)}" + if (not.isEmpty()) "" else "&not=${enc(not)}").let { (status, body) ->
+            assertEquals(200, status)
+            body["people"]
+        }
+        fun heard(name: String, email: String) = mapOf("name" to name, "email" to email, "saved" to false, "foundBy" to null)
+        val ada = heard("Ada", "ada@example.org")
+        assertEquals(listOf(ada), ask("Ad"))
+        assertEquals(emptyList<Any>(), ask("news"))
+        assertEquals(emptyList<Any>(), ask("ad", not = "x@example.org, ADA@example.org"))
+        assertEquals(emptyList<Any>(), ask(""))
+        assertEquals(emptyList<Any>(), get("/api/people").second["people"])
+        assertEquals(listOf("me@example.com"), (ask("me") as List<*>).map { (it as Map<*, *>)["email"] })
+        // Someone who writes now is there at the next letter.
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("n1", "n1", listOf("INBOX"), "", 9000, 1, "text/plain", mapOf("from" to "Adele <adele@example.net>", "to" to "me@example.com")))))
+        assertEquals(setOf(ada, heard("Adele", "adele@example.net")), (ask("ad") as List<*>).toSet())
+        // Read only, and only by this machine's name, as the rest.
+        val post = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/people?q=ad")).POST(HttpRequest.BodyPublishers.noBody()).build()
+        assertEquals(405, http.send(post, HttpResponse.BodyHandlers.ofString()).statusCode())
+    }
+
     @Test
     fun `a sender's earlier mail, for the app's first-time sender check`() {
         // Ada's one message arrived at 1000.
@@ -275,8 +443,28 @@ class ApiServerTest {
         val two = get("/api/search?from=${enc("BO@example.net,news@example.com")}").second["hits"] as List<Map<String, Any?>>
         assertEquals(listOf(Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), two.map { (it["thread"] as Map<String, Any?>)["id"] })
         assertEquals(emptyList<Any>(), get("/api/search?from=${enc("nobody@example.org")}").second["hits"])
-        // Words given: a search by them, as before (the app narrows by sender itself).
         assertEquals(emptyList<Any>(), get("/api/search?q=nothing&from=${enc("ada@example.org")}").second["hits"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `search narrows by what its parameters say, with words and without`() {
+        fun found(query: String) = (get("/api/search?$query").second["hits"] as List<Map<String, Any?>>).map { it["messageId"] }
+        val m2 = Ids.message(acct, "m2")
+        // The words are in m2, mine, at 3000.
+        assertEquals(listOf<Any?>(m2), found("q=kiwi&from=${enc("me@example.com")}&since=1970-01-01T00:00:03Z&until=${enc("1970-01-01T00:00:03.001Z")}"))
+        assertEquals(emptyList(), found("q=kiwi&from=${enc("ada@example.org")}"))
+        assertEquals(emptyList(), found("q=kiwi&until=1970-01-01T00:00:03Z"))
+        assertEquals(listOf<Any?>(m2), found("since=1970-01-01T00:00:03Z&unread=1&from=${enc("me@example.com")}"))
+        // Nothing to look for is nothing, not everything.
+        assertEquals(emptyList(), found("limit=200"))
+    }
+
+    @Test
+    fun `search refuses a value it can't read, which left out would find too much`() {
+        for (bad in listOf("since=June", "until=1000", "unread=yes", "flagged=", "kind=picture", "from=Ada")) {
+            assertEquals(400, get("/api/search?q=kiwi&$bad").first, bad)
+        }
     }
 
     @Test
@@ -288,15 +476,25 @@ class ApiServerTest {
         // Connected, then quiet: a keep-alive.
         assertEquals("retry: 3000", it.next())
         while (it.next() != ": ping") Unit
-        // New mail in one thread, a relabel in another: one burst, one event.
+        // New mail in one thread, a relabel in another: one burst, one event. The stream gathers until both are written.
+        val written = java.util.concurrent.CountDownLatch(1).also { burst = it }
         store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m9", "t9", listOf("INBOX"), "s", 9000, 1, "text/plain", mapOf("from" to "a@example.org")))))
         store.setLabels(acct, mapOf(Ids.message(acct, "m4") to setOf("INBOX", "UNREAD")))
+        written.countDown()
         var line = it.next()
         while (!line.startsWith("event:")) line = it.next()
         assertEquals("event: threads", line)
         val data = json.readValue(it.next().removePrefix("data: "), Map::class.java)
         assertEquals("mail", data["kind"])
         assertEquals(listOf(Ids.thread(acct, "t3"), Ids.thread(acct, "t9")), data["ids"])
+        // An account's sign-in is an event of its own name, which a page from before it never hears.
+        store.changes.publish(Changes.Kind.ACCOUNTS, setOf(acct))
+        while (!line.startsWith("event: accounts")) line = it.next().also { l -> assertTrue(l != "event: threads") }
+        assertEquals(mapOf("ids" to listOf(acct)), json.readValue(it.next().removePrefix("data: "), Map::class.java))
+        // A guest's answer counted (#244): the event, by a name of its own too.
+        store.changes.publish(Changes.Kind.ANSWERS, setOf("$acct:o:abc"))
+        while (!line.startsWith("event: answers")) line = it.next().also { l -> assertTrue(l != "event: threads") }
+        assertEquals(mapOf("ids" to listOf("$acct:o:abc")), json.readValue(it.next().removePrefix("data: "), Map::class.java))
         lines.body().close()
     }
 

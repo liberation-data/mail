@@ -12,9 +12,22 @@ name: Release
 # on Windows), as a runtime links only from a JDK of its own platform: every leg runs on a runner of its own OS and
 # architecture, never cross-built.
 #
-# UNSIGNED for now (#19): no signing secrets are read. Mac builds are ad-hoc signed without the hardened runtime, so
-# they start, but Gatekeeper asks before the first open of a download; Windows' installer is unsigned, so SmartScreen
-# warns. The places #19 fills in are marked "#19" below.
+# SIGNING (#19, docs/DESKTOP.md "Signing"):
+# - Mac: on a tag or main, the Mac legs run in the `apple-signing` environment (its secrets, deployment branches main and
+#   v* tags, as Fornax4j Studio's macos-signed.yml and Drivine's sign-notarize-macos action). With its eight secrets the
+#   app is signed with Developer ID (hardened runtime, timestamp, electron/build/entitlements.mac.plist), every Mach-O
+#   inside included (Electron, the jlinked Java runtime, and the native libraries inside the service's jars), notarized
+#   and stapled, and the dmg signed, notarized and stapled too; CI then checks all of it and starts the signed app. A
+#   tag release FAILS without them: no unsigned Mac file goes into a release. A run by hand on another branch, a fork,
+#   or main without the secrets builds unsigned, as before, and says so in the log: ad-hoc signed without the hardened
+#   runtime, so it starts, but Gatekeeper asks before the first open of a download.
+# - Windows: unsigned for now (no certificate), so SmartScreen warns (More info › Run anyway).
+# - Linux: the packages aren't signed here; the package repository signs what it serves.
+#
+# UPDATES (#20, docs/DESKTOP.md "Updates"): a Mac and Windows copy of Mail updates itself from the published release, so
+# the Mac and Windows legs also give what electron-updater reads: latest-mac.yml and latest.yml (the version, and the
+# zip's or the installer's name, size and SHA-512) and a .blockmap of each (what changed, to download less). Linux copies
+# only say that there is a version, and need none.
 
 on:
   push:
@@ -82,7 +95,11 @@ jobs:
     name: Build (${{ matrix.name }})
     needs: plan
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # Notarization waits on Apple, twice (the app, then the dmg): usually minutes, at times much longer.
+    timeout-minutes: 90
+    # The Mac legs on a tag or main take the `apple-signing` environment's secrets; every other leg and ref runs in none,
+    # so a branch's dry run is never refused by the environment's deployment-branch rule (it builds unsigned instead).
+    environment: ${{ startsWith(matrix.name, 'mac-') && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && 'apple-signing' || '' }}
     strategy:
       # Every platform runs to its end, so one failure shows what else fails; the release still needs them all.
       fail-fast: false
@@ -107,21 +124,17 @@ jobs:
               release/*.deb
               release/*.AppImage
             tests: false
+          # Apple silicon only: macOS 26 was the last to run on Intel Macs (#124).
           - name: mac-arm64
             runner: macos-15
             builder: --mac --arm64
             app: release/mac-arm64/Liberation Mail.app/Contents/MacOS/Liberation Mail
+            bundle: release/mac-arm64/Liberation Mail.app
             files: |
               release/*.dmg
               release/*.zip
-            tests: false
-          - name: mac-x64
-            runner: macos-15-intel
-            builder: --mac --x64
-            app: release/mac/Liberation Mail.app/Contents/MacOS/Liberation Mail
-            files: |
-              release/*.dmg
-              release/*.zip
+              release/*.zip.blockmap
+              release/latest-mac.yml
             tests: false
           - name: win-x64
             runner: windows-2025
@@ -129,6 +142,8 @@ jobs:
             app: release/win-unpacked/Liberation Mail.exe
             files: |
               release/*.exe
+              release/*.exe.blockmap
+              release/latest.yml
             tests: false
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -137,6 +152,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Whether this Mac leg signs: only in the apple-signing environment, with all eight of its secrets. A tag release
+      # stops here, before the long build, if it can't sign. The secrets are read in this step and the signing steps
+      # after the build only, never by npm or Gradle. Names only are printed, never a value.
+      - name: Mac signing, or not
+        if: runner.os == 'macOS'
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          SIGNING_ENV: ${{ startsWith(matrix.name, 'mac-') && (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && 'apple-signing' || '' }}
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD APPLE_SIGNING_IDENTITY APPLE_TEAM_ID \
+                      APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID KEYCHAIN_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if [ -n "$SIGNING_ENV" ] && [ ${#missing[@]} -eq 0 ]; then
+            echo "MAC_SIGNED=true" >> "$GITHUB_ENV"
+            echo "Signed: Developer ID, hardened runtime, notarized and stapled (environment $SIGNING_ENV)."
+            exit 0
+          fi
+          if [ -z "$SIGNING_ENV" ]; then
+            why="this ref ($GITHUB_REF) doesn't run in the apple-signing environment (a tag or main does)"
+          else
+            why="the apple-signing environment lacks ${missing[*]}"
+          fi
+          if [ "$RELEASE" = true ]; then
+            echo "::error::A release's Mac build must be signed and notarized, but $why. Add the secrets to the apple-signing environment (docs/DESKTOP.md, \"Signing\") and run again."
+            exit 1
+          fi
+          echo "MAC_SIGNED=false" >> "$GITHUB_ENV"
+          echo "::notice title=Unsigned Mac build (${{ matrix.name }})::Not signed or notarized: $why. A dry run only; ad-hoc signed, so Gatekeeper asks before the first open."
 
       # A tag build restores no cache (and so saves none), so nothing a dry run's dependencies or build wrote to a cache
       # can reach a release; a dry run by hand caches as usual.
@@ -199,44 +254,369 @@ jobs:
       - name: Build the service and its Java runtime
         run: npm run service:build
 
+      # #40: Mail's Google desktop OAuth client, written into the staged service (packed as resources/service/
+      # oauth-client.json; electron/service.cjs passes it to the service), so an installer signs in to Gmail without a
+      # client of the person's own. From the repository secret MAIL_OAUTH_CLIENT_JSON, read on a tag or main only: a
+      # branch's dry run builds without it and says so; a tag release fails without it. Checked first: JSON, a desktop
+      # ("installed") client, a client id of Google's. Google doesn't treat a desktop client's secret as confidential
+      # (every installer carries it; PKCE protects each sign-in), but it stays out of the log: masked, never printed.
+      - name: Bundle Mail's Google sign-in client
+        env:
+          RELEASE: ${{ needs.plan.outputs.release }}
+          MAIL_OAUTH_CLIENT_JSON: ${{ (github.ref_type == 'tag' || github.ref == 'refs/heads/main') && secrets.MAIL_OAUTH_CLIENT_JSON || '' }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -z "$MAIL_OAUTH_CLIENT_JSON" ]; then
+            if [ "$RELEASE" = true ]; then
+              echo "::error::A release must carry Mail's Google sign-in client, but the MAIL_OAUTH_CLIENT_JSON secret is empty or missing (docs/DESKTOP.md, \"Releases\")."
+              exit 1
+            fi
+            echo "::notice title=No bundled sign-in client (${{ matrix.name }})::MAIL_OAUTH_CLIENT_JSON isn't read on $GITHUB_REF (only a tag or main), or isn't set: this build signs in only with a client of the person's own (~/.config/mail/client_secret.json)."
+            exit 0
+          fi
+          node -e '
+            const fail = why => { console.log(`::error::MAIL_OAUTH_CLIENT_JSON ${why}`); process.exit(1) };
+            let doc;
+            try { doc = JSON.parse(process.env.MAIL_OAUTH_CLIENT_JSON) } catch { fail("is not JSON") }
+            const c = doc && doc.installed;
+            if (!c || typeof c !== "object") fail("is not a desktop (installed) OAuth client: download it again for an app of type Desktop");
+            if (typeof c.client_id !== "string" || !/^[\w-]+\.apps\.googleusercontent\.com$/.test(c.client_id)) fail("has no client_id ending .apps.googleusercontent.com");
+            // Letters, digits, _ and - only (as Google issues them): a line break would end ::add-mask:: early and print
+            // the rest, and a quote or backslash would appear JSON-escaped in the file, a form the mask does not cover.
+            if (typeof c.client_secret !== "string" || !/^[\w-]+$/.test(c.client_secret)) fail("has no client_secret of letters, digits, _ and -");
+            console.log(`::add-mask::${c.client_id}`);
+            console.log(`::add-mask::${c.client_secret}`);
+            require("fs").writeFileSync("electron/service/oauth-client.json", JSON.stringify(doc), { mode: 0o644 });
+          '
+          echo "MAIL_OAUTH_CLIENT_BUNDLED=true" >> "$GITHUB_ENV"
+          echo "Mail's Google sign-in client is bundled (electron/service/oauth-client.json)."
+
+      # #217: Mail's Microsoft client, written into the staged service (packed as resources/service/microsoft-client.json;
+      # electron/service.cjs passes it to the service), so an installer can add Microsoft accounts. From the repository
+      # variable MAIL_MICROSOFT_CLIENT_ID: a public client's Application (client) ID, which isn't secret. Unset: no file,
+      # and Microsoft accounts can't be added.
+      - name: Bundle Mail's Microsoft sign-in client
+        env:
+          MAIL_MICROSOFT_CLIENT_ID: ${{ vars.MAIL_MICROSOFT_CLIENT_ID || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MAIL_MICROSOFT_CLIENT_ID" ]; then
+            echo "No MAIL_MICROSOFT_CLIENT_ID variable: this build can't add Microsoft accounts."
+            exit 0
+          fi
+          if ! printf '%s' "$MAIL_MICROSOFT_CLIENT_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+            echo "::error::MAIL_MICROSOFT_CLIENT_ID isn't an Application (client) ID (a GUID)."
+            exit 1
+          fi
+          printf '{"client_id":"%s"}\n' "$MAIL_MICROSOFT_CLIENT_ID" > electron/service/microsoft-client.json
+          echo "Mail's Microsoft sign-in client is bundled (electron/service/microsoft-client.json)."
+
       # After the service is staged, so the tests that start the real staged JVM run rather than skip.
       - name: Test the UI and the app
         if: matrix.tests
         run: npm test
 
-      # The app from source end to end, under xvfb-run (as e2e.mjs requires on Linux): its own service, and one reused.
+      # The app from source end to end, on an Xvfb screen of its own (as e2e.mjs requires on Linux): its own service, and one reused.
       - name: Test the app end to end
         if: matrix.tests
         run: npm run electron:test
 
-      # #19: Mac signing and notarization (Developer ID, hardened runtime with the JVM's entitlements, notarytool) and
-      # Windows code signing go here, read from secrets in a protected environment, as Fornax4j Studio's
-      # macos-signed.yml does. Until then nothing is signed: CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder
-      # from using any certificate a runner's keychain might hold, and a Mac build is ad-hoc signed (identity "-")
-      # without the hardened runtime, which an ad-hoc signature can't carry for the JVM's JIT.
+      # A keychain of this job's own (Drivine's sign-notarize-macos action), made only now, after the build and its
+      # tests, so no build code but electron-builder runs while the certificate is in it; deleted, whatever happens, once
+      # the dmg is stapled, before the app is checked and started. The .p12 and the notarization key (.p8) are decoded
+      # into the runner's temp folder and removed there too.
+      - name: Mac signing keychain
+        if: env.MAC_SIGNED == 'true'
+        env:
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set +x
+          set -euo pipefail
+          keychain="$RUNNER_TEMP/mail-signing.keychain-db"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          echo "MAC_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+          # Locks after 6 hours, and on sleep, so a stuck runner doesn't leave it open.
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain"
+          # First on the search list, so codesign finds the identity and its chain.
+          # shellcheck disable=SC2046 # one keychain path per word
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          p12="$RUNNER_TEMP/developer-id.p12"
+          printf '%s' "$APPLE_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$p12"
+          security import "$p12" -k "$keychain" -P "$APPLE_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+          # codesign may use the key without the unlock prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$keychain" > /dev/null
+          # Read whole, so a failing find-identity fails here, not hidden by grep's `|| true` (no match is a count of 0).
+          identities="$(security find-identity -v -p codesigning "$keychain")"
+          found="$(grep -c 'Developer ID Application' <<<"$identities" || true)"
+          if [ "$found" -lt 1 ]; then
+            echo "::error::No valid Developer ID Application identity in the imported certificate"
+            exit 1
+          fi
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$RUNNER_TEMP/notary-key.p8"
+
+      # sqlite-jdbc, JNA and jkeychain carry their Mac native libraries inside their jars, and copy them out at run time. Apple's
+      # notary service looks inside jars and refuses an app holding a Mach-O there not signed with a Developer ID and a
+      # timestamp, and the copy the JVM loads must pass library validation: each one is signed in place with Mail's
+      # identity, before electron-builder packs the jars into the app.
+      - name: Sign the native libraries inside the service's jars
+        if: env.MAC_SIGNED == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/jar-natives"
+          signed=0
+          for jar in "$PWD"/electron/service/lib/*.jar; do
+            # Listed once, into a variable: `unzip | grep -q` under pipefail fails when grep stops reading early (SIGPIPE),
+            # which would skip the signed-jar check below.
+            listing="$(unzip -Z1 "$jar")"
+            # Every Mach-O, whatever its name: jkeychain's is osxkeychain.so, and a name-based pick missed it.
+            rm -rf "$work" && mkdir -p "$work"
+            unzip -q "$jar" -x '*.class' -d "$work" || [ $? -eq 11 ]  # 11: a jar of classes only, nothing to extract
+            entries=()
+            while IFS= read -r -d '' f; do
+              case "$(file -b "$f")" in Mach-O*) entries+=("${f#"$work"/}") ;; esac
+            done < <(find "$work" -type f -print0)
+            [ ${#entries[@]} -gt 0 ] || continue
+            # A signed jar's digests would no longer match the changed entries, and the JVM would refuse it.
+            if grep -qiE '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' <<<"$listing"; then
+              echo "::error::$(basename "$jar") is a signed jar: re-signing its native libraries would break its signature"
+              exit 1
+            fi
+            for entry in "${entries[@]}"; do
+              codesign --force --options runtime --timestamp --keychain "$MAC_KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$work/$entry"
+              codesign --verify --strict "$work/$entry"
+              echo "signed $(basename "$jar")!/$entry"
+              signed=$((signed + 1))
+            done
+            (cd "$work" && zip -q "$jar" "${entries[@]}")
+          done
+          rm -rf "$work"
+          echo "$signed native libraries signed inside the jars"
+          # The verify step checks that many inside the packaged app, no fewer.
+          echo "MAC_JAR_NATIVES=$signed" >> "$GITHUB_ENV"
+          # sqlite-jdbc's and JNA's at least: none found means the jars moved, not that there is nothing to sign.
+          if [ "$signed" -eq 0 ]; then
+            echo "::error::no Mac native library found inside electron/service/lib/*.jar"
+            exit 1
+          fi
+
+      # Unsigned (MAC_SIGNED is false, and off a Mac): CSC_IDENTITY_AUTO_DISCOVERY=false keeps electron-builder from
+      # using any certificate a runner's keychain might hold, and a Mac build is ad-hoc signed (identity "-") without the
+      # hardened runtime, which an ad-hoc signature can't carry for the JVM's JIT. Windows isn't signed (no certificate).
+      #
+      # Signed: electron-builder signs every Mach-O in the .app with the identity in this job's keychain (CSC_KEYCHAIN,
+      # CSC_NAME: the identity without its "Developer ID Application: " prefix, as electron-builder asks), with the
+      # hardened runtime, a timestamp and electron/build/entitlements.mac.plist: Electron and its helpers, and
+      # Contents/Resources/service/jre's java, jspawnhelper and dylibs. It then notarizes the app with notarytool (the
+      # App Store Connect API key) and staples it, before making the dmg and zip from it, so the zip's app is stapled.
       - name: Package
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           BUILDER_ARGS: ${{ matrix.builder }}
+          APPLE_SIGNING_IDENTITY: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          NOTARY_KEY_ID: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_API_KEY_ID || '' }}
+          NOTARY_ISSUER: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_API_ISSUER_ID || '' }}
+          NOTARY_TEAM_ID: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           mac=()
-          if [ "$RUNNER_OS" = macOS ]; then mac=(-c.mac.identity=- -c.mac.hardenedRuntime=false); fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            if [ "${MAC_SIGNED:-}" = true ]; then
+              export CSC_KEYCHAIN="$MAC_KEYCHAIN" CSC_NAME="${APPLE_SIGNING_IDENTITY#Developer ID Application: }"
+              export APPLE_API_KEY="$RUNNER_TEMP/notary-key.p8" APPLE_API_KEY_ID="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER" APPLE_TEAM_ID="$NOTARY_TEAM_ID"
+              # forceCodeSigning: an identity electron-builder can't find fails the build rather than skipping signing.
+              mac=(-c.mac.notarize=true -c.forceCodeSigning=true)
+            else
+              mac=(-c.mac.identity=- -c.mac.hardenedRuntime=false)
+            fi
+          fi
           # shellcheck disable=SC2086 # BUILDER_ARGS is two words on purpose
           npx electron-builder $BUILDER_ARGS --publish never "${mac[@]}"
           ls -l release
 
-      # The packaged app, with its own service and Java runtime, started and stopped once: on Linux under xvfb-run, with
+      # The dmg itself: signed, notarized and stapled, so Gatekeeper passes the download opened offline too. notarytool's
+      # verdict is read from its JSON, not its exit code alone, and on anything but Accepted its log is printed (Drivine's
+      # action). Tracing stays off: the command lines carry the key, issuer and team ids.
+      - name: Sign, notarize and staple the dmg
+        if: env.MAC_SIGNED == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          set +x
+          set -euo pipefail
+          p8="$RUNNER_TEMP/notary-key.p8"
+          for dmg in release/*.dmg; do
+            codesign --force --timestamp --keychain "$MAC_KEYCHAIN" --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+            result="$RUNNER_TEMP/notarize-dmg.json"
+            set +e
+            xcrun notarytool submit "$dmg" --key "$p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" \
+              --team-id "$APPLE_TEAM_ID" --wait --output-format json > "$result"
+            rc=$?
+            set -e
+            cat "$result"; echo
+            status="$(/usr/bin/plutil -extract status raw -o - "$result" 2>/dev/null || true)"
+            id="$(/usr/bin/plutil -extract id raw -o - "$result" 2>/dev/null || true)"
+            echo "$dmg: notarytool exit $rc, status ${status:-<none>}"
+            if [ -z "$id" ]; then
+              echo "::error::notarytool returned no submission id for $dmg (exit $rc)"
+              exit 1
+            fi
+            if [ "$status" != Accepted ]; then
+              echo "::error::$dmg's notarization was not Accepted (${status:-<none>})"
+              xcrun notarytool log "$id" --key "$p8" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID" --team-id "$APPLE_TEAM_ID" || true
+              exit 1
+            fi
+            xcrun stapler staple "$dmg"
+          done
+
+      # The job's keychain and the decoded keys go as soon as the dmg is stapled, whether or not a step failed: the
+      # checks and the start test after this run the app with no signing key on the runner.
+      - name: Remove the signing keychain and keys
+        if: always() && runner.os == 'macOS'
+        run: |
+          if [ -n "${MAC_KEYCHAIN:-}" ]; then security delete-keychain "$MAC_KEYCHAIN" 2>/dev/null || true; fi
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/notarize-dmg.json"
+
+      # Real gates: the app's whole signature (every nested Mach-O), Gatekeeper's verdict on the app, the dmg and the
+      # zip's app, the stapled tickets, the team (the apple-signing environment's own), the runtime's java with its
+      # entitlements, and the libraries signed inside the jars (as many as were signed). The start test after this then
+      # runs the signed app, on its signed Java runtime under the hardened runtime.
+      - name: Verify the Mac signatures and notarization
+        if: runner.os == 'macOS'
+        env:
+          BUNDLE: ${{ matrix.bundle }}
+          EXPECTED_TEAM: ${{ env.MAC_SIGNED == 'true' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          set -euo pipefail
+          if [ "${MAC_SIGNED:-}" != true ]; then
+            echo "Unsigned build: no Developer ID signature or notarization to verify"
+            exit 0
+          fi
+          codesign --verify --deep --strict --verbose=2 "$BUNDLE"
+          spctl -a -vv -t exec "$BUNDLE"
+          xcrun stapler validate "$BUNDLE"
+          for dmg in release/*.dmg; do
+            xcrun stapler validate "$dmg"
+            spctl -a -vv -t open --context context:primary-signature "$dmg"
+          done
+          # The zip is released too: its app must be the stapled, notarized one.
+          for zip in release/*.zip; do
+            unzipped="$(mktemp -d "$RUNNER_TEMP/zip-check.XXXXXX")"
+            ditto -x -k "$zip" "$unzipped"
+            apps=("$unzipped"/*.app)
+            xcrun stapler validate "${apps[0]}"
+            spctl -a -vv -t exec "${apps[0]}"
+            rm -rf "$unzipped"
+          done
+          # codesign --verify alone passes an ad-hoc signature (arm64's linker leaves one on every binary), so each piece
+          # must be signed by a Developer ID Application certificate of the app's own team, with a secure timestamp.
+          team="$(codesign -dv "$BUNDLE" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+          if [ -z "$team" ] || [ "$team" = "not set" ]; then
+            echo "::error::$BUNDLE has no team identifier: not signed with a Developer ID"
+            exit 1
+          fi
+          if [ "$team" != "$EXPECTED_TEAM" ]; then
+            echo "::error::$BUNDLE is signed by team $team, not the apple-signing environment's APPLE_TEAM_ID"
+            exit 1
+          fi
+          developer_id() {
+            # -R and its text apart: attached, `-R="=..."` would hand codesign "==anchor ...", not a requirement.
+            codesign --verify --strict --verbose=2 \
+              -R "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$1"
+            # Read whole first: piped into grep -q, codesign's later lines can hit a closed pipe under pipefail.
+            if ! grep -q '^Timestamp=' <<<"$(codesign -dvv "$1" 2>&1)"; then
+              echo "::error::$1 has no secure timestamp"
+              exit 1
+            fi
+          }
+          service="$BUNDLE/Contents/Resources/service"
+          developer_id "$service/jre/bin/java"
+          developer_id "$service/jre/lib/server/libjvm.dylib"
+          echo "java's entitlements:"
+          codesign -d --entitlements - "$service/jre/bin/java"
+          work="$RUNNER_TEMP/jar-natives-check"
+          rm -rf "$work" && mkdir -p "$work"
+          # Every Mach-O in every jar, whatever its name, as the signing step picks them.
+          for jar in "$service"/lib/*.jar; do unzip -q -o "$jar" -x '*.class' -d "$work/$(basename "$jar")" || [ $? -eq 11 ]; done
+          checked=0
+          while IFS= read -r -d '' lib; do
+            case "$(file -b "$lib")" in Mach-O*) developer_id "$lib"; checked=$((checked + 1)) ;; esac
+          done < <(find "$work" -type f -print0)
+          rm -rf "$work"
+          if [ "$checked" -eq 0 ] || [ "$checked" -ne "${MAC_JAR_NATIVES:-0}" ]; then
+            echo "::error::$checked native libraries found inside the app's jars, but ${MAC_JAR_NATIVES:-0} were signed"
+            exit 1
+          fi
+          echo "$checked native libraries inside the jars: Developer ID, team $team, timestamped"
+
+      # The packaged app, with its own service and Java runtime, started and stopped once: on Linux on its own Xvfb, with
       # no Chromium sandbox (the unpacked tree has no setuid helper); elsewhere in the background. It must say the version.
       # Its store is in the runner's temp folder: on Windows outside the profile (D:\a\_temp), where the service must
       # make the folder the running user's alone, which e2e.mjs checks with icacls and Get-Acl, after first making it
-      # as Mail run as administrator would (owned by, and open to, the Administrators group).
+      # as Mail run as administrator would (owned by, and open to, the Administrators group). With a client bundled
+      # (MAIL_OAUTH_CLIENT_BUNDLED, #40), a second run checks its service signs in with that client.
       - name: Smoke-test the packaged app
         env:
           MAIL_E2E_APP: ${{ github.workspace }}/${{ matrix.app }}
           MAIL_E2E_VERSION: ${{ needs.plan.outputs.version }}
           MAIL_E2E_DIR: ${{ runner.temp }}
         run: node electron/e2e.mjs
+
+      # The packaged app carries the client the step above wrote, byte for byte, and none when it wrote none (#40).
+      # Compared, never printed.
+      - name: Check the bundled sign-in client
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set +x
+          set -euo pipefail
+          dir="$(dirname "$APP")"
+          if [ "$RUNNER_OS" = macOS ]; then resources="$dir/../Resources"; else resources="$dir/resources"; fi
+          packed="$resources/service/oauth-client.json"
+          if [ "${MAIL_OAUTH_CLIENT_BUNDLED:-}" = true ]; then
+            [ -f "$packed" ] || { echo "::error::The packaged app has no resources/service/oauth-client.json"; exit 1; }
+            cmp -s electron/service/oauth-client.json "$packed" || { echo "::error::The packaged app's oauth-client.json differs from the one bundled"; exit 1; }
+            echo "The packaged app carries Mail's Google sign-in client."
+          else
+            [ ! -e "$packed" ] || { echo "::error::The packaged app has an oauth-client.json, though none was bundled"; exit 1; }
+            echo "The packaged app carries no sign-in client, as none was bundled."
+          fi
+
+      # Only what package.json's "files" lists, and the updater on a Mac and Windows alone (#20). A list that only leaves
+      # things out, for one platform, would have electron-builder pack this whole checkout.
+      - name: Check what the app carries
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          dir="$(dirname "$APP")"
+          if [ "$RUNNER_OS" = macOS ]; then app="$dir/../Resources/app"; else app="$dir/resources/app"; fi
+          carried="$(ls -A "$app" | sort | xargs)"
+          [ "$carried" = "electron package.json" ] || { echo "::error::The app carries: $carried"; exit 1; }
+          updater="$([ -f "$app/electron/electron-updater.bundle.cjs" ] && echo yes || echo no)"
+          [ "$updater" = "$([ "$RUNNER_OS" = Linux ] && echo no || echo yes)" ] || { echo "::error::The updater in the app: $updater"; exit 1; }
+          # Loaded by nothing before a person's copy looks for a version: the smoke test looks for none.
+          if [ "$updater" = yes ]; then
+            (cd "$app/electron" && node -e "const u = require('./electron-updater.bundle.cjs'); if (!u.MacUpdater || !u.NsisUpdater) process.exit(1)") || { echo "::error::The updater in the app doesn't load"; exit 1; }
+          fi
+          echo "electron and package.json; the updater: $updater"
+
+      # Made by electron-builder with the zip and the installer, which nothing changes after: the zip's app is signed,
+      # notarized and stapled before it is zipped (the dmg is signed later, and isn't in the list). Checked against the
+      # files as they are released.
+      - name: Check the update list
+        if: runner.os != 'Linux'
+        run: node electron/check-update-files.mjs release "$VERSION"
 
       - name: Upload the installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

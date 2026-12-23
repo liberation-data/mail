@@ -2,25 +2,29 @@
   "name": "mail",
   "productName": "Liberation Mail",
   "desktopName": "liberation-mail.desktop",
-  "version": "0.0.1",
-  "description": "A Mac-like mail app on Desk, Drivine and Fornax4j. Prototype: made-up mail, simulated AI.",
+  "version": "0.1.1",
+  "description": "Mail that stays on your computer, for Gmail and IMAP accounts.",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "typecheck": "tsc",
     "preview": "vite preview",
+    "pretest": "install-electron",
     "test": "vitest run",
-    "build:electron": "tsc && VITE_MAIL_SOURCE=service vite build --outDir electron/ui --emptyOutDir",
+    "build:electron": "tsc && VITE_MAIL_SOURCE=service vite build --outDir electron/ui --emptyOutDir && node electron/bundle-updater.mjs",
     "service:build": "electron/build-service.sh",
     "electron": "npm run build:electron && electron .",
     "electron:dev": "ELECTRON_DEV=1 electron .",
+    "preelectron:test": "install-electron",
     "electron:test": "node electron/e2e.mjs",
+    "swipe:stress": "node electron/e2e-swipe-stress.mjs",
+    "pretest:electron": "install-electron",
     "test:electron": "vitest run electron",
     "package:linux": "npm run build:electron && npm run service:build && electron-builder --linux --dir",
     "package:linux:installers": "npm run build:electron && npm run service:build && electron-builder --linux",
     "package:mac": "npm run build:electron && npm run service:build && electron-builder --mac --dir",
-    "package:win": "npm run build:electron && npm run service:build && electron-builder --win --dir"
+    "package:win": "npm run build:electron && node electron/bundle-updater.mjs --any-system && npm run service:build && electron-builder --win --dir"
   },
   "repository": {
     "type": "git",
@@ -33,7 +37,8 @@
   },
   "homepage": "https://github.com/liberation-data/mail#readme",
   "dependencies": {
-    "@liberation-data/desk": "^0.76.1",
+    "@liberation-data/desk": "^0.85.0",
+    "electron-updater": "6.8.11",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.3",
     "prosemirror-inputrules": "^1.7.0",
@@ -46,11 +51,14 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
+    "happy-dom": "^21.0.4",
     "puppeteer-core": "^26.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.3",
@@ -93,6 +101,11 @@
     "npmRebuild": false,
     "buildDependenciesFromSource": false,
     "asar": false,
+    "publish": {
+      "provider": "github",
+      "owner": "liberation-data",
+      "repo": "mail"
+    },
     "directories": {
       "output": "release",
       "buildResources": "electron/build"
@@ -112,7 +125,9 @@
           "lib/**/*",
           "jre/**/*",
           "classpath.txt",
-          "parent-watch.jar"
+          "parent-watch.jar",
+          "oauth-client.json",
+          "microsoft-client.json"
         ]
       }
     ],
@@ -132,9 +147,17 @@
         "entry": {
           "Name": "Liberation Mail",
           "GenericName": "Mail Client",
-          "Comment": "Your mail, on this computer"
+          "Comment": "Your mail, on this computer",
+          "StartupNotify": "true",
+          "StartupWMClass": "liberation-mail"
         }
-      }
+      },
+      "extraResources": [
+        {
+          "from": "electron/dictionaries",
+          "to": "dictionaries"
+        }
+      ]
     },
     "deb": {
       "packageName": "liberation-mail"
@@ -149,14 +172,26 @@
     "mac": {
       "category": "public.app-category.productivity",
       "artifactName": "liberation-mail-mac-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "entitlements": "electron/build/entitlements.mac.plist",
+      "entitlementsInherit": "electron/build/entitlements.mac.plist",
       "target": [
         "dmg",
         "zip"
       ]
     },
+    "dmg": {
+      "writeUpdateInfo": false
+    },
     "win": {
       "target": [
         "nsis"
+      ],
+      "extraResources": [
+        {
+          "from": "electron/dictionaries",
+          "to": "dictionaries"
+        }
       ],
       "artifactName": "liberation-mail-win-${arch}.${ext}"
     }

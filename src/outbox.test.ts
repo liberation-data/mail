@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack } from './outbox'
+import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { createDrafts, memoryBackend } from './drafts'
+import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
 import type { Outgoing, SendResult } from './source'
 
@@ -35,6 +37,41 @@ describe('the Outbox', () => {
     expect(events.map(e => e.kind)).toEqual(['added', 'sent'])
   })
 
+  it('says when a retry only found that an earlier try had sent it', async () => {
+    const { box, events } = make({ sent: false, error: 'lost', uncertain: true }, { sent: true, id: 'gm1', already: true })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    box.retry(message().sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.map(e => [e.kind, e.already])).toEqual([['added', undefined], ['failed', undefined], ['again', undefined], ['sent', true]])
+  })
+
+  it('holds one the keyring kept from going, untried, and sends it once when that is open', async () => {
+    const { box, sent, events } = make({ sent: false, error: 'Your keyring is locked. Unlock it, then try again.', uncertain: false, locked: 'locked' })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(box.items[0]).toMatchObject({ tries: 0, state: { k: 'held', keyring: 'locked' } })
+    // Nothing goes by itself meanwhile.
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(sent).toHaveLength(1)
+    box.release()
+    box.release()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([message(), message()])
+    expect(box.items).toHaveLength(0)
+    expect(events.map(e => e.kind)).toEqual(['added', 'held', 'sent'])
+  })
+
+  it('holds a message that may have gone, sent anyway, as failed: that press was the person’s answer', async () => {
+    const { box, events } = make({ sent: false, error: 'lost', uncertain: true, looked: true }, { sent: false, error: 'locked', uncertain: false, locked: 'locked' })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.advanceTimersByTimeAsync(2_000)
+    box.retry(message().sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(events.map(e => e.kind)).toEqual(['added', 'failed', 'again', 'failed'])
+  })
+
   it('gives a message back on Undo, and never sends it', async () => {
     const { box, sent } = make()
     box.add(item())
@@ -62,11 +99,53 @@ describe('the Outbox', () => {
     box.add(item())
     await vi.advanceTimersByTimeAsync(10_000)
     expect(box.items[0]!.state).toEqual({ k: 'failed', error: "Can't tell yet whether it went.", uncertain: true })
+    expect(box.items[0]!.maybe).toBe(true)
     expect(events.map(e => e.kind)).toEqual(['added', 'failed'])
     box.retry(message().sendId)
     await vi.advanceTimersByTimeAsync(0)
     expect(sent).toEqual([message(), { ...message(), retry: true }])
     expect(box.items).toHaveLength(0)
+  })
+
+  it('sends one that may have gone and was looked for only when Send again is pressed after that was said', async () => {
+    const lost: SendResult = { sent: false, error: 'lost', uncertain: true }
+    const looked: SendResult = { sent: false, error: "It isn't in Sent.", uncertain: true, looked: true }
+    const { box, sent } = make(lost, looked, looked, lost)
+    const id = message().sendId
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    // Only told it can't tell: Send again looks, and sends nothing of its own accord.
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items[0]!.state).toEqual({ k: 'failed', error: "It isn't in Sent.", uncertain: true, looked: true })
+    // The rest of a double press, before it can have been read, isn't an answer to it.
+    const tries = sent.length
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(sent).toHaveLength(tries)
+    // Taken back to Compose and sent from there: it is asked again.
+    const back = box.takeBack(id)!
+    box.add({ message: back.message, route: back.route, toShown: back.toShown, tries: back.tries })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    // Told so, and pressed: sent all the same. Lost again, the next press only looks.
+    await vi.advanceTimersByTimeAsync(1_000)
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true, anyway: true })
+    box.retry(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent.at(-1)).toEqual({ ...message(), retry: true })
+    expect(box.items).toHaveLength(0)
+  })
+
+  it('hands on the draft kept of what was changed since the try that went', async () => {
+    const draft = { id: 'd2' } as Draft
+    const { box, events } = make({ sent: true, id: 's1', already: true, draft })
+    box.add(item())
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(events.at(-1)).toMatchObject({ kind: 'sent', already: true, draft })
   })
 
   it("keeps a message whose send threw as not sent, uncertain, so it isn't stuck going and can be tried again", async () => {
@@ -148,5 +227,62 @@ describe('the Outbox', () => {
     expect(reopen(message().sendId, box)).toBe(false)
     expect(opened).toEqual([])
     expect(takenBack.size).toBe(0)
+  })
+})
+
+describe('after a page that died with messages in its Outbox', () => {
+  const pressed = { id: 'd-0000000000000001', sendId: 'id-0000000000000001' }
+  const written = { id: 'd-0000000000000002', sendId: null }
+
+  it('tells how many are open in Compose again: those whose Send was pressed, no more than waited', async () => {
+    const tell = vi.fn()
+    const stop = watchCameBack(tell)
+    await tellCameBack([pressed, written], async () => 1)
+    expect(tell).toHaveBeenLastCalledWith(1)
+    // One taken back with Undo Send has a send id too, and wasn't waiting.
+    await tellCameBack([pressed, pressed, pressed], async () => 2)
+    expect(tell).toHaveBeenLastCalledWith(2)
+    stop()
+  })
+
+  it('says nothing when they went meanwhile, after a restart, or with no desktop app', async () => {
+    const tell = vi.fn()
+    const stop = watchCameBack(tell)
+    await tellCameBack([written], async () => 1)
+    await tellCameBack([pressed], async () => 0)
+    await tellCameBack([pressed])
+    await tellCameBack([pressed], () => Promise.reject(new Error('gone')))
+    expect(tell).not.toHaveBeenCalled()
+    stop()
+  })
+
+  it('tells the app how many of them are still open, so one discarded, closed or gone is never said again', async () => {
+    const drafts = createDrafts({ backend: memoryBackend() })
+    const one = (n: number): Draft => ({
+      id: `d-000000000000000${n}`, rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: '',
+      subject: 'The walk', html: '', attachments: [], sendId: `s-000000000000000${n}`, open: true, modifiedAt: n,
+    })
+    const opened = [one(1), one(2)]
+    opened.forEach(d => drafts.add(d))
+    const still = vi.fn()
+    await tellCameBack(opened, async () => 2, still, drafts)
+    expect(still.mock.calls).toEqual([[2]])
+    await drafts.remove(one(1).id)
+    expect(still).toHaveBeenLastCalledWith(1)
+    drafts.add({ ...one(2), rev: 2, open: false })
+    expect(still.mock.calls).toEqual([[2], [1], [0]])
+    // All went while the page was away: nothing is open again, nor to be said at its next death.
+    still.mockClear()
+    await tellCameBack([], async () => 1, still, drafts)
+    expect(still.mock.calls).toEqual([[0]])
+  })
+
+  it('told before anything listens, is said once something does', async () => {
+    await tellCameBack([pressed], async () => 1)
+    const tell = vi.fn()
+    watchCameBack(tell)()
+    expect(tell).toHaveBeenCalledExactlyOnceWith(1)
+    watchCameBack(tell)()
+    expect(tell).toHaveBeenCalledOnce()
   })
 })

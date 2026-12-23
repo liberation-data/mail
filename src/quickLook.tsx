@@ -127,7 +127,7 @@ function Preview({ file }: { readonly file: Attachment }) {
             {file.size && <span className="desk-text-muted"> · {file.size}</span>}
           </p>
           <p className="desk-text-small desk-text-muted">
-            {file.url ? 'No preview for this kind of file. Open it in another app, or save it.' : 'A file in the made-up mail: there is nothing to open.'}
+            {file.url ? (file.kind === 'pdf' ? 'A PDF attached in the made-up mail can’t be shown here. Open it in another app, or save it.' : 'No preview for this kind of file. Open it in another app, or save it.') : 'A file in the made-up mail: there is nothing to open.'}
           </p>
         </div>
       )

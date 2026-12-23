@@ -12,12 +12,20 @@ import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimeMultipart
 import jakarta.mail.util.ByteArrayDataSource
+import org.eclipse.angus.mail.imap.IMAPFolder
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.SyncStoppedException
 import java.nio.file.Files
 import java.util.Date
 import java.util.Properties
@@ -25,10 +33,13 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /** An IMAP account synced from GreenMail, an IMAP server inside the test: never a real mailbox. */
@@ -101,7 +112,7 @@ class ImapSyncTest {
         val reply = inbox(Place.SENT).single()
         assertEquals(store.thread(lunch.id)!!.conversation ?: lunch.id, store.thread(reply.id)!!.conversation ?: reply.id)
         // Each folder's place is kept: its UIDVALIDITY and the highest UID stored.
-        val folders = store.imapFolders(acct).associateBy { it.role }
+        val folders = store.folders(acct).associateBy { it.role }
         assertEquals(setOf("inbox", "sent", "trash", "junk"), folders.keys)
         assertEquals(3L, folders["inbox"]!!.messages)
         assertEquals(folder("INBOX").uidValidity, folders["inbox"]!!.uidValidity)
@@ -110,6 +121,20 @@ class ImapSyncTest {
         assertEquals(6L, store.account(acct)!!.messagesTotal)
         // Read-only: nothing on the server was marked read.
         assertEquals(2, folder("INBOX").unseenCount)
+    }
+
+    @Test
+    fun `a message's Reply-To is read with its headers, names, groups and encoded words and all (#272)`() {
+        append("INBOX", message("Rides", id = "rides@example.com").apply {
+            setHeader("Reply-To", "\"Ferri, Bikes\" <Bikes@Ferri.example>, =?UTF-8?Q?J=C3=BCrgen?= <j@example.org>, Team: t@example.net;")
+            saveChanges()
+            setHeader("Message-ID", "<rides@example.com>")
+        })
+        append("INBOX", message("Plain", id = "plain@example.com"), at = 1_700_000_100_000)
+        sync()
+        val nodes = store.messages(store.held(acct).map { it.id }).associateBy { it.subject }
+        assertEquals(listOf("bikes@ferri.example", "j@example.org", "t@example.net"), nodes["Rides"]!!.replyToEmails)
+        assertNull(nodes["Plain"]!!.replyToEmails)
     }
 
     @Test
@@ -168,7 +193,7 @@ class ImapSyncTest {
     fun `a folder whose UIDVALIDITY changed has its mail dropped and read again`() {
         append("Sent", message("Before", from = email, to = "tess@example.com", id = "before@example.org"), Flags.Flag.SEEN)
         sync()
-        val before = store.imapFolders(acct).single { it.role == "sent" }.uidValidity
+        val before = store.folders(acct).single { it.role == "sent" }.uidValidity
         assertEquals(listOf("Before"), inbox(Place.SENT).map { it.subject })
 
         hosts.deleteMailbox(user, "Sent")
@@ -178,7 +203,7 @@ class ImapSyncTest {
         assertNotEquals(before, folder("Sent").uidValidity)
         sync()
         assertEquals(listOf("After"), inbox(Place.SENT).map { it.subject })
-        assertEquals(folder("Sent").uidValidity, store.imapFolders(acct).single { it.role == "sent" }.uidValidity)
+        assertEquals(folder("Sent").uidValidity, store.folders(acct).single { it.role == "sent" }.uidValidity)
         // The Message-ID of the message gone is gone too.
         assertTrue(store.copiesOf("before@example.org").isEmpty())
     }
@@ -204,7 +229,201 @@ class ImapSyncTest {
         sync()
         assertTrue(inbox(Place.ARCHIVE).isEmpty())
         assertTrue(store.held(acct).none { it.providerId.startsWith("archive.") })
-        assertEquals(setOf("inbox"), store.imapFolders(acct).map { it.role }.toSet())
+        assertEquals(setOf("inbox"), store.folders(acct).map { it.role }.toSet())
+    }
+
+    /** A plan, a reply to it, and a reply to that, in INBOX; the first reply is moved to a new conversation. Gives its UID. */
+    private fun splitPlan(): Long {
+        append("INBOX", message("Plan", id = "plan@example.com"), at = 1_700_000_000_000)
+        val uid = append("INBOX", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        append("INBOX", message("Re: Plan", id = "two@example.com", inReplyTo = "one@example.com"), at = 1_700_000_002_000)
+        append("Archive", message("Kept", id = "kept@example.com"), Flags.Flag.SEEN)
+        sync()
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(held("one").id))
+        assertSplit()
+        return uid
+    }
+
+    private fun held(name: String) = store.messages(store.copiesOf("$name@example.com")).single()
+    private fun conv(name: String) = store.thread(held(name).threadId)!!.conversationOf
+
+    private fun assertSplit() {
+        assertEquals(conv("one"), conv("two"), "the reply is with what it answers")
+        assertNotEquals(conv("plan"), conv("one"), "and both apart from the plan")
+        assertEquals(listOf(held("one").id), store.splitsOf(listOf(acct)).map { it.id }, "one split, by the id its message has now")
+        assertEquals(setOf(held("one").id), setOf("one", "two").mapNotNull { store.thread(held(it).threadId)!!.split }.toSet(), "which its threads name")
+    }
+
+    private fun expunge(uid: Long) {
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        folder("INBOX").expunge()
+    }
+
+    @Test
+    fun `a split stays when another app moves its message, and can still be undone (#35)`() {
+        val uid = splitPlan()
+        val before = held("one").id
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        expunge(uid)
+        sync()
+        assertNotEquals(before, held("one").id)
+        assertSplit()
+        sync()
+        assertSplit()
+        store.rejoin(held("one").id)
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+    }
+
+    @Test
+    fun `a split stays when its message is found only a round after it left (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        sync()
+        assertNotEquals(conv("plan"), conv("two"), "its reply waits apart")
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+    }
+
+    @Test
+    fun `a split stays when its folder's UIDVALIDITY changes and it is read again (#35)`() {
+        splitPlan()
+        store.saveFolder(store.folders(acct).single { it.role == "inbox" }.copy(uidValidity = 1))
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `replies read before the split's message is back are still put with it (#35)`() {
+        splitPlan()
+        // With two to a batch, newest first, this and the reply before it are read again a batch before their message.
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        sync()
+        assertEquals(conv("one"), conv("three"))
+        store.saveFolder(store.folders(acct).single { it.role == "inbox" }.copy(uidValidity = 1))
+        sync()
+        assertSplit()
+        assertEquals(conv("one"), conv("three"))
+    }
+
+    @Test
+    fun `a reply that comes while the split's message is away waits with the split (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+        assertEquals(conv("one"), conv("three"))
+    }
+
+    @Test
+    fun `a split's message back under the id it had is its message again, and may leave again (#35)`() {
+        val uid = splitPlan()
+        val before = held("one").id
+        fun linked() = store.rowsForTest("MATCH (s:Split)-[:SPLITS]->(m:Message) RETURN {m: m.id}").map { it["m"] }
+        // Marked \Deleted by another app, and then not.
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uid, null, false)
+        sync()
+        assertEquals(true, store.splitsOf(listOf(acct)).single().missing)
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), false, uid, null, false)
+        sync()
+        assertEquals(before, held("one").id)
+        assertSplit()
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+        assertEquals(listOf<Any?>(before), linked())
+        expunge(uid)
+        sync()
+        assertEquals(1, store.splitsOf(listOf(acct)).size, "one round without it is not two")
+    }
+
+    @Test
+    fun `a split undone while its message is away stays undone when it is back (#35)`() {
+        val uid = splitPlan()
+        val split = held("one").id
+        expunge(uid)
+        sync()
+        assertNotNull(store.rejoin(split))
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertTrue(store.splitsOf(listOf(acct)).isEmpty())
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two")).size)
+    }
+
+    @Test
+    fun `a split goes on by a copy of its message in another folder when its own is deleted (#35)`() {
+        val uid = splitPlan()
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertEquals(2, store.copiesOf("one@example.com").size)
+        expunge(uid)
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `rounds that end early don't count towards forgetting a split (#35)`() {
+        val uid = splitPlan()
+        expunge(uid)
+        repeat(2) {
+            assertFailsWith<SyncStoppedException> { ImapSync(connection, store, email, batchSize = 2, log = {}, stop = { store.copiesOf("one@example.com").isEmpty() }).run() }
+        }
+        assertEquals(null, store.splitsOf(listOf(acct)).single().missing)
+        append("Archive", message("Re: Plan", id = "one@example.com", inReplyTo = "plan@example.com"), at = 1_700_000_001_000)
+        sync()
+        assertSplit()
+    }
+
+    @Test
+    fun `a split whose message is deleted for good is forgotten once two rounds don't find it, its reply back with the rest (#35)`() {
+        val uid = splitPlan()
+        // Another account's copy is not this one's message come back.
+        val other = Ids.account("ben@example.org", "imap")
+        store.saveFetched(other, listOf(Mapping.parse(other, GmailMessage("inbox.1.1", "inbox.1.1", listOf("INBOX"), null, 1_700_000_001_000, 10, "text/plain",
+            mapOf("from" to "Tess <tess@example.com>", "to" to email, "subject" to "Re: Plan", "message-id" to "<one@example.com>", "in-reply-to" to "<plan@example.com>")))))
+        expunge(uid)
+        // Comes while the message is away, naming the plan too.
+        append("INBOX", message("Re: Plan", id = "three@example.com", inReplyTo = "one@example.com").apply { setHeader("References", "<plan@example.com> <one@example.com>") }, at = 1_700_000_003_000)
+        sync()
+        assertEquals(1, store.splitsOf(listOf(acct)).size)
+        assertNotEquals(conv("plan"), conv("three"))
+        sync()
+        assertTrue(store.splitsOf(listOf(acct)).isEmpty())
+        assertEquals(null, store.thread(held("two").threadId)!!.split)
+        assertEquals(conv("plan"), conv("three"), "the reply that waited is back too")
+        assertEquals(null, store.thread(held("three").threadId)!!.split)
+    }
+
+    @Test
+    fun `two splits, one inside the other, both stay when their folder comes back with new ids, and can be undone (#35)`() {
+        fun fill() {
+            append("Archive", message("Plan", id = "plan@example.com"), at = 1_700_000_000_000)
+            for ((i, m) in listOf("one" to "plan", "two" to "one", "three" to "two").withIndex()) {
+                val references = listOf("plan", "one", "two").take(i + 1).joinToString(" ") { "<$it@example.com>" }
+                append("Archive", message("Re: Plan", id = "${m.first}@example.com", inReplyTo = "${m.second}@example.com").apply { setHeader("References", references) }, at = 1_700_000_001_000 + i * 1000L)
+            }
+        }
+        fun assertBoth() {
+            assertEquals(3, setOf(conv("plan"), conv("one"), conv("two")).size)
+            assertEquals(conv("two"), conv("three"))
+            assertEquals(setOf(held("one").id, held("two").id), store.splitsOf(listOf(acct)).map { it.id }.toSet())
+            assertEquals(listOf(null, held("one").id, held("two").id, held("two").id), listOf("plan", "one", "two", "three").map { store.thread(held(it).threadId)!!.split })
+        }
+        fill()
+        sync()
+        for (n in listOf("one", "two")) assertIs<MailStore.SplitResult.Done>(store.splitOff(held(n).id))
+        assertBoth()
+        val before = held("one").id
+        hosts.deleteMailbox(user, "Archive")
+        Thread.sleep(1100) // A new UIDVALIDITY, as above.
+        fill()
+        sync()
+        assertNotEquals(before, held("one").id)
+        assertBoth()
+        for (n in listOf("one", "two")) store.rejoin(held(n).id)
+        assertEquals(1, setOf(conv("plan"), conv("one"), conv("two"), conv("three")).size)
     }
 
     @Test
@@ -228,7 +447,7 @@ class ImapSyncTest {
         val files = ContentFiles(dir.resolve("data"))
         val content = ImapContent(connection, store, acct)
         val first = store.messages(store.held(acct).map { it.id }).first()
-        assertNotNull(content.fetch(first, urgent = false))
+        assertNotNull(content.fetch(first) { false })
         connection.store().close()
         ContentFetcher(content, store, files, null, concurrency = 1, log = {}).use { it.runOnce(acct) }
         assertTrue(store.messages(store.held(acct).map { it.id }).all { it.bodyFetched == true })
@@ -246,6 +465,26 @@ class ImapSyncTest {
         assertEquals("M5", inbox().first().subject)
         sync()
         assertEquals(5, inbox().size)
+    }
+
+    @Test
+    fun `signed out of just before any write of a round, the rest of it writes nothing`() {
+        for (i in 1..3) append("INBOX", message("M$i", id = "m$i@example.com"), at = 1_700_000_000_000 + i * 1000L)
+        append("Sent", message("Re: M1", from = email, id = "r@example.org"), Flags.Flag.SEEN)
+        var writes = 0
+        while (true) {
+            var left = writes++
+            var out = false
+            store.arriving = { if (!out && left-- == 0) { store.removeAccount(acct); out = true } }
+            val round = runCatching { ImapSync(connection, store, email, batchSize = 2, log = {}, stop = { out }).run() }
+            store.arriving = null
+            if (!out) break
+            assertTrue(round.exceptionOrNull() is SyncStoppedException, "at write $writes: $round")
+            for (label in listOf("Account", "Message", "MessageId", "Thread", "Label", "ImapFolder")) assertEquals(0, store.count("MATCH (n:$label) RETURN count(n)", emptyMap()), "$label, at write $writes")
+        }
+        // Every one was come to: the account, each folder and each batch, and the last round went through.
+        assertTrue(writes > 8, "$writes")
+        assertEquals(4, store.held(acct).size)
     }
 
     @Test
@@ -340,7 +579,7 @@ class ImapSyncTest {
         assertEquals("Your order has shipped.", snippets["Shipped"])
         assertEquals("Preheader This week's news", snippets["Weekly"])
         // The HTML labelled text/plain is kept, searched and read as its words, not its markup.
-        val shipped = store.bodiesAfter(null, 10).single { it.subject == "Shipped" }
+        val shipped = store.bodies(store.bodyIds()).values.single { it.subject == "Shipped" }
         assertEquals("Your order has shipped.", shipped.text)
         assertEquals(false, shipped.plain)
     }
@@ -400,5 +639,437 @@ class ImapSyncTest {
         assertEquals(listOf<Collection<String>>(listOf(goneId)), forgotten)
         assertTrue(store.bodies(listOf(goneId)).isEmpty())
         assertEquals(listOf("Staying"), store.bodies(store.held(acct).map { it.id }).values.map { it.subject })
+    }
+
+    @Test
+    fun `what a message calls those it went to is kept, and read again once for mail stored before that, whatever its folder (#104)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>, bo@example.com"))
+        val gone = append("INBOX", message("Gone", to = "Ada <$email>"))
+        append("Sent", message("Out", from = email, to = "\"Kim, of Out\" <kim@example.com>"))
+        sync()
+        fun names() = store.messages(store.held(acct).map { it.id }).associate { it.subject to it.toNames }
+        val given = mapOf<String?, List<String>?>("In" to listOf("Ada at work", ""), "Gone" to listOf("Ada"), "Out" to listOf("Kim, of Out"))
+        assertEquals(given, names())
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        sync()
+        assertEquals(3, store.unnamed(acct, 10).size, "never in a round")
+        folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, gone, null, true)
+        folder("INBOX").expunge()
+        NamesAgain(store, acct, ImapNames(connection, store, acct), log = { error(it) }).run({ false }) {}
+        assertEquals(given + ("Gone" to listOf("")), names())
+        assertTrue(store.unnamed(acct, 10).isEmpty())
+    }
+
+    @Test
+    fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val before = store.unnamed(acct, 10).single()
+        // Moved on the server, and not in the store yet: the change holds this lock until it is.
+        folder("INBOX").deleteAllMessages()
+        connection.changing.lock()
+        val names = ImapNames(connection, store, acct)
+        var got: Map<String, Map<String, String>>? = null
+        val asking = kotlin.concurrent.thread { got = names.headers(listOf(before)) }
+        try {
+            asking.join(500)
+            assertTrue(asking.isAlive, "waits for the change to be stored")
+            assertNull(got)
+        } finally {
+            connection.changing.unlock()
+        }
+        asking.join(10_000)
+        assertEquals(emptyMap(), got)
+    }
+
+    @Test
+    fun `a message moved to a folder kept open is read there, not taken for one that gives no names (#376)`() {
+        append("INBOX", message("In", to = "Ada at work <$email>"))
+        append("Archive", message("Old", to = "Ada <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val names = ImapNames(connection, store, acct)
+        val (moved, old) = store.unnamed(acct, 10).partition { it.providerId.startsWith("inbox.") }
+        assertEquals(1, names.headers(old).size)
+        // The Archive stays open from here on, and its server doesn't say what comes to it.
+        val uid = append("Archive", message("In", to = "Ada at work <$email>"))
+        val there = moved.single().copy(providerId = ImapFolders.providerId(FolderRole.ARCHIVE, folder("Archive").uidValidity, uid))
+        assertEquals("Ada at work <$email>", names.headers(listOf(there)).values.singleOrNull()?.get("to"))
+    }
+
+    @Test
+    fun `names read in other folders don't keep a round waiting while a long file is read in one kept open (#376)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        sync()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        // Two are kept open: the Inbox makes way.
+        val names = kotlin.concurrent.thread { for (name in listOf("Sent", "Archive")) connection.withFolder(name) { it.uidValidity } }
+        try {
+            names.join(1_000)
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertFalse(names.isAlive)
+        // The same where a folder is opened afresh as it is read in.
+        val again = java.util.concurrent.CountDownLatch(1)
+        val over = java.util.concurrent.CountDownLatch(1)
+        val other = kotlin.concurrent.thread { connection.withFolder("INBOX") { again.countDown(); over.await() } }
+        again.await()
+        val afresh = kotlin.concurrent.thread { connection.reopen("INBOX") }
+        try {
+            afresh.join(1_000)
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            over.countDown()
+        }
+        other.join(10_000)
+        afresh.join(10_000)
+        assertFalse(afresh.isAlive)
+    }
+
+    @Test
+    fun `names wanted from the folder a long file is read in don't keep a round waiting (#376)`() {
+        append("INBOX", message("In"))
+        sync()
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        val names = kotlin.concurrent.thread { connection.withFolder("INBOX") { it.uidValidity } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive, "one at a time in a folder")
+            val round = kotlin.concurrent.thread { sync() }
+            round.join(5_000)
+            assertFalse(round.isAlive, "the round waits for the file")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertFalse(names.isAlive)
+    }
+
+    @Test
+    fun `the server drops the account's connections while a long file is read, and the next round doesn't wait for it (#386)`() {
+        append("INBOX", message("In"))
+        for (bye in listOf(false, true)) ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val end = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { runCatching { c.withFolder("INBOX") { reading.countDown(); end.await() } } }
+            try {
+                assertTrue(reading.await(20, java.util.concurrent.TimeUnit.SECONDS))
+                c.folder("INBOX") { it.messageCount }
+                c.store()
+                proxy.cut(bye)
+                val round = kotlin.concurrent.thread { ImapSync(c, store, email, batchSize = 2, log = {}).run() }
+                round.join(10_000)
+                assertFalse(round.isAlive, "the round waits for the file (bye: $bye)")
+                // The folder kept open went too, and is opened again for what is read next.
+                end.countDown()
+                file.join(10_000)
+                assertEquals(1, c.withFolder("INBOX") { it.messageCount })
+            } finally {
+                end.countDown()
+                c.close()
+            }
+        }
+        assertEquals(1, inbox().size)
+    }
+
+    @Test
+    fun `folders kept open take a connection each, given back as each makes way, is opened afresh, or all are closed (#386)`() {
+        for (name in listOf("INBOX", "Sent", "Archive", "Trash")) append(name, message("In $name"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            fun live(n: Int) {
+                val until = System.nanoTime() + 10_000_000_000
+                while (proxy.live != n && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(n, proxy.live)
+            }
+            for (name in listOf("INBOX", "Sent", "Archive", "Trash", "INBOX")) c.withFolder(name) { assertEquals(1, it.messageCount) }
+            live(2)
+            c.reopen("INBOX")
+            live(1)
+            // One that isn't there leaves nothing open.
+            assertTrue(runCatching { c.withFolder("Nowhere") { it.messageCount } }.isFailure)
+            live(1)
+            c.upload("Sent") { live(2) }
+            live(1)
+            // Nor does an upload that fails.
+            assertTrue(runCatching { c.upload("Nowhere") { } }.isFailure)
+            assertTrue(runCatching { c.upload("Sent") { error("cut off") } }.isFailure)
+            live(1)
+            c.close()
+            live(0)
+        }
+    }
+
+    @Test
+    fun `a password turned down for a folder kept open isn't tried again at once, but is later, the account's own connection still working (#386)`() {
+        append("INBOX", message("In"))
+        fun read(c: ImapConnection) = c.withFolder("INBOX") { it.messageCount }
+        for (later in listOf(false, true)) (if (later) ImapConnection(settings, { password }, refusedMillis = 0) else ImapConnection(settings, { password })).use { c ->
+            c.store()
+            user.password = "another"
+            assertTrue(assertFailsWith<ImapSignInException> { read(c) }.refused)
+            user.password = password
+            if (later) assertEquals(1, read(c)) else assertTrue(assertFailsWith<ImapSignInException> { read(c) }.refused)
+            assertFalse(c.refused)
+            c.store()
+        }
+    }
+
+    @Test
+    fun `a password the account's own connection was turned down with isn't tried for a folder or an upload (#386)`() {
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { "wrong" }, refusedMillis = 0).use { c ->
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                assertTrue(assertFailsWith<ImapSignInException> { c.withFolder("INBOX") { } }.refused)
+                assertTrue(assertFailsWith<ImapSignInException> { c.upload("INBOX") { } }.refused)
+                assertEquals(1, proxy.accepted.get())
+            }
+        }
+    }
+
+    @Test
+    fun `mail is still opened once the keyring is locked again, while the account's own connection is held (#386)`() {
+        append("INBOX", message("In"))
+        var locked = false
+        ImapConnection(settings, { if (locked) throw KeyringNotOpenException(KeyringState.LOCKED) else password }).use { c ->
+            c.store()
+            locked = true
+            assertEquals(1, c.withFolder("INBOX") { it.messageCount })
+            // Held no longer than the connection.
+            c.close()
+            assertFailsWith<KeyringNotOpenException> { c.withFolder("INBOX") { it.messageCount } }
+        }
+    }
+
+    @Test
+    fun `an account signed out of while a file is read makes no connection after (#386)`() {
+        append("INBOX", message("In"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            c.store()
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val end = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { runCatching { c.withFolder("INBOX") { reading.countDown(); end.await() } } }
+            assertTrue(reading.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            var next: Result<Int>? = null
+            val waiting = kotlin.concurrent.thread { next = runCatching { c.withFolder("INBOX") { it.messageCount } } }
+            val ending = kotlin.concurrent.thread { c.end() }
+            try {
+                val until = System.nanoTime() + 10_000_000_000
+                while (!c.ended && System.nanoTime() < until) Thread.sleep(5)
+                assertTrue(c.ended)
+                for (use in listOf<() -> Unit>({ c.store() }, { c.withFolder("Sent") { } }, { c.upload("Sent") { } })) assertFalse(assertFailsWith<ImapSignInException> { use() }.refused)
+            } finally {
+                end.countDown()
+            }
+            for (t in listOf(file, waiting, ending)) t.join(10_000)
+            assertFalse(ending.isAlive)
+            // It had its turn before the folder closed, or was told it is signed out of: it never connects again.
+            next!!.onFailure { assertTrue(it is ImapSignInException, "$it") }
+            assertEquals(2, proxy.accepted.get())
+            val until = System.nanoTime() + 10_000_000_000
+            while (proxy.live != 0 && System.nanoTime() < until) Thread.sleep(10)
+            assertEquals(0, proxy.live)
+        }
+    }
+
+    /** [block]'s answer, within 10 s: far sooner than a dead connection is given up on. */
+    private fun <T> soon(block: () -> T): T = java.util.concurrent.CompletableFuture.supplyAsync(block).get(10, java.util.concurrent.TimeUnit.SECONDS)
+
+    /** How many messages [f] has, the server asked: the count alone may be answered from memory. */
+    private fun asked(f: IMAPFolder): Int {
+        f.doCommand { it.noop() }
+        return f.messageCount
+    }
+
+    @Test
+    fun `once the computer has slept, the connections from before aren't asked or waited for (#399)`() {
+        append("INBOX", message("In"))
+        append("Sent", message("Out"))
+        var slept = 0L
+        val end = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept })
+            try {
+                c.store()
+                assertEquals(1, c.withFolder("INBOX") { asked(it) })
+                assertEquals(1, c.withFolder("Sent") { asked(it) })
+                // One is being read in as it sleeps.
+                val reading = java.util.concurrent.CountDownLatch(1)
+                val file = kotlin.concurrent.thread { runCatching { c.withFolder("Sent") { reading.countDown(); end.await() } } }
+                assertTrue(reading.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                proxy.freezeThese()
+                slept += 60 * 60_000
+                assertEquals(1, soon { c.withFolder("INBOX") { asked(it) } })
+                assertEquals(1, soon { c.withFolder("Sent") { asked(it) } })
+                assertEquals(1, soon { c.folder("INBOX") { asked(it) } })
+                end.countDown()
+                file.join(10_000)
+                // A nap: the same connections.
+                val made = proxy.accepted.get()
+                slept += 5_000
+                c.store()
+                c.withFolder("INBOX") { asked(it) }
+                assertEquals(made, proxy.accepted.get())
+            } finally {
+                end.countDown()
+                c.close()
+            }
+        }
+    }
+
+    /** Waits for what [ImapConnection] closes on threads of its own. */
+    private fun closed() = Thread.getAllStackTraces().keys.filter { it.name == "imap close" }.forEach { it.join(10_000) }
+
+    @Test
+    fun `once the computer has slept, a folder opened in the place of one from before doesn't wait for it, and both from before go (#399)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        var slept = 0L
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept }).use { c ->
+                for (name in listOf("INBOX", "Sent")) c.withFolder(name) { asked(it) }
+                proxy.freezeThese()
+                slept += 60 * 60_000
+                assertEquals(1, soon { c.withFolder("Archive") { asked(it) } })
+                closed()
+                val until = System.nanoTime() + 10_000_000_000
+                while (proxy.live != 1 && System.nanoTime() < until) Thread.sleep(10)
+                assertEquals(1, proxy.live)
+            }
+        }
+    }
+
+    @Test
+    fun `a change under way as a sleep is noticed isn't cut off, its connection closed after it, or as the account ends (#399)`() {
+        append("INBOX", message("In"))
+        for (ends in listOf(false, true)) {
+            var slept = 0L
+            ImapProxy(green.imap.port).use { proxy ->
+                val c = ImapConnection(settings.copy(imapPort = proxy.port), { password }, slept = { slept })
+                try {
+                    c.writable("INBOX") { f ->
+                        slept += 60 * 60_000
+                        // Asked by another, as a message opened meanwhile would.
+                        val other = soon { c.store() }
+                        closed()
+                        assertNotSame(f.store, other)
+                        assertTrue(f.isOpen, "cut off")
+                        // Another folder on the new one, done first, takes nothing from it.
+                        c.folder("INBOX") { asked(it) }
+                        closed()
+                        assertTrue(f.isOpen, "cut off")
+                        if (ends) {
+                            soon { c.end() }
+                            assertFalse(f.isOpen)
+                        }
+                    }
+                    closed()
+                    val left = if (ends) 0 else 1
+                    val until = System.nanoTime() + 10_000_000_000
+                    while (proxy.live != left && System.nanoTime() < until) Thread.sleep(10)
+                    assertEquals(left, proxy.live)
+                } finally {
+                    c.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `the keyring locked as the computer slept, mail still comes in and is opened, also when the network is back late (#399)`() {
+        append("INBOX", message("In"))
+        var slept = 0L
+        var locked = false
+        var kept = password
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { if (locked) throw KeyringNotOpenException(KeyringState.LOCKED) else kept }, slept = { slept }).use { c ->
+                c.store()
+                locked = true
+                slept += 60 * 60_000
+                proxy.refuse = true
+                assertFalse(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                proxy.refuse = false
+                assertEquals(1, c.withFolder("INBOX") { asked(it) })
+                assertEquals(1, c.folder("INBOX") { asked(it) })
+                // Turned down, it is held no longer: the keyring's is asked for.
+                user.password = "another"
+                slept += 60 * 60_000
+                assertTrue(assertFailsWith<ImapSignInException> { c.store() }.refused)
+                locked = false
+                kept = "another"
+                assertEquals(1, c.folder("INBOX") { asked(it) })
+            }
+        }
+    }
+
+    @Test
+    fun `the account's own connection found dropped, a folder kept open that died without a word isn't waited for (#399)`() {
+        append("INBOX", message("In"))
+        ImapProxy(green.imap.port).use { proxy ->
+            val c = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            try {
+                c.withFolder("INBOX") { asked(it) }
+                proxy.freezeThese()
+                c.store()
+                // The account's own is the one still answering.
+                proxy.cutLast()
+                assertEquals(1, soon { c.folder("INBOX") { asked(it) } })
+                assertEquals(1, soon { c.withFolder("INBOX") { asked(it) } })
+            } finally {
+                c.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a folder closed by another before what it was opened for is read in it is opened again (#376)`() {
+        for (name in listOf("INBOX", "Sent", "Archive")) append(name, message("In $name"))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val end = java.util.concurrent.CountDownLatch(1)
+        val file = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); end.await() } }
+        reading.await()
+        connection.withFolder("Sent") { it.uidValidity }
+        // The Archive takes the Inbox's place, and is open while its reader waits for the file in the Inbox.
+        var got: Result<Int>? = null
+        val names = kotlin.concurrent.thread { got = runCatching { connection.withFolder("Archive") { it.messages.size } } }
+        try {
+            names.join(500)
+            assertTrue(names.isAlive)
+            connection.reopen("Archive")
+        } finally {
+            end.countDown()
+        }
+        file.join(10_000)
+        names.join(10_000)
+        assertEquals(1, got?.getOrThrow())
+    }
+
+    @Test
+    fun `a folder kept open for names is opened afresh after as many messages as for bodies, as it holds each one read in it (#376)`() {
+        for (i in 1..25) append("INBOX", message("In $i", to = "Ada at work <$email>"))
+        sync()
+        store.execForTest("MATCH (m:Message) SET m.toNames = null, m.ccNames = null", emptyMap())
+        val names = ImapNames(connection, store, acct)
+        val some = store.unnamed(acct, 25)
+        val before = connection.withFolder("INBOX") { it }
+        repeat(ImapConnection.REOPEN_AFTER / some.size) { assertEquals(25, names.headers(some).size) }
+        assertNotSame(before, connection.withFolder("INBOX") { it })
     }
 }

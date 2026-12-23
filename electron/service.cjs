@@ -10,6 +10,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
+const { classArchive } = require('./class-archive.cjs');
 
 /** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
 const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
@@ -17,6 +18,9 @@ const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
+/** The oldest Java the service runs on (service/build.gradle.kts jvmTarget), and what to do without it. */
+const MIN_JAVA = 21;
+const NEEDS_JAVA = `Mail needs Java ${MIN_JAVA} or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.`;
 
 /** The database and the OAuth token, as the service finds them (service/src/main/kotlin/.../Main.kt). */
 function paths(env = process.env, home = os.homedir()) {
@@ -27,18 +31,46 @@ function paths(env = process.env, home = os.homedir()) {
 }
 
 /**
- * The sign-in state a sync error says, or null when it says nothing about signing in: the service's lastError
- * (GET /api/sync/status) or a line of its log. A refused refresh (invalid_grant: revoked, or expired as a testing
- * project's tokens are after 7 days) and Gmail's 401 mean signing in again.
+ * The app's sign-in state, by the service's accounts (GET /api/accounts): the service decides what ends a sign-in, so
+ * nothing here reads an error's words. `expired` with any account it says is `refused` (Google withdrew its sign-in, or
+ * its server turned the password down), named in `refused`; one `send-refused` still gets mail, so it is signed in.
  */
-function signInFromError(text) {
-  if (typeof text !== 'string' || !text) return null;
-  if (/Refreshing the OAuth token failed|invalid_grant|No OAuth token|HTTP 401\b/.test(text)) {
-    return { state: 'expired', reason: 'Gmail no longer accepts this computer’s sign-in, so new mail isn’t coming in. The mail already here is shown.' };
-  }
-  return null;
+function signInFromAccounts(accounts) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail', gnome }) => ({ email, provider, ...(gnome && { gnome }) }));
+  if (refused.length) return { state: 'expired', reason: 'No new mail comes in for an account until it is signed in to again.', refused };
+  if (list.some(a => a && a.state !== 'signed-out')) return { state: 'signed-in', reason: null, refused };
+  return { state: 'signed-out', reason: 'Mail isn’t signed in to any account.', refused };
 }
 
+/** The addresses of the accounts a status (GET /api/sync/status) says are refused; null from a service from before it said. */
+function refusedIn(status) {
+  const each = Array.isArray(status?.accounts) ? status.accounts : [];
+  if (!each.some(a => typeof a?.state === 'string')) return null;
+  return each.filter(a => a?.state === 'refused').map(a => String(a.account).toLowerCase());
+}
+
+/** The dialog for accounts to sign in to again (signInFromAccounts' `refused`): Open Settings leads to Sign in again there. One of GNOME's is signed in to again in GNOME's Settings (#308). */
+function signInQuestion(refused) {
+  const one = refused.length === 1 ? refused[0] : null;
+  const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.email));
+  const why = !one
+    ? `No new mail comes in for ${names}, as their servers no longer accept Mail’s sign-in.`
+    : `${one.gnome ? 'Its server turned down the password GNOME has' : one.provider === 'imap' ? 'Its server turned down Mail’s password' : one.provider === 'microsoft' ? 'Microsoft no longer accepts Mail’s sign-in' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
+  const how = one?.gnome
+    ? 'Sign in to it again in GNOME’s Settings, under Online Accounts.'
+    : refused.some(a => a.gnome)
+      ? 'Settings › Accounts says under each account how to sign in again.'
+      : `Choose Sign in again under ${one ? 'this' : 'each'} account in Settings › Accounts.`;
+  return {
+    type: 'info',
+    message: one ? `Sign in to ${one.email} again` : `Sign in to ${refused.length} accounts again`,
+    detail: `${why} The mail already on this computer is still shown.\n\n${how}`,
+    buttons: ['Open Settings', 'Not now'],
+    defaultId: 0,
+    cancelId: 1,
+  };
+}
 
 /** A port nothing listens on just now, on 127.0.0.1: one the system gave out and took back. */
 function freePort() {
@@ -56,8 +88,8 @@ function freePort() {
 /**
  * The Mail service's status at url (http://127.0.0.1:<port>), or null when nothing answers there within timeoutMs,
  * or what answers is not a Mail service. Bounded, since a process that holds the port but never answers would
- * otherwise keep the app waiting for ever. light asks for the status without its counts (?light=1): the sync's state,
- * lastError and lastSyncAt, read at once however large the mailbox; a service from before light=1 counts anyway.
+ * otherwise keep the app waiting for ever. light asks for the status without its counts (?light=1): each account's
+ * state, lastError and lastSyncAt, read at once however large the mailbox; a service from before light=1 counts anyway.
  */
 // Ten seconds: the full status counts every account's mail, which can take a while in a large mailbox.
 async function serviceStatus(url, timeoutMs = 10000, { light = false } = {}) {
@@ -90,13 +122,9 @@ async function serviceReady(url, timeoutMs = 2000) {
 /**
  * What a Mail service at url says it is: its ready check, at once, else (a service from before /api/ready) its
  * status. So one whose status counts slowly is still known, and so is an older one left running across an upgrade.
- * A ready one's light status is asked too, briefly: its lastError tells a sign-in that has expired; a slow one just
- * adds none.
  */
 async function serviceAnswers(url) {
-  const ready = await serviceReady(url);
-  if (!ready) return serviceStatus(url, 10000, { light: true });
-  return { ...(await serviceStatus(url, 1500, { light: true })), ...ready };
+  return (await serviceReady(url)) ?? serviceStatus(url, 10000, { light: true });
 }
 
 /**
@@ -145,9 +173,13 @@ function outputTail({ max = 40, width = 500, home = os.homedir(), platform = pro
   };
 }
 
-/** Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said. */
+/**
+ * Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said;
+ * first, what to do when another program holds the database (SQLite's SQLITE_BUSY).
+ */
 function exitedBeforeAnswer({ code, signal, port, output = '' }) {
-  const why = `The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
+  const held = /SQLITE_BUSY|database is locked/.test(output) ? 'Another program is using Mail’s database. Close it, then try again.\n' : '';
+  const why = `${held}The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
   return output ? `${why}. It said:\n${output}` : why;
 }
 
@@ -267,6 +299,18 @@ async function findRunning(dbFile, { find = holders, argsOf = commandLine, statu
 }
 
 /**
+ * Mail's Google desktop OAuth client, as the release workflow writes it into the staged service (#40) and electron-builder
+ * packs it: resources/service/oauth-client.json. Not in the repository, nor in a build from source unless put there.
+ */
+const OAUTH_CLIENT_FILE = 'oauth-client.json';
+
+/**
+ * Mail's Microsoft client ({"client_id": …}, its Application (client) ID; a public client, nothing secret), packed as
+ * resources/service/microsoft-client.json when a build carries one. None: Microsoft accounts can't be added (#217).
+ */
+const MICROSOFT_CLIENT_FILE = 'microsoft-client.json';
+
+/**
  * Where the service's files are, first found of: the app's own (electron/service, staged by electron/build-service.sh,
  * and packed as resources/service), then service/'s installDist for a run from source. `roots` are the resources
  * folder when packaged, then the app's folder.
@@ -279,10 +323,14 @@ function serviceFiles({ roots, exists = fs.existsSync, readFile = fs.readFileSyn
     if (exists(lib) && exists(list)) {
       const jars = readFile(list, 'utf8').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
       const jre = path.join(dir, 'jre', 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
+      const client = path.join(dir, OAUTH_CLIENT_FILE);
+      const microsoft = path.join(dir, MICROSOFT_CLIENT_FILE);
       return {
         classpath: [...jars.map(jar => path.join(lib, jar)), path.join(dir, 'parent-watch.jar')],
         java: exists(jre) ? jre : null,
         watch: { kind: 'class' },
+        oauthClient: exists(client) ? client : null,
+        microsoftClient: exists(microsoft) ? microsoft : null,
       };
     }
   }
@@ -373,33 +421,63 @@ function jvmOptions({ env = process.env, version = null } = {}) {
  *                    $JAVA_HOME/bin/java, else java on the PATH
  *   MAIL_JAVA_OPTS   JVM flags after the memory flags (jvmOptions), overriding them
  *
+ * The installer's own OAuth client (OAUTH_CLIENT_FILE), when the staged service has one, is passed as
+ * MAIL_BUNDLED_OAUTH_CLIENT: the service tries it after MAIL_OAUTH_CLIENT and ~/.config/mail/client_secret.json
+ * (oauthClientFiles in GoogleSignIn.kt), so a person's own client still wins. One in the app's own environment is
+ * never passed on. Its Microsoft client (MICROSOFT_CLIENT_FILE) is passed the same way, as MAIL_BUNDLED_MICROSOFT_CLIENT,
+ * after MAIL_MICROSOFT_CLIENT and ~/.config/mail/microsoft-client.json (microsoftClientFiles in MicrosoftSignIn.kt).
+ *
  * The rest of the environment passes on: MAIL_DB, MAIL_TOKEN, MAIL_GMAIL_UNITS, MAIL_GMAIL_CONCURRENCY. On Linux
  * MALLOC_ARENA_MAX=2, unless set already: glibc's malloc otherwise keeps an arena of up to 64 MB per thread that
  * mallocs (SQLite's, the JVM's own), most of it never given back.
+ *
+ * crashDir, when given, is where the JVM (and the one making its class archive) writes its crash report
+ * (hs_err_pid<pid>.log, -XX:ErrorFile) if it dies in native code (a SIGBUS in SQLite, #297): the app's own logs folder,
+ * never the working directory (a checkout, where it would sit beside the code) nor the shared temp folder. It names the
+ * account in a thread's name, so the folder is the owner's alone. MAIL_JAVA_OPTS, after it, can set another.
+ *
+ * archiveDir, when given, is where the archive of the service's classes is kept, which the JVM starts faster with
+ * (class-archive.cjs): with the app's own runtime only. `makeArchive` is what is needed to make it when there is none.
  *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
  * own runs (e2e.mjs, which sets both) and a service started from source keep it.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, archiveDir = null, logError, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
   }
   const java = env.MAIL_JAVA || files.java || (env.JAVA_HOME ? path.join(env.JAVA_HOME, 'bin', 'java') : 'java');
+  const found = version(java, { env, readFile });
+  if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
+  const jvm = [
+    ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
+    ...jvmOptions({ env, version: found }),
+    '--enable-native-access=ALL-UNNAMED',
+    '-Djava.awt.headless=true',
+  ];
+  const archive = archiveDir && java === files.java ? classArchive({ dir: archiveDir, java, classpath: files.classpath, options: jvm, env, logError }) : null;
   const main = files.watch.kind === 'source' ? [files.watch.file] : [WATCH_CLASS];
   return {
     command: java,
+    makeArchive: archive?.make ?? null,
     args: [
-      ...jvmOptions({ env, version: version(java, { env, readFile }) }),
-      '--enable-native-access=ALL-UNNAMED',
-      '-Djava.awt.headless=true',
+      ...(archive?.flags ?? []),
+      ...jvm,
       '-cp', files.classpath.join(path.delimiter),
       ...main,
       'serve', '--port', String(port), ...(sync ? [] : ['--no-sync']),
     ],
     // The secret this run's sends carry (app-protocol.cjs adds it): the service sends nothing without it.
-    env: { ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}), ...keyringOnly(env, packaged), MAIL_PARENT_PID: String(parentPid), ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}) },
+    env: {
+      ...(platform === 'linux' ? { MALLOC_ARENA_MAX: '2' } : {}),
+      ...withoutOuterClient(keyringOnly(env, packaged)),
+      MAIL_PARENT_PID: String(parentPid),
+      ...(files.oauthClient ? { MAIL_BUNDLED_OAUTH_CLIENT: files.oauthClient } : {}),
+      ...(files.microsoftClient ? { MAIL_BUNDLED_MICROSOFT_CLIENT: files.microsoftClient } : {}),
+      ...(secret ? { MAIL_SERVICE_SECRET: secret } : {}),
+    },
   };
 }
 
@@ -410,12 +488,49 @@ function keyringOnly(env, packaged) {
   return rest;
 }
 
+/** env without the MAIL_BUNDLED_ clients: those are the app's own (serviceCommand), never passed on from outside. */
+function withoutOuterClient(env) {
+  const { MAIL_BUNDLED_OAUTH_CLIENT: _, MAIL_BUNDLED_MICROSOFT_CLIENT: __, ...rest } = env;
+  return rest;
+}
+
+/** Where each provider's sign-in page may be: only such a page is opened in the browser. */
+const SIGN_IN_HOSTS = { google: 'accounts.google.com', microsoft: 'login.microsoftonline.com' };
+
+/** [href], the page the service gave for a sign-in to [provider], when it is that provider's over HTTPS; else null. */
+function signInPage(href, provider) {
+  try {
+    const url = new URL(href);
+    return url.protocol === 'https:' && url.hostname === SIGN_IN_HOSTS[provider] ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Stops a child process: SIGTERM, then SIGKILL if it is still there after graceMs. Resolves once it has exited (at
- * once when it already had). The JVM's own shutdown runs on SIGTERM; SQLite needs nothing more, as a transaction cut
- * short is rolled back.
+ * How the Mail service at url is asked to stop where there is no SIGTERM (stopChild's ask): POST /api/stop with this
+ * run's secret, which only a service this app started takes. Windows only, where Node's kill ends a process outright,
+ * the JVM's shutdown and the drafts it takes to their accounts with it (#483); null elsewhere, or with no url.
  */
-function stopChild(child, { graceMs = 5000 } = {}) {
+function stopRequest({ platform = process.platform, url, secret, timeoutMs = 5000, log = () => {} }) {
+  if (platform !== 'win32' || !url) return null;
+  return async () => {
+    try {
+      const res = await fetch(`${url}/api/stop`, { method: 'POST', headers: { 'x-mail-secret': secret }, signal: AbortSignal.timeout(timeoutMs) });
+      if (!res.ok) throw new Error(`it answered ${res.status}`);
+    } catch (error) {
+      log('The Mail service did not take the request to stop:', error.message);
+      throw error;
+    }
+  };
+}
+
+/**
+ * Stops a child process: SIGTERM (or ask(), where given: stopRequest; SIGTERM all the same when that fails), then
+ * SIGKILL if it is still there after graceMs. Resolves once it has exited (at once when it already had). The JVM's own
+ * shutdown runs on SIGTERM; SQLite needs nothing more, as a transaction cut short is rolled back.
+ */
+function stopChild(child, { graceMs = 5000, ask = null } = {}) {
   return new Promise(resolve => {
     if (!child || child.exitCode !== null || child.signalCode !== null) return resolve();
     const timer = setTimeout(() => {
@@ -429,18 +544,25 @@ function stopChild(child, { graceMs = 5000 } = {}) {
       clearTimeout(timer);
       resolve();
     });
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      clearTimeout(timer);
-      resolve();
-    }
+    const terminate = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    if (ask) ask().catch(terminate);
+    else terminate();
   });
 }
 
 module.exports = {
   DEFAULT_PORT,
   MAIN_CLASS,
+  NEEDS_JAVA,
+  MICROSOFT_CLIENT_FILE,
+  OAUTH_CLIENT_FILE,
   WATCH_CLASS,
   commandLine,
   exitedBeforeAnswer,
@@ -453,11 +575,15 @@ module.exports = {
   mailCommand,
   outputTail,
   paths,
+  refusedIn,
   serviceCommand,
   serviceFiles,
   serviceReady,
   serviceStatus,
-  signInFromError,
+  signInFromAccounts,
+  signInPage,
+  signInQuestion,
   stopChild,
+  stopRequest,
   waitForService,
 };

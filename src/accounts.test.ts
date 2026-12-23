@@ -45,6 +45,47 @@ describe('accounts', () => {
     expect(accountsChanged).toHaveBeenCalled()
   })
 
+  it('what is held is asked for again when the service says an account’s aliases changed (#275), and only then', async () => {
+    const alias = 'ada.l@example.net'
+    let aliases: string[] = []
+    let state = 'signed-in'
+    let pages = 0
+    const from = { email: alias, name: 'Ada' }
+    const to = [{ email: 'bo@example.net', name: 'Bo' }]
+    const at = '2026-12-15T09:00:00Z'
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === '/api/accounts') return answer({ accounts: [{ ...ada, state, aliases }], canSignIn: true, signIn: null })
+      pages++
+      const threads = [{ id: 't1', subject: 'Plans', mailbox: 'sent', quiet: null, unread: false, flagged: false, hasAttachments: false, messageCount: 1, latest: { id: 'm1', from, to, at, snippet: 'Hi' }, messages: [{ id: 'm1', from, to, cc: [], at, snippet: 'Hi', subject: 'Plans', hasAttachments: false }] }]
+      return answer({ me: ada.email, mine: [ada.email, ...aliases], threads, next: null, total: 1 })
+    }) as unknown as typeof fetch
+    vi.stubGlobal('fetch', fetcher)
+    const { refreshAccounts } = await import('./accounts')
+    const { connectEvents, loadFromService } = await import('./source')
+    const { threadById } = await import('./store')
+    const { knownPeople } = await import('./data')
+    const listeners: Record<string, (e: unknown) => void> = {}
+    await refreshAccounts()
+    await loadFromService(fetcher)
+    const stop = connectEvents(fetcher, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close() {} }) as unknown as EventSource)
+    try {
+      expect(threadById('t1')!.messages[0]!.from).toBe(alias)
+      const before = pages
+      state = 'refused'
+      listeners.accounts!({ data: '{}' })
+      await new Promise(r => setTimeout(r, 20))
+      expect(pages).toBe(before)
+      aliases = [alias]
+      listeners.accounts!({ data: '{}' })
+      await vi.waitFor(() => expect(threadById('t1')!.messages[0]!.from).toBe('me'))
+      // Nor is it someone a search by name finds, where it would find none of the mail that is now from you.
+      expect(knownPeople().map(p => p.email)).toEqual(['bo@example.net'])
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('says why a sign-in failed, and what the app said when it couldn’t start one', async () => {
     ;(globalThis as { mailNative?: unknown }).mailNative = { startSignIn: async () => ({ ok: true }) }
     const { signIn } = await import('./accounts')
@@ -77,6 +118,18 @@ describe('accounts', () => {
     expect(signedIn({ accounts: [{ ...ada, state: 'signed-out' }, { ...ada, id: 'gmail:b@example.org', email: 'b@example.org' }], canSignIn: true, signIn: null })).toBe(true)
   })
 
+  it('an answer asked for before a sign-in that comes after never replaces the one that has it (#84)', async () => {
+    const { refreshAccounts } = await import('./accounts')
+    const open: ((r: Response) => void)[] = []
+    const later = (() => new Promise<Response>(r => open.push(r))) as unknown as typeof fetch
+    const both = [refreshAccounts(later), refreshAccounts(later)]
+    open[1]!(answer({ accounts: [ada], canSignIn: true, signIn: null }))
+    expect((await both[1])!.accounts).toEqual([ada])
+    open[0]!(answer({ accounts: [], canSignIn: true, signIn: null }))
+    // What is known, which was asked for since.
+    expect((await both[0])!.accounts).toEqual([ada])
+  })
+
   it('in a browser tab, says to sign in from the app', async () => {
     const { signIn } = await import('./accounts')
     expect((await signIn(service().fetcher, noWait)).error).toContain('Sign in from the Mail app')
@@ -102,6 +155,21 @@ describe('accounts', () => {
     expect(await signOut(ada.id, fetcher)).toEqual({ error: null, notice: null })
     expect(calls[0]).toBe(`DELETE /api/accounts/${encodeURIComponent(ada.id)}`)
     expect(calls.some(c => c.startsWith('GET /api/threads'))).toBe(true)
+  })
+
+  it('a sign-out that fails asks for the accounts again: one left out while on its way out is listed again (#252)', async () => {
+    const { signOut, refreshAccounts } = await import('./accounts')
+    const calls: string[] = []
+    let failed = false
+    const fetcher = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? 'GET'} ${url}`)
+      if (init?.method === 'DELETE') return ((failed = true), answer({ error: 'Mail couldn’t forget the account.' }, 500))
+      // Left out while it is on its way out; listed again, signed out, once its sign-out has failed.
+      return answer({ accounts: failed ? [{ ...ada, state: 'signed-out' }] : [], canSignIn: true, signIn: null })
+    }) as unknown as typeof fetch
+    expect((await refreshAccounts(fetcher))?.accounts).toEqual([])
+    expect(await signOut(ada.id, fetcher)).toEqual({ error: 'Mail couldn’t forget the account.', notice: null })
+    expect(calls.at(-1)).toBe('GET /api/accounts')
   })
 
   it('stops waiting when cancelled, without asking the service again', async () => {
@@ -158,6 +226,59 @@ describe('signing out at Google', () => {
     expect((await signOut('gmail:ada@example.org', answer(false))).notice).toBe(NOT_REVOKED)
     expect((await signOut('gmail:ada@example.org', answer(true))).notice).toBeNull()
     expect((await signOut('gmail:ada@example.org', answer(undefined))).notice).toBeNull()
+  })
+
+  it('says how to remove a password the keyring kept, with Google’s access where that is left too', async () => {
+    const { signOut, NOT_REVOKED, leftInKeyring } = await import('./accounts')
+    const answer = (done: Record<string, unknown>) =>
+      (async (_: string, init?: RequestInit) =>
+        new Response(init?.method === 'DELETE' ? JSON.stringify({ removed: 'x', ...done }) : '{"accounts":[],"canSignIn":true,"signIn":null}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+    const left = leftInKeyring('Liberation Data Mail|imap:ada@example.org')
+    expect(left).toBe(
+      'Signed out, but the password for ada@example.org is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “Liberation Data Mail|imap:ada@example.org”.',
+    )
+    expect((await signOut('imap:ada@example.org', answer({ revoked: true, left: 'Liberation Data Mail|imap:ada@example.org' }))).notice).toBe(left)
+    expect((await signOut('gmail:ada@example.org', answer({ revoked: false, left: 'Liberation Data Mail|ada@example.org' }))).notice).toBe(
+      `${leftInKeyring('Liberation Data Mail|ada@example.org')} ${NOT_REVOKED}`,
+    )
+  })
+})
+
+describe('the keyring', () => {
+  const said = (keyring?: string) =>
+    (async (url: string, init?: RequestInit) => {
+      if (url === '/api/keyring/unlock') return new Response(init?.method === 'POST' ? '{}' : '', { status: init?.method === 'POST' ? 200 : 405 })
+      return Response.json({ accounts: [], canSignIn: true, signIn: null, ...(keyring ? { keyring } : {}) })
+    }) as unknown as typeof fetch
+
+  it('is told open once it is found so after it wasn’t, by whatever opened it, and only then', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    const { refreshAccounts, whenKeyringOpens, keyringOpen, keyringWords, KEYRING_LOCKED } = await import('./accounts')
+    const opened = vi.fn()
+    whenKeyringOpens(opened)
+    await refreshAccounts(said('opening'))
+    await refreshAccounts(said('locked'))
+    expect(opened).not.toHaveBeenCalled()
+    expect(keyringWords('locked')).toBe(KEYRING_LOCKED)
+    expect(keyringWords('opening')).toBeNull()
+    await refreshAccounts(said('open'))
+    await refreshAccounts(said('open'))
+    // A service from before says nothing of it: open.
+    await refreshAccounts(said())
+    expect(opened).toHaveBeenCalledTimes(1)
+    expect(keyringOpen({})).toBe(true)
+    await refreshAccounts(said('missing'))
+    await refreshAccounts(said('open'))
+    expect(opened).toHaveBeenCalledTimes(2)
+    vi.unstubAllEnvs()
+  })
+
+  it('is asked to be unlocked by one write', async () => {
+    const { unlockKeyring } = await import('./accounts')
+    const fetcher = vi.fn(said('locked'))
+    await unlockKeyring(fetcher as unknown as typeof fetch)
+    expect(fetcher).toHaveBeenCalledWith('/api/keyring/unlock', { method: 'POST' })
   })
 })
 
@@ -263,6 +384,11 @@ describe('an IMAP account whose password was refused', () => {
     expect(signInProblem({ ...refused, state: 'signed-in' })).toBeNull()
   })
 
+  it('a Gmail account whose sign-in Google no longer takes has no password to ask for', async () => {
+    const { signInProblem } = await import('./accounts')
+    expect(signInProblem({ ...refused, provider: 'gmail', service: null })).toBe('Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
+  })
+
   it('signs in again with its address, service and data centre filled in, and the password empty', async () => {
     const { signInAgainForm } = await import('./accounts')
     const form = signInAgainForm(refused)
@@ -356,8 +482,91 @@ describe('making an app password', () => {
       expect(IMAP_SERVICES[s].steps).toHaveLength(3)
       expect(IMAP_SERVICES[s].open).toMatch(/^Open /)
     }
+    // In the providers' own words (#219): Zoho's button opens App passwords itself; Apple's the account page.
+    expect(IMAP_SERVICES.zoho.steps.join(' ')).toContain('it opens at Security › App passwords')
+    expect(IMAP_SERVICES.zoho.steps.join(' ')).toContain('Generate New Password')
+    expect(IMAP_SERVICES.icloud.steps.join(' ')).toContain('Sign-In and Security, choose App-Specific Passwords')
+    expect(IMAP_SERVICES.icloud.steps.join(' ')).toContain('Generate an app-specific password')
+    for (const s of ['zoho', 'icloud'] as const) expect(IMAP_SERVICES[s].notes).toContain('With your address filled in, Mail signs in as soon as the password is pasted.')
     expect(IMAP_SERVICES.other.steps).toEqual([])
     expect(IMAP_SERVICES.other.notes).toHaveLength(1)
     expect(IMAP_SERVICES.other.open).toBeNull()
+  })
+})
+
+/* A Microsoft account (#217): signed in through Microsoft's page, sent from and changed like the others. */
+describe('a Microsoft account', () => {
+  const ms = { id: 'microsoft:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'microsoft' } as const
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    delete (globalThis as { mailNative?: unknown }).mailNative
+  })
+
+  it('is called Outlook, says Microsoft when its sign-in ends, and is in From', async () => {
+    const { canSendFrom, changePlace, providerName, sentAs, signInProblem } = await import('./accounts')
+    expect(providerName(ms)).toBe('Outlook')
+    expect(changePlace(ms)).toBe('in Outlook')
+    expect(signInProblem({ ...ms, state: 'refused' })).toBe('Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.')
+    expect(canSendFrom(ms)).toBe(true)
+    expect(canSendFrom({ ...ms, state: 'refused' })).toBe(false)
+    expect(sentAs(ms, null)).toBe('Sent with the address alone.')
+    expect(sentAs(ms, 'Ada')).toBe('Sent as Ada, your name above.')
+  })
+
+  it('signs in through the app’s Microsoft sign-in, naming the account signed in to again', async () => {
+    const opened: (string | undefined)[] = []
+    ;(globalThis as { mailNative?: unknown }).mailNative = {
+      startSignIn: async () => ({ error: 'Google’s, not this one' }),
+      startMicrosoftSignIn: async (again?: string) => {
+        opened.push(again)
+        return { ok: true }
+      },
+    }
+    const { signIn } = await import('./accounts')
+    const fetcher = (async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.startsWith('/api/accounts')
+            ? { accounts: [ms], canSignIn: false, canSignInMicrosoft: true, signIn: { state: 'signed-in', email: 'ada@example.org' } }
+            : { me: 'ada@example.org', mine: ['ada@example.org'], threads: [], next: null, total: 0 },
+        ),
+        { headers: { 'content-type': 'application/json' } },
+      )) as unknown as typeof fetch
+    expect(await signIn(fetcher, () => Promise.resolve(), () => false, undefined, {})).toEqual({ email: 'ada@example.org' })
+    expect(await signIn(fetcher, () => Promise.resolve(), () => false, undefined, { again: 'ada@example.org' })).toEqual({ email: 'ada@example.org' })
+    expect(opened).toEqual([undefined, 'ada@example.org'])
+  })
+
+  it('signed out of, says where Microsoft still lists Mail’s access, and names its keyring entry as a sign-in', async () => {
+    const { signOut, NOT_REVOKED_MICROSOFT, leftInKeyring } = await import('./accounts')
+    const answer = (done: Record<string, unknown>) =>
+      (async (_: string, init?: RequestInit) =>
+        new Response(init?.method === 'DELETE' ? JSON.stringify({ removed: 'x', ...done }) : '{"accounts":[],"canSignIn":true,"signIn":null}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+    expect((await signOut(ms.id, answer({ revoked: false }))).notice).toBe(NOT_REVOKED_MICROSOFT)
+    expect(NOT_REVOKED_MICROSOFT).toContain('account.live.com/consent/Manage')
+    expect(leftInKeyring('Liberation Data Mail|microsoft:ada@example.org')).toMatch(/^Signed out, but the sign-in for ada@example\.org is still in your keyring\./)
+  })
+
+  it('reading its mail marks it read there, as for any account', async () => {
+    const { refreshAccounts } = await import('./accounts')
+    const listed = new Response(JSON.stringify({ accounts: [ms], canSignIn: true, signIn: null }), { headers: { 'content-type': 'application/json' } })
+    await refreshAccounts((async () => listed) as unknown as typeof fetch)
+    const store = await import('./store')
+    const { THREADS } = await import('./data')
+    const t = THREADS.find(x => x.mailbox === 'inbox')!
+    store.replaceThreads([{ ...t, unread: true, account: 'ada@example.org' }])
+    const saved: string[][] = []
+    store.setChangeSink(async ids => {
+      saved.push([...ids])
+      return []
+    })
+    store.markRead(t.id)
+    await new Promise(r => setTimeout(r, 10))
+    expect(saved).toEqual([[t.id]])
+    expect(store.threadById(t.id)!.unread).toBe(false)
   })
 })

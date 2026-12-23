@@ -46,9 +46,10 @@ function accelerator(shortcut) {
 /**
  * The page's items as an Electron menu template. An item's detail goes under its label where the Mac shows a sublabel,
  * and after it where it doesn't. Its shortcut is its accelerator: Desk leaves keys with ⌘ to the host (MenuHost), so the
- * native bar is what answers them. An action's (showOnly) is marked registerAccelerator: false, which Electron honours
- * only on Linux and Windows: on a Mac it is a key equivalent all the same, and choosing it runs the action, which Desk
- * binds to no key of its own. choose(id) is told the id of the item chosen.
+ * native bar is what answers them. An action's (showOnly) is the page's to answer: Desk binds it, and takes the key. It is
+ * marked registerAccelerator: false, which Electron honours only on Linux and Windows: on a Mac it is a key equivalent
+ * all the same, but the bar comes after the page, so it answers only a key the page has left. choose(id) is told the id
+ * of the item chosen.
  */
 function pageItems(items, choose, { sublabels = true } = {}) {
   return items.map(item => {
@@ -70,6 +71,12 @@ function pageItems(items, choose, { sublabels = true } = {}) {
     };
   });
 }
+
+/**
+ * Whether an item of the page's, by its id (Desk's: its menu, its place there and its label), opens a file chooser: a page may
+ * only on what the person has just done in it, which a choice in the system's bar isn't, so main.cjs says that they did.
+ */
+const opensChooser = id => /^file:\d+:Attach files…$/.test(String(id));
 
 /*
  * The keys and names Electron gives the roles this bar uses, on a Mac (Electron's menu-item-roles): what a page item is
@@ -117,8 +124,11 @@ const itemKey = item => keyName(item.accelerator ?? (item.role ? ROLES[item.role
  * Mac Blink binds no ⌘A, ⌘Z, ⌘X/C/V (editing_behavior.cc): the field has those only through the Edit menu's roles.
  * While a field has focus, then, the menus that act on the selection lose their keys, every page item loses a key a
  * field uses, and no page item on such a key stands in for an editing role (merge); all stay shown, enabled, to click.
+ * Message › Send keeps its key (⇧⌘D, which no field uses): it acts on the message being written, in front, whose
+ * fields have the keyboard while it is written (#234), never on the selection.
  */
 const ACTS_ON_SELECTION = new Set(['Message']);
+const ACTS_ON_THE_WINDOW = new Set(['Send']);
 const EDITING_KEYS = new Set(['BACKSPACE', 'DELETE', 'LEFT', 'RIGHT', 'UP', 'DOWN', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'RETURN', 'ENTER', 'TAB', 'SPACE']);
 /** Whether a text field uses this key: any without ⌘ (typing, ⌥ and ⌃ editing), ⌘ with an editing key, ⌘A/X/C/V, ⌘Z, ⇧⌘Z. */
 function typingKey(acc) {
@@ -137,7 +147,8 @@ function leaveFieldKeys(bar) {
   return bar.map(menu => ({
     ...menu,
     submenu: menu.submenu.map(item => {
-      if (item.role || !item.accelerator || !(ACTS_ON_SELECTION.has(menu.label) || typingKey(item.accelerator))) return item;
+      const onSelection = ACTS_ON_SELECTION.has(menu.label) && !ACTS_ON_THE_WINDOW.has(item.label);
+      if (item.role || !item.accelerator || !(onSelection || typingKey(item.accelerator))) return item;
       const { accelerator: _, registerAccelerator: __, ...keyless } = item;
       return keyless;
     }),
@@ -333,4 +344,4 @@ function windowTitle(pageTitle, app, separator = ' — ') {
   return title.endsWith(suffix) && title.length > suffix.length ? title.slice(0, -suffix.length) : title || app;
 }
 
-module.exports = { windowTitle, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, accelerator, ROLES };
+module.exports = { windowTitle, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, opensChooser, accelerator, ROLES };

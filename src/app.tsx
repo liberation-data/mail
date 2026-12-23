@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createDesk, DeskCommands, isHostWindow, isInstalledApp, localLayoutStore, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
 import type { WindowLimits } from '@liberation-data/desk'
 import { EditorCommands } from '@liberation-data/desk/editor'
@@ -11,56 +11,158 @@ import {
   DeskShell,
   MenuBar,
   RadioGroup,
+  SoundsToggle,
   menuAction,
   menuCommand,
   menuSeparator,
+  openSettings,
   Toggle,
   useCommand,
   useDeskApp,
   useDeskState,
   useDocumentTitle,
   useLook,
+  useShortcuts,
   windowMenuItems,
 } from '@liberation-data/desk/react'
-import type { DeskApp, Menu, MenuHost } from '@liberation-data/desk/react'
+import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import { Icon } from './icons'
 import { MailWindow } from './mailWindow'
 import { Compose, PersonPage } from './others'
+import { setChangeOpener } from './invites'
+import { changedBy, changeRoute, INVITE_ROUTE, inviteRoute, NewInvitation } from './newInvite'
 import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { Commands, MODELS, setPictureLookups } from './ui'
-import { originalRoute, setComposeOpener } from './outbox'
+import { modelDoes } from './models'
+import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups, TO_INBOX_KEY } from './ui'
+import { bccFieldShown, useBccFields } from './bccField'
+import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
+import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
+import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
 import { signedIn, useAccounts, usePreferences } from './accounts'
+import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
+import { saveFields } from './keptField'
 import { ServiceModelsSettings } from './modelsView'
+import { nativeUpdates } from './updates'
+import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
+import { playSound, sounds } from './sounds'
+import { askingFirst } from './closeGuard'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
 export const desk = createDesk({ storageScope: 'mail', layouts: localLayoutStore('mail', 'mail') })
+// A window may ask before it closes (closeGuard.ts): its close button, Close window and its key all close it through here.
+desk.close = askingFirst(desk.close)
 
-type Kind = 'mail' | 'compose' | 'person' | 'preview'
+type Kind = 'mail' | 'compose' | 'invite' | 'person' | 'preview'
 
 const LIMITS: Record<Kind, WindowLimits | null> = {
   mail: { minWidth: 760, minHeight: 420 },
   compose: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 360 },
+  invite: { ...WINDOW_SIZES.form, minWidth: 420, minHeight: 420 },
   person: { ...WINDOW_SIZES.form, minWidth: 380 },
   // Quick Look: a document's size, so a page or a photo has room; free, beside the mail.
   preview: { ...WINDOW_SIZES.document, minWidth: 360, minHeight: 300 },
 }
 
-const compose = (route: string) => {
+/** New invitation (#238): a window of its own each, as a message is; one taken back from the Outbox opens in one too. */
+const newInvitation = (route: string = INVITE_ROUTE) => {
+  const id = desk.openInstance('invite', { route })
+  desk.setRoute(id, route)
+}
+
+// Change… on an invitation sent from Mail (#241): one window for each event, in front if it is open.
+setChangeOpener(event => {
+  const { stack, routes } = desk.getState()
+  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === event)
+  if (up) desk.focus(up)
+  else newInvitation(changeRoute(event))
+})
+
+/** Opens [route] in a Compose window, or brings the one it is in already to the front. */
+export const compose = (route: string) => openCompose(route, false)
+
+/** [asked]: the drafts' `adopt` was just asked of the service again. */
+const openCompose = (route: string, asked: boolean): void => {
+  // An invitation taken back from the Outbox (Undo, Edit) is edited where it was written.
+  if (route.startsWith('outbox:') && inviteRoute(takenBack.get(route.slice(7))?.route)) return newInvitation(route)
+  // A draft already in a window comes to the front, rather than open twice and become two: a draft made elsewhere and
+  // the kept draft opened from it are one (#260).
+  if (draftIdOf(route) || serverDraftOf(route)) {
+    const { stack, routes } = desk.getState()
+    const same = sameDraftRoutes(route, drafts.items)
+    const up = stack.find(w => same.includes(routes?.[w] ?? ''))
+    const upRoute = (up && routes?.[up]) || ''
+    // One only through the service's `adopt` as last read is asked again first: since refused, the two are drafts of
+    // their own (#267). Its change still to be saved goes first, whose answer says too. Not answered: one window still.
+    // Either way decided again as the windows are then: one may have closed meanwhile.
+    if (up && !asked && sameOnlyThroughAdopt(route, upRoute, drafts.items)) {
+      const kept = draftIdOf(upRoute) ?? draftIdOf(route)
+      const again = () => openCompose(route, true)
+      void (kept ? drafts.flush(kept) : Promise.resolve()).then(() => drafts.refresh()).then(again, again)
+      return
+    }
+    if (up) return desk.focus(up)
+    const elsewhere = serverDraftOf(route)
+    if (elsewhere) openedElsewhere(elsewhere)
+  }
   // A second message is a second window.
   const id = desk.openInstance('compose', { route })
   desk.setRoute(id, route)
 }
 // Undo Send, or Edit on a message that wasn't sent, reopens it in a Compose window.
 setComposeOpener(compose)
+
+/*
+ * Drafts (drafts.ts): a message sent is no draft any more; Mail quitting or its window closing (the desktop app asks,
+ * and waits a few seconds at most), or the page going, saves what hasn't been yet. Hot reload runs this again: what
+ * the last run started is stopped first.
+ */
+const live = globalThis as { mailDrafts?: () => void; mailDraftsReopened?: { done: boolean } }
+live.mailDrafts?.()
+live.mailDrafts = (() => {
+  const offSent = outbox.watch(({ kind, item, draft }) => {
+    // Its sound answers the press, of Send again here (Send's: Compose), not the message going, which may wait (#150).
+    if (kind === 'again') playSound('sent')
+    if (kind !== 'sent') return
+    if (item.message.draft) void drafts.sent(item.message.draft)
+    if (draft) drafts.add(draft)
+  })
+  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
+  // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).
+  const offFlush = native?.onFlushDrafts?.(async () => {
+    // A setting typed and not left goes with them (#318), beside them: a slow one takes none of the files' moment.
+    const fields = saveFields()
+    let unsaved = await drafts.flushAll()
+    if (sendFiles.coming) {
+      await sendFiles.settled(1500)
+      unsaved = await drafts.flushAll()
+    }
+    await fields
+    // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
+    return unsaved.filter(id => !drafts.tooLarge(id))
+  })
+  const away = () => {
+    void drafts.flushAll()
+    void saveFields()
+  }
+  globalThis.addEventListener?.('pagehide', away)
+  return () => {
+    offSent()
+    offFlush?.()
+    globalThis.removeEventListener?.('pagehide', away)
+  }
+})()
+
+/** At start, once the service answers: the drafts that were open, each in its Compose window again. */
+export const restoreDrafts = (): Promise<number> => reopenDrafts(drafts, compose, (live.mailDraftsReopened ??= { done: false }), opened => void tellCameBack(opened))
 
 /** A search in a Mail window of its own, beside the first. */
 const searchWindow = (query: string) => {
@@ -75,10 +177,12 @@ function title(id: string): string {
       const route = desk.getState().routes?.[id] ?? ''
       return route.startsWith('search:') ? `“${route.slice(7)}”` : 'Liberation Mail'
     }
+    case 'invite': return changedBy(desk.getState().routes?.[id] ?? '') === null ? 'New Invitation' : 'Change Invitation'
     case 'person': return person(desk.getState().routes?.[id] ?? '').name
     case 'preview': return quickLookTitle(desk.getState().routes?.[id] ?? '')
     case 'compose': {
-      // A message reopened from the Outbox keeps its title: Reply, Forward or New Message (a window's name, in title case).
+      // A message reopened from the Outbox, or a draft opened again, keeps its title: Reply, Forward or New Message (a
+      // window's name, in title case).
       const route = originalRoute(desk.getState().routes?.[id] ?? '')
       return route.startsWith('reply') ? 'Reply' : route.startsWith('forward') ? 'Forward' : 'New Message'
     }
@@ -90,25 +194,26 @@ function title(id: string): string {
 function MailOrWelcome() {
   const accounts = useAccounts()
   if (accounts && !signedIn(accounts)) return <Welcome />
-  return <MailWindow onCompose={compose} onSearchWindow={searchWindow} />
+  return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 
 const renderWindow = (id: string): ReactNode => {
   switch (windowType(id) as Kind) {
     case 'mail': return <MailOrWelcome />
     case 'compose': return <Compose />
+    case 'invite': return <NewInvitation />
     case 'person': return <PersonPage />
     case 'preview': return <QuickLook />
     default: return null
   }
 }
 
-const AppCommands = { compose: Commands.compose, showMail: 'mail.showMail' } as const
+const AppCommands = { compose: Commands.compose, newInvitation: Commands.newInvitation, showMail: 'mail.showMail', closeMain: 'mail.closeMain', minimizeMain: 'mail.minimizeMain' } as const
 
 /**
  * The desktop app's real window, when it has no title bar of the system's (desk issue): on Linux the menu bar is its
- * frame, dragging it and drawing its controls, and the main window inside has no frame of its own. A Mac keeps its
- * system menu bar, and in a browser tab there is no such window.
+ * frame, dragging it and drawing its controls, and the main window inside has no frame of its own. A Mac draws its
+ * own controls (macWindow), and in a browser tab there is no such window.
  */
 const nativeWindow: HostWindow | null = (() => {
   const native = (globalThis as { mailNative?: { platform?: unknown; window?: unknown } }).mailNative
@@ -124,30 +229,126 @@ const nativeMenus: MenuHost | null = (() => {
   return native?.platform === 'darwin' && native.menus ? native.menus : null
 })()
 
+/** On a Mac, the app's real window, whose own controls are over the mailboxes' first row (windowBar, electron/start-up.cjs). */
+const macWindow: HostWindow | null = (() => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; window?: unknown } }).mailNative
+  return nativeMenus && isHostWindow(native?.window) ? native.window : null
+})()
+
+/** The desktop app's window, on every platform: closing the main window closes it, not only what it shows. */
+const closeNative = (): (() => void) | undefined => (globalThis as { mailNative?: { window?: { close?: () => void } } }).mailNative?.window?.close
+
 /** The main window: the one Mail opens with, drawn bare in the desktop app's own window, whose frame is enough. */
 const isMainWindow = (id: string) => id === 'mail'
 const bareMain = Boolean(nativeWindow || nativeMenus)
 
+/** In the desktop app, on every platform: asks whether there is a new version, and shows the answer in Settings. */
+const updateItems = (): MenuItem[] => (nativeUpdates() ? [menuAction('Check for updates', () => checkForUpdates(desk))] : [])
+
+/** Off a Mac the page draws the app menu, so its Quit asks the desktop app; a Mac's own bar has one, and a tab none. */
+const quitItems = (): MenuItem[] => {
+  const native = (globalThis as { mailNative?: { platform?: unknown; quit?: () => void } }).mailNative
+  if (!native?.quit || native.platform === 'darwin') return []
+  return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
+}
+
+/** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
+const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
+
+const CLOSE_KEY = parseShortcut('mod+w')
+/**
+ * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive and Move to Inbox
+ * to move the conversations below, Flag and Mark as unread to go back and forth, and Send to press Send again in the window
+ * that comes in front once it has gone. Undo repeats, as everywhere.
+ */
+const ONCE_KEYS = [CLOSE_KEY, ...['mod+m', 'mod+n', 'mod+alt+n', 'mod+shift+l', 'mod+shift+m', archiveKey(), TO_INBOX_KEY, attachKey(), SEND_KEY, BCC_KEY].map(parseShortcut)]
+/** Move to Trash's keys: Ctrl+Backspace, and either alone in the list. In a text field they are the field's, and repeat. */
+const TRASH_KEYS = ['Backspace', 'Delete']
+const actsOnce = (e: KeyboardEvent) => (TRASH_KEYS.includes(e.key) ? !isEditing() : ONCE_KEYS.some(k => matchesShortcut(e, k)))
+
+/**
+ * Mail's keys, seen before Desk's menus or a Mac's menu bar, which leave a key the page has taken: a held one acts
+ * once, and in an [app], Close window closes an open menu, popover or sheet first, as Escape does, not the window
+ * under it.
+ */
+function useWindowKeys(app: boolean) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.key) return
+      if (e.repeat && actsOnce(e)) return e.preventDefault()
+      if (!app || !matchesShortcut(e, CLOSE_KEY)) return
+      // Desk's open layers listen for Escape on the document; it doesn't bubble, so nothing else takes it for its own.
+      const front = document.querySelector(`[data-desk-window="${CSS.escape(focusedId(desk.getState()) ?? '')}"]`) ?? document.body
+      if (!front.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', cancelable: true }))) e.preventDefault()
+    }
+    globalThis.addEventListener('keydown', onKey, true)
+    return () => globalThis.removeEventListener('keydown', onKey, true)
+  }, [app])
+}
+
+/**
+ * A Mac's menu bar shows what can act where the keyboard is, asked again as it arrives somewhere. A click in a message's
+ * page has no focusin here, so it is asked again (by drawing the bar) as the keyboard leaves, too: else a draft's
+ * items, off, and their keys would stay off (#96).
+ */
+function useMenusFollowFocus() {
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!nativeMenus) return
+    // Once the focus has gone where it is going: during focusout it is nowhere yet.
+    const left = () => setTimeout(again)
+    document.addEventListener('focusout', left)
+    return () => document.removeEventListener('focusout', left)
+  }, [])
+}
+
 function MailMenuBar() {
+  useMenusFollowFocus()
+  // View › Show Bcc field's tick, as the window in front's field shows or hides.
+  useBccFields()
+  // A file dropped beside a message being written, which takes it.
+  useEffect(() => letFilesFall(window), [])
+  useShortcuts(OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
+  useCommand(AppCommands.newInvitation, () => newInvitation(), { at: 'app' })
+  useCommand(AppCommands.closeMain, () => closeNative()?.(), { at: 'app' })
+  useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
+  const getMail = useGetMail()
+  useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
   const state = useDeskState()
   const look = useLook()
   const app = useDeskApp()
   const canUndo = useCanUndo()
-  // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does.
-  const installed = isInstalledApp()
+  // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does. So does the desktop app,
+  // which Desk's isInstalledApp takes for a tab: Electron's display-mode is a browser's.
+  const installed = isInstalledApp() || Boolean((globalThis as { mailNative?: unknown }).mailNative)
+  useWindowKeys(installed)
+  // Open Settings in the desktop app's dialog for a sign-in that stopped working: the account's own Sign in again.
+  useEffect(() => {
+    const native = (globalThis as { mailNative?: { onOpenAccounts?: (open: () => void) => () => void } }).mailNative
+    return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
+  }, [])
   const menus: Menu[] = [
-    { id: 'app', label: 'Liberation Mail', emphasis: true, items: [] },
+    { id: 'app', label: 'Liberation Mail', emphasis: true, items: [...updateItems(), ...quitItems()] },
     {
       id: 'file',
       label: 'File',
       items: [
         // In a browser tab ⌘N is the browser's (a new window), so the tab uses a key no browser takes.
         menuCommand('New message', AppCommands.compose, { shortcut: installed ? 'mod+n' : 'mod+alt+n' }),
+        // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
+        menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
-        menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
+        // Answered by the message being written, in front. Here, where Apple Mail has it, and where a Mac's bar keeps its
+        // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
+        menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),
+        menuSeparator(),
+        // The bare main window is the app's window itself, so closing it closes that.
+        closeNative() && isMainWindow(focusedId(state) ?? '')
+          ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
+          : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
       ],
     },
     {
@@ -160,7 +361,7 @@ function MailMenuBar() {
         menuCommand('Paste and match style', EditorCommands.pasteAndMatchStyle, { shortcut: 'mod+alt+shift+v' }),
         menuCommand('Paste as quotation', EditorCommands.pasteAsQuotation, { shortcut: 'mod+shift+v' }),
         menuSeparator(),
-        menuCommand('Find in mail…', Commands.findInMail, { shortcut: 'mod+alt+f' }),
+        menuCommand('Find in mail…', Commands.findInMail, { shortcut: 'mod+f' }),
       ],
     },
     {
@@ -169,6 +370,10 @@ function MailMenuBar() {
       items: [
         menuCommand('Show unread only', Commands.unreadOnly, { shortcut: 'mod+shift+u' }),
         menuCommand('Media', Commands.showMedia, { shortcut: 'mod+alt+t' }),
+        menuSeparator(),
+        // As Apple Mail's View › Bcc Address Field (#254): answered by the message being written, in front, ticked while
+        // its Bcc field shows. Off while that field holds someone: hiding it would hide who the message goes to.
+        menuCommand('Show Bcc field', Commands.bccField, { shortcut: BCC_KEY, checked: () => bccFieldShown(focusedId(desk.getState())) }),
         menuSeparator(),
         menuCommand('Expand all messages', Commands.expandAll, { shortcut: 'mod+alt+arrowright' }),
         menuCommand('Collapse all messages', Commands.collapseAll, { shortcut: 'mod+alt+arrowleft' }),
@@ -193,6 +398,15 @@ function MailMenuBar() {
       id: 'message',
       label: 'Message',
       items: [
+        // Apple Mail's, first in its Message menu: answered by a message being written, in front, as its Send button is
+        // (#234). A Mac's bar keeps its key while a field has the keyboard (native-menus.cjs).
+        menuCommand('Send', Commands.send, { shortcut: SEND_KEY }),
+        menuSeparator(),
+        // GNOME Calendar can't send invitations, so Mail does (#238). The button beside New message is its shortcut.
+        menuCommand('New invitation', AppCommands.newInvitation),
+        menuSeparator(),
+        menuCommand('Open draft', Commands.openDraft),
+        menuSeparator(),
         menuCommand('Reply', Commands.reply, installed ? { shortcut: 'mod+r' } : {}),
         menuCommand('Reply all', Commands.replyAll, { shortcut: 'mod+shift+r' }),
         menuCommand('Forward', Commands.forward, { shortcut: 'mod+shift+f' }),
@@ -202,7 +416,8 @@ function MailMenuBar() {
         menuSeparator(),
         menuCommand('Flag', Commands.flag, { shortcut: 'mod+shift+l' }),
         menuCommand('Mark as read or unread', Commands.toggleRead, { shortcut: 'mod+shift+m' }),
-        menuCommand('Archive', Commands.archive, { shortcut: 'mod+ctrl+a' }),
+        menuCommand('Archive', Commands.archive, { shortcut: archiveKey() }),
+        menuCommand('Move to Inbox', Commands.toInbox, { shortcut: TO_INBOX_KEY }),
         menuCommand('Move to Trash', Commands.trash, { shortcut: 'mod+backspace' }),
         menuSeparator(),
         menuCommand('Move to a new conversation', Commands.splitOff),
@@ -214,8 +429,8 @@ function MailMenuBar() {
       label: 'Window',
       items: () => [
         // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
-        ...(nativeWindow && isMainWindow(state.stack.at(-1) ?? '')
-          ? [menuAction('Minimize', () => nativeWindow.minimize(), { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
+        ...(nativeWindow && isMainWindow(focusedId(state) ?? '')
+          ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [
               menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),
               menuCommand(look === 'mac' ? 'Zoom' : 'Maximize', DeskCommands.zoomWindow),
@@ -239,28 +454,23 @@ function BrowserTitle() {
 
 function ReadingSettings() {
   const newestFirst = useNewestFirst()
-  const loadImages = useLoadImages()
+  // Real mail always groups conversations and marks what is shown as read: no switch for what can't be changed yet.
+  const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
   const [summaries, setSummaries] = useState(true)
   const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
-      <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />
+      {demo && <Toggle checked={threads} onChange={setThreads} label="Group messages into conversations" description="Replies show under the message they answer." />}
       <Toggle
         checked={newestFirst}
         onChange={setNewestFirst}
         label="Show the newest message first"
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
-      <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />
-      <Toggle
-        checked={loadImages}
-        onChange={setLoadImages}
-        label="Load pictures from the web"
-        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
-      />
-      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />
+      {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
+      {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -309,8 +519,15 @@ const PICTURE_LOOKUPS_HELP =
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
+  const loadImages = useLoadImages()
   return (
     <div className="settings-rows">
+      <Toggle
+        checked={loadImages}
+        onChange={setLoadImages}
+        label="Load pictures from the web"
+        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
+      />
       {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
     </div>
   )
@@ -354,7 +571,19 @@ function QuietSettings() {
         checked={on}
         onChange={setOn}
         label="Move newsletters and notifications to Quiet"
-        description={`${MODELS.understand}, on this computer, decides from the sender and the message. Nothing is deleted.`}
+        description={`${MODELS.quiet}, on this computer, decides from the sender and the message. Nothing is deleted.`}
+      />
+    </div>
+  )
+}
+
+function SoundsSettings() {
+  return (
+    <div className="settings-rows">
+      <SoundsToggle
+        fx={sounds}
+        label="Play sounds for new and sent mail"
+        description="One when new mail reaches the Inbox, another when a message you sent has gone. Mail in Quiet makes no sound."
       />
     </div>
   )
@@ -394,7 +623,7 @@ function AccountsSettings() {
           <dd>alex@example.com · Connected</dd>
         </div>
       </dl>
-      <p className="desk-text-small desk-text-muted">Microsoft and other IMAP accounts come later.</p>
+      <p className="desk-text-small desk-text-muted">Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.</p>
     </div>
   )
 }
@@ -425,9 +654,12 @@ const APP: DeskApp = {
     sections: [
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
-      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> },
+      // With real mail Gmail sorts Quiet, and there is nothing to set.
+      ...(modelDoes('quiet') ? [{ id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> }] : []),
+      { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },
+      ...(nativeUpdates() ? [{ id: 'updates', title: 'Updates', group: 'Liberation Mail', icon: <Icon name="update" />, content: <UpdatesSettings /> }] : []),
     ],
   },
 }
@@ -447,6 +679,7 @@ export function App() {
             title={title}
             limits={limits}
             {...(bareMain ? { bare: isMainWindow } : {})}
+            {...(macWindow ? { frame: macWindow, className: 'mail-stage' } : {})}
             renderWindow={renderWindow}
             empty={
               <div className="desk-on-wallpaper empty">

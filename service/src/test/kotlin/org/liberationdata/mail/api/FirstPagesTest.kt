@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import org.liberationdata.mail.aside
 import org.liberationdata.mail.accounts.AccountRun
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
@@ -21,7 +22,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
-import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -63,7 +63,7 @@ class FirstPagesTest {
     fun `with no window asking, the work goes on after the fallback, and a stop ends the wait at once`() {
         var now = 0L
         val lone = FirstPages(fallbackMillis = 1_000, clock = { now })
-        val waiting = CompletableFuture.supplyAsync { lone.await() }
+        val waiting = aside { lone.await() }
         Thread.sleep(300)
         assertFalse(waiting.isDone, "waits while no page has been asked for")
         now = 1_000
@@ -92,6 +92,9 @@ class FirstPagesTest {
             server.warm()
             assertFalse(pages.isOpen, "only a place's page counts, and the service's own warming of the Inbox is none")
             assertEquals(200, get("/api/threads?place=inbox&limit=100").statusCode())
+            // The gate opens once the exchange is closed, which can be just after the client has read the page.
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (!pages.isOpen && System.nanoTime() < deadline) Thread.sleep(10)
             assertTrue(pages.isOpen)
         } finally {
             server.stop()

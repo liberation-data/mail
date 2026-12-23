@@ -38,9 +38,17 @@ export const QUOTE_START = ['.gmail_quote:not(.gmail_quote .gmail_quote)', '.moz
  */
 const BASE = `
   :root { color-scheme: light; }
-  html, body { margin: 0; padding: 0; background: #fff; }
+  /* White on the body only: a body's background (this one, or a message's own) then fills the whole page, margin
+     included. */
+  html { margin: 0; }
+  body { margin: 0; padding: 0; background: #fff; }
+  /* The reader's margin is the page's, not the body's: a message's own <body style="padding:0"> is merged onto this
+     body when it is parsed, and its own styles come after these, so a body padding was lost (text against the edge).
+     Nothing a message says reaches html's padding; its background still fills it. Half the reader's usual margin:
+     enough for a message with none, little extra for one that pads itself. */
+  html { padding: 6px 8px !important; }
   body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
-    color: #1d1d1f; overflow-wrap: break-word; padding: 12px 16px; }
+    color: #1d1d1f; overflow-wrap: break-word; }
   img { max-width: 100%; height: auto; }
   /* A newsletter's "height: 100%" on the page would make it as tall as this frame, which is sized to fit the page:
      the frame would never grow. The page takes the height of what it holds. */
@@ -64,3 +72,46 @@ export function srcdoc(html: string, opts: { readonly origin: string; readonly i
   const body = opts.images ? withRemoteImages(html) : html
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${BASE}</style></head><body>${body}</body></html>`
 }
+
+/**
+ * Calls [then] once a frame's message is parsed: its page can be measured, though its pictures may not have arrived.
+ * The frame's load event waits for every picture, and a picture the message carries (`cid:`) may first be fetched
+ * from the mail server, so a frame fitted only at load kept its first height (two lines) until the picture came.
+ * Checks each animation frame; gives a stop.
+ */
+export function whenParsed(
+  frame: HTMLIFrameElement,
+  then: () => void,
+  frames: { readonly request: (f: () => void) => number; readonly cancel: (id: number) => void } = {
+    // Called as themselves: as methods of this object, the browser's throw "Illegal invocation".
+    request: f => requestAnimationFrame(f),
+    cancel: id => cancelAnimationFrame(id),
+  },
+): () => void {
+  let id = 0
+  const check = () => {
+    // Not the empty page a frame starts with: the message's own, past parsing.
+    const d = frame.contentDocument
+    if (d?.URL === 'about:srcdoc' && d.readyState !== 'loading') then()
+    else id = frames.request(check)
+  }
+  check()
+  return () => frames.cancel(id)
+}
+
+/**
+ * A key with Ctrl, ⌘ or Alt pressed in a message's page [d] goes on to Mail, as if pressed on its [frame]: a frame keeps
+ * its keys to itself, so after a click in a message Ctrl+R, Ctrl+N or Ctrl+W did nothing. Ctrl+A stays the page's own.
+ */
+export function passKeys(d: Document, frame: HTMLElement): void {
+  d.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey || e.altKey) || isSelectAll(e)) return
+    if (!frame.dispatchEvent(new KeyboardEvent('keydown', e))) e.preventDefault()
+  })
+}
+
+type KeyPress = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
+const isSelectAll = (e: KeyPress) => e.key?.toLowerCase() === 'a' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey
+
+/** Keys a text field uses before Mail does: Select all, and delete a word or line (Move to Trash elsewhere). */
+export const isFieldKey = (e: KeyPress) => isSelectAll(e) || (e.key === 'Backspace' && e.ctrlKey !== e.metaKey && !e.altKey && !e.shiftKey)

@@ -3,6 +3,7 @@
  * captions and tags stand in for what Qwen3-VL 4B would write when the mail arrives; the summaries for
  * what Qwen3 4B would write. Nothing here is real mail.
  */
+import type { Invite } from './invites'
 
 export type MailboxId = 'inbox' | 'drafts' | 'sent' | 'archive' | 'trash'
 
@@ -51,18 +52,32 @@ export interface Attachment {
   readonly tags: readonly string[]
 }
 
+/** Someone as a message's header names them: the name may be missing. */
+export interface Named {
+  readonly name?: string
+  readonly email: string
+}
+
 export interface Message {
   readonly id: string
+  /** Made-up mail: the meeting invitation it carries, as the service would read it (invites.ts). */
+  readonly invite?: Invite
   readonly from: string
   /**
    * The sender's name as this message gives it, when it differs by message: one address can carry many names
    * (GitHub sends as "<whoever acted> <notifications@github.com>"), so the person's one name would be wrong.
    */
   readonly fromName?: string
-  /** Everyone it went to: To and Cc together, as replies and the list use it. */
+  /** Real mail: who it is from and went to, as it names them, yours among them (as ids, you are only ME): a forward says so. */
+  readonly header?: { readonly from?: Named; readonly to: readonly Named[]; readonly cc: readonly Named[] }
+  /** Everyone it went to: To and Cc together, as replies and the list use it. You alone when it names nobody (`toNobody`). */
   readonly to: readonly string[]
+  /** Real mail: its To and Cc are empty (it went to people in Bcc only, or is a draft to no one yet). */
+  readonly toNobody?: true
   /** Those of `to` who were Cc, for the reader to show apart. */
   readonly cc?: readonly string[]
+  /** Its Reply-To, as ids: where Reply and Reply all send in place of the sender (#272). Absent with none. */
+  readonly replyTo?: readonly string[]
   /** ISO time. */
   readonly at: string
   /** The text: the whole body, or for real mail its snippet until the body has come (`loaded` false). */
@@ -74,6 +89,12 @@ export interface Message {
   /** Real mail only: false until its body has come from the service (`body` is the snippet till then). */
   readonly loaded?: boolean
   readonly attachments?: readonly Attachment[]
+  /** Real mail, once its body has come: the pictures in its text too small to be among its files (a logo, or a small photo). */
+  readonly pictures?: readonly Attachment[]
+  /** Real mail, a draft made elsewhere: it has words `body` and `html` don't, so Compose can't show them (#438). */
+  readonly apart?: boolean
+  /** Its mail server no longer gives its text (gone, or refused): `body` is its first words only, all there is. */
+  readonly bodyless?: boolean
   /** Real mail: its Message-ID header. Copies of one message in two accounts share it, and a conversation shows it once. */
   readonly messageId?: string
   /**
@@ -87,7 +108,20 @@ export interface Message {
    * list page's thread before the reader loads the mark).
    */
   readonly first?: boolean
+  /** Real mail: a draft in the account's Drafts, made elsewhere (another device, the provider's web mail): opens in Compose (#43). */
+  readonly draft?: boolean
+  /**
+   * Such a draft's own subject ('' for none) and addresses, as Compose opens it: the thread's subject is its
+   * conversation's, or "(no subject)", and in `to` the account's own addresses are ME, as is no one. `answers`: the
+   * message it is a reply to and that message's thread, by their ids, when its own account holds it. `bcc` only in the
+   * made-up mail: real mail's is read from its server as it opens (`draftBcc`, #254), as the sync keeps none.
+   */
+  readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly bcc?: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
+
+/** What [m] itself calls [id], one it went to: none when it gives only the address, or for you, who are Me. */
+export const calledIn = (m: Message, id: string): string | undefined =>
+  id === ME ? undefined : [...(m.header?.to ?? []), ...(m.header?.cc ?? [])].find(p => p.name && p.email.toLowerCase() === id)?.name
 
 export interface Thread {
   readonly id: string
@@ -139,18 +173,55 @@ export const PEOPLE: readonly Person[] = [
 
 /** People the Mail service named (see source.ts), by id: their address. */
 const OTHERS = new Map<string, Person>()
+const peopleListeners = new Set<() => void>()
+let peopleChanges = 0
+/** By every field either has, so one added to Person later counts too. */
+const samePerson = (a: Person | undefined, b: Person) => a && (Object.keys({ ...a, ...b }) as (keyof Person)[]).every(k => a[k] === b[k])
+/** Takes the people named; one who is as before stays the same object, so what shows them isn't drawn again for nothing. */
 export const addPeople = (people: readonly Person[]) => {
-  for (const p of people) OTHERS.set(p.id, p)
+  const news = people.filter(p => !samePerson(OTHERS.get(p.id), p))
+  if (!news.length) return
+  for (const p of news) OTHERS.set(p.id, p)
+  peopleChanges++
+  for (const l of peopleListeners) l()
 }
-/** Everyone a search can name: the service's people once it has named any, else the made-up ones. */
-export const knownPeople = (): readonly Person[] => (OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
+/** Told when someone is new, or named differently (ui.tsx, `usePerson`). */
+export const subscribePeople = (l: () => void) => {
+  peopleListeners.add(l)
+  return () => {
+    peopleListeners.delete(l)
+  }
+}
+/** How many times the service's people have changed, and how it last named [id]. */
+export const peopleChanged = (): number => peopleChanges
+export const personNamed = (id: string): Person | undefined => OTHERS.get(id)
+/** Your own addresses, in lower case, as the Mail service last said (source.ts): mail from any of them is from ME. */
+let OWN: ReadonlySet<string> = new Set()
+export const setOwnAddresses = (addresses: Iterable<string>) => {
+  OWN = new Set(addresses)
+}
+export const ownAddresses = (): ReadonlySet<string> => OWN
+const realMail = () => import.meta.env?.VITE_MAIL_SOURCE === 'service'
+/**
+ * Everyone a search can name: with real mail the service's people only, else the made-up ones too. Not one whose address
+ * turned out to be yours (an alias learned since, #275): their mail is from ME now.
+ */
+export const knownPeople = (): readonly Person[] => (realMail() ? [...OTHERS.values()].filter(p => !OWN.has(p.id)) : OTHERS.size ? [PEOPLE[0]!, ...OTHERS.values()] : PEOPLE)
 
-export const person = (id: string): Person => PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
+/** With real mail, never one of the made-up people: you are "Me", and someone not named yet is their address. */
+export const person = (id: string): Person => {
+  if (!realMail()) return PEOPLE.find(p => p.id === id) ?? OTHERS.get(id) ?? PEOPLE[0]!
+  return OTHERS.get(id) ?? (id === ME ? { id, name: 'Me', email: '', hue: 210 } : { id, name: id, email: id.includes('@') ? id : '', hue: 0 })
+}
 
 /** Hours before "now" (Tue 15 Dec 2026, 7:30 pm), as an ISO time. */
 const ago = (hours: number): string => new Date(Date.UTC(2026, 11, 15, 9, 30) - hours * 3_600_000).toISOString()
 /** "Now" for the made-up mailbox is fixed, so its "2 hours ago" stays true; real mail from the service uses the clock. */
 export const NOW = import.meta.env?.VITE_MAIL_SOURCE === 'service' ? new Date() : new Date(Date.UTC(2026, 11, 15, 9, 30))
+
+/** The time now: the clock's with real mail (read at each call, so a window left open past midnight moves on), the
+ *  demo's fixed moment otherwise. */
+export const currentTime = (): Date => (import.meta.env?.VITE_MAIL_SOURCE === 'service' ? new Date() : NOW)
 
 const photo = (id: string, name: string, scene: Scene, caption: string, tags: string[]): Attachment => ({
   id,
@@ -336,6 +407,88 @@ export const THREADS: readonly Thread[] = [
           'Kai\n-- \nKai Nakamura\nRide captain, Ridgeline Trail Club\n\n' +
           'On Mon 14 Dec 2026 at 1:30 pm, Sam Whitlock wrote:\n> Can we add the junior coaching grant? Ten minutes is plenty.\n>\n> Sam\n>\n' +
           '> On Mon 14 Dec 2026 at 3:30 am, Kai Nakamura <kai@trailclub.example> wrote:\n> > Draft agenda for the AGM, Thursday 7 pm at the clubhouse:\n>>\n>> 1. Treasurer\'s report\n>> 2. Trail fund: new drainage on the Fern Gully descent\n>> 3. Ride captains for next season',
+      },
+    ],
+  },
+  {
+    // A meeting invitation, as Google Calendar sends one: the reader shows its banner, with Accept, Maybe and Decline (#227).
+    id: 't-agm-invite',
+    subject: 'Invitation: Ridgeline AGM @ Thu 17 Dec 2026 7pm - 9pm (AEDT)',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-agm-invite',
+        from: 'kai',
+        to: [ME, 'sam'],
+        at: ago(3),
+        body:
+          'Kai Nakamura has invited you to an event.\n\nRidgeline AGM\nThursday 17 Dec 2026, 7pm – 9pm (Australian Eastern Daylight Time)\nClubhouse, 12 Ridge Road\n\n' +
+          'Reply for alex@example.com: Yes, No or Maybe.\n\nInvitation from Google Calendar. You are receiving this email because you are an attendee on the event.',
+        invite: {
+          method: 'request',
+          cancelled: false,
+          summary: 'Ridgeline AGM',
+          allDay: false,
+          start: '2026-12-17T08:00:00Z',
+          end: '2026-12-17T10:00:00Z',
+          startLocal: '2026-12-17T19:00',
+          endLocal: '2026-12-17T21:00',
+          zone: 'Australia/Sydney',
+          location: 'Clubhouse, 12 Ridge Road',
+          link: 'https://meet.google.com/abc-defg-hij',
+          organizer: { email: 'kai@trailclub.example', name: 'Kai Nakamura' },
+          recurring: false,
+          guests: 3,
+          me: { email: 'alex@example.com', name: 'Alex Morgan' },
+          answer: null,
+          answeredAt: null,
+          answerable: true,
+          why: null,
+          event: 'agm-2026',
+        },
+      },
+    ],
+  },
+  {
+    // A guest's answer to an invitation sent from Mail (#238): one line over the message, no buttons.
+    id: 't-roadmap-reply',
+    subject: 'Accepted: Q1 roadmap @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)',
+    mailbox: 'inbox',
+    unread: true,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-roadmap-reply',
+        from: 'noah',
+        to: [ME],
+        at: ago(20),
+        body: 'Noah Okafor has accepted this invitation.\n\nQ1 roadmap\nTue 22 Dec 2026 8:00 - 9:00 (AEDT)',
+        invite: {
+          method: 'reply',
+          cancelled: false,
+          summary: 'Q1 roadmap',
+          allDay: false,
+          start: '2026-12-21T21:00:00Z',
+          end: '2026-12-21T22:00:00Z',
+          startLocal: '2026-12-22T08:00',
+          endLocal: '2026-12-22T09:00',
+          zone: 'Australia/Sydney',
+          location: 'https://meet.example.com/q1-roadmap',
+          link: 'https://meet.example.com/q1-roadmap',
+          organizer: { email: 'alex@example.com', name: 'Alex Morgan' },
+          recurring: false,
+          guests: 4,
+          me: null,
+          answer: null,
+          answeredAt: null,
+          answerable: false,
+          why: null,
+          event: 'roadmap-2026',
+          organised: 'roadmap-2026',
+          reply: { email: 'noah@northwind.example', name: 'Noah Okafor', answer: 'accepted' },
+        },
       },
     ],
   },
@@ -610,6 +763,63 @@ export const THREADS: readonly Thread[] = [
         attachments: [
           photo('a-plan', 'floorplan.png', 'floorplan', 'A floor plan: four bedrooms, a study off the living room, a double garage', ['floor plan', 'house', 'document']),
         ],
+      },
+    ],
+  },
+  {
+    // An invitation sent from Mail (#238): its copy in Sent shows who has answered what, and Add to calendar.
+    id: 't-roadmap-invite',
+    subject: 'Invitation: Q1 roadmap @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)',
+    mailbox: 'sent',
+    unread: false,
+    flagged: false,
+    messages: [
+      {
+        id: 'm-roadmap-invite',
+        from: ME,
+        to: ['noah', 'priya', 'lena'],
+        at: ago(26),
+        body:
+          'Alex Morgan has invited you to: Q1 roadmap\n\nWhen: Tue 22 Dec 2026 8:00 - 9:00 (AEDT)\n\nWhere: https://meet.example.com/q1-roadmap\n\n' +
+          'Guests: Alex Morgan, Noah Okafor, Priya Raman, Lena Vos\n\nA first pass at what we ship in Q1. Bring one thing you would cut.',
+        invite: {
+          method: 'request',
+          cancelled: false,
+          summary: 'Q1 roadmap',
+          allDay: false,
+          start: '2026-12-21T21:00:00Z',
+          end: '2026-12-21T22:00:00Z',
+          startLocal: '2026-12-22T08:00',
+          endLocal: '2026-12-22T09:00',
+          zone: 'Australia/Sydney',
+          location: 'https://meet.example.com/q1-roadmap',
+          link: 'https://meet.example.com/q1-roadmap',
+          organizer: { email: 'alex@example.com', name: 'Alex Morgan' },
+          recurring: false,
+          guests: 4,
+          me: { email: 'alex@example.com', name: 'Alex Morgan' },
+          answer: null,
+          answeredAt: null,
+          answerable: false,
+          why: null,
+          event: 'roadmap-2026',
+          organised: 'roadmap-2026',
+          sequence: 0,
+          planned: {
+            summary: 'Q1 roadmap',
+            date: '2026-12-22',
+            start: '08:00',
+            end: '09:00',
+            zone: 'Australia/Sydney',
+            location: 'https://meet.example.com/q1-roadmap',
+            note: 'A first pass at what we ship in Q1. Bring one thing you would cut.',
+          },
+          guestAnswers: [
+            { email: 'noah@northwind.example', name: 'Noah Okafor', answer: 'accepted' },
+            { email: 'priya@northwind.example', name: 'Priya Raman', answer: 'tentative' },
+            { email: 'lena.vos@example.net', name: 'Lena Vos', answer: null },
+          ],
+        },
       },
     ],
   },

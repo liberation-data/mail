@@ -5,13 +5,31 @@
 //                   to the service through the app (app-protocol.cjs), as through Vite's proxy in development
 //   signIn()        { state: 'signed-in' | 'signed-out' | 'expired' | 'unknown', reason }: whether new mail can come in
 //   onSignIn(fn)    told of each change; returns an unsubscribe
+//   onOpenAccounts(fn)  Open Settings in the app's sign-in dialog: fn opens Settings at Accounts. Returns an unsubscribe
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
+//   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
 //   showLog()       shows the app's log file in the file manager
+//   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
 //                   you can read, and opens it in the system's app for its kind; { ok } or { error } in words
+//   addToCalendar(event)  an invitation sent from Mail (#238), or one answered yes or maybe (#289): the app fetches
+//                   its PUBLISH copy from the service and opens it with the system's calendar app, which offers to add
+//                   it; { ok } or { error } in words
+//   updates         new versions (updates.cjs), or null where Mail doesn't look for any (from source): { state(),
+//                   onState(fn), check(), setAutomatic(on), putAway(), restart() }
+//   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
+//                   (do-not-disturb.cjs)
+//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
+//                   didn't take, kept in the page's storage); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
+//                   (page-life.cjs)
+//   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
 //   window          a Desk HostWindow ({ minimize, zoom, close, state, onState }) for <MenuBar frame={…}>: the window
-//                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls
+//                   has no system title bar (desk issue), so the page's menu bar drags it and draws its controls; on a
+//                   Mac, for <Desktop frame={…}>, whose top drags it under the system's own controls (windowBar)
+//   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
+//                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');
 
 // What the app sends, alone: the event that carries it carries ipcRenderer.
@@ -43,14 +61,22 @@ window.addEventListener('focusout', () => setTimeout(focusMoved));
 let windowState = ipcRenderer.sendSync('mail:window-state') ?? { focused: true, zoomed: false, fullScreen: false };
 ipcRenderer.on('mail:window-state', (_event, state) => (windowState = state));
 
+// Asked once, then kept up to date by the app, as the window's state is.
+let updates = ipcRenderer.sendSync('mail:updates') ?? null;
+ipcRenderer.on('mail:updates', (_event, state) => (updates = state));
+const updatesDo = (what, value) => ipcRenderer.send('mail:updates-do', what, value);
+
 contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
   service: () => ipcRenderer.invoke('mail:service'),
   signIn: () => ipcRenderer.invoke('mail:sign-in'),
-  // Opens Google's sign-in page in the browser; gives {ok} or {error}.
-  startSignIn: () => ipcRenderer.invoke('mail:start-sign-in'),
+  // Opens Google's sign-in page in the browser; gives {ok} or {error}. With an account's id: to read its contacts too; with an address: to sign in to that.
+  startSignIn: (contacts, email) => ipcRenderer.invoke('mail:start-sign-in', contacts == null ? null : String(contacts), email == null ? null : String(email)),
+  // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
+  startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
   onSignIn: listener => hear('mail:sign-in', listener),
+  onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {
     publish: menus => {
       published = menus;
@@ -59,10 +85,34 @@ contextBridge.exposeInMainWorld('mailNative', {
     },
     onSelect: listener => hear('mail:menu', listener),
   },
+  quit: () => ipcRenderer.send('mail:quit'),
   showLog: () => ipcRenderer.send('mail:show-log'),
+  tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
-  // How many messages wait in the Outbox, so closing or quitting asks first.
-  outbox: count => ipcRenderer.send('mail:outbox', count),
+  addToCalendar: event => ipcRenderer.invoke('mail:add-to-calendar', String(event)),
+  updates: updates && {
+    state: () => updates,
+    onState: listener => hear('mail:updates', listener),
+    check: () => updatesDo('check'),
+    setAutomatic: on => updatesDo('automatic', on === true),
+    putAway: () => updatesDo('put-away'),
+    restart: () => updatesDo('restart'),
+  },
+  doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
+  // How many messages wait in the Outbox, and how many drafts are too large to save, so closing or quitting asks first.
+  outbox: (count, drafts) => ipcRenderer.send('mail:outbox', count, drafts),
+  lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
+  lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
+  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
+  // few seconds at most anyway.
+  onFlushDrafts: listener =>
+    hear('mail:flush-drafts', id => {
+      Promise.resolve()
+        .then(() => listener())
+        .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
+        .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
+    }),
+  swipeLog: process.argv.includes('--mail-swipe-log'),
   window: {
     minimize: () => ipcRenderer.send('mail:window', 'minimize'),
     zoom: () => ipcRenderer.send('mail:window', 'zoom'),

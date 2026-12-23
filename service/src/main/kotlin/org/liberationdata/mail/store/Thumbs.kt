@@ -338,11 +338,11 @@ object Thumbnailer {
  * Attachment (`thumbPath`, or `noThumb` when none can be made, so it isn't tried again).
  */
 class Thumbs(private val store: MailStore, private val files: ContentFiles, private val log: (String) -> Unit = {}) {
-    /** A file just saved, before its Attachment is: its thumbnail's path, or noThumb true; both null to try later. */
-    fun forNew(id: String, mimeType: String?, name: String?, path: Path?): Pair<String?, Boolean?> {
+    /** The thumbnail of a new file, [staged] with it at [path]: where it will be, or noThumb true; both null to try later. */
+    fun forNew(id: String, mimeType: String?, name: String?, path: Path?, staged: ContentFiles.Staging): Pair<String?, Boolean?> {
         if (path == null) return null to null
         return when (val t = Thumbnailer.thumbnail(path, mimeType, name)) {
-            is Drawn.Made -> files.saveThumb(id, t.value) to null
+            is Drawn.Made -> staged.thumb(id, t.value) to null
             Drawn.None -> null to true
             Drawn.Busy -> null to null
         }
@@ -359,32 +359,52 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
     }
 
     /**
-     * Saves a thumbnail and records it on its Attachment. One whose Attachment went meanwhile (its message deleted, its
-     * account signed out) is deleted again: what deleted it couldn't know of it. False then.
+     * Saves a thumbnail and records it on its Attachment. Not when that went meanwhile (its message deleted, its
+     * account signed out): false then.
      */
-    private fun record(id: String, jpeg: ByteArray): Boolean {
-        val rel = files.saveThumb(id, jpeg)
-        store.setThumb(id, rel)
-        if (store.attachment(id) != null) return true
-        files.delete(listOf(rel))
-        return false
+    private fun record(id: String, jpeg: ByteArray): Boolean = files.staging().use { staged ->
+        val rel = staged.thumb(id, jpeg)
+        store.alone {
+            if (store.attachment(id) == null) return@alone false
+            staged.keep { store.setThumb(id, rel) }
+            true
+        }
+    }
+
+    /**
+     * File [id], gone from the disk, and its thumbnail, are forgotten, to be fetched again as if they never had been: not
+     * if it has come again meanwhile.
+     */
+    fun forgetGone(id: String) = store.alone {
+        if (store.attachment(id)?.localPath?.let(files::file) == null) store.forgetFile(id)
     }
 
     /**
      * The files kept before thumbnails were made, newest first, [batch] at a time with [pauseMillis] between batches,
      * until none is left or [stop]: run once, in the background, at a low priority. A file whose kind has no
-     * thumbnail is only marked; one gone from disk is marked too. Returns how many thumbnails it made.
+     * thumbnail is only marked; one gone from disk is forgotten ([forgetGone]). Returns how many thumbnails it made.
      */
     fun backlog(stop: () -> Boolean = { false }, batch: Int = 10, pauseMillis: Long = 200): Int {
         var made = 0
-        while (!stop()) {
-            val todo = store.thumbsToMake(batch)
-            if (todo.isEmpty()) break
+        // Their ids read once, each batch read again by them (#298): asked for a batch at a time, every batch read every file.
+        val queue = ArrayDeque(store.thumbsToMake())
+        while (!stop() && queue.isNotEmpty()) {
+            val ids = List(minOf(batch, queue.size)) { queue.removeFirst() }
+            // Tried meanwhile (a file opened gets its thumbnail as it is fetched), or deleted: passed over.
+            val now = store.attachments(ids).associateBy { it.id }
+            val todo = ids.mapNotNull(now::get).filter { it.localPath != null && it.thumbPath == null && it.noThumb == null }
+            if (todo.isEmpty()) continue
             var progressed = false
+            val busy = ArrayList<String>()
             for (a in todo) {
                 if (stop()) break
                 val path = a.localPath?.let(files::file)
-                if (path == null || !Thumbnailer.drawable(a.mimeType, a.name)) {
+                if (path == null) {
+                    forgetGone(a.id)
+                    progressed = true
+                    continue
+                }
+                if (!Thumbnailer.drawable(a.mimeType, a.name)) {
                     store.markNoThumb(a.id)
                     progressed = true
                     continue
@@ -398,9 +418,11 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
                         store.markNoThumb(a.id)
                         progressed = true
                     }
-                    Drawn.Busy -> {}
+                    Drawn.Busy -> busy += a.id
                 }
             }
+            // Tried again first, as the newest left.
+            for (id in busy.asReversed()) queue.addFirst(id)
             // Every drawing thread is held by files that won't stop: the rest wait for the next start.
             if (!progressed) break
             if (pauseMillis > 0) Thread.sleep(pauseMillis)
@@ -413,7 +435,7 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 /**
  * Quick Look's drawn PDF pages, kept in memory up to [maxBytes] (the least recently shown let go first), so stepping
  * back and forth through a PDF doesn't draw its pages again. A file's pages never change, so its id and the page
- * number name one. Nothing here is on disk.
+ * number name one. A PDF to send has its thumbnail here too, as page -1 (#148). Nothing here is on disk.
  */
 class PageCache(private val maxBytes: Long = 32L * 1024 * 1024) {
     private val pages = LinkedHashMap<Pair<String, Int>, ByteArray>(16, 0.75f, true)

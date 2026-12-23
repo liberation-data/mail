@@ -2,6 +2,8 @@ package org.liberationdata.mail.api
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
+import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.accounts.AccountEntry
 import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Accounts
 import org.liberationdata.mail.accounts.MemorySecrets
@@ -13,8 +15,14 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.ImapSettings
+import org.liberationdata.mail.invites.MadeUpInvites
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
 import java.net.http.HttpClient
@@ -41,12 +49,20 @@ class ApiAccountsTest {
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
-        outboxFor = { _, _, _ -> Outbox { account, request -> sent += account to request; "sent1" } },
+        outboxFor = { _, _, _ ->
+            object : Outbox {
+                override fun send(account: String, request: SendRequest): String { sent += account to request; return "sent1" }
+                // Someone else's that Ada may send as, among what Gmail sends as for her.
+                override fun addresses(account: String) = super.addresses(account) + if (account == ada) setOf("manager@example.org") else emptySet()
+            }
+        },
     )
     private val ada = Ids.account("ada@example.org")
     private val bob = Ids.account("bob@example.org")
     private val port = ServerSocket(0).use { it.localPort }
-    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts)
+    /** How often the service was asked to stop. */
+    private val stops = java.util.concurrent.atomic.AtomicInteger()
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, stopService = { stops.incrementAndGet() })
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -64,6 +80,8 @@ class ApiAccountsTest {
         store.close()
         dir.deleteRecursively()
     }
+
+    private fun enc(s: String) = java.net.URLEncoder.encode(s, Charsets.UTF_8)
 
     private fun call(method: String, path: String, body: String? = null, withSecret: Boolean = true): Pair<Int, Map<String, Any?>> {
         val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
@@ -83,7 +101,178 @@ class ApiAccountsTest {
         assertEquals(listOf("ada@example.org", "bob@example.org"), body["mine"])
         assertEquals(2, body["total"])
         assertEquals(mapOf("ada@example.org" to 1, "bob@example.org" to 1), body["totals"])
+        // Through a thread of one account: every account's newer mail above it too.
+        @Suppress("UNCHECKED_CAST") val through = call("GET", "/api/threads?place=inbox&limit=1&through=${Ids.thread(ada, "t1")}").second["threads"] as List<Map<String, Any?>>
+        assertEquals(threads.map { it["id"] }, through.map { it["id"] })
         assertEquals(200, call("GET", "/api/threads/${Ids.thread(ada, "t1")}").first)
+    }
+
+    @Test
+    fun `a Gmail draft can't be asked about - to sign in again only when Google ended the sign-in, not when it is down (#364)`() {
+        var answer = 400 to "invalid_grant"
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/token") { ex ->
+                val bytes = """{"error":"${answer.second}"}""".toByteArray()
+                ex.sendResponseHeaders(answer.first, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        try {
+            val email = "cleo@example.org"
+            val cleo = Ids.account(email)
+            accounts.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("token", "at").put("client_id", "c").put("token_uri", "http://127.0.0.1:${google.address.port}/token").put("expiry", "2020-01-01T00:00:00Z")))
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
+            val id = enc(Ids.message(cleo, "m9"))
+            fun both() = listOf(call("GET", "/api/messages/$id/bcc"), call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000364/opened?from=$id"))
+            // By a version Mail has flagged since, too (#379): the one it is now is asked about.
+            store.noteDraftVersion(cleo, Ids.message(cleo, "m8"), Ids.message(cleo, "m9"))
+            assertEquals(502, call("GET", "/api/messages/${enc(Ids.message(cleo, "m8"))}/bcc").first)
+            // Not synced since: what is said comes of the asking itself.
+            assertEquals("signed-in", accounts.all().single { it.id == cleo }.state)
+            for (said in both()) assertEquals(502 to mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), said)
+            answer = 503 to "backend_error"
+            for (said in both()) assertEquals(502 to mapOf("error" to "Mail couldn't ask Gmail just now."), said)
+        } finally {
+            google.stop(0)
+        }
+    }
+
+    @Test
+    fun `a draft Mail can no longer copy, its sign-in turned down in the background, isn't asked about - it says to sign in again (#364)`() {
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/token") { ex ->
+                val bytes = """{"error":"invalid_grant"}""".toByteArray()
+                ex.sendResponseHeaders(400, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val email = "cleo@example.org"
+        val cleo = Ids.account(email)
+        // Syncing, as the app does, so its uploader stops at the refusal and asks its server nothing more.
+        val syncing = Accounts(
+            store, MemorySecrets(), AccountList(dir.resolve("syncing.json")), files, null,
+            gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        val itsPort = ServerSocket(0).use { it.localPort }
+        val its = ApiServer(store, null, itsPort, files = files, secret = secret, accounts = syncing).apply { start() }
+        try {
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("DRAFT"), "hi", 3000L, 100, "text/plain", mapOf("from" to email, "to" to "tess@example.com", "subject" to "Plans", "message-id" to "<m9@example.org>")))))
+            val from = Ids.message(cleo, "m9")
+            val id = "d0000000-0000-4000-8000-000000000365"
+            store.saveDraftIfNewer(DraftNode(id, rev = 1, account = cleo, kind = "new", route = "new", to = "tess@example.com", subject = "Plans", html = "<p>hi</p>", modifiedAt = 1L, adopt = from))
+            syncing.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("client_id", "c").put("token_uri", "http://127.0.0.1:${google.address.port}/token")))
+            val run = syncing.run(cleo)!!
+            val end = System.nanoTime() + 30_000_000_000
+            while (!(run.drafts!!.refused && run.state == "refused")) {
+                assertTrue(System.nanoTime() < end, "the sign-in wasn't found turned down")
+                Thread.sleep(20)
+            }
+            val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$itsPort/api/drafts/$id/opened?from=${enc(from)}")).build(), HttpResponse.BodyHandlers.ofString())
+            assertEquals(502, res.statusCode())
+            assertEquals(mapOf("error" to "Gmail no longer accepts Mail's sign-in. Sign in to $email again in Settings › Accounts.", "signIn" to true), json.readValue<Map<String, Any?>>(res.body()))
+        } finally {
+            its.stop()
+            syncing.runs().forEach { it.stop() }
+            google.stop(0)
+        }
+    }
+
+    @Test
+    fun `an account's aliases are the person's own, in the lists and among guests, but no other account's (#275)`() {
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net")) else it } }
+        assertEquals(listOf("ada@example.org", "bob@example.org", "ada.l@example.net"), call("GET", "/api/threads?place=inbox").second["mine"])
+        @Suppress("UNCHECKED_CAST") val views = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf(listOf("ada.l@example.net"), emptyList<String>()), views.map { it["aliases"] })
+        fun invite(sendId: String, from: String, to: String) = call("POST", "/api/send", json.writeValueAsString(mapOf(
+            "to" to to, "subject" to "", "text" to "", "html" to "", "sendId" to sendId, "account" to from,
+            "event" to mapOf("summary" to "Planning", "date" to "2026-12-22", "start" to "08:00", "end" to "09:00", "zone" to "Australia/Sydney"),
+        )))
+        val (status, body) = invite("aliases-000000-1", "ada@example.org", "Ada <Ada.L@example.net>")
+        assertEquals(400, status)
+        assertTrue("invite" in body["error"].toString(), body.toString())
+        assertTrue(sent.isEmpty())
+        assertEquals(200, invite("aliases-000000-2", "bob@example.org", "Ada <Ada.L@example.net>").first)
+        assertEquals("bob@example.org", Ids.emailOf(sent.single().first))
+        // Someone else's that Ada may send as is a guest.
+        assertEquals(200, invite("aliases-000000-3", "ada@example.org", "manager@example.org").first)
+    }
+
+    @Test
+    fun `an invitation to an account's alias is answered as the account's, where its provider's sending names no aliases (#275)`() {
+        val mid = Ids.message(ada, "m1")
+        val file = "$mid:a:0"
+        val text = MadeUpInvites.google.toByteArray()
+        store.saveContent(listOf(MailStore.Content(mid, Ids.thread(ada, "t1"), null, listOf(
+            AttachmentNode(file, mid, ada, Ids.thread(ada, "t1"), 1000, "0", null, "invite.ics", "text/calendar", text.size.toLong(), inline = false, listed = true, localPath = files.saveFile(file, text)),
+        ))))
+        @Suppress("UNCHECKED_CAST") fun invite() = call("GET", "/api/invites/${enc(mid)}").second["invite"] as Map<String, Any?>
+        assertEquals(false, invite()["answerable"])
+        AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.lovelace@example.org")) else it } }
+        assertEquals(true, invite()["answerable"])
+        assertEquals("ada.lovelace@example.org", (invite()["me"] as Map<*, *>)["email"])
+    }
+
+    @Test
+    fun `an IMAP account's other addresses are set by the person, the window told, and no other account's are (#275)`() {
+        val cy = "imap:cy@example.net"
+        AccountList(dir.resolve("accounts.json")).update { it + AccountEntry("cy@example.net", provider = "imap", imap = ImapSettings("other", null, "127.0.0.1", 1, "ssl", "127.0.0.1", 1, "ssl", "cy")) }
+        val told = Collections.synchronizedList(mutableListOf<Set<String>>())
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.ACCOUNTS) told += ids }
+        assertEquals(403, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["cy.b@example.net"]}""", withSecret = false).first)
+        val (status, view) = call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":[" Shop@Example.net","cy.b@example.net","CY@example.net","shop@example.net"]}""")
+        assertEquals(200, status)
+        // In their order, lower case, each once, its own left out.
+        assertEquals(listOf("shop@example.net", "cy.b@example.net"), view["aliases"])
+        assertEquals(listOf(setOf(cy)), told)
+        assertEquals(200, call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":["shop@example.net","cy.b@example.net"]}""").first)
+        assertEquals(1, told.size, "nothing changed")
+        assertTrue("shop@example.net" in call("GET", "/api/threads?place=inbox").second["mine"] as List<*>)
+        for (bad in listOf("""{"aliases":"shop@example.net"}""", """{"aliases":[1]}""", """{"aliases":["shop"]}""", """{"aliases":[${(1..51).joinToString(",") { "\"a$it@example.net\"" }}]}""")) {
+            assertEquals(400, call("PUT", "/api/accounts/${enc(cy)}", bad).first, bad.take(40))
+        }
+        assertEquals(listOf("shop@example.net", "cy.b@example.net"), accounts.aliasesOf(cy))
+        // Gmail says its own.
+        assertEquals(404, call("PUT", "/api/accounts/${enc(ada)}", """{"aliases":["ada.l@example.net"]}""").first)
+        assertEquals(emptyList<String>(), call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":[]}""").second["aliases"])
+        assertEquals(2, told.size)
+    }
+
+    @Test
+    fun `signing out of an account takes its people from who to write to`() {
+        store.saveFetched(bob, listOf(Mapping.parse(bob, GmailMessage("m2", "t2", listOf("INBOX"), "hi", 3000, 100, "text/plain", mapOf("from" to "Teo <teo@example.com>", "to" to "bob@example.org", "subject" to "Hi")))))
+        @Suppress("UNCHECKED_CAST") fun people() = (call("GET", "/api/people?q=te").second["people"] as List<Map<String, Any?>>).map { it["name"] }.toSet()
+        assertEquals(setOf<Any?>("Tess", "Teo"), people())
+        assertEquals(200, call("DELETE", "/api/accounts/$bob").first)
+        assertEquals(setOf<Any?>("Tess"), people())
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `threads of one time across a page's end are each listed once, in one order, every account's together`() {
+        for (a in listOf(ada, bob)) store.saveFetched(a, (1..7).map { i ->
+            Mapping.parse(a, GmailMessage("s$i", "s$i", listOf("INBOX", "STARRED"), "s", if (i < 7) 9000L else 8999L, 100, "text/plain", mapOf("from" to "news@example.org", "to" to "x@example.com", "subject" to "S $i")))
+        })
+        fun ids(body: Map<String, Any?>) = (body["threads"] as List<Map<String, Any?>>).map { it["id"] as String }
+        for (place in listOf("inbox", "flagged")) {
+            val whole = ids(call("GET", "/api/threads?place=$place").second)
+            // Of one time, the greatest id first.
+            assertEquals(listOf(ada, bob).flatMap { a -> (1..6).map { Ids.thread(a, "s$it") } }.sortedDescending(), whole.take(12))
+            for (limit in 1..5) {
+                val seen = mutableListOf<String>()
+                var next: String? = null
+                do {
+                    val body = call("GET", "/api/threads?place=$place&limit=$limit" + (next?.let { "&before=${enc(it)}" } ?: "")).second
+                    seen += ids(body)
+                    next = body["next"]?.toString()
+                } while (next != null)
+                assertEquals(whole, seen, "$place, $limit at a time")
+            }
+        }
+        // A time alone, as before: every thread older than it. Anything else is turned down.
+        assertEquals(setOf(Ids.thread(ada, "s7"), Ids.thread(bob, "s7")), ids(call("GET", "/api/threads?place=flagged&before=9000").second).toSet())
+        for (bad in listOf("soon", "soon:x", "9000:")) assertEquals(400, call("GET", "/api/threads?place=inbox&before=$bad").first, bad)
     }
 
     @Test
@@ -97,12 +286,38 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `the light status says each account's sign-in, as the list does, for the app to read rather than an error's words`() {
+        @Suppress("UNCHECKED_CAST")
+        val each = call("GET", "/api/sync/status?light=1").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("ada@example.org" to "signed-in", "bob@example.org" to "signed-in"), each.map { it["account"] to it["state"] })
+    }
+
+    @Test
     fun `changing accounts needs the app's secret`() {
         assertEquals(403, call("POST", "/api/accounts/sign-in", withSecret = false).first)
         assertEquals(403, call("PUT", "/api/accounts/$ada", """{"name":"Ada"}""", withSecret = false).first)
         assertEquals(403, call("DELETE", "/api/accounts/$ada", withSecret = false).first)
         assertEquals(2, accounts.all().size)
         assertNull(accounts.nameOf("ada@example.org"))
+    }
+
+    @Test
+    fun `Get new mail needs the app's secret, and says nothing failed when none is syncing`() {
+        assertEquals(403, call("POST", "/api/sync", withSecret = false).first)
+        assertEquals(200 to mapOf<String, Any?>("failed" to emptyList<Any>()), call("POST", "/api/sync"))
+        assertEquals(404, call("GET", "/api/sync").first)
+    }
+
+    @Test
+    fun `the service stops when the app asks, with its secret (#483)`() {
+        assertEquals(403, call("POST", "/api/stop", withSecret = false).first)
+        assertEquals(0, stops.get())
+        assertEquals(202, call("POST", "/api/stop").first)
+        // Answered first, stopped after.
+        val until = System.nanoTime() + 5_000_000_000
+        while (stops.get() == 0 && System.nanoTime() < until) Thread.sleep(5)
+        assertEquals(1, stops.get())
+        assertEquals(404, call("GET", "/api/stop").first)
     }
 
     @Test
@@ -132,6 +347,42 @@ class ApiAccountsTest {
         assertEquals(400, status)
         assertTrue("isn't signed in to eve@example.org" in body["error"] as String)
         assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `sends from an alias, or someone else's address the account may send as, and from no other (#275)`() {
+        AccountList(dir.resolve("accounts.json")).update { all ->
+            all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net"), sendsAs = listOf("manager@example.org")) else it } +
+                AccountEntry("mo@example.net", provider = "microsoft", aliases = listOf("mo.b@example.net"))
+        }
+        @Suppress("UNCHECKED_CAST") val views = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
+        assertEquals(listOf("manager@example.org"), views.first()["sendsAs"])
+        fun send(account: String, from: String?) = call("POST", "/api/send", json.writeValueAsString(mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "0b5b1a52-6c6e-4c1f", "account" to account, "fromAddress" to from)))
+        for ((from, goes) in listOf("Ada.L@example.net" to "ada.l@example.net", "manager@example.org" to "manager@example.org", "Ada@example.org" to null, "" to null, null to null)) {
+            assertEquals(200, send("ada@example.org", from).first, from)
+            assertEquals(ada to goes, sent.last().let { it.first to it.second.fromAddress })
+        }
+        val before = sent.size
+        for ((account, from) in listOf("bob@example.org" to "ada.l@example.net", "ada@example.org" to "eve@example.org", "ada@example.org" to "bob@example.org")) {
+            val (status, body) = send(account, from)
+            assertEquals(400, status)
+            assertEquals("$account doesn’t have $from as another address to send from now. Choose another in From.", body["error"])
+        }
+        assertEquals(before, sent.size)
+        // An earlier try may have gone, before the alias was taken away: not said to be unsent.
+        val (status, body) = call("POST", "/api/send", json.writeValueAsString(mapOf("to" to "tess@example.com", "subject" to "Hi", "text" to "Hi", "html" to "<p>Hi</p>", "sendId" to "0b5b1a52-6c6e-4c20", "account" to "ada@example.org", "fromAddress" to "gone@example.net", "retry" to true)))
+        assertEquals(400 to true, status to body["uncertain"])
+        assertTrue("nothing was sent" !in body["error"].toString(), body.toString())
+        // Exchange may put the main address in its place (#317).
+        assertEquals(emptySet(), accounts.sendsFrom("microsoft:mo@example.net"))
+    }
+
+    @Test
+    fun `a draft keeps the address it goes from, and one from the account's own keeps none (#275)`() {
+        fun keep(rev: Int, from: String?) = call("PUT", "/api/drafts/d0000000-0000-4000-8000-000000000001", json.writeValueAsString(mapOf("id" to "d0000000-0000-4000-8000-000000000001", "rev" to rev, "kind" to "new", "route" to "new", "account" to "ada@example.org", "subject" to "Hi", "fromAddress" to from))).second["fromAddress"]
+        assertEquals("ada.l@example.net", keep(1, "Ada.L@example.net"))
+        assertEquals(null, keep(2, "ada@example.org"))
+        assertEquals(null, keep(3, null))
     }
 
     @Test

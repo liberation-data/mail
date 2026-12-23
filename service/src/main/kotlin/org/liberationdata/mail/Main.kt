@@ -3,9 +3,17 @@ package org.liberationdata.mail
 import org.liberationdata.mail.pictures.HttpCrlFetcher
 import org.liberationdata.mail.pictures.HttpsMarkFetcher
 import org.liberationdata.mail.pictures.SystemTxtResolver
+import org.liberationdata.mail.accounts.Keyring
+import org.liberationdata.mail.accounts.elsewhere
 import org.liberationdata.mail.accounts.openSecrets
 
-import org.liberationdata.mail.accounts.oauthClientAt
+import org.liberationdata.mail.accounts.findOAuthClient
+import org.liberationdata.mail.accounts.findMicrosoftClient
+import org.liberationdata.mail.accounts.microsoftClientFiles
+import org.liberationdata.mail.accounts.MicrosoftSignIn
+import org.liberationdata.mail.accounts.OnlineAccounts
+import org.liberationdata.mail.graph.GraphClient
+import org.liberationdata.mail.accounts.oauthClientFiles
 
 import org.liberationdata.mail.accounts.GoogleSignIn
 
@@ -17,6 +25,7 @@ import org.liberationdata.mail.accounts.GoogleRevoke
 
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
+import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.models.FornaxModels
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
@@ -35,6 +44,7 @@ import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.SnippetRepair
+import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
@@ -63,7 +73,8 @@ import kotlin.system.exitProcess
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
  * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
- * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (quota units a second, 35) and
+ * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
+ * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
  * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). The models run in a separate
  * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
@@ -72,8 +83,10 @@ import kotlin.system.exitProcess
 private val home: Path = Path.of(System.getProperty("user.home"))
 private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
 private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
-/** Mail's OAuth client with Google, for signing in from the app: Google's client_secret.json for a desktop client. */
-private val clientFile: Path = System.getenv("MAIL_OAUTH_CLIENT")?.let(Path::of) ?: home.resolve(".config/mail/client_secret.json")
+/** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
+private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
+/** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */
+private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home)
 
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
@@ -123,10 +136,16 @@ fun main(args: Array<String>) {
             // and the passes below, wait until they are out (issue #37).
             val firstPages = FirstPages()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
+            val list = AccountList(dataDir.resolve("accounts.json"))
+            // A file only when the sign-ins Mail lists aren't in a keyring: while they are, a sign-in waits for that keyring too.
+            val keyring = Keyring({ openSecrets(dataDir.resolve("sign-ins.json"), ::say) { list.elsewhere(it) } })
+            // On Linux it may wait for the person, so it is opened once the service answers (startAll, below). Elsewhere, and
+            // where a file is asked for, it answers at once.
+            if (System.getProperty("os.name") != "Linux" || System.getenv("MAIL_SECRETS") == "file") keyring.open()
             val accounts = Accounts(
                 store = store,
-                secrets = openSecrets(dataDir.resolve("sign-ins.json"), ::say),
-                list = AccountList(dataDir.resolve("accounts.json")),
+                secrets = keyring,
+                list = list,
                 preferences = preferences,
                 revoke = GoogleRevoke(),
                 // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS, their CAs'
@@ -137,12 +156,18 @@ fun main(args: Array<String>) {
                 files = files,
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },
-                signIn = oauthClientAt(clientFile, ::say)?.let { GoogleSignIn(it) },
+                signIn = findOAuthClient(clientFiles, ::say)?.let { GoogleSignIn(it) },
+                microsoft = findMicrosoftClient(microsoftFiles, ::say)?.let { MicrosoftSignIn(it) },
+                graphFor = { GraphClient(OAuthToken(it, keepAccess = false), log = ::say) },
                 concurrency = concurrency,
                 everyMillis = every,
                 sync = "--no-sync" !in opts,
                 log = ::say,
                 firstPages = firstPages,
+                // iCloud's, Zoho's and Google's address books, read only, once the window's first pages are out (#163, #178).
+                addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
+                // Never where a file is asked for: tests, which don't reach the person's own accounts.
+                gnome = if (System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file") OnlineAccounts() else null,
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -151,7 +176,9 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages)
+            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
+                // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
+                stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
             say("Mail service on http://127.0.0.1:$port/api/")
             // While the app opens its window: the Inbox's first page read once, so the window's own isn't the first.
@@ -167,6 +194,45 @@ fun main(args: Array<String>) {
                 }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
             }
+            // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
+            // Once made, checked at each start against the threads, which a Mail from before them may have changed.
+            Thread.ofPlatform().daemon().name("listings").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepListings().takeIf { it > 0 }?.let { say("Listed $it threads in their places") }
+                }.onFailure { say("Listing threads in their places stopped: ${it.javaClass.simpleName}") }
+            }
+            // Who is in the mail, for Compose's suggestions (#152).
+            Thread.ofPlatform().daemon().name("people-first").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    api.warmPeople()
+                }.onFailure { say("Reading who is in the mail stopped: ${it.javaClass.simpleName}") }
+            }
+            // Who each thread's mail is from and to, counted by address, for a store from before them (#360): made once,
+            // in the background; till then the suggestions read every message. Once made, checked at each start.
+            Thread.ofPlatform().daemon().name("people").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepPeople().takeIf { it > 0 }?.let { say("Counted who $it threads are from and to") }
+                }.onFailure { say("Counting who the mail is from and to stopped: ${it.javaClass.simpleName}") }
+            }
+            // What the sync's own reads find, for a store from before it was kept (#362): made once, in the background; till
+            // then each round reads every message of the account, as before. Once made, checked at each start.
+            Thread.ofPlatform().daemon().name("reads").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepReads().takeIf { it > 0 }?.let { say("Kept what the sync reads for $it threads") }
+                }.onFailure { say("Keeping what the sync reads stopped: ${it.javaClass.simpleName}") }
+            }
+            // When each message and file is from, for a store from before they were found by it (#361): made once, in the
+            // background; till then a search with no words reads all of an account's. Checked at each start.
+            Thread.ofPlatform().daemon().name("time-spans").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
+                }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {
@@ -175,9 +241,26 @@ fun main(args: Array<String>) {
                     Thumbs(store, files, ::say).backlog()
                 }.onFailure { say("Thumbnails for files kept before stopped: ${it.javaClass.simpleName}") }
             }
+            // Files to send that no draft or message names any more, removed a day after: at start, once it is over, and daily.
+            Thread.ofPlatform().daemon().name("outgoing-sweep").priority(Thread.MIN_PRIORITY).start {
+                Thread.sleep(120_000)
+                while (true) {
+                    runCatching { accounts.outgoing.sweep() }
+                        .onSuccess { if (it > 0) say("Removed $it files that were attached and no longer are") }
+                        .onFailure { say("Removing files no longer attached stopped: ${it.javaClass.simpleName}") }
+                    Thread.sleep(24 * 60 * 60_000L)
+                }
+            }
+            // Received mail's files that a crash left and the store doesn't know: once, when those of the last run are old enough to go.
+            Thread.ofPlatform().daemon().name("file-sweep").priority(Thread.MIN_PRIORITY).start {
+                Thread.sleep(FileSweep.AGE.plusMinutes(5).toMillis())
+                accounts.sweepFiles(atStart = true)
+            }
             // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {
+                // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
+                runCatching { accounts.flushDrafts(3_000) }
                 watch.close()
                 modelWork.close()
             })
@@ -221,7 +304,7 @@ private fun printCounts(store: MailStore, account: String?) {
     val stored = store.stored(account)
     val c = stored.counts
     say("Mailbox: ${a?.messagesTotal} messages, ${a?.threadsTotal} threads; phase ${a?.phase}, historyId ${a?.historyId}")
-    say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels, ${c.edges} relationships")
+    say("Stored: ${c.messages} messages (${c.fetched} fetched), ${c.threads} threads, ${c.people} people, ${c.labels} labels")
     say("Places: ${stored.places}")
     val cc = stored.content
     say("Bodies: ${cc.bodies} stored, ${cc.waiting} to fetch, ${cc.bodyless} with none; attachments: ${cc.attachments} (${cc.listed} listed), ${cc.files} files on disk")

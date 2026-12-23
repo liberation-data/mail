@@ -1,6 +1,7 @@
 package org.liberationdata.mail.gmail
 
 import java.nio.charset.StandardCharsets
+import java.nio.file.Path
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Base64
@@ -16,7 +17,12 @@ import java.util.UUID
  * Every header value is made safe here, not by the caller: line breaks are taken out (a value can't add a header),
  * and words outside ASCII are RFC 2047 encoded words. Lists and encoded words are folded, one item a line, so no line
  * passes RFC 5322's 998 characters however long the thread or the subject. Both bodies go base64, so no line of them can be read as a
- * MIME boundary, whatever was typed.
+ * MIME boundary, whatever was typed. With files (#137) that same multipart/alternative is the first part of a
+ * multipart/mixed, the files after it ([Outgoing.written]); without any, the message is what it was before files. An
+ * answer to an invitation (#227) has a third form, its calendar part, last: `text/calendar; method=REPLY`, as RFC 6047
+ * has iTIP go by mail, and as Apple Mail and Outlook send it. An invitation sent from Mail (#238) is the same with
+ * `method=REQUEST`, and its calendar part attached as invite.ics as well, as Google's are: the alternative and that file
+ * are then a multipart/mixed, before any other file.
  */
 
 data class OutgoingMessage(
@@ -29,11 +35,43 @@ data class OutgoingMessage(
     /** The Message-ID of the message replied to, and its References: for a reply, so it stays in its conversation. */
     val inReplyTo: String? = null,
     val references: List<String> = emptyList(),
-    /** This message's own Message-ID ([Outgoing.messageIdFor]): how a send whose answer was lost is found again. */
+    /** This message's own Message-ID ([Outgoing.messageIdFor]): how a send whose answer was lost is found again, on IMAP. */
     val messageId: String? = null,
+    /** Sent through Gmail, which gives a message another Message-ID (#151): the send id, in [Outgoing.SEND_ID], to find it by. */
+    val sendId: String? = null,
+    /** A draft's copy: which version of it this is, in [Outgoing.DRAFT_VERSION] (#388). */
+    val draftVersion: String? = null,
+    /**
+     * Who it goes to unseen (#254). Written as a Bcc header only where nobody it goes to can read it: a draft's copy in the
+     * account's Drafts (#43); a message handed to Gmail or Outlook, which take its recipients from its headers and take the
+     * Bcc header out of what they deliver, keeping it in the sender's own copy in Sent; and the copy an IMAP account's Sent
+     * is given ([Outgoing.written] with `bcc` true). What goes over SMTP never carries it (`bcc` false): there the Bcc
+     * people are the envelope's alone, as for every SMTP client.
+     */
+    val bcc: List<Address> = emptyList(),
+    /** A draft's copy (#43): it may have no one to go to yet. */
+    val draft: Boolean = false,
+    /** The files on it, in order ([Outgoing.written]). */
+    val files: List<OutgoingFile> = emptyList(),
+    /** An iTIP message's iCalendar (#227, #238): a third part of the alternative, `text/calendar; method=<calendarMethod>` (RFC 6047). */
+    val calendar: String? = null,
+    /** REPLY, REQUEST or CANCEL: the calendar part's METHOD, which its Content-Type repeats. */
+    val calendarMethod: String = "REPLY",
+    /** The calendar part attached as invite.ics too (`application/ics`), as Google's invitations carry it. */
+    val calendarFile: Boolean = false,
 )
 
-/** The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. */
+/** A file to send: what Mail recorded of it as it was attached, and where its bytes are ([org.liberationdata.mail.store.OutgoingFiles]). */
+data class OutgoingFile(val name: String, val type: String, val charset: String?, val size: Long, val sha256: String, val path: Path) {
+    /** Said when its bytes aren't there as they were recorded: the message is never sent without it, nor with others. */
+    val gone: String get() = "“$name” isn't on this computer any more, or has changed since it was attached, so nothing was sent. Remove it and attach it again."
+}
+
+/**
+ * The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. Compose
+ * mirrors this rule (src/addresses.ts) to say which entry isn't an address before its window closes: a change here
+ * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest).
+ */
 object Addresses {
     private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$""")
 
@@ -52,44 +90,170 @@ object Addresses {
         }
         return seen.values.toList()
     }
+
+    /**
+     * A draft's field as typed, for its copy in the account's Drafts (#43): the entries that are addresses, each once;
+     * one half typed is left out of the copy (the draft keeps it as typed).
+     */
+    fun lenient(field: String): List<Address> {
+        val seen = LinkedHashMap<String, Address>()
+        for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
+            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: continue
+            seen.putIfAbsent(a.email, a)
+        }
+        return seen.values.toList()
+    }
+
+    /** Whether [field] holds something that isn't an address (yet), which [lenient] leaves out. */
+    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.isFailure
 }
 
 object Outgoing {
+    /**
+     * The header a message sent through Gmail carries its send id in: a random id made for that message alone, which says
+     * nothing of the person, the computer or the app to whoever gets it, and no more than the Message-ID made from it would.
+     */
+    const val SEND_ID = "X-Send-ID"
+
+    /**
+     * The header a draft's copy on IMAP says in which version of it it is: a random id made for that one, as [SEND_ID] is.
+     * Told by it from another app's edit of the draft, which may keep its Message-ID.
+     */
+    const val DRAFT_VERSION = "X-Draft-Version"
+
     /** The Message-ID a message sent with [sendId] carries, at the sender's own domain. */
     fun messageIdFor(sendId: String, from: String): String = "<$sendId.mail@${from.substringAfter('@')}>"
     private val RFC_1123 = DateTimeFormatter.ofPattern("EEE, d MMM yyyy HH:mm:ss Z", Locale.ROOT)
 
-    /** The message as RFC 5322 text, CRLF line ends. [boundary] and [date] are fixed by tests; made up otherwise. */
-    fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID()): String {
-        require(m.to.isNotEmpty() || m.cc.isNotEmpty()) { "a message needs someone to go to" }
-        // Checked here too, so no caller can put a line break or a second address into From, To or Cc.
-        (listOf(m.from) + m.to + m.cc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
+    /**
+     * The Message-ID of a draft's copy in [from]'s Drafts (#43): new for each copy made, kept through its replacements,
+     * so a copy whose answer was lost is found by it, and the sync knows the copy for Mail's own.
+     */
+    fun draftMessageId(from: String): String = "<d-${UUID.randomUUID()}.mail@${from.substringAfter('@')}>"
+
+    /** The message as RFC 5322 text, CRLF line ends: one without files. [boundary] and [date] are fixed by tests; made up otherwise. */
+    fun rfc5322(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID(), bcc: Boolean = true): String {
+        require(m.files.isEmpty()) { "a message with files is written by written()" }
+        if (m.calendarFile) {
+            val outer = "files-$boundary"
+            return headers(m, date, mixedType(outer), bcc) + "--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer) + "--$outer--\r\n"
+        }
+        return headers(m, date, alternativeType(boundary), bcc) + alternative(m, boundary)
+    }
+
+    private fun mixedType(outer: String) = "multipart/mixed; boundary=\"$outer\""
+
+    /** The calendar part again, as the file invite.ics, after [outer]'s boundary; nothing without one. */
+    private fun icsFile(m: OutgoingMessage, outer: String): String {
+        val cal = m.calendar?.takeIf { m.calendarFile } ?: return ""
+        return "--$outer\r\nContent-Type: application/ics; name=\"invite.ics\"\r\nContent-Transfer-Encoding: base64\r\n" +
+            "Content-Disposition: attachment; filename=\"invite.ics\"\r\n\r\n" + base64Lines(cal)
+    }
+
+    /**
+     * The message as it is sent, its files read from the disk as it goes: without files, [rfc5322]'s bytes; with them, a
+     * multipart/mixed of the same multipart/alternative and each file, in order.
+     *
+     * A file goes as an attachment, base64. Its name is in Content-Disposition as RFC 2231 has it, in pieces when long,
+     * and in Content-Type as RFC 2047 words, which RFC 2047 doesn't allow there but mail apps that don't read the first
+     * do; a short plain ASCII name is written as it is in both. Its type is Mail's own ([org.liberationdata.mail.store.FileKind.typeOf]):
+     * text that isn't UTF-8, or a message kept as a file (which RFC 2046 doesn't let be base64), goes as plain bytes, so
+     * nothing on the way converts it; its name still says what it is.
+     *
+     * [bcc]: whether [OutgoingMessage.bcc] is written as a header. False for what goes over SMTP, whose Bcc people are
+     * the envelope's alone; otherwise the same bytes, so the two differ by that header only.
+     */
+    fun written(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now(), boundary: String = "mail-" + UUID.randomUUID(), bcc: Boolean = true): WrittenMail {
+        fun bytes(s: String) = s.toByteArray(StandardCharsets.UTF_8)
+        if (m.files.isEmpty() && !m.calendarFile) return WrittenMail(bytes(headers(m, date, alternativeType(boundary), bcc)), listOf(bytes(alternative(m, boundary))))
+        val outer = "files-$boundary"
+        return WrittenMail(
+            bytes(headers(m, date, mixedType(outer), bcc)),
+            buildList {
+                add(bytes("--$outer\r\nContent-Type: ${alternativeType(boundary)}\r\n\r\n" + alternative(m, boundary) + icsFile(m, outer)))
+                for (f in m.files) {
+                    // An empty file still has its (empty) line, so the boundary after it stands on a line of its own.
+                    add(bytes("--$outer\r\n" + fileHeaders(f) + "\r\n\r\n" + if (f.size == 0L) "\r\n" else ""))
+                    add(f)
+                }
+                add(bytes("--$outer--\r\n"))
+            },
+        )
+    }
+
+    private fun alternativeType(boundary: String) = "multipart/alternative; boundary=\"$boundary\""
+
+    private fun fileHeaders(f: OutgoingFile): String {
+        val type = when {
+            f.type.startsWith("text/") -> if (f.charset != null) "${f.type}; charset=${f.charset}" else BYTES
+            f.type.startsWith("message/") || f.type.startsWith("multipart/") -> BYTES
+            else -> f.type
+        }
+        val name = oneLine(f.name)
+        val simple = ascii(name) && name.length <= 60 && name.none { it == '"' || it == '\\' } && "=?" !in name
+        return "Content-Type: $type;\r\n name=\"${if (simple) name else encoded(name, 39)}\"\r\n" +
+            "Content-Transfer-Encoding: base64\r\n" +
+            "Content-Disposition: attachment;\r\n ${if (simple) "filename=\"$name\"" else rfc2231("filename", name)}"
+    }
+
+    private const val BYTES = "application/octet-stream"
+
+    /** A parameter as RFC 2231 writes it: percent-encoded UTF-8, in numbered pieces of a line each, split between characters. */
+    private fun rfc2231(parameter: String, value: String): String {
+        val pieces = mutableListOf(StringBuilder())
+        for (cp in value.codePoints()) {
+            val c = String(Character.toChars(cp)).toByteArray(StandardCharsets.UTF_8)
+                .joinToString("") { b -> (b.toInt() and 0xff).let { if (it < 0x80 && (Character.isLetterOrDigit(it) || it.toChar() in "-._")) it.toChar().toString() else "%%%02X".format(it) } }
+            if (pieces.last().length + c.length > 54) pieces += StringBuilder()
+            pieces.last().append(c)
+        }
+        if (pieces.size == 1) return "$parameter*=UTF-8''${pieces[0]}"
+        return pieces.withIndex().joinToString(";\r\n ") { (i, p) -> "$parameter*$i*=${if (i == 0) "UTF-8''" else ""}$p" }
+    }
+
+    /** The header lines and the empty line after them, with [contentType] the whole message's. */
+    private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String, bcc: Boolean): String {
+        require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty() || m.bcc.isNotEmpty()) { "a message needs someone to go to" }
+        // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
+        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.valid(it.email)) { "not an email address: ${it.email}" } }
         val headers = buildList {
             add("From: ${address(m.from)}")
             if (m.to.isNotEmpty()) add("To: ${m.to.joinToString(",\r\n ") { address(it) }}")
             if (m.cc.isNotEmpty()) add("Cc: ${m.cc.joinToString(",\r\n ") { address(it) }}")
+            if (bcc && m.bcc.isNotEmpty()) add("Bcc: ${m.bcc.joinToString(",\r\n ") { address(it) }}")
             add("Subject: ${words(m.subject)}")
             add("Date: ${RFC_1123.format(date)}")
             m.messageId?.let { messageId(it) }?.let { add("Message-ID: $it") }
+            m.sendId?.let {
+                require(it.length <= 64 && it.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' }) { "not a send id" }
+                add("$SEND_ID: $it")
+            }
+            m.draftVersion?.let { add("$DRAFT_VERSION: ${UUID.fromString(it)}") }
             m.inReplyTo?.let { messageId(it) }?.let { add("In-Reply-To: $it") }
             val refs = (m.references.mapNotNull { messageId(it) } + listOfNotNull(m.inReplyTo?.let { messageId(it) })).distinct()
             if (refs.isNotEmpty()) add("References: ${refs.joinToString("\r\n ")}")
             add("MIME-Version: 1.0")
-            add("Content-Type: multipart/alternative; boundary=\"$boundary\"")
+            add("Content-Type: $contentType")
         }
-        val body = buildString {
-            for ((type, content) in listOf("text/plain" to m.text, "text/html" to m.html)) {
-                append("--$boundary\r\n")
-                append("Content-Type: $type; charset=UTF-8\r\n")
-                append("Content-Transfer-Encoding: base64\r\n\r\n")
-                append(base64Lines(content))
-            }
-            append("--$boundary--\r\n")
-        }
-        return headers.joinToString("\r\n") + "\r\n\r\n" + body
+        return headers.joinToString("\r\n") + "\r\n\r\n"
     }
 
-    /** For messages.send's `raw`: the whole message, base64url. */
+    /** Both forms of the body, between [boundary]s. */
+    private fun alternative(m: OutgoingMessage, boundary: String): String = buildString {
+        val parts = listOf("text/plain" to m.text, "text/html" to m.html) + listOfNotNull(m.calendar?.let { "text/calendar" to it })
+        for ((type, content) in parts) {
+            append("--$boundary\r\n")
+            append("Content-Type: $type; charset=UTF-8${if (type == "text/calendar") "; method=${method(m.calendarMethod)}" else ""}\r\n")
+            append("Content-Transfer-Encoding: base64\r\n\r\n")
+            append(base64Lines(content))
+        }
+        append("--$boundary--\r\n")
+    }
+
+    /** A calendar part's METHOD for its Content-Type: one of iTIP's that Mail sends, nothing else. */
+    private fun method(m: String): String = m.takeIf { it in setOf("REPLY", "REQUEST", "CANCEL") } ?: throw IllegalArgumentException("not a method Mail sends")
+
+    /** The whole message, base64url, as Gmail's `raw` takes it: one without files. */
     fun raw(m: OutgoingMessage, date: ZonedDateTime = ZonedDateTime.now()): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(rfc5322(m, date).toByteArray(StandardCharsets.UTF_8))
 
@@ -100,7 +264,7 @@ object Outgoing {
     }
 
     /** A Message-ID as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
-    private fun messageId(id: String): String? {
+    internal fun messageId(id: String): String? {
         val bare = oneLine(id).trim().removePrefix("<").removeSuffix(">")
         return if (bare.isNotEmpty() && bare.length <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
     }
@@ -118,15 +282,15 @@ object Outgoing {
 
     private fun ascii(s: String) = s.all { it.code in 0x20..0x7e }
 
-    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one. */
-    private fun encoded(s: String): String {
+    /** RFC 2047 encoded words, each short enough for a header line, split between characters, never inside one: [most] bytes of the text in each. */
+    private fun encoded(s: String, most: Int = 45): String {
         val chunks = mutableListOf<String>()
         val cur = StringBuilder()
         var i = 0
         while (i < s.length) {
             val cp = s.codePointAt(i)
             val ch = String(Character.toChars(cp))
-            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > 45) {
+            if ((cur.toString() + ch).toByteArray(StandardCharsets.UTF_8).size > most) {
                 chunks += cur.toString()
                 cur.clear()
             }

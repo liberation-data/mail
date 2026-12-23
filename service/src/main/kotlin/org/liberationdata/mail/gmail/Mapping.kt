@@ -7,20 +7,20 @@ import org.liberationdata.mail.store.Subjects
 
 /** Ids in the store: the provider's own, namespaced by account, as docs/ARCHITECTURE.md says. */
 object Ids {
-    /** The providers an account id can name: Gmail's API, or an IMAP server (Zoho Mail, iCloud Mail, any other). */
-    val PROVIDERS = setOf("gmail", "imap")
+    /** The providers an account id can name: Gmail's API, an IMAP server (Zoho Mail, iCloud Mail, any other), or Microsoft Graph. */
+    val PROVIDERS = setOf("gmail", "imap", "microsoft")
 
-    /** An account's id: `<provider>:<address>`, so `gmail:ada@example.org` or `imap:ada@example.org`. */
+    /** An account's id: `<provider>:<address>`, so `gmail:ada@example.org`, `imap:ada@example.org` or `microsoft:ada@example.org`. */
     fun account(email: String, provider: String = "gmail"): String {
         require(provider in PROVIDERS) { "Unknown provider" }
         return "$provider:${email.lowercase()}"
     }
     /** The address of an account id ([account]'s reverse). */
     fun emailOf(account: String) = account.substringAfter(':')
-    /** The provider of an account id: `gmail` or `imap`. */
+    /** The provider of an account id: `gmail`, `imap` or `microsoft`. */
     fun providerOf(account: String) = account.substringBefore(':')
     /** The account a message, thread or file id belongs to: everything before its `:m:`, `:t:` or `:l:`. */
-    fun accountOf(id: String): String? = Regex("^((?:gmail|imap):[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
+    fun accountOf(id: String): String? = Regex("^((?:gmail|imap|microsoft):[^:]+):[mtl]:").find(id)?.groupValues?.get(1)
     fun message(account: String, providerId: String) = "$account:m:$providerId"
     fun thread(account: String, providerId: String) = "$account:t:$providerId"
     fun label(account: String, providerId: String) = "$account:l:$providerId"
@@ -38,6 +38,12 @@ data class ParsedMessage(
 }
 
 object Mapping {
+    /** What [header] (a To or Cc) calls each of [emails], in their order: empty for one it gives no name, or doesn't hold. */
+    fun names(emails: List<String>, header: String?): List<String> {
+        val given = Headers.addresses(header).associate { it.email to it.name.orEmpty() }
+        return emails.map { given[it].orEmpty() }
+    }
+
     /**
      * The From domain [m] passed DMARC for, by Gmail's own Authentication-Results ([AuthResults]); null for mail the
      * user sent or drafted (Gmail adds none to those, so the topmost would be one that came with the message) and for
@@ -52,6 +58,7 @@ object Mapping {
         val from = Headers.addresses(m.headers["from"]).firstOrNull()
         val to = Headers.addresses(m.headers["to"])
         val cc = Headers.addresses(m.headers["cc"])
+        val replyTo = Headers.addresses(m.headers["reply-to"])
         val node = MessageNode(
             id = Ids.message(account, m.id),
             account = account,
@@ -69,6 +76,9 @@ object Mapping {
             fromName = from?.name,
             toEmails = to.map { it.email },
             ccEmails = cc.map { it.email },
+            toNames = to.map { it.name.orEmpty() },
+            ccNames = cc.map { it.name.orEmpty() },
+            replyToEmails = replyTo.map { it.email }.ifEmpty { null },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
             dmarcDomain = dmarcDomain(account, m, from),
@@ -87,10 +97,11 @@ const val MAX_REFERENCES = 50
 fun MessageNode.withThreading(headers: Map<String, String>): MessageNode {
     val all = Headers.messageIds(headers["references"])
     val references = if (all.size > MAX_REFERENCES) listOf(all.first()) + all.takeLast(MAX_REFERENCES - 1) else all
-    val inReplyTo = Headers.messageIds(headers["in-reply-to"]).firstOrNull() ?: all.lastOrNull()
+    val answers = Headers.messageIds(headers["in-reply-to"])
     return copy(
         messageId = Headers.messageIds(headers["message-id"]).firstOrNull(),
-        inReplyTo = inReplyTo,
+        inReplyTo = answers.firstOrNull() ?: all.lastOrNull(),
+        answersId = answers.singleOrNull().orEmpty(),
         references = references.ifEmpty { null },
         idsRead = true,
         subjectKey = Subjects.key(subject),

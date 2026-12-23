@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ModelsStatusView } from './modelsView'
 import { fetchModels, modelName, roleState } from './models'
-import type { ModelsStatus, RoleStatus } from './models'
+import type { ModelJob, ModelsStatus, RoleStatus } from './models'
 
-const role = (r: string, model: string, title: string | null, available: boolean | null, loaded = false): RoleStatus => ({ role: r, model, title, available, loaded })
+const role = (r: ModelJob, model: string, title: string | null, available: boolean | null, loaded = false): RoleStatus => ({ role: r, model, title, available, loaded })
 
 const running: ModelsStatus = {
   state: 'running',
@@ -26,31 +26,42 @@ const notRunning: ModelsStatus = {
 }
 
 /** The page as HTML, its text with tags dropped. */
-const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean } = {}) => {
-  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} />)
+const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[] } = {}) => {
+  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
 describe('Settings › On-device AI', () => {
   it('names each role’s model, with its state, when Fornax4j is running', () => {
     const { text, html } = render(running)
-    expect(text).toContain('Fornax4j 0.4.5 is running on this computer')
+    expect(text).toContain('Fornax4j 0.4.5 is running on this computer. Mail doesn’t use its models yet. Your mail is never sent anywhere to be read. Planned, and not used by Mail yet: Understanding searches')
+    expect(text).not.toContain('do Mail’s AI')
     expect(text).toContain('Understanding searches Qwen3 4B Instruct 2507 Loaded')
     expect(text).toContain('Summaries Qwen3 4B Instruct 2507 Loaded')
     expect(text).toContain('Drafting replies Qwen3 4B Instruct 2507 Loaded')
     expect(text).toContain('Matching by meaning Qwen3 Embedding 0.6B Ready')
     // No title from Fornax4j: the id.
     expect(text).toContain('Describing pictures qwen3-vl-4b Not downloaded')
-    // What to do about it.
+    // Nothing to download for work Mail doesn't do yet.
+    expect(text).not.toContain('fornax pull')
+    expect(html).not.toMatch(/models-state bad/)
+    expect(html).not.toContain('Check again')
+  })
+
+  it('once Mail uses some, says which, and how to download one of those that is missing', () => {
+    const { text, html } = render(running, { jobs: ['draft', 'vision'] })
+    expect(html).toMatch(/models-state bad/)
+    expect(text).toContain('Its models do Mail’s AI here, and your mail is never sent anywhere to be read. Drafting replies Qwen3 4B Instruct 2507 Loaded Describing pictures qwen3-vl-4b Not downloaded Planned, and not used by Mail yet: Understanding searches')
     expect(text).toContain('fornax pull qwen3-vl-4b')
     expect(text).toContain('Models window')
-    expect(html).not.toContain('Check again')
+    expect(render(running, { jobs: ['draft'] }).text).not.toContain('fornax pull')
+    expect(render(notRunning, { jobs: ['draft'] }).text).toContain('Mail’s AI runs on Fornax4j, on this computer. Open Fornax4j Studio')
   })
 
   it('says how to start Fornax4j when it isn’t running, with a way to look again', () => {
     const { text, html } = render(notRunning)
     expect(text).toContain('Fornax4j isn’t running')
-    expect(text).toContain('Open Fornax4j Studio')
+    expect(text).toContain('Mail doesn’t use a model yet, so it works the same without it. What is planned will run on Fornax4j, on this computer. To see its models here, open Fornax4j Studio')
     expect(text).toContain('Settings › Other apps › Let other apps use these models (it applies when Studio next starts)')
     expect(text).toContain('fornax server')
     expect(html).toContain('Check again')
@@ -63,7 +74,7 @@ describe('Settings › On-device AI', () => {
 
   it('says when Mail needs an update, and when its service can’t be reached', () => {
     const update = render({ ...notRunning, state: 'needs-update' })
-    expect(update.text).toContain('Update Liberation Mail')
+    expect(update.text).toContain('Update Liberation Mail to see its models.')
     // Looking again can't help: Mail itself needs the update.
     expect(update.html).not.toContain('Check again')
     const none = render(null)

@@ -31,6 +31,21 @@ class HistoryTest {
     }
 
     @Test
+    fun `a message brought before isn't fetched again, and its later changes are applied`() {
+        val p = History.plan(listOf(added("a"), minus("a", "UNREAD"), added("n"))) { it == "a" }
+        assertEquals(setOf("n"), p.fetch)
+        assertEquals(mapOf("a" to listOf(LabelEdit(emptySet(), setOf("UNREAD")))), p.labels)
+    }
+
+    @Test
+    fun `during a first sync a change to a message still to come is left to its headers, not a new one or a deletion`() {
+        val p = History.plan(listOf(minus("old", "UNREAD"), added("n"), plus("n", "STARRED"), deleted("stub"), plus("a", "STARRED")), toCome = true) { it == "a" }
+        assertEquals(setOf("n"), p.fetch)
+        assertEquals(setOf("stub"), p.delete)
+        assertEquals(setOf("a"), p.labels.keys)
+    }
+
+    @Test
     fun `deleted then added again is fetched`() {
         val p = History.plan(listOf(deleted("a"), added("a"))) { true }
         assertEquals(setOf("a"), p.fetch)
@@ -42,6 +57,19 @@ class HistoryTest {
     fun `label edits apply in order`() {
         val edits = listOf(LabelEdit(setOf("STARRED"), emptySet()), LabelEdit(emptySet(), setOf("INBOX", "UNREAD")), LabelEdit(setOf("INBOX"), emptySet()))
         assertEquals(setOf("INBOX", "STARRED", "CATEGORY_UPDATES"), History.applyLabels(setOf("INBOX", "UNREAD", "CATEGORY_UPDATES"), edits))
+    }
+
+    @Test
+    fun `labels listed again replace those listed for, with what changed meanwhile on top, and leave the rest`() {
+        val held = mapOf("a" to setOf("INBOX", "UNREAD", "Label_1"), "b" to emptySet(), "c" to setOf("INBOX"), "new" to setOf("INBOX"), "gone" to setOf("INBOX"))
+        val listed = mapOf("INBOX" to setOf("b", "c"), "UNREAD" to setOf("a"))
+        val since = listOf(
+            HistoryChange.Added("new", "t"),
+            HistoryChange.LabelsRemoved("c", "t", setOf("INBOX")),
+            HistoryChange.LabelsAdded("c", "t", setOf("STARRED")),
+            HistoryChange.Deleted("gone", "t"),
+        )
+        assertEquals(mapOf("a" to setOf("UNREAD", "Label_1"), "b" to setOf("INBOX"), "c" to setOf("STARRED")), History.relabel(held, listed, since))
     }
 
     @Test

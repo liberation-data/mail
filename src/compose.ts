@@ -7,31 +7,52 @@ import { closeHistory } from 'prosemirror-history'
 import type { Node as PMNode, Slice } from 'prosemirror-model'
 import { Plugin, PluginKey } from 'prosemirror-state'
 import type { EditorState, Transaction } from 'prosemirror-state'
+import type { AccountJson } from './accounts'
 import { ME, person } from './data'
-import type { Thread } from './data'
+import type { Message, Named, Thread } from './data'
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward'
+
+const FORWARD_LINE = 'Begin forwarded message:'
+
+/** Whether a forward's kept text [html] holds the message it forwards, as [quotedOriginal] puts it there (its first line may have been deleted). */
+export const holdsForwarded = (html: string): boolean => html.includes(FORWARD_LINE) || html.includes('<blockquote')
+
+/** As much of a message's text as the Mail service keeps (ContentFetcher.MAX_TEXT): one this long was cut there. */
+export const TEXT_KEPT = 100_000
+
+/** Who [m] is from and went to, by its own header; the made-up mail has none, and its people say. */
+function headerOf(m: Message): { from: Named; to: readonly Named[]; cc: readonly Named[] } {
+  if (m.header) return { ...m.header, from: m.header.from ?? { name: 'Unknown sender', email: '' } }
+  const cc = m.cc ?? []
+  return { from: { ...person(m.from), ...(m.fromName ? { name: m.fromName } : {}) }, to: m.to.filter(id => !cc.includes(id)).map(person), cc: cc.map(person) }
+}
+/** "Tess Calder <tess@harbourside.example>", or what there is of it. */
+const written = ({ name, email }: Named): string => (name && name !== email ? (email ? `${name} <${email}>` : name) : email)
+/** A header's text on one line: a line break a sender put in a name or subject starts no line of its own. */
+const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ')
 
 /**
  * The original, quoted from its plain text, as Apple Mail starts a reply or forward. Plain text because every
  * message has it and it quotes exactly; desk/editor's fromHTML is only best-effort on other clients' HTML.
  * Empty for a new message, and while the message's body is still loading (`loaded` false): its text is then only
- * the snippet, which must not pass for the whole message. `date` formats the message's time, as the reader shows it.
+ * the snippet, which must not pass for the whole message. Nor for a forward whose text the mail server no longer gives. `date` formats the message's time, as the reader shows it.
  */
 export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefined, date: (iso: string) => string): string {
   const last = thread?.messages.at(-1)
-  if (!thread || !last || mode === 'new' || last.loaded === false) return ''
-  const from = last.fromName ?? person(last.from).name
+  if (!thread || !last || mode === 'new' || last.loaded === false || (mode === 'forward' && last.bodyless && last.body)) return ''
+  const { from, to, cc } = headerOf(last)
   if (mode === 'forward') {
     const headers = [
-      `From: ${from} <${person(last.from).email}>`,
+      `From: ${written(from)}`,
       `Subject: ${thread.subject}`,
       `Date: ${date(last.at)}`,
-      `To: ${last.to.map(x => person(x).name).join(', ')}`,
-    ].join('\n')
-    return `Begin forwarded message:\n\n${quote(`${headers}\n\n${last.body}`)}`
+      ...(to.length ? [`To: ${to.map(written).join(', ')}`] : []),
+      ...(cc.length ? [`Cc: ${cc.map(written).join(', ')}`] : []),
+    ].map(oneLine).join('\n')
+    return `${FORWARD_LINE}\n\n${quote(`${headers}\n\n${last.body}`)}`
   }
-  return `On ${date(last.at)}, ${from} wrote:\n${quote(last.body)}`
+  return `On ${date(last.at)}, ${oneLine(from.name ?? from.email)} wrote:\n${quote(last.body)}`
 }
 
 /**
@@ -40,8 +61,11 @@ export function quotedOriginal(mode: ComposeMode, thread: Thread | null | undefi
  */
 export function startingBody(written: string, original: string): { html: string } {
   const above = written ? toHTML(fromPlainText(written)) : '<p><br></p>'
-  return { html: original ? above + toHTML(fromPlainText(original)) : above }
+  return { html: original ? withOriginal(above, original) : above }
 }
+
+/** A body's [html] with the quoted original below it: a reply's draft kept before its text came (#140), opened with it here. */
+export const withOriginal = (html: string, original: string): string => html + toHTML(fromPlainText(original))
 
 /**
  * The quoted original added below what the editor holds, for an original whose body came after the window opened:
@@ -55,27 +79,43 @@ export const appendOriginal = (state: EditorState, original: string): Transactio
  * everything after the first colon, since real mail's thread ids have colons of their own ("gmail:…"). A new
  * message's route may name the account (its address) to start from instead, "new:<address>": the account
  * whose mailbox was showing. A reply's or forward's may name that account too, "<mode>@<address>:<thread id>"
- * ([answerRoute]); one without it (any saved before) reads the whole conversation.
+ * ([answerRoute]); one without it (any saved before) reads the whole conversation. A forward's, once its conversation is
+ * here, names the message it forwards (`message`, [forwardRoute]), and says whether its text isn't in it yet (`without`, [withoutText]).
+ * A reply's says both only while the text it quotes isn't in it (#140).
  */
-export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string } {
+export function composeRoute(route: string): { mode: ComposeMode; threadId: string | null; account: string | null; to?: string; message?: string; without?: boolean } {
   const at = route.indexOf(':')
   let named = at < 0 ? route : route.slice(0, at)
   const rest = at < 0 ? null : route.slice(at + 1) || null
+  const decoded = (s: string) => {
+    try {
+      return decodeURIComponent(s) || undefined
+    } catch {
+      return undefined
+    }
+  }
   // A new message to someone: "new=<their address, URI-encoded>", so it holds no colon or @ of its own.
   let to: string | undefined
   if (named.startsWith('new=')) {
-    try {
-      to = decodeURIComponent(named.slice(4)) || undefined
-    } catch {
-      to = undefined
-    }
+    to = decoded(named.slice(4))
     named = 'new'
+  }
+  // A forward of one message, or a reply to quote one: "forward=<its Message-ID or id, URI-encoded>", the same.
+  let message: string | undefined
+  let without = false
+  const naming = /^(forward|replyAll|reply)=/.exec(named)
+  if (naming) {
+    const end = named.includes('@') ? named.indexOf('@') : named.length
+    const m = named.slice(naming[0].length, end)
+    without = m.endsWith('+')
+    message = decoded(without ? m.slice(0, -1) : m)
+    named = `${naming[1]}${named.slice(end)}`
   }
   const by = named.indexOf('@')
   const kind = by < 0 ? named : named.slice(0, by)
   const scope = by < 0 ? null : named.slice(by + 1) || null
   const mode: ComposeMode = kind === 'reply' || kind === 'replyAll' || kind === 'forward' ? kind : 'new'
-  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope }
+  return mode === 'new' ? { mode, threadId: null, account: named === 'new' ? rest : null, ...(to ? { to } : {}) } : { mode, threadId: rest, account: scope, ...(message ? { message } : {}), ...(without ? { without } : {}) }
 }
 
 /**
@@ -84,6 +124,22 @@ export function composeRoute(route: string): { mode: ComposeMode; threadId: stri
  */
 export const answerRoute = (mode: Exclude<ComposeMode, 'new'>, threadId: string, account: string | null): string =>
   account ? `${mode}@${account}:${threadId}` : `${mode}:${threadId}`
+
+/**
+ * A forward's [route], naming the message it forwards (or a reply's, the one it is still to quote): kept with its draft, so one opened again never takes the text of
+ * another that has come to the conversation since. By its Message-ID, which stays though the message is filed elsewhere.
+ * And by the [thread] holding it, when given: the conversation's id may be another thread's, which asked for alone hasn't it.
+ */
+export const forwardRoute = (route: string, m: Pick<Message, 'id' | 'messageId'>, thread?: string): string =>
+  // A draft's route is kept up to 2,048 characters.
+  route.replace(/^(forward|replyAll|reply)(?:=[^@:]*)?(@[^:]*)?:(.*)$/s, (_, kind: string, by: string | undefined, id: string) =>
+    `${kind}=${encodeURIComponent(m.messageId && m.messageId.length <= 300 ? m.messageId : m.id)}${by ?? ''}:${thread ?? id}`)
+
+/** A forward's or reply's [route], saying that its draft hasn't the forwarded or quoted text: a quote among what was typed isn't it. A `+`, which [forwardRoute] encodes in an id. */
+export const withoutText = (route: string): string => route.replace(/^(forward|replyAll|reply)(?:=([^@:+]*)\+?)?(?=[@:])/, (_, kind: string, message = '') => `${kind}=${message}+`)
+
+/** A reply's [route] once the text it quotes is in it: as a new reply's, naming no message. */
+export const quotedRoute = (route: string): string => route.replace(/^(replyAll|reply)=[^@:]*/, '$1')
 
 /**
  * A new message's route, starting from [account] when one's mailbox is showing, or (the sender card's New message)
@@ -109,32 +165,90 @@ export function fromAccount(o: {
   return (o.replying ? o.threadAccount : null) ?? o.chosen ?? o.threadAccount ?? start ?? o.senders[0] ?? null
 }
 
+/** An address a message can go from: an account's own, an alias of its (#275), or someone else's it may send as. */
+export interface FromChoice {
+  /** The account that sends it, by its address. */
+  readonly account: string
+  readonly address: string
+  /** Someone else's address: set apart in the menu, and never chosen for the person. */
+  readonly theirs: boolean
+}
+
+/** An account as From needs it. A Microsoft account's aliases aren't offered yet, as Exchange may put its main address in their place (#317). */
+type SendsFrom = Pick<AccountJson, 'email' | 'provider' | 'aliases' | 'sendsAs'>
+
+/**
+ * What From offers: each account's address and then its aliases, and after them all someone else's addresses (#275).
+ * An address two accounts have is offered from each, and one Gmail has for someone else's that is another account of the
+ * person's in [known] (every account, those that can't send now too) is the person's own. [only]: a reply's account, whose
+ * addresses alone it can go from.
+ */
+export function fromChoices(senders: readonly SendsFrom[], only: string | null, known: readonly SendsFrom[] = senders): FromChoice[] {
+  const own = new Set(known.flatMap(a => [a.email, ...(a.aliases ?? [])]))
+  const all = senders.filter(a => only === null || a.email === only).flatMap(a => {
+    const other = a.provider === 'microsoft' ? [] : [...(a.aliases ?? []), ...(a.sendsAs ?? [])]
+    return [a.email, ...other].map(address => ({ account: a.email, address, theirs: !own.has(address) }))
+  })
+  return [...all.filter(c => !c.theirs), ...all.filter(c => c.theirs)]
+}
+
+/**
+ * The address a reply to [answered] starts from (#275), as in Apple Mail and Gmail: the first of the person's own in
+ * [choices] that it was sent to, in To and then Cc; null for none, and it goes from the account's own.
+ */
+export function answersFrom(answered: Message | undefined, choices: readonly FromChoice[]): string | null {
+  const to = [...(answered?.header?.to ?? []), ...(answered?.header?.cc ?? [])].map(p => p.email.toLowerCase())
+  return to.find(email => choices.some(c => !c.theirs && c.address.toLowerCase() === email)) ?? null
+}
+
 /** A reply's or forward's subject: "Re: " or "Fwd: " before the thread's, not doubled. Empty for a new message. */
 export function replySubject(mode: ComposeMode, thread: Thread | null | undefined): string {
   if (!thread || mode === 'new') return ''
   return `${mode === 'forward' ? 'Fwd' : 'Re'}: ${thread.subject.replace(/^(Re|Fwd): /, '')}`
 }
 
+/** A conversation as it was sent: without a draft in it made elsewhere, which no one has had. One of drafts only is itself. */
+export function withoutDrafts(t: Thread): Thread {
+  const messages = t.messages.filter(m => !m.draft)
+  return messages.length ? { ...t, messages } : t
+}
+
 /** The message a reply answers: the newest one someone other than you sent. */
 export const answeredMessage = (thread: Thread | null | undefined) => thread?.messages.findLast(m => m.from !== ME)
 
 /**
- * Who a reply goes to, as addresses for the To field. Apple Mail's way: a reply answers the newest message someone
- * else sent, so replying in a thread whose newest message is your own goes to the other person, not to you. Reply
- * All adds everyone that message went to, and anyone your own later messages added. With no message from anyone
- * else (a thread of your own), it goes to whoever your newest message went to. You, and people with no address,
- * are never included. Empty for a forward.
+ * The people a message went to in To, and those in Cc, as ids. `to` holds both: `cc` says which were Cc, and real
+ * mail's header which were in To as well (an address of real mail is its id).
  */
-export function replyRecipients(mode: ComposeMode, thread: Thread | null | undefined): string {
+const sentTo = (m: Message) => {
+  const cc = m.cc ?? []
+  const inTo = new Set(m.header?.to.map(p => p.email.toLowerCase()))
+  return { to: m.to.filter(id => !cc.includes(id) || inTo.has(id)), cc }
+}
+
+/**
+ * Who a reply goes to, as addresses for the To and Cc fields. Apple Mail's way: a reply answers the newest message
+ * someone else sent, so replying in a thread whose newest message is your own goes to the other person, not to you.
+ * Reply goes to its sender alone, or its Reply-To when it has one (one that is only you leaves the sender). Reply
+ * all, as in Apple Mail, Gmail and Outlook (#272): To has its sender (or that Reply-To) and everyone it went to in To; Cc has everyone it was Cc'd to; anyone your own later
+ * messages added goes in To or Cc as they had them. With no message from anyone else (a thread of your own), Reply
+ * goes to everyone your newest message went to, and Reply all to its To and its Cc as they were. You (every address
+ * of yours), and people with no address, are never included, and no one is in both: To keeps them. Empty for a forward.
+ */
+export function replyRecipients(mode: ComposeMode, thread: Thread | null | undefined): { to: string; cc: string } {
   const messages = thread?.messages ?? []
-  if (mode === 'forward' || mode === 'new' || !messages.length) return ''
+  if (mode === 'forward' || mode === 'new' || !messages.length) return { to: '', cc: '' }
   const answered = answeredMessage(thread)
-  const i = answered ? messages.indexOf(answered) : -1
-  const ids = answered
-    ? mode === 'replyAll' ? [answered.from, ...answered.to, ...messages.slice(i + 1).flatMap(m => m.to)] : [answered.from]
-    : (messages.at(-1)?.to ?? [])
-  const emails = ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean)
-  return [...new Set(emails)].join(', ')
+  const emails = (ids: readonly string[]) => [...new Set(ids.filter(id => id !== ME).map(id => person(id).email).filter(Boolean))]
+  // Its Reply-To in place of its sender (RFC 5322 §3.6.2), unless that is only you.
+  const answerTo = answered?.replyTo?.filter(id => id !== ME)
+  const sender = answered ? (answerTo?.length ? answerTo : [answered.from]) : []
+  if (mode === 'reply') return { to: emails(answered ? sender : messages.at(-1)!.to).join(', '), cc: '' }
+  // Reply all: the message answered, and your own after it; or, in a thread of your own, your newest.
+  const sent = answered ? [answered, ...messages.slice(messages.indexOf(answered) + 1)].map(sentTo) : [sentTo(messages.at(-1)!)]
+  const to = emails([...sender, ...sent.flatMap(m => m.to)])
+  const cc = emails(sent.flatMap(m => m.cc)).filter(e => !to.includes(e))
+  return { to: to.join(', '), cc: cc.join(', ') }
 }
 
 /** The first name in a display name, or null when it isn't one (empty, or an address or a handle with no letters). */
@@ -208,6 +322,40 @@ export function quoteStart(doc: PMNode): number {
   }
   return doc.content.size
 }
+
+/**
+ * What the person wrote: the body without what it quotes (the quotes, and the line that says whose they are) and
+ * without a signature (what follows a line of "--").
+ */
+export function ownWords(doc: PMNode): string {
+  const words: string[] = []
+  let signed = false
+  for (let i = 0; i < doc.childCount; i++) {
+    const node = doc.child(i)
+    if (node.type.name === 'blockquote') {
+      signed = false
+      continue
+    }
+    const text = node.textBetween(0, node.content.size, '\n', '\n').trim()
+    const quotes = i + 1 < doc.childCount && doc.child(i + 1).type.name === 'blockquote' && /^On .+ wrote:$/s.test(text)
+    if (signed || quotes || text === FORWARD_LINE) continue
+    const lines = text.split('\n')
+    const end = lines.findIndex(l => l.trim() === '--')
+    signed = end >= 0
+    words.push(...(signed ? lines.slice(0, end) : lines))
+  }
+  return words.join('\n')
+}
+
+/**
+ * Whether [words] say that something is attached: "attached", "attachment", "enclosed" and the like, whole words
+ * only. Not in a file's name or a link, nor "attached to" something, unless to this message. English for now.
+ * (A name is looked for from its start only: from every letter, a long run without a space would take seconds.)
+ */
+export const speaksOfFiles = (words: string): boolean =>
+  /(?<![\p{L}\p{N}_])(?:attach(?:e[ds]|ing|ments?)?|enclos(?:ed?|es|ing))(?![\p{L}\p{N}_])(?!\s+to\s+(?!(?:this|the)\s+(?:e-?mail|mail|message|reply|note)(?!\p{L})))/iu.test(
+    words.replace(/https?:\/\/\S+|(?<![\p{L}\p{N}_./%-])[\p{L}\p{N}_./%-]+\.(?:[a-z0-9]{2,5}|[A-Z0-9]{2,5})(?![\p{L}\p{N}])/gu, ' '),
+  )
 
 /**
  * Where a new draft goes, as a range it replaces. The rule (#5): a draft replaces only what a draft wrote.

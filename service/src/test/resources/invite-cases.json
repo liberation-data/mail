@@ -1,0 +1,18 @@
+{
+  "about": "Who a new invitation goes to, as the service plans it (Organised.plan, InviteCasesTest.kt) and as New Invitation checks it before Send closes the window (src/newInvite.tsx, newInvite.dom.test.tsx, #262). from: the account it goes from; guests: the Guests field; invited: who it goes to, the From account's own addresses left out (at Gmail, dots and a +tag before the @ ignored). With no one left it isn't sent, and the service says noGuests; past maxGuests it isn't sent, and the service says tooMany. Both tests read this table, so the two can't drift apart.",
+  "maxGuests": 100,
+  "noGuests": "Add someone to invite.",
+  "tooMany": "Mail sends an invitation to 100 guests at most, so nothing was sent.",
+  "cases": [
+    { "from": "ada.lovelace@example.org", "guests": "bo@example.net", "invited": ["bo@example.net"] },
+    { "from": "ada.lovelace@example.org", "guests": "Ada Lovelace <ada.lovelace@example.org>", "invited": [] },
+    { "from": "ada.lovelace@example.org", "guests": "ADA.Lovelace@Example.org, ada.lovelace@example.org", "invited": [] },
+    { "from": "ada.lovelace@example.org", "guests": "ada.lovelace@example.org, Bo <bo@example.net>", "invited": ["bo@example.net"] },
+    { "from": "ada.lovelace@example.org", "guests": "adalovelace@example.org", "invited": ["adalovelace@example.org"] },
+    { "from": "ada.lovelace@example.org", "guests": "ada.lovelace+work@example.org", "invited": ["ada.lovelace+work@example.org"] },
+    { "from": "ada.lovelace@gmail.com", "guests": "AdaLovelace+work@googlemail.com", "invited": [] },
+    { "from": "ada.lovelace@gmail.com", "guests": "a.d.a.lovelace@gmail.com, bo@example.net", "invited": ["bo@example.net"] },
+    { "from": "ada.lovelace@gmail.com", "guests": "ada.lovelace@example.org", "invited": ["ada.lovelace@example.org"] },
+    { "from": "ada.lovelace@gmail.com", "guests": "bo@example.net, BO@example.net", "invited": ["bo@example.net"] }
+  ]
+}

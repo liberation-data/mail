@@ -1,19 +1,61 @@
-import { useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
-import { NOW, person } from './data'
-import type { Attachment, Message } from './data'
+import { isApplePlatform } from '@liberation-data/desk'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactNode, RefObject } from 'react'
+import { currentTime, person, personNamed, subscribePeople } from './data'
+import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { modelDoes } from './models'
+import type { ModelJob } from './models'
+import { plainPreview } from './plainPreview'
+
+/** Archive's key: ⌃⌘A on a Mac, as in Apple Mail. Elsewhere that would come out as Ctrl+A, which is Select All (#85). */
+export const archiveKey = (): string => (isApplePlatform() ? 'mod+ctrl+a' : 'mod+shift+a')
+
+/**
+ * Move to Inbox's key, out of Quiet or the Trash (#427): ⇧⌘J, as Apple Mail's Not Junk sends a message back to the
+ * Inbox; Ctrl+Shift+J elsewhere, which neither Mail nor Desk takes.
+ */
+export const TO_INBOX_KEY = 'mod+shift+j'
+
+/**
+ * Attach files' key: ⇧⌘A on a Mac, as in Apple Mail. Elsewhere Ctrl+Shift+A archives, so it is Ctrl+Shift+E, which
+ * neither Mail, Desk nor a text field uses.
+ */
+export const attachKey = (): string => (isApplePlatform() ? 'mod+shift+a' : 'mod+shift+e')
+
+/**
+ * Send's key (#234): ⇧⌘D on a Mac, as in Apple Mail; Ctrl+Shift+D elsewhere, which neither Mail, Desk, its editor, a
+ * text field nor GNOME, KDE or Windows takes. Return never sends (#230): this, the Send button and Message › Send do.
+ */
+export const SEND_KEY = 'mod+shift+d'
+/** Send's key as aria-keyshortcuts names it. */
+export const sendKeyNamed = (): string => (isApplePlatform() ? 'Meta+Shift+D' : 'Control+Shift+D')
+
+/**
+ * View › Show Bcc field's key (#254): ⌥⌘B on a Mac, as Apple Mail's View › Bcc Address Field; Ctrl+Alt+B elsewhere,
+ * which neither Mail, Desk, its editor, a text field nor GNOME, KDE or Windows takes. A text field leaves it to the menu.
+ */
+export const BCC_KEY = 'mod+alt+b'
+/** Its key as aria-keyshortcuts names it. */
+export const bccKeyNamed = (): string => (isApplePlatform() ? 'Meta+Alt+B' : 'Control+Alt+B')
 
 /** Commands the menus and keys send; the window in front answers them. */
 export const Commands = {
   compose: 'mail.compose',
+  newInvitation: 'mail.newInvitation',
+  send: 'mail.send',
+  attachFiles: 'mail.attachFiles',
+  bccField: 'mail.bccField',
+  openDraft: 'mail.openDraft',
+  getMail: 'mail.getMail',
   reply: 'mail.reply',
   replyAll: 'mail.replyAll',
   forward: 'mail.forward',
   trash: 'mail.trash',
   archive: 'mail.archive',
+  toInbox: 'mail.toInbox',
   flag: 'mail.flag',
   toggleRead: 'mail.toggleRead',
   unreadOnly: 'mail.unreadOnly',
@@ -27,6 +69,28 @@ export const Commands = {
   splitOff: 'mail.splitOff',
   moveBack: 'mail.moveBack',
 } as const
+
+/**
+ * The commands about the conversation selected, which a Mail window answers for the one in its list. A row that isn't a
+ * conversation (a draft written here) answers them itself while it has the keyboard, as off, so that none reaches the
+ * conversation selected elsewhere in the window (#96); Move to Trash it answers in its own way.
+ */
+export const CONVERSATION_COMMANDS = [
+  Commands.openDraft,
+  Commands.reply,
+  Commands.replyAll,
+  Commands.forward,
+  Commands.next,
+  Commands.previous,
+  Commands.flag,
+  Commands.toggleRead,
+  Commands.archive,
+  Commands.toInbox,
+  Commands.expandAll,
+  Commands.collapseAll,
+  Commands.splitOff,
+  Commands.moveBack,
+] as const
 
 /** The bus topic for "show this thread in the mail window", from a person's page. Only the first Mail window answers. */
 export const SHOW_THREAD = 'mail.show'
@@ -44,17 +108,38 @@ export const takePendingThread = () => {
   return id
 }
 
+/**
+ * [value] as last drawn, for a handler that stays the same function from one draw to the next (a list's rows are drawn
+ * again only when what they are given changes) yet acts on the window as it is now.
+ */
+export function useLatest<T>(value: T): Readonly<RefObject<T>> {
+  const latest = useRef(value)
+  useLayoutEffect(() => {
+    latest.current = value
+  })
+  return latest
+}
+
+/** [person], drawn again when the service names them differently. */
+export function usePerson(id: string): Person {
+  const named = () => personNamed(id)
+  useSyncExternalStore(subscribePeople, named, named)
+  return person(id)
+}
+
 /** The models the prototype names wherever AI acts; the real app reads them from Fornax4j. */
-export const MODELS = {
+export const MODELS: Readonly<Record<ModelJob, string>> = {
   understand: 'Qwen3 4B',
+  answer: 'Qwen3 4B',
+  quiet: 'Qwen3 4B',
   embed: 'Qwen3-Embedding 0.6B',
   vision: 'Qwen3-VL 4B',
   summary: 'Qwen3 4B',
   draft: 'Qwen3 4B',
-} as const
+}
 
 /** A text's user-perceived characters: "é" written as e and an accent is one, as is a flag or a Devanagari conjunct. */
-const graphemes = (s: string): string[] =>
+export const graphemes = (s: string): string[] =>
   typeof Intl.Segmenter === 'function' ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s), g => g.segment) : Array.from(s)
 
 /** Scripts whose names an avatar shows one character of, as their own mail apps do: 王芳 王, 山田 太郎 山, 김철수 김. */
@@ -103,7 +188,7 @@ const subscribePictureLookups = (l: () => void) => {
  * without running anything in it. `name`: the name this message gives them, when it isn't their usual one.
  */
 export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
-  const p = person(id)
+  const p = usePerson(id)
   const initials = avatarInitials(name ?? p.name, p.email)
   const [loaded, setLoaded] = useState<string | null>(null)
   const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
@@ -127,14 +212,16 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
   )
 }
 
-/** "7:12 pm" today, "Yesterday", a weekday this week, else "3 Dec". */
-export function when(iso: string): string {
+/** "7:12 pm" today, "Yesterday", a weekday this week, "3 Dec" this year, else "28 May 2023". */
+export function when(iso: string, at: Date = currentTime()): string {
   const d = new Date(iso)
-  const days = Math.floor((startOfDay(NOW) - startOfDay(d)) / 86_400_000)
+  // Rounded: a day the clocks change on has 23 or 25 hours.
+  const days = Math.round((startOfDay(at) - startOfDay(d)) / 86_400_000)
   if (days <= 0) return d.toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' })
   if (days === 1) return 'Yesterday'
   if (days < 7) return d.toLocaleDateString('en-AU', { weekday: 'long' })
-  return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })
+  if (d.getFullYear() === at.getFullYear()) return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })
+  return d.toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
 export const fullDate = (iso: string) =>
@@ -142,15 +229,55 @@ export const fullDate = (iso: string) =>
 
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
 
-/** A message's first words for a list, greeting dropped. */
-export const snippet = (m: Message) => m.body.replace(/\s+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
+/** How often, at most, the day is looked at (ms): a timer stands still while the computer sleeps, and the clock can be set. */
+export const DAY_CHECK = 60_000
+const dayListeners = new Set<() => void>()
+let dayTimer: ReturnType<typeof setTimeout> | undefined
+const today = () => startOfDay(currentTime())
+/** Told when the day changes: one timer for every date shown, to the next midnight or DAY_CHECK, whichever is sooner. */
+const subscribeDay = (l: () => void) => {
+  const wait = () => {
+    const now = currentTime()
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
+    const was = startOfDay(now)
+    dayTimer = setTimeout(() => {
+      wait()
+      if (today() !== was) for (const told of dayListeners) told()
+    }, Math.min(DAY_CHECK, midnight - now.getTime()))
+  }
+  dayListeners.add(l)
+  if (dayListeners.size === 1) wait()
+  return () => {
+    dayListeners.delete(l)
+    if (!dayListeners.size) clearTimeout(dayTimer)
+  }
+}
 
-/** Says which model did something, every time it shows: "Qwen3 4B, on this computer". */
-export function ModelNote({ model, what, children }: { readonly model: string; readonly what: string; readonly children?: ReactNode }) {
+/** [when] on the screen: drawn again, by itself, when the day changes ("7:12 pm" becomes "Yesterday"). */
+export function When({ iso }: { readonly iso: string }) {
+  useSyncExternalStore(subscribeDay, today, today)
+  return <>{when(iso)}</>
+}
+
+/** How much of a message is read for its first words: more than is shown, so most marks have both their ends. */
+const READ = 400
+/** A stored snippet this long was most likely cut off: they end at about 200 characters. */
+const CUT_SNIPPET = 180
+
+/** A message's first words for a list, as plain words, greeting dropped. */
+export const snippet = (m: Message) => {
+  const all = m.body.replace(/\s+/g, ' ')
+  const cut = all.length > READ || (m.loaded === false && all.length >= CUT_SNIPPET)
+  return plainPreview(all.slice(0, READ), cut).replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 140)
+}
+
+/** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
+export function ModelNote({ job, what, children }: { readonly job: ModelJob; readonly what: string; readonly children?: ReactNode }) {
+  if (!modelDoes(job)) return null
   return (
     <span className="model-note">
       <Icon name="sparkle" size={12} />
-      {what} by {model}, on this computer{children}
+      {what} by {MODELS[job]}, on this computer{children}
     </span>
   )
 }
@@ -162,18 +289,25 @@ export const isEditing = () => {
 }
 
 /** The kind of a file as a short label: PDF, DOCX, ZIP. */
-const extension = (f: Attachment) => (f.kind === 'pdf' ? 'PDF' : (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'File').toUpperCase())
+export const extension = (f: Attachment) => (f.kind === 'pdf' ? 'PDF' : (/\.([a-z0-9]{1,5})$/i.exec(f.name)?.[1] ?? 'File').toUpperCase())
+
+/** The mark of a message with files, beside a list's date. */
+export const HasFiles = () => (
+  <span role="img" aria-label="Has attachments" title="Has attachments" className="has-files">
+    <Icon name="paperclip" size={12} />
+  </span>
+)
 
 /**
  * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),
  * else a picture itself (loaded lazily), else the file's kind. [large] (Quick Look) shows the whole picture.
  */
-export function FileThumb({ file, className, large }: { readonly file: Attachment; readonly className: string; readonly large?: boolean }) {
+export function FileThumb({ file, className, large, onError }: { readonly file: Attachment; readonly className: string; readonly large?: boolean; readonly onError?: () => void }) {
   const download = useDownloadChoice()
   if (file.scene) return <Picture scene={file.scene} className={className} label={large ? file.caption : undefined} />
   const src = large ? file.url : pictureUrl(file, download)
   if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
-    return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" />
+    return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" onError={onError} />
   }
   return (
     <span className="file-doc">

@@ -1,0 +1,580 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
+import { App, desk } from './app'
+import cases from '../service/src/test/resources/invite-cases.json'
+import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
+import { setOwnAddresses, THREADS } from './data'
+import { drafts } from './drafts'
+import { changeInvite } from './invites'
+import type { Invite } from './invites'
+import { MessageInvite } from './inviteBanner'
+import { outbox, reopen, takenBack } from './outbox'
+import { OutboxToasts } from './outboxView'
+
+/* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
+
+const open = () => {
+  act(() => {
+    const id = desk.openInstance('invite', { route: 'invite' })
+    desk.setRoute(id, 'invite')
+  })
+  return () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+}
+const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
+const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const press = (form: HTMLElement, name: string) => fireEvent.click(within(form).getByRole('button', { name }))
+/** Return in a field, as a browser has it: left alone, it presses the form's submit button (which happy-dom doesn't do). */
+const pressReturn = (input: HTMLInputElement) => {
+  input.focus()
+  const e = createEvent.keyDown(input, { key: 'Enter' })
+  fireEvent(input, e)
+  const button = input.form && [...input.form.elements].find((b): b is HTMLButtonElement => (b as HTMLButtonElement).type === 'submit')
+  if (!e.defaultPrevented && button) fireEvent.click(button)
+}
+const fill = (form: HTMLElement) => {
+  type(form, 'What', 'Planning')
+  type(form, 'Date', '2026-12-22')
+  type(form, 'Start', '08:00')
+  type(form, 'End', '09:00')
+  type(form, 'Where', 'Room 4')
+  type(form, 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
+}
+
+describe('the meeting as it is set', () => {
+  it('starts at the next whole hour for an hour; late at night, at 9 the next morning', () => {
+    expect(startingForm(new Date(2026, 11, 21, 14, 20))).toMatchObject({ date: '2026-12-21', start: '15:00', end: '16:00', allDay: false })
+    expect(startingForm(new Date(2026, 11, 21, 23, 30))).toMatchObject({ date: '2026-12-22', start: '09:00', end: '10:00' })
+    // The month's last night: the next month's first morning, not a month on.
+    expect(startingForm(new Date(2026, 11, 31, 23, 30))).toMatchObject({ date: '2027-01-01', start: '09:00', end: '10:00' })
+    expect(startingForm(new Date(2026, 10, 30, 23, 5))).toMatchObject({ date: '2026-12-01', start: '09:00' })
+    // An hour from 11 pm would end at midnight, before its start on the clock: the next morning instead.
+    expect(startingForm(new Date(2026, 11, 21, 22, 30))).toMatchObject({ date: '2026-12-22', start: '09:00', end: '10:00' })
+    expect(formProblems({ ...startingForm(new Date(2026, 11, 21, 22, 30)), summary: 'x', guests: 'bo@example.net' })).toEqual({})
+  })
+  it('a new start keeps its length; an end that would pass midnight stops before it', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), start: '08:00', end: '09:30' }
+    expect(moveStart(f, '10:00')).toMatchObject({ start: '10:00', end: '11:30' })
+    expect(moveStart(f, '23:00')).toMatchObject({ end: '23:59' })
+  })
+  it('says what stops it beside each field', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: '' }
+    expect(formProblems(f)).toEqual({ summary: 'Add what the meeting is.', guests: 'Add someone to invite.' })
+    expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', end: '07:00', start: '08:00' })).toEqual({ end: 'It ends before it starts. Choose a later time.' })
+    expect(formProblems({ ...f, summary: 'x', guests: 'bo@example.net', allDay: true, date: '2026-12-22', lastDay: '2026-12-21' })).toEqual({ lastDay: 'The last day is before the first. Choose a later one.' })
+  })
+  it('reads Guests by Compose’s rule: an entry that isn’t an address named, commas alone no one (#245)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(formProblems({ ...f, guests: 'Sushila Rao <sushila.rao@example.com>, bo' })).toEqual({ guests: '“bo” isn’t an email address. Choose someone from the list or type a whole address.' })
+    expect(formProblems({ ...f, guests: 'te, bo@example' })).toEqual({ guests: '“te” and “bo@example” aren’t email addresses. Choose people from the list or type whole addresses.' })
+    expect(formProblems({ ...f, guests: ' , ' })).toEqual({ guests: 'Add someone to invite.' })
+    expect(formProblems({ ...f, guests: 'Sushila Rao <sushila.rao@example.com>; bo@example.net,' })).toEqual({})
+  })
+  it('invites whom the service would, the From account’s own left out, by the table its test reads too (#262)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(cases.cases.some(c => c.invited.length === 0) && cases.cases.some(c => c.invited.length > 0)).toBe(true)
+    for (const c of cases.cases) {
+      expect(invitedOf(c.guests, [c.from]), JSON.stringify(c)).toEqual(c.invited)
+      expect(formProblems({ ...f, guests: c.guests }, [c.from]), JSON.stringify(c)).toEqual(c.invited.length ? {} : { guests: cases.noGuests })
+    }
+    expect(NO_GUESTS).toBe(cases.noGuests)
+  })
+  it('as many guests as the service sends to, and no more: one over, said how many to take out (#262)', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: 'x' }
+    expect(MAX_GUESTS).toBe(cases.maxGuests)
+    const guests = (n: number) => Array.from({ length: n }, (_, i) => `guest${i + 1}@example.net`).join(', ')
+    // The service's words, less "so nothing was sent": nothing has been yet.
+    expect(cases.tooMany.startsWith(tooManyWords(101).split('.')[0]!)).toBe(true)
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS) })).toEqual({})
+    expect(formProblems({ ...f, guests: `ada.lovelace@example.org, ${guests(MAX_GUESTS)}` }, ['ada.lovelace@example.org'])).toEqual({})
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS + 1) })).toEqual({ guests: `Mail sends an invitation to ${cases.maxGuests} guests at most. Take out 1.` })
+    expect(formProblems({ ...f, guests: guests(MAX_GUESTS + 3) })).toEqual({ guests: `Mail sends an invitation to ${cases.maxGuests} guests at most. Take out 3.` })
+  })
+  it('goes to the service as its fields and the zone it is set in', () => {
+    const f = { ...startingForm(new Date(2026, 11, 21, 7, 0)), summary: ' Planning ', date: '2026-12-22', start: '08:00', end: '09:00', location: ' Room 4 ' }
+    expect(eventOf(f, 'Australia/Sydney')).toEqual({ summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney', location: 'Room 4' })
+    expect(eventOf({ ...f, allDay: true, lastDay: '2026-12-23' }, 'Australia/Sydney')).toEqual({ summary: 'Planning', date: '2026-12-22', allDay: true, endDate: '2026-12-23', zone: 'Australia/Sydney', location: 'Room 4' })
+  })
+})
+
+describe('New Invitation, in its window', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(() => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('invite')) desk.close(id)
+    })
+    cleanup()
+    for (const q of [...outbox.items]) outbox.takeBack(q.message.sendId)
+  })
+
+  it('has every field labelled, What first with the keyboard, and Cancel before Send', () => {
+    const form = open()()
+    for (const label of ['What', 'Date', 'Start', 'End', 'All day', 'Where', 'Guests', 'Note']) expect(field(form, label)).toBeTruthy()
+    expect(document.activeElement).toBe(field(form, 'What'))
+    expect(within(form).getAllByRole('button').map(b => b.textContent)).toEqual(['Cancel', 'Send'])
+    // All day: its first and last day, no times.
+    fireEvent.click(field(form, 'All day'))
+    expect(within(form).queryByLabelText('Start')).toBeNull()
+    expect(field(form, 'Last day').value).toBe(field(form, 'First day').value)
+  })
+
+  it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {
+    const form = open()
+    fill(form())
+    for (const label of ['What', 'Where', 'Guests', 'Start']) pressReturn(field(form(), label))
+    expect(outbox.items).toHaveLength(0)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const [queued] = outbox.items
+    expect(queued!.route).toBe('invite')
+    expect(queued!.toShown).toContain('Sushila Rao')
+    expect(queued!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>, bo@example.net', subject: 'Invitation: Planning', event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', location: 'Room 4' } })
+    expect(queued!.message.event!.zone).toBeTruthy()
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+  })
+
+  it('Send is Compose’s: no default button, its key said; Message › Send and Ctrl+Shift+D send it, once (#234)', async () => {
+    const form = open()
+    const send = within(form()).getByRole('button', { name: 'Send' })
+    expect(send.getAttribute('title')).toBe('Send (Ctrl+Shift+D)')
+    expect(send.getAttribute('aria-keyshortcuts')).toBe('Control+Shift+D')
+    expect(send.dataset['intent']).toBe('normal')
+    fill(form())
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    const item = await screen.findByRole('menuitem', { name: /^Send/ })
+    expect(item.getAttribute('aria-disabled')).not.toBe('true')
+    fireEvent.click(item)
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ subject: 'Invitation: Planning', event: { summary: 'Planning' } })
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+    outbox.takeBack(outbox.items[0]!.message.sendId)
+    const again = open()
+    fill(again())
+    const at = field(again(), 'Guests')
+    act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, repeat: true }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+  })
+
+  it('with Compose open too, Message › Send and its key send only the window in front, held or not', async () => {
+    let compose = ''
+    act(() => {
+      compose = desk.openInstance('compose', { route: 'new' })
+      desk.setRoute(compose, 'new')
+    })
+    const composeForm = () => document.querySelector<HTMLElement>(`[data-desk-window="${CSS.escape(compose)}"] form.compose`)!
+    type(composeForm(), 'To', 'tess@example.org')
+    type(composeForm(), 'Subject', 'Saturday')
+    const form = open()
+    fill(form())
+    const at = field(form(), 'Guests')
+    at.focus()
+    // Held: the invitation goes, and the repeats don't press Send in Compose, in front once it has gone.
+    act(() => void fireEvent.keyDown(at, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    for (let i = 0; i < 3; i++) act(() => void fireEvent.keyDown(document.activeElement ?? document.body, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true, repeat: true }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    expect(outbox.items).toHaveLength(1)
+    expect(outbox.items[0]!.message.subject).toBe('Invitation: Planning')
+    expect(desk.getState().stack).toContain(compose)
+    expect(document.querySelector('[role=dialog]')).toBeNull()
+    // Another invitation behind Compose: Message › Send is Compose's, and the invitation stays.
+    const second = open()
+    fill(second())
+    act(() => desk.focus(compose))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Send/ }))
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    expect(outbox.items.filter(q => q.message.event)).toHaveLength(1)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    act(() => {
+      if (desk.getState().stack.includes(compose)) desk.close(compose)
+    })
+    await act(() => new Promise(r => setTimeout(r, 20)))
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('Undo brings it back as it was, with the same send id, so it still goes once', async () => {
+    const form = open()
+    fill(form())
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const sendId = outbox.items[0]!.message.sendId
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    expect(field(form(), 'What').value).toBe('Planning')
+    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(document.querySelectorAll('form.compose:not(.new-invite)')).toHaveLength(0)
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.sendId).toBe(sendId)
+  })
+
+  const sentInvite = {
+    organised: 'gmail:ada.lovelace@example.org:o:1', sequence: 1, cancelled: false,
+    planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Europe/London', location: 'Room 4' },
+    guestAnswers: [{ email: 'sushila.rao@example.com', name: 'Sushila Rao', answer: null }, { email: 'bo@example.net', name: null, answer: null }],
+    organizer: { email: 'ada.lovelace@example.org', name: 'Ada Lovelace' },
+  } as unknown as Invite
+
+  it('Change… (#241): filled in as it is, in its own zone, one window; unchanged isn’t sent; a try that may have gone is named', async () => {
+    act(() => changeInvite(sentInvite))
+    act(() => changeInvite(sentInvite))
+    const forms = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')]
+    expect(forms()).toHaveLength(1)
+    const form = () => forms().at(-1)!
+    expect(field(form(), 'What').value).toBe('Planning')
+    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(within(form()).getByText('Times are in Europe/London.')).toBeTruthy()
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Start', '10:00')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const first = outbox.items[0]!
+    expect(first.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '10:00', end: '11:00', zone: 'Europe/London' }, account: 'ada.lovelace@example.org' })
+    // Undone before it was tried: nothing may have gone. The same change still, with its send id.
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    // Put back as the guests have it: nothing to send, though it was in the Outbox once.
+    type(form(), 'Start', '08:00')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    type(form(), 'Start', '10:00')
+    type(form(), 'Guests', 'bo@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ sendId: first.message.sendId, to: 'bo@example.net', change: { sequence: 1 } })
+    expect(outbox.items[0]!.maybe).toBeUndefined()
+    // One that may have gone, then edited: still one that may have.
+    const maybe = { ...outbox.takeBack(first.message.sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    takenBack.set(first.message.sendId, maybe)
+    act(() => {
+      const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
+      desk.setRoute(id, `outbox:${first.message.sendId}`)
+    })
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Where', 'Room 5')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    // Sent again as it was, undone, and only then changed: so it stays.
+    act(() => void outbox.takeBack(first.message.sendId))
+    takenBack.set(first.message.sendId, { ...maybe, state: { k: 'held', keyring: 'locked' } })
+    const reopened = async () => {
+      act(() => {
+        const id = desk.openInstance('invite', { route: `outbox:${first.message.sendId}` })
+        desk.setRoute(id, `outbox:${first.message.sendId}`)
+      })
+      await waitFor(() => expect(forms()).toHaveLength(1))
+    }
+    await reopened()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Where', 'Room 6')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.maybe).toBe(true)
+    // Put back as the guests first had it: sent all the same, as they may have what that try said.
+    act(() => void reopen(first.message.sendId))
+    await waitFor(() => expect(forms()).toHaveLength(1))
+    type(form(), 'Start', '08:00')
+    type(form(), 'Where', 'Room 4')
+    type(form(), 'Guests', 'Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ event: { start: '08:00', location: 'Room 4' } })
+  })
+
+  it('Change… (#301): guests who may have a later version are sent this one, though nothing here is changed', async () => {
+    act(() => changeInvite({ ...sentInvite, unsure: true }))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '08:00' } })
+  })
+
+  it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'invite:change:gmail:ada.lovelace@example.org:o:lost' })
+      desk.setRoute(id, 'invite:change:gmail:ada.lovelace@example.org:o:lost')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    // One taken back from the Outbox, by Undo, before the page started again.
+    act(() => {
+      const id = desk.openInstance('invite', { route: 'outbox:lost-0000000-1' })
+      desk.setRoute(id, 'outbox:lost-0000000-1')
+    })
+    await waitFor(() => expect(desk.getState().stack.filter(w => w.startsWith('invite'))).toHaveLength(0))
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('nothing to call it, no guests, an end before its start: said, and nothing sent', async () => {
+    const form = open()
+    type(form(), 'What', '')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add what the meeting is.')).toBeTruthy()
+    type(form(), 'Guests', 'bo@example.net')
+    type(form(), 'What', 'Planning')
+    // Put right, it is lifted.
+    await waitFor(() => expect(within(form()).queryByText('Add what the meeting is.')).toBeNull())
+    type(form(), 'Start', '10:00')
+    type(form(), 'End', '09:00')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('It ends before it starts. Choose a later time.')).toBeTruthy()
+    type(form(), 'End', '11:00')
+    type(form(), 'Guests', '')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add someone to invite.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    press(form(), 'Cancel')
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(0)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  const said = (input: HTMLInputElement) => (input.getAttribute('aria-describedby')?.split(' ') ?? []).map(id => document.getElementById(id)?.textContent ?? '').join(' ')
+
+  it('a guest that isn’t an address: said beside Guests, the window open, the keyboard at the end of it (#245)', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>')
+    press(form(), 'Send')
+    const guests = field(form(), 'Guests')
+    await waitFor(() => expect(said(guests)).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
+    expect(guests.getAttribute('aria-invalid')).toBe('true')
+    expect(document.activeElement).toBe(guests)
+    expect(guests.selectionStart).toBe(2)
+    expect(outbox.items).toHaveLength(0)
+    expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
+    // Another entry being typed isn't called wrong mid-word; the one named stays until it is changed.
+    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>, ta')
+    expect(said(field(form(), 'Guests'))).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.')
+    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>, ta')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    expect(form().querySelector('.desk-error')).toBeNull()
+    // Sent again, the one now named is "ta"; put right, it goes.
+    press(form(), 'Send')
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toContain('“ta” isn’t an email address.'))
+    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.to).toBe('bo@example.net, Sushila Rao <sushila.rao@example.com>')
+  })
+
+  it('Send’s key pressed in Guests itself, with no focus to move: what is wrong is read out (#245)', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo')
+    const guests = field(form(), 'Guests')
+    guests.focus()
+    act(() => void fireEvent.keyDown(guests, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    await waitFor(() => expect([...form().querySelectorAll('[role=status]')].map(s => s.textContent)).toContain('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
+    expect(document.activeElement).toBe(guests)
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('a named guest changed, then typed back: not said again until Send is pressed, as in Compose', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', 'bo')
+    press(form(), 'Send')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBe('true'))
+    type(form(), 'Guests', 'b')
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    type(form(), 'Guests', 'bo')
+    await new Promise(r => setTimeout(r, 20))
+    expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull()
+    expect(form().querySelector('.desk-error')).toBeNull()
+  })
+
+  it('commas alone in Guests, someone taken then deleted: no one to invite, said beside it', async () => {
+    const form = open()
+    fill(form())
+    type(form(), 'Guests', ' , ')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Add someone to invite.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('guests that are only your own address: no one to invite, said beside Guests, the keyboard there (#262)', async () => {
+    setOwnAddresses(['ada.lovelace@example.org'])
+    try {
+      const form = open()
+      fill(form())
+      type(form(), 'Guests', 'Ada Lovelace <Ada.Lovelace@example.org>')
+      press(form(), 'Send')
+      const guests = field(form(), 'Guests')
+      await waitFor(() => expect(said(guests)).toBe('Add someone to invite.'))
+      expect(guests.getAttribute('aria-invalid')).toBe('true')
+      expect(document.activeElement).toBe(guests)
+      expect(guests.selectionStart).toBe(guests.value.length)
+      expect(outbox.items).toHaveLength(0)
+      // Put right, it is lifted, and it goes.
+      type(form(), 'Guests', 'Ada Lovelace <Ada.Lovelace@example.org>, bo@example.net')
+      await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+      press(form(), 'Send')
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+    } finally {
+      setOwnAddresses([])
+    }
+  })
+
+  it('from an account, its own address is who isn’t a guest, at Gmail dots and a +tag ignored (#262)', async () => {
+    const sendId = crypto.randomUUID()
+    act(() => outbox.add({ message: { to: 'Ada <a.d.a.lovelace+work@googlemail.com>', subject: 'Invitation: Planning', text: '', html: '', sendId, event: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }, account: 'ada.lovelace@gmail.com' }, route: 'invite', toShown: 'Ada', tries: 0 }))
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    const form = () => document.querySelector<HTMLElement>('form.new-invite')!
+    press(form(), 'Send')
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toBe('Add someone to invite.'))
+    expect(outbox.items).toHaveLength(0)
+  })
+
+  it('more guests than an invitation goes to: said beside Guests with how many to take out, read out from the field itself (#262)', async () => {
+    const form = open()
+    fill(form())
+    const many = Array.from({ length: MAX_GUESTS + 2 }, (_, i) => `guest${i + 1}@example.net`)
+    type(form(), 'Guests', many.join(', '))
+    const guests = field(form(), 'Guests')
+    guests.focus()
+    act(() => void fireEvent.keyDown(guests, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
+    const words = `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out 2.`
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toBe(words))
+    expect([...form().querySelectorAll('[role=status]')].map(s => s.textContent)).toContain(words)
+    expect(document.activeElement).toBe(field(form(), 'Guests'))
+    expect(outbox.items).toHaveLength(0)
+    // One taken out: still one too many, said as it is now.
+    type(form(), 'Guests', many.slice(1).join(', '))
+    await waitFor(() => expect(said(field(form(), 'Guests'))).toContain('Take out 1.'))
+    type(form(), 'Guests', many.slice(2).join(', '))
+    await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('opens from the Message menu and from the button beside New message', async () => {
+    const button = await screen.findByRole('button', { name: /invit/i })
+    fireEvent.click(button)
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    expect(button.getAttribute('title')).toBe('New invitation')
+  })
+})
+
+/* New invitation's button (#268, #440): a plain button as New message is, so the same height and edge; "Invite" beside its
+   icon in every look, the Mac's too, wherever the row has room for it as drawn (useFold), folding as New message does
+   (#464); named "Invite" (WCAG 2.5.3), the tooltip "New invitation". */
+describe('the New invitation button in each look', () => {
+  afterEach(() => {
+    cleanup()
+    act(() => setLookChoice('auto'))
+  })
+
+  for (const look of ['mac', 'gnome', 'windows'] as const) {
+    it(`on the ${look} look`, async () => {
+      act(() => setLookChoice(look))
+      render(<App />)
+      await waitFor(() => expect(document.documentElement.dataset.look).toBe(look))
+      // "Invite" in every look (#440), shown where the row has room (useFold), so the name is the word seen.
+      const button = await screen.findByRole('button', { name: 'Invite' })
+      expect(button.getAttribute('title')).toBe('New invitation')
+      expect(screen.queryByRole('button', { name: 'New invitation' })).toBeNull()
+      expect(button.dataset.intent).toBe(screen.getByRole('button', { name: /New message/ }).dataset.intent)
+      expect(button.querySelector('.desk-button-icon')).toBeTruthy()
+      expect(button.querySelector('.new-invite-label')?.textContent).toBe('Invite')
+      expect(button.hasAttribute('data-icon-only')).toBe(false)
+    })
+  }
+
+  // happy-dom lays nothing out: the row's width is given, and what each button needs at each step (fold.dom.test.tsx has
+  // the measure). At every step both buttons show the same: icons and words, words, icons (#464).
+  it('folds both buttons alike as the row is drawn narrower: icons and words, words only, icons only, and back (#440, #464)', async () => {
+    const reports: (() => void)[] = []
+    let frames: FrameRequestCallback[] = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(report: () => void) {
+        reports.push(report)
+      }
+      observe() {}
+      disconnect() {}
+    })
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+    // What each step hides, from mail.css's own rules for the row: a part is hidden where a display:none rule matches it
+    // (happy-dom's computed style doesn't follow a change to an ancestor's attribute).
+    const rules = readFileSync('src/mail.css', 'utf8').replace(/\/\*[^]*?\*\//g, '')
+    const hiding = [...rules.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+      .filter(([, , body]) => /display:\s*none/.test(body!))
+      .flatMap(([, selectors]) => selectors!.split(',').map(selector => selector.trim()))
+      .filter(selector => selector.startsWith('.mail-side-head[data-fold'))
+      // Each a row's attribute and a part in it ("A B"), matched as the two (happy-dom's matches() misses this form).
+      .map(selector => selector.split(/\s+/) as [string, string])
+    expect(hiding.length).toBeGreaterThan(2)
+    const shown = (part: Element) => !hiding.some(([row, own]) => part.matches(own) && part.closest(row) !== null)
+    try {
+      render(<App />)
+      await screen.findByRole('button', { name: 'Invite' })
+      const head = document.querySelector<HTMLElement>('.mail-side-head')!
+      // What each button needs: 100 with its icon and words, 80 with its words, 28 with its icon (a square).
+      const need = () => ({ undefined: 100, words: 80, icons: 28 })[String(head.dataset.fold) as 'words']
+      let width = 400
+      head.getBoundingClientRect = () => ({ width }) as DOMRect
+      for (const button of head.children) {
+        button.getBoundingClientRect = () => ({ width: need() }) as DOMRect
+        button.getClientRects = () => [{}] as unknown as DOMRectList
+        for (const part of button.children) part.getClientRects = () => [] as unknown as DOMRectList
+      }
+      const resize = (to: number) => act(() => {
+        width = to
+        reports.forEach(report => report())
+        const run = frames
+        frames = []
+        run.forEach(frame => frame(0))
+      })
+      const message = screen.getByRole('button', { name: 'New message' })
+      const invite = screen.getByRole('button', { name: 'Invite' })
+      const icons = () => [message, invite].map(b => shown(b.querySelector('.desk-button-icon')!))
+      const words = () => [message.querySelector('.new-message-label')!, invite.querySelector('.new-invite-label')!].map(shown)
+      const states: [number, string | undefined, boolean, boolean][] = [[400, undefined, true, true], [190, 'words', false, true], [150, 'icons', true, false], [190, 'words', false, true], [400, undefined, true, true]]
+      for (const [to, fold, icon, word] of states) {
+        resize(to)
+        expect(head.dataset.fold).toBe(fold)
+        expect(icons()).toEqual([icon, icon])
+        expect(words()).toEqual([word, word])
+        // Named as they are seen, at every step; New message's tooltip only where its icon is all there is.
+        expect(screen.getByRole('button', { name: 'New message' })).toBe(message)
+        expect(screen.getByRole('button', { name: 'Invite' })).toBe(invite)
+        expect(invite.getAttribute('title')).toBe('New invitation')
+        expect(message.getAttribute('title')).toBe(fold === 'icons' ? 'New message' : null)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+it('Cancel event on the made-up invitation (#241): held while it waits, and once it has gone the banner says Cancelled', async () => {
+  const m = THREADS.flatMap(t => t.messages).find(x => x.id === 'm-roadmap-invite')!
+  vi.useFakeTimers()
+  try {
+    render(<ToastProvider><OutboxToasts /><MessageInvite m={m} /></ToastProvider>)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel event' }))
+    expect(screen.getByText('Sending your cancellation')).toBeTruthy()
+    expect(screen.getByText(/^Sending the cancellation to /)).toBeTruthy()
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Change…' }).disabled).toBe(true)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(10_000)))
+    expect(screen.getByText('Cancelled')).toBeTruthy()
+    expect(screen.getByText(/^Cancellation sent to /)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cancel event' })).toBeNull()
+  } finally {
+    vi.useRealTimers()
+    cleanup()
+  }
+})

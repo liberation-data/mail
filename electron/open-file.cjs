@@ -23,6 +23,9 @@ const OPENS = new Set([
 
 const REFUSED = 'This kind of file could run a program, so Mail won’t open it. Save it, then open it yourself if you trust it.';
 
+/** The biggest calendar Add to calendar hands over: an event is a few KB. */
+const CALENDAR_BYTES = 1024 * 1024;
+
 /** The biggest file Open fetches. */
 const MAX_BYTES = 512 * 1024 * 1024;
 
@@ -74,6 +77,23 @@ function runnable(bytes) {
 /** An attachment id as the service gives them: printable, short, no path. */
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 1000 && !/[\u0000-\u001f]/.test(id);
 
+/** Where the service has a file: a received one by its id, one on a message being written as "outgoing:<its id>". */
+const contentPath = id => {
+  const outgoing = /^outgoing:([0-9a-f-]{36})$/.exec(id);
+  return outgoing ? `/api/outgoing/${outgoing[1]}/content` : `/api/attachments/${encodeURIComponent(id)}/content`;
+};
+
+/**
+ * Where the service has an event's copy for the calendar app (METHOD:PUBLISH): one sent from Mail by its organised id
+ * ("<account>:o:<hash>", #238), one answered yes or maybe from Mail by its event ("<account>:i:<hash>", #289). Null for
+ * anything else.
+ */
+const calendarPath = id => {
+  const kind = /:([oi]):[0-9a-f]{32}$/.exec(id)?.[1];
+  if (!kind) return null;
+  return `/api/${kind === 'o' ? 'organised' : 'answered'}/${encodeURIComponent(id)}/calendar`;
+};
+
 /**
  * Makes `open(id, name)`: fetches the file from `service()` (the service's URL), writes it under a folder made for
  * this run (0700, by mkdtemp), the file 0600, and opens it with `openPath`. Gives { ok: true } or { error } in words.
@@ -92,12 +112,12 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
     let res;
     try {
-      res = await fetcher(`${base}/api/attachments/${encodeURIComponent(id)}/content`, { signal: AbortSignal.timeout(120000) });
+      res = await fetcher(`${base}${contentPath(id)}`, { signal: AbortSignal.timeout(120000) });
     } catch (error) {
       log('Open: the service did not answer', error?.name);
       return { error: 'Mail couldn’t fetch the file. Try again when you’re online.' };
     }
-    if (!res.ok) return { error: res.status === 404 ? 'This file is no longer in your mail.' : 'Mail couldn’t fetch the file. Try again when you’re online.' };
+    if (!res.ok) return { error: res.status === 404 ? (id.startsWith('outgoing:') ? 'This file isn’t on this computer any more.' : 'This file is no longer in your mail.') : 'Mail couldn’t fetch the file. Try again when you’re online.' };
     const size = Number(res.headers.get('content-length') ?? 0);
     if (size > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
     const bytes = Buffer.from(await res.arrayBuffer());
@@ -111,6 +131,39 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (failed) {
       log('Open: the system could not open it:', failed);
       return { error: 'No app on this computer opens this kind of file. Save it instead.' };
+    }
+    return { ok: true };
+  }
+  /**
+   * Add to calendar: the person's own copy of an event (METHOD:PUBLISH, [calendarPath]), one sent from Mail (#238) or
+   * one they answered yes or maybe (#289), fetched from the service by its id, written as event.ics in this run's folder
+   * and opened with the system's handler for calendars (GNOME Calendar, Calendar on a Mac, Outlook), which shows it and
+   * offers to add it. Only an iCalendar is handed over.
+   */
+  async function openCalendar(id) {
+    const where = validId(id) ? calendarPath(id) : null;
+    if (!where) return { error: 'Mail couldn’t find that event.' };
+    const base = service();
+    if (!base) return { error: 'The Mail service is starting. Try again in a moment.' };
+    let res;
+    try {
+      res = await fetcher(`${base}${where}`, { signal: AbortSignal.timeout(30000) });
+    } catch (error) {
+      log('Add to calendar: the service did not answer', error?.name);
+      return { error: 'Mail couldn’t reach its service. Try again in a moment.' };
+    }
+    if (!res.ok) return { error: res.status === 404 ? 'This event is no longer in Mail.' : 'Mail couldn’t make the event for your calendar. Try again in a moment.' };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (bytes.length > CALENDAR_BYTES || !bytes.subarray(0, 15).toString('latin1').startsWith('BEGIN:VCALENDAR')) {
+      return { error: 'Mail couldn’t make the event for your calendar.' };
+    }
+    const into = fs.mkdtempSync(path.join(folder(), 'e-'));
+    const target = path.join(into, 'event.ics');
+    fs.writeFileSync(target, bytes, { mode: 0o600, flag: 'wx' });
+    const failed = await openPath(target);
+    if (failed) {
+      log('Add to calendar: the system could not open it:', failed);
+      return { error: 'No calendar app on this computer opens events. Install one, such as GNOME Calendar, then try again.' };
     }
     return { ok: true };
   }
@@ -131,7 +184,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
       }
     }
   }
-  return { open, clean, folder: () => dir };
+  return { open, openCalendar, clean, folder: () => dir };
 }
 
 module.exports = { OPENS, MAX_BYTES, PREFIX, createOpener, runnable, safeName, validId };

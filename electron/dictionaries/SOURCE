@@ -1,0 +1,6 @@
+These .bdic files are Chromium's, unmodified, built by Chromium from the Hunspell .dic, .aff and .dic_delta
+files beside them in its hunspell_dictionaries repository, at this commit:
+
+  https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries/+/cee14e319bb7603a1157bb4d1e216be64ee82b77
+
+Each one's README_*.txt holds its copyright notice and licence; the licence texts are in this folder.

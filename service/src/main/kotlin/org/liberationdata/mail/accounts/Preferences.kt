@@ -34,6 +34,13 @@ data class PreferenceValues(
      * ([org.liberationdata.mail.pictures.SenderPictures]). Off: no lookups at all, and those kept are forgotten.
      */
     val pictureLookups: Boolean = true,
+    /**
+     * Settings › Accounts › Suggest people from this account's contacts, where it is off: the accounts' ids
+     * ([org.liberationdata.mail.contacts.AddressBooks]). Here and not in accounts.json, which an older Mail couldn't read then.
+     */
+    val contactsOff: Set<String> = emptySet(),
+    /** The same switch where it is off until someone turns it on, as it takes a permission of its own: the Google accounts it is on for. */
+    val contactsOn: Set<String> = emptySet(),
 ) {
     /** What the API shows and the app sets: not the service's own bookkeeping. */
     fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups)

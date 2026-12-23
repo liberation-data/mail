@@ -19,7 +19,9 @@ import java.util.Locale
  *    Mail's privacy default). `remoteImages` says whether there were any (pictures, or CSS `url()`s, which the
  *    iframe's policy blocks);
  *  - a picture the message carries itself (`cid:`) points at the service's copy of it ([cidUrl]);
- *  - links open outside the mail (target _blank, no opener, no referrer).
+ *  - links open outside the mail (target _blank, no opener, no referrer);
+ *  - what is dropped that a draft made elsewhere would lose, were it replaced by what is shown (#43: a tel: link, a
+ *    list item's own number, hidden words, a frame), is marked `data-dropped` on the element that held it.
  */
 object HtmlSafety {
 
@@ -34,11 +36,16 @@ object HtmlSafety {
         .addAttributes("table", "cellpadding", "cellspacing")
         .addAttributes("font", "color", "face", "size")
         .addAttributes("img", "data-remote-src")
+        .addAttributes(":all", "data-dropped")
         .removeProtocols("a", "href", "ftp")
         // Pictures only from the message itself (cid:) or written into it (data:): remote ones were moved aside first.
         .removeProtocols("img", "src", "http", "https")
         .addProtocols("img", "src", "cid", "data")
         .preserveRelativeLinks(true)
+
+    /** Links kept, or that say nothing: the iPhone's own, put on a date or an address it found in the text. */
+    private val keptLink = Regex("""^\s*(https?|mailto|x-apple-data-detectors):""", RegexOption.IGNORE_CASE)
+    private const val DROPPED = "li[value], ol[reversed], [hidden], svg, math, video, audio, iframe, object, embed, input, textarea, select"
 
     private val remoteUrl = Regex("""url\(\s*['"]?\s*(https?:|//)""", RegexOption.IGNORE_CASE)
 
@@ -73,6 +80,8 @@ object HtmlSafety {
         wrapper.appendChildren(body.childNodes().toList())
         body.appendChild(wrapper)
 
+        for (e in wrapper.select(DROPPED) + wrapper.select("a[href]").filter { !keptLink.containsMatchIn(it.attr("href")) }) e.parent()?.attr("data-dropped", "")
+
         val clean: Document = Cleaner(safelist).clean(dirty)
         for (img in clean.select("img[src]")) {
             val src = img.attr("src")
@@ -94,9 +103,10 @@ object HtmlSafety {
         val doc = Jsoup.parse(html)
         doc.select("style, script, head, title").remove()
         // Blocks and line breaks as line breaks, so passages are sentences rather than one long line.
-        doc.select("br").after("\\n")
-        doc.select("p, div, tr, li, h1, h2, h3, h4, h5, h6, blockquote, table").after("\\n")
-        return doc.body().text().replace("\\n", "\n").lines().joinToString("\n") { it.trim() }
+        // Marked by a character no text has, as text() makes every line break a space.
+        doc.select("br").after("\uFDD0")
+        doc.select("p, div, tr, li, h1, h2, h3, h4, h5, h6, blockquote, table").after("\uFDD0")
+        return doc.body().text().replace('\uFDD0', '\n').lines().joinToString("\n") { it.trim() }
             .replace(Regex("\n{3,}"), "\n\n").trim()
     }
 }

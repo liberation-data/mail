@@ -2,6 +2,7 @@ package org.liberationdata.mail.gmail
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpServer
+import org.liberationdata.mail.sync.SyncProblem
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -18,12 +19,13 @@ class OAuthTokenTest {
     private var calls = 0
     private var status = 200
     private var form = ""
+    private var error = "invalid_grant"
 
     init {
         server.createContext("/token") { ex ->
             calls++
             form = ex.requestBody.readAllBytes().decodeToString()
-            val body = if (status == 200) """{"access_token":"fresh-access","expires_in":3599,"token_type":"Bearer"}""" else """{"error":"invalid_grant"}"""
+            val body = if (status == 200) """{"access_token":"fresh-access","expires_in":3599,"token_type":"Bearer"}""" else """{"error":"$error"}"""
             ex.sendResponseHeaders(status, body.length.toLong())
             ex.responseBody.use { it.write(body.toByteArray()) }
         }
@@ -75,6 +77,18 @@ class OAuthTokenTest {
         val e = assertFailsWith<IllegalStateException> { OAuthToken(tokenFile("2020-01-01T00:00:00Z")).accessToken() }
         assertTrue("invalid_grant" in e.message!!)
         assertTrue("made-up-refresh" !in e.message!! && "csecret" !in e.message!!)
+    }
+
+    @Test
+    fun `only invalid_grant ends the sign-in - Google down for a moment, or turning Mail away for now, does not`() {
+        status = 400
+        assertFailsWith<SignInEndedException> { OAuthToken(tokenFile("2020-01-01T00:00:00Z")).accessToken() }
+        for ((code, said) in listOf(500 to "internal_failure", 503 to "", 429 to "rate_limit_exceeded")) {
+            status = code
+            error = said
+            val e = assertFailsWith<IllegalStateException> { OAuthToken(tokenFile("2020-01-01T00:00:00Z")).accessToken() }
+            assertEquals(SyncProblem.FAILED, SyncProblem.of(e), "HTTP $code")
+        }
     }
 
     @Test

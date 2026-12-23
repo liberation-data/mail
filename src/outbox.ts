@@ -5,19 +5,32 @@
  *
  * It belongs to the app, not to a window, so a message keeps going after its Compose window has closed. Each message
  * keeps its sendId for every try, so the service sends it once however often it is tried (OnceOutbox); a try after
- * the first says so (`retry`), so a service that has forgotten it looks for it first (in Gmail, or an IMAP account's Sent).
+ * the first says so (`retry`), so a service that knows nothing of it looks for it first (in Gmail, or an IMAP account's
+ * Sent). One that may have gone and isn't found there is sent again only if the person, told so, presses Send again.
+ *
+ * One the service couldn't try for want of the keyring (locked, or not answering) is held, not failed: no try was made,
+ * and it goes by itself once the keyring is open, however that came about.
  */
 import { useSyncExternalStore } from 'react'
+import { keyringOpen, refreshAccounts, whenKeyringOpens } from './accounts'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
+import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
+import type { Draft, Drafts } from './drafts'
+import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
 export const UNDO_SECONDS = 10
 
+/** How long after the person is told a message may have gone Send again does nothing: the rest of a double press, not their answer. */
+export const UNREAD_MS = 1000
+
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
   | { readonly k: 'sending' }
-  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean }
+  /** Not tried: the keyring is locked, or not answering (missing). */
+  | { readonly k: 'held'; readonly keyring: 'locked' | 'missing' }
+  | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
 
 /** A message in the Outbox: what goes, and the Compose route it came from, to reopen it as it was. */
 export interface Queued {
@@ -26,13 +39,33 @@ export interface Queued {
   readonly route: string
   /** Who it goes to, as shown. */
   readonly toShown: string
+  /** An invitation's answer: the event it answers (invites.ts), whose every banner holds its buttons meanwhile. Never sent. */
+  readonly event?: string
   readonly state: OutboxState
   /** Tries made so far: the second and later are retries. */
   readonly tries: number
+  /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
+  readonly anyway?: boolean
+  /** A try of it may have gone, whatever was said or changed since (a keyring locked, Undo of a later try, an edit): an invitation's From stays, and it is sent even if changed back (#241). */
+  readonly maybe?: boolean
+  /** When it was last said not to have been sent, or that it may have been. */
+  readonly toldAt?: number
 }
 
-/** What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. */
-export type OutboxEvent = { readonly kind: 'added' | 'sent' | 'failed' | 'taken'; readonly item: Queued }
+/**
+ * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
+ * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it;
+ * `organised`: an invitation sent from Mail, the event the service keeps for it (its calendar copy, #238); `answered`: an
+ * invitation answered yes or maybe, the event to hand to the calendar app now that the answer has gone (#289).
+ */
+export type OutboxEvent = {
+  readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'
+  readonly item: Queued
+  readonly already?: boolean
+  readonly draft?: Draft
+  readonly organised?: string
+  readonly answered?: string
+}
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
@@ -61,7 +94,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!item || item.state.k !== 'waiting') return
     update(sendId, i => ({ ...i, state: { k: 'sending' } }))
     // A send that throws may have gone: it is kept as not sent, uncertain, never left 'sending' with nothing to do.
-    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}) }
+    const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}), ...(item.anyway ? { anyway: true } : {}) }
     const result: SendResult = await Promise.resolve()
       .then(() => send(message))
       .catch(() => ({
@@ -69,14 +102,28 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         error: "Mail couldn't tell whether it was sent. Look in Sent; Send again won't send it twice.",
         uncertain: true,
       }))
-    const now = find(sendId)
-    if (!now) return
+    const current = find(sendId)
+    if (!current) return
     if (result.sent) {
       remove(sendId)
-      watchers.forEach(w => w({ kind: 'sent', item: now }))
+      watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}), ...(result.event ? { organised: result.event } : {}), ...(result.calendar ? { answered: result.calendar } : {}) }))
       return
     }
-    const failed: Queued = { ...now, tries: now.tries + 1, state: { k: 'failed', error: result.error, uncertain: result.uncertain } }
+    if (result.locked && !current.anyway) {
+      // Nothing was tried: its tries stay as they were.
+      const held: Queued = { ...current, toldAt: now(), state: { k: 'held', keyring: result.locked === 'locked' ? 'locked' : 'missing' } }
+      update(sendId, () => held)
+      watchers.forEach(w => w({ kind: 'held', item: held }))
+      return
+    }
+    const failed: Queued = {
+      ...current,
+      tries: current.tries + 1,
+      anyway: false,
+      ...(result.uncertain ? { maybe: true } : {}),
+      toldAt: now(),
+      state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
+    }
     update(sendId, () => failed)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
@@ -107,9 +154,19 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       watchers.forEach(w => w({ kind: 'taken', item }))
       return item
     },
-    /** A message that wasn't sent, tried again now. */
+    /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
-      if (find(sendId)?.state.k === 'failed') wait(sendId, 0)
+      const item = find(sendId)
+      if (item?.state.k !== 'failed') return
+      const anyway = item.state.looked === true
+      if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
+      update(sendId, i => ({ ...i, anyway }))
+      wait(sendId, 0)
+      watchers.forEach(w => w({ kind: 'again', item }))
+    },
+    /** The keyring is open: what waited for it goes now. */
+    release() {
+      for (const i of items) if (i.state.k === 'held') wait(i.message.sendId, 0)
     },
     get items() {
       return items
@@ -120,7 +177,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         listeners.delete(listener)
       }
     },
-    /** Told when a message is added, goes, fails or is taken back. */
+    /** Told when a message is added, is asked for again, goes, fails or is taken back. */
     watch(watcher: (e: OutboxEvent) => void) {
       watchers.add(watcher)
       return () => {
@@ -137,6 +194,11 @@ const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
 export const outbox = createOutbox({ send: SOURCE === 'service' ? sendMessage : pretend })
+whenKeyringOpens(() => outbox.release())
+// Opened as it was asked, the change may be told already.
+outbox.watch(e => {
+  if (e.kind === 'held') void refreshAccounts().then(now => now && keyringOpen(now) && outbox.release())
+})
 
 /** Messages taken back to Compose, by sendId, for the window opened to edit them ("outbox:<sendId>"). */
 export const takenBack = new Map<string, Queued>()
@@ -147,20 +209,99 @@ export const setComposeOpener = (open: (route: string) => void) => {
   openCompose = open
 }
 
+/** Opens [route] in a Compose window, from one (app.tsx's own opener: Compose can't import it). */
+export const openComposer = (route: string): void => openCompose(route)
+
+/** Whether a message taken back opens in a window to change it: not an invitation's answer, nor an event's cancellation. */
+export const editable = (item: Queued): boolean => !item.message.invite && !item.message.cancel
+
 /**
  * Undo Send, or Edit on a message that wasn't sent: out of the Outbox and back into a Compose window, as it was
- * written and with its sendId. False if it is going now and can't be taken back.
+ * written and with its sendId; an invitation's answer only out of the Outbox. False if it is going now and can't be taken back.
  */
 export function reopen(sendId: string, box: Outbox = outbox): boolean {
   const item = box.takeBack(sendId)
   if (!item) return false
+  // An answer to an invitation has nothing to edit: taken back, it is gone, and the banner offers the answers again.
+  // Nor has a cancellation (#241).
+  if (!editable(item)) return true
   takenBack.set(sendId, item)
   openCompose(`outbox:${sendId}`)
   return true
 }
 
-/** The Compose route a message reopened from the Outbox came from, so its window is titled and filled as before. */
-export const originalRoute = (route: string): string =>
-  route.startsWith('outbox:') ? (takenBack.get(route.slice(7))?.route ?? 'new') : route
+let back: ((messages: number) => void) | null = null
+/** Not yet told: the messages came back before anything listened. */
+let backUntold = 0
+/** Told how many messages are open in Compose again, their page having died while they were in its Outbox. */
+export function watchCameBack(tell: (messages: number) => void) {
+  back = tell
+  if (backUntold) tell(backUntold)
+  backUntold = 0
+  return () => {
+    if (back === tell) back = null
+  }
+}
+
+type LostNative = { mailNative?: { lostOutbox?: () => Promise<number>; lostStillOpen?: (count: number) => void } }
+
+/**
+ * The drafts opened again as the page starts. After a page that died (`lost`: how many messages waited in its Outbox,
+ * asked of the desktop app), those with a send id are messages the person had sent: they haven't gone, or may not have,
+ * and a window open again doesn't say so by itself. After a restart nothing is said: Mail asked before it quit. The app
+ * is told how many are still open (`still`), as that changes: it says them again if this page dies too, and only them.
+ */
+export async function tellCameBack(
+  opened: readonly Pick<Draft, 'id' | 'sendId'>[],
+  lost: () => Promise<number> = () => (globalThis as LostNative).mailNative?.lostOutbox?.() ?? Promise.resolve(0),
+  still: (count: number) => void = count => (globalThis as LostNative).mailNative?.lostStillOpen?.(count),
+  kept: Pick<Drafts, 'get' | 'subscribe'> = drafts,
+) {
+  const pressed = opened.filter(d => d.sendId)
+  // Asked whatever was opened: it is told once, to the page after the one that died.
+  const died = await lost().catch(() => 0)
+  if (!died) return
+  let before = -1
+  const tell = () => {
+    const open = pressed.filter(d => kept.get(d.id)?.open).length
+    if (open !== before) still(open)
+    before = open
+    if (!open) stop()
+  }
+  const stop = kept.subscribe(tell)
+  tell()
+  const messages = Math.min(died, pressed.length)
+  if (!messages) return
+  if (back) back(messages)
+  else backUntold = messages
+}
+
+/** Opens a draft kept of what was changed in a message that had gone, unless it has been opened, sent or deleted since. */
+export function openKept(id: string) {
+  if (drafts.get(id)?.open === false) openCompose(draftRoute(id))
+}
+
+/** The Compose route of each draft made elsewhere, as it was when its window opened (`openedElsewhere`). */
+const elsewhereRoutes = new Map<string, string>()
+/** A draft made elsewhere is opening: its window keeps its title though its message goes, as it does once Mail takes it over. */
+export function openedElsewhere(id: string) {
+  const held = messageHolding(id)
+  if (held) elsewhereRoutes.set(id, elsewhereRoute(held))
+}
+
+/**
+ * The Compose route a message reopened from the Outbox, or a kept draft opened again, came from, or a draft made
+ * elsewhere is (a reply, or a new message), so its window is titled and filled as before.
+ */
+export function originalRoute(route: string): string {
+  if (route.startsWith('outbox:')) return takenBack.get(route.slice(7))?.route ?? 'new'
+  const elsewhere = serverDraftOf(route)
+  if (elsewhere) {
+    const held = messageHolding(elsewhere)
+    return elsewhereRoutes.get(elsewhere) ?? (held ? elsewhereRoute(held) : 'new')
+  }
+  const draft = draftIdOf(route)
+  return draft ? (drafts.get(draft)?.route ?? 'new') : route
+}
 
 export const useOutbox = (box: Outbox = outbox): readonly Queued[] => useSyncExternalStore(box.subscribe, () => box.items)

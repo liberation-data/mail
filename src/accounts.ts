@@ -4,22 +4,32 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
-import { loadFromService, SOURCE } from './source'
-import { setChangePlace } from './store'
+import { loadFromService, setAccountsTold, SOURCE } from './source'
+import { setChangePlace, setKeyringOpens } from './store'
+import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
   readonly id: string
   readonly email: string
   readonly name: string | null
   /**
-   * refused: the IMAP server turned down the password Mail has, so no new mail comes in until it is signed in to again.
+   * refused: the IMAP server turned down the password Mail has, or Google or Microsoft its sign-in, so no new mail comes in until it is signed in to again.
    * send-refused: the SMTP server turned it down: new mail still comes in, but nothing is sent until it is signed in to again.
    */
   readonly state: 'signed-in' | 'signed-out' | 'refused' | 'send-refused'
-  /** gmail, or imap (Zoho Mail, iCloud Mail, another server); a service from before IMAP gives none: Gmail. */
-  readonly provider?: 'gmail' | 'imap'
+  /**
+   * gmail, imap (Zoho Mail, iCloud Mail, another server) or microsoft (Outlook.com, Hotmail, Microsoft 365, through
+   * Graph); a service from before IMAP gives none: Gmail.
+   */
+  readonly provider?: 'gmail' | 'imap' | 'microsoft'
   /** For IMAP: whose servers. */
   readonly service?: ImapService | null
+  /** Added from GNOME's Settings, which has its password (#308); signed-out: removed, or its mail turned off, there. */
+  readonly gnome?: boolean
+  /** Its other addresses, the person's own too (#275), lower case. A service from before gives none. */
+  readonly aliases?: readonly string[]
+  /** Someone else's addresses it may send as (#275), lower case: offered in From, set apart, and never the person's own. A service from before gives none. */
+  readonly sendsAs?: readonly string[]
   /** For Zoho Mail: its data centre. */
   readonly region?: string | null
   /** For another server: its names, ports, security and username (never its password), for Sign in again. */
@@ -32,6 +42,13 @@ export interface AccountJson {
     readonly smtpSecurity?: string | null
     readonly username: string
   } | null
+  /**
+   * Its address books, where Mail can read them (Zoho's, iCloud's, Google's): whether their people are suggested, and
+   * why they can't be read: turned down by the provider until it is signed in to again (Google's: its permission taken
+   * back, and they are off), not offered to this copy of Mail, or failing for now. Null or none: it has none. `ask`:
+   * turning them on asks Google for its permission, in the browser.
+   */
+  readonly contacts?: { readonly on: boolean; readonly problem?: 'refused' | 'unavailable' | 'failing' | null; readonly ask?: boolean } | null
 }
 
 /**
@@ -45,19 +62,43 @@ export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !==
  * refused in words, saying to sign in again).
  */
 export const canSendFrom = (a: Pick<AccountJson, 'state'>): boolean => a.state === 'signed-in' || a.state === 'send-refused'
+
+/** An account in GNOME's Settings that Mail can have (#308): an IMAP one is added as it is, a Google one through Mail's own sign-in. */
+export interface GnomeAccountJson {
+  readonly id: string
+  readonly email: string
+  readonly kind: 'imap' | 'google'
+  /** Whose mail, in words: Gmail, Zoho Mail, iCloud Mail, or a server's name. */
+  readonly service: string
+  readonly inMail: boolean
+}
+
 export interface SignInJson {
-  readonly state: 'waiting' | 'signed-in' | 'failed'
+  readonly state: 'waiting' | 'signed-in' | 'failed' | 'cancelled'
   readonly email?: string | null
   readonly error?: string | null
+  /** The account whose contacts it asks to read; none: a sign-in for mail. */
+  readonly contacts?: string | null
 }
+/**
+ * Where the sign-ins are kept, for every account at once: open; opening, as the service starts; locked; or missing, the
+ * keyring that has them not answering. A service from before gives none: open.
+ */
+export type KeyringState = 'open' | 'opening' | 'locked' | 'missing'
+
 export interface AccountsJson {
   readonly accounts: readonly AccountJson[]
+  readonly keyring?: KeyringState
   readonly canSignIn: boolean
+  /** Whether Microsoft accounts can be added: Mail has its Microsoft client. A service from before gives none: no. */
+  readonly canSignInMicrosoft?: boolean
   readonly signIn: SignInJson | null
 }
 
 interface Native {
-  readonly startSignIn?: () => Promise<{ ok?: boolean; error?: string } | null>
+  readonly startSignIn?: (contacts?: string | null, email?: string) => Promise<{ ok?: boolean; error?: string } | null>
+  /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
+  readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
@@ -65,21 +106,71 @@ const native = (): Native | undefined => (globalThis as { mailNative?: Native })
 /** What is known: null until the service has answered. */
 let known: AccountsJson | null = null
 const listeners = new Set<() => void>()
+const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
+  const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
+  heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
+  if (opens) keyringListeners.forEach(l => l())
 }
 
+/** Whether Mail can read the sign-ins now. */
+export const keyringOpen = (a: Pick<AccountsJson, 'keyring'> | null): boolean => (a?.keyring ?? 'open') === 'open'
+
+/** Told each time the keyring is found open after it wasn't, by Unlock or by anything else. */
+export function whenKeyringOpens(listener: () => void): () => void {
+  keyringListeners.add(listener)
+  return () => {
+    keyringListeners.delete(listener)
+  }
+}
+
+setKeyringOpens(
+  () =>
+    new Promise<void>(opened => {
+      const stop = whenKeyringOpens(() => {
+        stop()
+        opened()
+      })
+      // Opened as it was asked, the change may be told already: asked once more, a moment later.
+      setTimeout(() => void refreshAccounts().then(now => now && keyringOpen(now) && (stop(), opened())), 2000)
+    }),
+)
+
+/** Said wherever new mail can't come for want of the keyring; null: it can. */
+export function keyringWords(state: KeyringState | undefined): string | null {
+  if (state === 'locked') return KEYRING_LOCKED
+  if (state === 'missing') return 'Your keyring isn’t answering. Mail gets new mail once it does.'
+  return null
+}
+
+export const KEYRING_LOCKED = 'Your keyring is locked. Unlock it to get new mail.'
+
+/** Has the system ask the person to unlock the keyring. What comes of it is told by the service (an `accounts` event). */
+export async function unlockKeyring(fetcher: typeof fetch = fetch): Promise<void> {
+  await write(fetcher, 'POST', '/api/keyring/unlock')
+}
+
+/** The requests made, and the one `known` is from: an answer to an earlier one never replaces it, however late (#84). */
+let asked = 0
+let knownFrom = 0
+
 /**
- * Asks the service again. Gives its answer, or null when it gave none: what was known before may be an earlier
- * sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
+ * Asks the service again. Gives its answer, or a later request's that came first; null when it gave none: what was
+ * known before may be an earlier sign-in's progress, which a sign-in waiting on its own mustn't take for its answer.
  */
 export async function refreshAccounts(fetcher: typeof fetch = fetch): Promise<AccountsJson | null> {
   if (SOURCE !== 'service') return null
+  const at = ++asked
   try {
     const res = await fetcher('/api/accounts')
     if (!res.ok) return null
-    set((await res.json()) as AccountsJson)
+    const next = (await res.json()) as AccountsJson
+    if (at > knownFrom) {
+      knownFrom = at
+      set(next)
+    }
     return known
   } catch {
     // The service is starting: asked again later.
@@ -100,29 +191,57 @@ export function useAccounts(): AccountsJson | null {
   )
 }
 
+/** Whether an account has been signed out of: Mail has it no more. */
+export const signedOut = (id: string): boolean => known !== null && !known.accounts.some(a => a.id === id)
+
 /** Signed in to at least one account (or the made-up mail, which needs none). */
 export const signedIn = (a: AccountsJson | null): boolean => SOURCE !== 'service' || Boolean(a?.accounts.some(hasSignIn))
 
+/** Every alias of every account when the mail held was last asked for whole; null until the accounts are known. */
+let heldWith: string | null = null
+
+/** Every alias of every account, to compare. */
+const aliasesIn = (a: AccountsJson | null): string => (a?.accounts ?? []).flatMap(x => x.aliases ?? []).sort().join()
+
+/** The service says a sign-in stopped working, or works again: Settings says so at once, and so does the app. True: the aliases changed. */
+setAccountsTold(async () => {
+  const now = await refreshAccounts()
+  if (!now) return false
+  native()?.accountsChanged?.()
+  // Not by what was known before this: another answer (Settings saving them, say) may have brought them already.
+  const changed = aliasesIn(now) !== heldWith
+  heldWith = aliasesIn(now)
+  return changed
+})
+
 /** After a sign-in or sign-out: the mail shown again from every account now signed in, and the app told. */
 async function changed(fetcher: typeof fetch) {
-  await refreshAccounts(fetcher)
-  await loadFromService(fetcher)
+  const now = await refreshAccounts(fetcher)
+  // Whole, so an alias that went with its account, given again later, is a change again.
+  if ((await loadFromService(fetcher)) && now) heldWith = aliasesIn(now)
   native()?.accountsChanged?.()
 }
 
 /**
  * Signs in: the desktop app opens Google's page in the browser, then this asks the service how it went every second,
- * for up to ten minutes. Resolves with the account signed in, or an error in words.
+ * for up to ten minutes. Resolves with the account signed in, or an error in words. With [contacts], an account's id:
+ * Google is asked to let Mail read its contacts too, and they are on once it resolves with no error. With [microsoft],
+ * it is Microsoft's page, for a new account or ([microsoft].again) one Mail has.
  */
 export async function signIn(
   fetcher: typeof fetch = fetch,
   wait = (ms: number) => new Promise(r => setTimeout(r, ms)),
   /** Asked between checks: true stops waiting (Google can block a sign-in on its own page, and never come back). */
   cancelled: () => boolean = () => false,
+  contacts?: string,
+  microsoft?: { readonly again?: string },
+  /** For a sign-in to Google: the address it is for, filled in on Google's page. */
+  email?: string,
 ): Promise<{ email?: string; error?: string; cancelled?: true }> {
-  const start = native()?.startSignIn
+  const n = native()
+  const start = microsoft ? n?.startMicrosoftSignIn : n?.startSignIn
   if (!start) return { error: 'Sign in from the Mail app: a browser tab can’t sign in.' }
-  const opened = await start()
+  const opened = await (microsoft ? start(microsoft.again) : contacts ? start(contacts) : email ? n!.startSignIn!(null, email) : start())
   if (!opened?.ok) return { error: opened?.error ?? 'Mail couldn’t start the sign-in.' }
   for (let i = 0; i < 600; i++) {
     await wait(1000)
@@ -130,10 +249,13 @@ export async function signIn(
     if (cancelled()) return { cancelled: true }
     const now = await refreshAccounts(fetcher)
     const s = now?.signIn
+    // Another one since took this one's place, which ended it: what it says isn't about this one.
+    if (s && (s.contacts ?? null) !== (contacts ?? null)) return { cancelled: true }
     if (s?.state === 'signed-in') {
       await changed(fetcher)
       return { email: s.email ?? undefined }
     }
+    if (s?.state === 'cancelled') return { cancelled: true }
     if (s?.state === 'failed') return { error: s.error ?? 'Mail couldn’t finish signing in.' }
   }
   return { error: 'The sign-in took too long. Try again.' }
@@ -144,6 +266,8 @@ async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', p
   try {
     const res = await fetcher(path, {
       method,
+      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does.
+      ...(method === 'PUT' ? { keepalive: true } : {}),
       ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     })
     if (res.ok) return res
@@ -164,19 +288,119 @@ export async function renameAccount(id: string, name: string, fetcher: typeof fe
   return null
 }
 
+/** Sets an IMAP account's other addresses, all of them (#275): the service tells of the change. Gives an error in words, or null. */
+export async function setAliases(id: string, aliases: readonly string[], fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'PUT', accountPath(id), { aliases })
+  if (typeof res === 'string') return res
+  await refreshAccounts(fetcher)
+  return null
+}
+
+/** Suggests people from an account's address books, or no longer: those read are then removed from this computer. Gives an error in words, or null. */
+export async function suggestContacts(id: string, on: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'PUT', accountPath(id), { contacts: on })
+  if (typeof res === 'string') return res
+  await refreshAccounts(fetcher)
+  return null
+}
+
+/** Gives up asking Google for an account's contacts: a yes said in the browser after this changes nothing. */
+export async function cancelContacts(id: string, fetcher: typeof fetch = fetch): Promise<void> {
+  await write(fetcher, 'DELETE', `/api/accounts/sign-in?contacts=${encodeURIComponent(id)}`)
+  await refreshAccounts(fetcher)
+}
+
+/** The accounts in GNOME's Settings that Mail can have; none on another desktop, or while GNOME doesn't say. */
+export async function gnomeAccounts(fetcher: typeof fetch = fetch): Promise<readonly GnomeAccountJson[]> {
+  try {
+    const res = await fetcher('/api/accounts/gnome')
+    return res.ok ? (((await res.json()) as { accounts?: readonly GnomeAccountJson[] }).accounts ?? []) : []
+  } catch {
+    return []
+  }
+}
+
+/** Adds one of GNOME's IMAP accounts, its password left there. Gives an error in words, or null. */
+export async function addGnomeAccount(id: string, fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'POST', '/api/accounts/gnome', { id })
+  if (typeof res === 'string') return res
+  await changed(fetcher)
+  return null
+}
+
+/** Drafts that signing out would delete for good, and how many of them may have been sent from another device. */
+export interface DraftsLeft {
+  readonly notCopied: number
+  readonly maybeSent: number
+}
+
+/** The longest signing out waits to hear of an account's drafts, saving them here included (ms): the service gives copying them 10 s. A file on its way to one has had its moment before this (`askToLeave`). */
+const DRAFTS_WAIT_MS = 15_000
+
+/**
+ * Before signing out of an account: what is being written is saved (`save`: the account's drafts as the service now has them, each with its revision; null when it didn't take them all), its
+ * drafts are copied to its own Drafts, and how many still aren't there is given, and how many of those another device may have sent (#179). Null when that isn't known: the service
+ * can't count what it doesn't have, one written on while it looked included. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
+ * `unsaved`: its drafts too large to keep (#445), which the service hasn't as they are here, or at all: counted among them, once each.
+ */
+export async function draftsNotCopied(id: string, save: () => Promise<string | null>, unsaved: () => readonly string[] = () => [], fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
+  const ask = async () => {
+    const saved = await save()
+    const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`, { unsaved: unsaved() })
+    if (saved === null || typeof res === 'string') return null
+    const left = (await res.json()) as Partial<DraftsLeft>
+    if ((await save()) !== saved) return null
+    return typeof left.notCopied === 'number' ? { notCopied: left.notCopied, maybeSent: left.maybeSent ?? 0 } : null
+  }
+  return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])
+}
+
+/** What signing out would do to an account's drafts not in its own Drafts, as they are here ([left]; null: not known), to say before it is done; none when each is there. */
+export const draftsLost = (left: DraftsLeft | null): string => {
+  if (!left) return 'Mail couldn’t check whether your drafts are also in the account’s Drafts. Any that aren’t will be deleted. '
+  const { notCopied: n, maybeSent } = left
+  if (n === 0) return ''
+  const sent = maybeSent === 0 ? '' : `${n === 1 ? 'It' : `${maybeSent} of them`} may have been sent from another device. `
+  return `${n === 1 ? '1 draft isn’t' : `${n} drafts aren’t`} in the account’s Drafts yet, and will be deleted. ${sent}`
+}
+
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
 export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
   const res = await write(fetcher, 'DELETE', accountPath(id))
-  if (typeof res === 'string') return { error: res, notice: null }
-  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there.
-  const done = (await res.json().catch(() => null)) as { revoked?: boolean } | null
+  if (typeof res === 'string') {
+    // Left out of the list while on its way out (#252), it is listed again, signed out, once that failed.
+    await refreshAccounts(fetcher)
+    return { error: res, notice: null }
+  }
+  // `revoked` false: Mail couldn't withdraw its access at Google, so the user can remove it there. `left`: the keyring
+  // entry that may still be there.
+  const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
+  forgetWhereLeft(id)
   await changed(fetcher)
-  return { error: null, notice: done?.revoked === false ? NOT_REVOKED : null }
+  // The last account: whichever signs in next starts at its Inbox.
+  if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
+  const notRevoked = id.startsWith('microsoft:') ? NOT_REVOKED_MICROSOFT : NOT_REVOKED
+  const notices = [done?.left ? leftInKeyring(done.left) : null, done?.revoked === false ? notRevoked : null].filter(n => n !== null)
+  return { error: null, notice: notices.length ? notices.join(' ') : null }
+}
+
+/** Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there. */
+export const leftInKeyring = (entry: string): string => {
+  const name = entry.slice(entry.indexOf('|') + 1)
+  const email = name.replace(/^(imap|microsoft):/, '')
+  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */
 export const NOT_REVOKED =
   'Signed out, but Mail couldn’t end its access at Google. To end it, remove Mail in your Google Account, under Security, Your connections to third-party apps.'
+
+/**
+ * Said on signing out of a Microsoft account: Microsoft gives apps like Mail no way to end one sign-in of their own, so
+ * Mail forgets it on this computer, and the person removes Mail's access in their account if they want it gone there.
+ */
+export const NOT_REVOKED_MICROSOFT =
+  'Signed out. Mail has forgotten its sign-in, but Microsoft still lists Mail’s access until you remove it: for an Outlook.com or Hotmail account, at account.live.com/consent/Manage; for a work or school account, at myapps.microsoft.com.'
 
 /** The settings the Mail service acts on itself (GET /api/preferences). */
 export interface Preferences {
@@ -190,16 +414,16 @@ export interface Preferences {
   readonly pictureLookups?: boolean
 }
 
-/** A name field left: the name to save (empty for none), or null when it is what is kept already. */
-export function nameChange(kept: string | null | undefined, typed: string): string | null {
+/** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */
+export function nameChange(kept: string | null | undefined, typed: string, again = false): string | null {
   const clean = typed.replace(/\s+/g, ' ').trim()
-  return clean === (kept ?? '') ? null : clean
+  return !again && clean === (kept ?? '') ? null : clean
 }
 
 /** Under an account's "Use a different name" switch, while it is off: what its mail says it's from. */
 export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null | undefined): string {
   if (oneName) return `Sent as ${oneName}, your name above.`
-  return a.provider === 'imap' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
+  return a.provider === 'imap' || a.provider === 'microsoft' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
 /** The service's settings, or null while it is asked (or has none); and a setter that saves, giving an error in words. */
@@ -309,6 +533,9 @@ export const emptyImapForm = (service: ImapService): ImapForm => ({
   username: '',
 })
 
+/** Said under Zoho's and Apple's steps: a password pasted in the provider's own form (pastedAppPassword) signs in. */
+const PASTE_SIGNS_IN = 'With your address filled in, Mail signs in as soon as the password is pasted.'
+
 /**
  * How each service is named, and how its app password is made, in the providers' own words: numbered steps, then
  * notes, under the password field, with a button to the page where it is made. Few people know app passwords exist.
@@ -321,11 +548,12 @@ export const IMAP_SERVICES: Record<
     name: 'Zoho Mail',
     title: 'Add a Zoho Mail account',
     steps: [
-      'Open Zoho Accounts and go to Security › App passwords.',
-      'Choose Generate new password, name it Liberation Mail, and choose Generate.',
+      'Open Zoho Accounts, and sign in if Zoho asks: it opens at Security › App passwords.',
+      'Choose Generate New Password, name it Liberation Mail, and choose Generate.',
       'Copy the password (Zoho shows it only once) and paste it here.',
     ],
     notes: [
+      PASTE_SIGNS_IN,
       'Without two-factor authentication, use your Zoho password.',
       'Turn on IMAP first: in Zoho Mail, Settings › Mail accounts › your address › IMAP › IMAP access, then Save. Work accounts: your administrator may need to allow it.',
     ],
@@ -337,9 +565,9 @@ export const IMAP_SERVICES: Record<
     steps: [
       'Sign in at account.apple.com.',
       'In Sign-In and Security, choose App-Specific Passwords.',
-      'Choose Generate an app-specific password, name it Liberation Mail, and paste the password here.',
+      'Choose Generate an app-specific password, name it Liberation Mail, then copy the password and paste it here.',
     ],
-    notes: ['Your Apple Account needs two-factor authentication.'],
+    notes: [PASTE_SIGNS_IN, 'Your Apple Account needs two-factor authentication.'],
     open: 'Open Apple Account',
   },
   other: {
@@ -351,20 +579,46 @@ export const IMAP_SERVICES: Record<
   },
 }
 
-/** The page where [service]'s app password is made, opened in the browser; Zoho's at the chosen data centre. Null: none known. */
+/**
+ * The page where [service]'s app password is made, opened in the browser; null: none known. Zoho's is its App passwords
+ * page itself, at the chosen data centre, as Zoho Mail's help links it
+ * (https://www.zoho.com/mail/help/adminconsole/two-factor-authentication.html). Apple's is the account page: Apple's
+ * help (https://support.apple.com/102654) gives no address for Sign-In and Security › App-Specific Passwords.
+ */
 export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
   if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
   if (service === 'icloud') return 'https://account.apple.com/'
   return null
 }
 
-/** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP. */
+// Copying may add spaces, line ends or a typographic hyphen around the groups, which aren't part of the password.
+const GAP = '[\\s\\-\\u2010\\u2011\\u2012\\u2013]*'
+const APPLE_FORM = new RegExp(`^([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})${GAP}([a-z]{4})$`)
+// Zoho shows its groups with spaces; a hyphen is no part of its form, and may be in a Zoho password of the person's own.
+const ZOHO_FORM = /^([a-z0-9]{4})\s*([a-z0-9]{4})\s*([a-z0-9]{4})$/i
+
+/**
+ * A password pasted in [service]'s own form, tidied of what copying adds; null for anything else, which is left as it
+ * was pasted. Apple's is four groups of four lowercase letters, kept as Apple shows it, xxxx-xxxx-xxxx-xxxx. Zoho's
+ * is 12 letters and digits, sometimes shown in groups, and entered "without any spaces", as Zoho Mail's help says.
+ */
+export function pastedAppPassword(service: ImapService, text: string): string | null {
+  const t = text.trim()
+  if (service === 'icloud') return APPLE_FORM.exec(t)?.slice(1).join('-') ?? null
+  if (service === 'zoho') return ZOHO_FORM.exec(t)?.slice(1).join('') ?? null
+  return null
+}
+
+/** Whether [email] is a whole address, such as name@example.com: a password pasted then signs in at once. */
+export const wholeAddress = (email: string): boolean => ADDRESS.test(email.trim())
+
+/** What an account is, in a word or two: Gmail, Zoho Mail, iCloud Mail, IMAP, Outlook. */
 export const providerName = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : 'Gmail'
+  a.provider === 'imap' ? IMAP_SERVICES[a.service ?? 'other'].name : a.provider === 'microsoft' ? 'Outlook' : 'Gmail'
 
 /** Where an account's changes are made, for "couldn’t be changed …": in Gmail, in Zoho Mail, in iCloud Mail, or on another server. */
 export const changePlace = (a: Pick<AccountJson, 'provider' | 'service'>): string =>
-  a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : 'in Gmail'
+  a.provider === 'imap' ? (a.service === 'zoho' || a.service === 'icloud' ? `in ${providerName(a)}` : 'on the mail server') : `in ${providerName(a)}`
 
 /** [changePlace] of the account with the address [email], as last listed; null for one not listed. */
 export const changePlaceOf = (email: string | undefined): string | null => {
@@ -375,12 +629,38 @@ setChangePlace(changePlaceOf)
 
 /** What is wrong with an account's sign-in, said on its row in Settings, with what to do; null when nothing is. */
 export function signInProblem(a: AccountJson): string | null {
+  // GNOME has its password: what is wrong is put right there, and Mail goes on by itself.
+  if (a.gnome && a.state === 'signed-out') return 'This account was removed, or its mail was turned off, in GNOME’s Settings, so no new mail comes in. Turn it on there, under Online Accounts, and Mail will get new mail again.'
+  if (a.gnome && a.state !== 'signed-in')
+    return `${providerName(a)} turned down the password GNOME has${a.state === 'refused' ? ', so no new mail comes in' : ' for sending. New mail still comes in'}. Sign in to it again in GNOME’s Settings, under Online Accounts.`
   if (a.state === 'signed-out') return 'Mail isn’t signed in to this account, so no new mail comes in.'
+  if (a.state === 'refused' && a.provider === 'microsoft') return 'Microsoft no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
+  if (a.state === 'refused' && a.provider !== 'imap') return 'Gmail no longer accepts Mail’s sign-in, so no new mail comes in. Sign in again.'
   if (a.state === 'refused')
     return `${providerName(a)} turned down Mail’s password, so no new mail comes in. Sign in again with a new ${a.service === 'other' ? 'password' : 'app password'}.`
   if (a.state === 'send-refused')
     return `${providerName(a)} turned down the password for sending. New mail still comes in; sign in again to send.`
   return null
+}
+
+/** Whose contacts an account's are: iCloud's, Zoho's, Google's. */
+export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => (a.provider === 'imap' ? providerName(a).replace(/ Mail$/, '') : 'Google Contacts')
+
+/** Under an account's "Suggest people" switch: what is read, and where it stays; where turning it on asks first, that. */
+export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service' | 'contacts'>): string =>
+  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. ${
+    a.contacts?.ask ? 'Turning it on asks for Google’s permission in your browser.' : a.provider === 'imap' ? 'Turning it off deletes the copy here.' : 'Turning it off deletes the copy here; Google’s permission lasts until you sign out.'
+  }`
+
+/** Why an account's contacts can't be read, and what to do; null when they can, or its mail's own sign-in is the trouble ([signInProblem]). */
+export function contactsProblem(a: AccountJson): string | null {
+  const problem = a.contacts?.problem
+  if (!problem || a.state === 'signed-out' || a.state === 'refused') return null
+  if (problem === 'unavailable') return 'Google Contacts isn’t set up for this copy of Mail yet, so Mail can’t read this account’s contacts. It looks again each day. Its mail still works.'
+  if (problem === 'refused' && a.provider !== 'imap')
+    return 'Mail no longer has Google’s permission to read this account’s contacts, so this was turned off. Turn it on to ask again. Its mail still works.'
+  if (problem === 'refused') return `${contactsPlace(a)} didn’t let Mail read this account’s contacts. Sign in again${a.gnome ? ' in GNOME’s Settings' : ''} with a new app password. Its mail still works.`
+  return `Mail can’t read this account’s contacts at the moment and will try again later. People it read before are still suggested.`
 }
 
 /**

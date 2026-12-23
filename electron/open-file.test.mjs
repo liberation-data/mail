@@ -49,6 +49,15 @@ describe('the name a file is opened under', () => {
 })
 
 describe('Open', () => {
+  it('fetches a file on a message being written from where the service keeps those', async () => {
+    const { asked, fetcher } = serving(Buffer.from('%PDF-1.7'))
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async () => '', fetcher, tmp: tmp() })
+    const id = '0b6a2c1e-1111-4222-8333-444455556666'
+    expect(await opener.open(`outgoing:${id}`, 'Plan.pdf')).toEqual({ ok: true })
+    await opener.open('outgoing:../drafts', 'Plan.pdf')
+    expect(asked).toEqual([`http://127.0.0.1:5198/api/outgoing/${id}/content`, 'http://127.0.0.1:5198/api/attachments/outgoing%3A..%2Fdrafts/content'])
+  })
+
   it('fetches the file from the service, keeps it owner-only, and opens it', async () => {
     const dir = tmp()
     const { asked, fetcher } = serving(Buffer.from('%PDF-1.7'))
@@ -141,5 +150,46 @@ describe('Open', () => {
     expect(existsSync(opener.folder())).toBe(true)
     expect(existsSync(other)).toBe(true)
     expect(readdirSync(dir).sort()).toEqual([opener.folder().split('/').pop(), 'keep-me', `${PREFIX}link`].sort())
+  })
+})
+
+describe('Add to calendar (#238)', () => {
+  const event = 'gmail:ada@example.org:o:0123456789abcdef0123456789abcdef'
+  const ics = Buffer.from('BEGIN:VCALENDAR\r\nMETHOD:PUBLISH\r\nEND:VCALENDAR\r\n')
+  it('fetches the event’s PUBLISH copy from the service and hands it to the system’s calendar app, owner-only', async () => {
+    const { asked, fetcher } = serving(ics)
+    const opened = []
+    const dir = tmp()
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async p => (opened.push(p), ''), fetcher, tmp: dir })
+    expect(await opener.openCalendar(event)).toEqual({ ok: true })
+    expect(asked).toEqual([`http://127.0.0.1:5198/api/organised/${encodeURIComponent(event)}/calendar`])
+    expect(opened).toHaveLength(1)
+    expect(opened[0].endsWith('/event.ics')).toBe(true)
+    expect(opened[0].startsWith(dir)).toBe(true)
+    expect(readFileSync(opened[0])).toEqual(ics)
+    expect(statSync(opened[0]).mode & 0o777).toBe(0o600)
+  })
+  it('an invitation answered yes or maybe (#289): its own copy, by its event, from the service the same way', async () => {
+    const { asked, fetcher } = serving(ics)
+    const opened = []
+    const opener = createOpener({ service: () => 'http://127.0.0.1:5198', openPath: async p => (opened.push(p), ''), fetcher, tmp: tmp() })
+    const answered = 'imap:ada@example.org:i:0123456789abcdef0123456789abcdef'
+    expect(await opener.openCalendar(answered)).toEqual({ ok: true })
+    expect(asked).toEqual([`http://127.0.0.1:5198/api/answered/${encodeURIComponent(answered)}/calendar`])
+    expect(readFileSync(opened[0])).toEqual(ics)
+  })
+  it('hands over nothing but an iCalendar, for an event id alone, and says why in words', async () => {
+    const opened = []
+    const openPath = async p => (opened.push(p), '')
+    const dir = tmp()
+    const web = createOpener({ service: () => 'http://x', openPath, fetcher: serving(Buffer.from('<html><script>')).fetcher, tmp: dir })
+    expect(await web.openCalendar(event)).toEqual({ error: 'Mail couldn’t make the event for your calendar.' })
+    const any = createOpener({ service: () => 'http://x', openPath, fetcher: serving(ics).fetcher, tmp: dir })
+    for (const id of ['gmail:ada@example.org:m:123', 'gmail:ada@example.org:x:0123456789abcdef0123456789abcdef', 'gmail:ada@example.org:i:0123', '../../etc', '', 42]) expect((await any.openCalendar(id)).error).toBe('Mail couldn’t find that event.')
+    const gone = createOpener({ service: () => 'http://x', openPath, fetcher: serving(Buffer.from(''), 404).fetcher, tmp: dir })
+    expect(await gone.openCalendar(event)).toEqual({ error: 'This event is no longer in Mail.' })
+    expect(opened).toEqual([])
+    const noApp = createOpener({ service: () => 'http://x', openPath: async () => 'No application', fetcher: serving(ics).fetcher, tmp: dir })
+    expect((await noApp.openCalendar(event)).error).toMatch(/^No calendar app on this computer/)
   })
 })

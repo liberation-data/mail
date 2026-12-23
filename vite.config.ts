@@ -1,6 +1,8 @@
+/// <reference types="vitest/config" />
 import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
-import { defineConfig, loadEnv } from 'vite'
+import { loadEnv } from 'vite'
+import { defineConfig } from 'vitest/config'
 import { colorSchemeScript } from '@liberation-data/desk'
 // The changes the page may ask of the service, the same as in the desktop app.
 import protocol from './electron/app-protocol.cjs'
@@ -19,6 +21,20 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml: () => [{ tag: 'script', children: colorSchemeScript('system'), injectTo: 'head-prepend' }],
       },
     ],
+    test: {
+      // One temp folder for the run, removed when it ends, a killed run's by the next (#305): electron/test-temp.mjs.
+      globalSetup: ['./electron/test-temp.mjs'],
+      // No test connects to another computer (#323).
+      setupFiles: ['./test/thisComputerOnly.cjs', './test/patience.ts'],
+      // A busy computer takes many times as long, and a test's first import of the app counts too: only one that never ends is to fail.
+      testTimeout: 30_000,
+      // A beforeEach draws the page and waits for it too.
+      hookTimeout: 30_000,
+    },
+    build: {
+      // Mail's page, and the desktop app's splash while the Mail service starts (start.tsx, #51, #57).
+      rolldownOptions: { input: { main: 'index.html', start: 'start.html' } },
+    },
     server: {
       port: 5199,
       strictPort: true,

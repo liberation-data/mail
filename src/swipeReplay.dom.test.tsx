@@ -1,0 +1,278 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { act, cleanup, render } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SwipeRow, logSwipesTo } from './swipe'
+import { WIDTH, type Wheel, freshTime, play, replay, swipeRecords } from './swipeTesting'
+
+/*
+ * The swipe log (#220): with MAIL_SWIPE_LOG=1 the app records each wheel step a row gets, and what the swipe made of
+ * it, so a real device's swipe can be played back here through real rows (`replay`) and become a test.
+ */
+
+/** A full swipe towards Trash: fingers speeding up to 2 px/ms over 80 ms, for 400 ms, a frame each 16 ms; then a glide. */
+const SWIPE: Wheel[] = Array.from({ length: 30 }, (_, i) => ({ t: 16 * (i + 1), dx: i < 5 ? 6 * (i + 1) : 32 }))
+const GLIDE: Wheel[] = Array.from({ length: 40 }, (_, i) => ({ t: 496 + 16 * (i + 1), dx: Math.max(2, Math.round(30 * 0.97 ** i)) }))
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => ({ top: 0, bottom: 80, height: 80, width: WIDTH, left: 0, right: WIDTH, x: 0, y: 0, toJSON: () => ({}) }))
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+})
+afterEach(() => {
+  logSwipesTo(null)
+  cleanup()
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('the swipe log', () => {
+  it('writes nothing when off (the app not run with MAIL_SWIPE_LOG=1)', () => {
+    const debug = vi.spyOn(console, 'debug')
+    const log = vi.spyOn(console, 'log')
+    expect(play([...SWIPE, ...GLIDE]).done).toEqual(['Trash a'])
+    expect(debug).not.toHaveBeenCalled()
+    expect(log).not.toHaveBeenCalled()
+  })
+
+  it('...nor once turned off again', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    logSwipesTo(null)
+    play(SWIPE)
+    expect(lines).toEqual([])
+  })
+
+  it('records each wheel step, what the swipe made of it, the commit and the swipe’s end; rows by number only', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // Rows that show what a message would: none of it may reach the log.
+    const rows = ['Lunch on Friday? from Ada Lovelace', 'Invoice 4471 from Grace Hopper']
+    render(
+      <div>
+        {rows.map(text => (
+          <div key={text} data-id={text}>
+            <SwipeRow leading={{ label: 'Flag', icon: null, tone: 'flag', removes: false, run: () => {} }} trailing={{ label: 'Trash', icon: null, tone: 'bad', removes: true, run: () => {} }}>
+              {text}
+            </SwipeRow>
+          </div>
+        ))}
+      </div>,
+    )
+    const [first] = document.querySelectorAll<HTMLElement>('.swipe')
+    const base = freshTime()
+    for (const e of [...SWIPE, ...GLIDE]) {
+      act(() => vi.advanceTimersByTime(16))
+      const ev = new WheelEvent('wheel', { deltaX: e.dx, deltaY: 0, bubbles: true, cancelable: true })
+      Object.defineProperty(ev, 'timeStamp', { value: base + e.t })
+      act(() => void first!.dispatchEvent(ev))
+    }
+    act(() => vi.advanceTimersByTime(3000))
+
+    expect(lines.length).toBeGreaterThan(SWIPE.length)
+    expect(lines.every(l => l.startsWith('swipe-log {'))).toBe(true)
+    const text = lines.join('\n')
+    for (const word of ['Lunch', 'Ada', 'Invoice', '4471', 'Grace', 'Trash', 'Flag']) expect(text).not.toContain(word)
+    const records = swipeRecords(text)
+    const wheel = records.filter(r => r.k === 'wheel')
+    expect(wheel).toHaveLength(SWIPE.length + GLIDE.length)
+    expect(Object.keys(wheel[0]!).sort()).toEqual(['again', 'axis', 'did', 'dx', 'dy', 'fingers', 'gestureRow', 'k', 'latched', 'mode', 'n', 'ownRow', 'pos', 'row', 'spent', 't', 'w', 'x'].sort())
+    expect(wheel[0]).toMatchObject({ k: 'wheel', t: base + 16, dx: 6, dy: 0, mode: 0, row: 0, pos: 0, w: WIDTH, axis: null, did: 'undecided', spent: false })
+    // The play before this one's swipe was spent; long after, a step starts a new one.
+    expect(wheel[0]!.again).toEqual({ starts: true, why: 'timed out' })
+    expect(wheel[1]).toMatchObject({ axis: 'x', gestureRow: 0, ownRow: true, did: 'moves' })
+    expect(wheel.find(r => (r.x as number) < 0)).toBeDefined()
+    // The commit, its way (a row drawn left is Trash's) and that it was by the wheel.
+    expect(records.filter(r => r.k === 'commit')).toEqual([expect.objectContaining({ row: 0, dir: -1, action: 'removes', byWheel: true, ignored: false })])
+    // What is left of the swipe after the commit is spent (each step records the state it leaves), and each step says
+    // why it does or doesn't start a new one.
+    const after = records.slice(records.findIndex(r => r.k === 'commit') + 1).filter(r => r.k === 'wheel' && r.did !== 'glide: let go')
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.every(r => r.spent === true && r.did === 'spent')).toBe(true)
+    expect(after.every(r => typeof (r.again as { why?: unknown }).why === 'string' && (r.again as { starts: boolean }).starts === false)).toBe(true)
+  })
+
+  it('changes nothing it records: the same streams give the same outcomes, times and movement, on or off', async () => {
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    const streams: Array<[Wheel[], Parameters<typeof play>[1]?]> = [
+      [[...SWIPE, ...GLIDE, ...second]],
+      [SWIPE, { on: e => (e.t > 200 ? 'b' : undefined) }],
+      [SWIPE.map(e => ({ ...e, dy: 40 }))],
+      [[...SWIPE, ...GLIDE], { stays: true }],
+      [[...SWIPE, ...GLIDE], { back: () => true }],
+    ]
+    // The page's gesture is module state and the fake clock runs on from one play to the next: each run gets both afresh.
+    const run = async (events: Wheel[], options: Parameters<typeof play>[1], on: boolean) => {
+      vi.resetModules()
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
+      const swipe = await import('./swipe')
+      const testing = await import('./swipeTesting')
+      const lines: string[] = []
+      swipe.logSwipesTo(on ? line => lines.push(line) : null)
+      const ran = testing.play(events, options)
+      cleanup()
+      return { ran, lines }
+    }
+    for (const [events, options] of streams) {
+      const off = await run(events, options, false)
+      const on = await run(events, options, true)
+      
+      expect(on.lines.length).toBeGreaterThan(0)
+      expect(off.lines).toEqual([])
+      expect(on.ran).toEqual(off.ran)
+    }
+  })
+
+  it('a row under the pointer that is not the gesture’s own says so', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // The swipe begins over a and goes on over b (the pointer moved, or b slid up under it).
+    play(SWIPE, { on: e => (e.t > 200 ? 'b' : undefined) })
+    const moved = swipeRecords(lines.join('\n')).filter(r => r.k === 'wheel' && r.row === 1)
+    expect(moved.length).toBeGreaterThan(0)
+    expect(moved.every(r => r.ownRow === false && r.gestureRow === 0 && r.did === "another row's")).toBe(true)
+  })
+})
+
+describe('replay: a recorded swipe log played through real rows', () => {
+  /** Records a play of these events and gives the log, as the app's stdout would have it. */
+  const recordOf = (events: readonly Wheel[], options?: Parameters<typeof play>[1]) => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    const ran = play(events, options)
+    logSwipesTo(null)
+    cleanup()
+    return { log: lines.join('\n'), ran }
+  }
+
+  it('does what the recording did, and says what the app did then', () => {
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    const { log, ran } = recordOf([...SWIPE, ...GLIDE, ...second])
+    expect(ran.done).toEqual(['Trash a', 'Trash b'])
+    const again = replay(log)
+    expect(again.recorded).toEqual(['Trash a', 'Trash b'])
+    expect(again.done).toEqual(['Trash a', 'Trash b'])
+  })
+
+  it('reads the app’s log file (each line after a time) and leaves other lines out', () => {
+    const { log } = recordOf([...SWIPE, ...GLIDE])
+    const file = ['[2026-12-21T09:00:00.000Z] Window shown, 412 ms after launch', ...log.split('\n').map(l => `[2026-12-21T09:00:01.000Z] ${l}`)].join('\n')
+    expect(swipeRecords(file)).toEqual(swipeRecords(log))
+    expect(replay(file).done).toEqual(['Trash a'])
+  })
+
+  it('sends each step to the row where the real one was in the list', () => {
+    // A swipe over the second row: the replay's rows are named for where they were, so it is b that goes.
+    const { log } = recordOf(SWIPE, { on: () => 'b' })
+    expect(replay(log)).toMatchObject({ done: ['Trash b'], recorded: ['Trash b'] })
+  })
+})
+
+/*
+ * Swipes recorded on a real Magic Mouse (#220), through mousetouch, in the app with MAIL_SWIPE_LOG=1: the records only,
+ * times and sizes of each wheel step and where the row was, no mail. Its steps come two ways: while the fingers move,
+ * whole notches (multiples of 48 px) 11 or 22 ms apart; after they lift, a glide in smooth 16 ms frames (now and then 8
+ * or 24) that slows, and stalls now and then for a frame or many (101, 266 and 786 ms here) with the list busy.
+ */
+const capture = (n: number) => readFileSync(`src/fixtures/swipe-capture-${n}.jsonl`, 'utf8')
+/** The log up to `t` (the app's clock, as recorded), and the time on the replay's clock (ms from its first step). */
+const upTo = (text: string, t: number) => text.split('\n').filter(l => l && (JSON.parse(l) as { t: number }).t <= t).join('\n')
+const at = (text: string, t: number) => t - swipeRecords(text).find(r => r.k === 'wheel')!.t
+
+describe('swipes recorded on a real Magic Mouse', () => {
+  it('four full swipes, each sending one row away', () => {
+    const log = capture(1)
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash a', 'Trash b', 'Trash c', 'Trash d'])
+    expect(ran.done).toEqual(ran.recorded)
+  })
+
+  it('...and the glide of the third, back after 786 ms in steps of 4 to 19 px, moves no row', () => {
+    // The commit at 1079339; the glide stalls after 1079449 and comes back on the next row at 1080235, until 1080724.
+    const log = upTo(capture(1), 1081000)
+    const ran = replay(log, { from: at(log, 1079340) })
+    expect(ran.done).toEqual(['Trash a', 'Trash b', 'Trash c'])
+    expect(ran.moved.d).toBe(0)
+  })
+
+  it('a big swipe’s glide that stalls 266 ms after its commit moves no row (#220, as reported)', () => {
+    // Row d sent away at 2109085; its glide goes on, 90 px a frame and slowing, stalls after 2109202 and comes back
+    // on e (now under the pointer) at 2109467, 66 px and on down, until 2109634. The app drew e open. (126 ms later the
+    // fingers move again, in whole notches from 48 px every 35-90 ms and speeding up: that swipe sends e away.)
+    const log = upTo(capture(2), 2109700)
+    const ran = replay(log, { from: at(log, 2109086) })
+    expect(ran.done).toEqual(['Trash d'])
+    expect(ran.moved.e).toBe(0)
+  })
+
+  it('a big swipe’s glide that stalls 101 ms after its commit doesn’t send the next row away (#220, as reported)', () => {
+    // Six swipes, and the sixth's glide: i sent away at 2116369, its glide 157 px a frame and slowing, a 101 ms
+    // stall after 2116478, then on over j, 104 px and on down. The app sent j away too.
+    const ran = replay(capture(2))
+    expect(ran.recorded).toEqual(['Trash d', 'Trash e', 'Trash f', 'Trash g', 'Trash h', 'Trash i', 'Trash j'])
+    expect(ran.done).toEqual(['Trash d', 'Trash e', 'Trash f', 'Trash g', 'Trash h', 'Trash i'])
+    expect(ran.moved.j).toBe(0)
+  })
+
+  it('a glide that skips 52 ms of its frames after its commit, then comes back at its own speed, moves no row (#220, as reported)', () => {
+    // Two swipes up the list, c then b. Row b sent away at 797117; its glide goes on, about 90 px a 16 ms frame and
+    // then 40 px an 8 ms one, skips the frames after 797245 (the list busy) and comes back on a, the row above, at
+    // 797297 with 38 px, 8 ms frames at the speed it had, and then 1.5 s more of it, slowing to 2 px. Over the 52 ms
+    // its first step back read as the glide all but stopped, so the frames after it read as a rise: the app took a
+    // with the rest, and sent it away too.
+    const ran = replay(capture(3))
+    expect(ran.recorded).toEqual(['Trash c', 'Trash b', 'Trash a'])
+    expect(ran.done).toEqual(['Trash c', 'Trash b'])
+    expect(ran.moved.a).toBe(0)
+  })
+})
+
+/*
+ * A half swipe leaves the row open on Trash, and a press on it sends the row away (#465). A row let go past the button
+ * sways back to it for about half a second, the last of it a px or two: it looks at rest, and a press then did nothing.
+ * Recorded on a Magic Mouse (capture 45): three half swipes in whole notches, let go 21, 26 and 46 px past the button.
+ */
+describe('a press on the button a half swipe left open (#465)', () => {
+  const log = capture(45)
+  const records = swipeRecords(log)
+  const ends = records.filter(r => r.k === 'end' && r.gliding === false)
+
+  it('the recording’s two presses each send their row away', () => {
+    // The rows were c and then d by the time of each (the real list had gained a row above).
+    expect(replay(log).done).toEqual(['Trash c', 'Trash d'])
+  })
+
+  for (const end of ends) {
+    it(`a half swipe let go at ${end.x} px, its Trash pressed 100 ms to 2 s after, sends the row away every time`, () => {
+      const start = records.findLast(r => r.k === 'end' && r.t < end.t)?.t ?? -Infinity
+      // Its wheel steps and end only: not the press after the swipe before it.
+      const stroke = log.split('\n').filter(l => { const r = l ? (JSON.parse(l) as { k: string; t: number }) : null; return r && r.k !== 'commit' && r.t > start && r.t <= end.t }).join('\n')
+      const after = at(stroke, end.t)
+      const pos = swipeRecords(stroke).findLast(r => r.k === 'wheel')!.pos as number
+      const id = String.fromCharCode(97 + pos)
+      const dropped: number[] = []
+      for (const delay of [100, 150, 200, 250, 300, 350, 400, 450, 500, 600, 700, 800, 1000, 1500, 2000]) {
+        const ran = replay(stroke, { presses: [{ t: after + delay, pos }] })
+        if (ran.done.join() !== `Trash ${id}`) dropped.push(delay)
+        cleanup()
+      }
+      expect(dropped).toEqual([])
+    })
+  }
+
+  it('...but a row let go short of the button and still sliding open to it isn’t sent away by a press then', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    // Six steps of 10 px, a frame apart: let go 60 px out, it springs on to the 84 px button.
+    const short: Wheel[] = Array.from({ length: 6 }, (_, i) => ({ t: 16 * (i + 1), dx: 10 }))
+    const end = 16 * 6 + 120
+    expect(play(short, { presses: [{ t: end + 16 }] }).done).toEqual([])
+    expect(swipeRecords(lines.join('\n')).filter(r => r.k === 'press')).toEqual([expect.objectContaining({ action: 'removes', phase: 'open', opened: false })])
+    cleanup()
+    lines.length = 0
+    const ran = play(short, { presses: [{ t: end + 400 }] })
+    expect(ran.done).toEqual(['Trash a'])
+  })
+})

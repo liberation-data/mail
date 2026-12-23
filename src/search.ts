@@ -1,6 +1,7 @@
-import { knownPeople, NOW, person } from './data'
-import type { Attachment, Thread } from './data'
-import { newestFirst } from './store'
+import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
+import type { Attachment, Message, Thread } from './data'
+import { plainPreview } from './plainPreview'
+import { latest, newestFirst } from './store'
 
 /*
  * Plain-English search, simulated. In the real app Qwen3 4B, held to a JSON schema, turns the words into
@@ -72,8 +73,8 @@ export function understand(query: string): Filters {
     const email = address[1]!
     query = ` ${query.toLowerCase()} `.replace(address[0], ' ')
     const ids = knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id)
-    // Real mail's people are their addresses, so one not met yet is still that address.
-    from = { label: email, ids: ids.length ? ids : [email] }
+    // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
+    from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ')} `
   const take = (re: RegExp): RegExpMatchArray | null => {
@@ -81,6 +82,8 @@ export function understand(query: string): Filters {
     if (m) q = q.replace(m[0], ' ')
     return m
   }
+  // "from me": the mail you sent, not a name with "me" in it (James).
+  if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
   const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
   if (f) {
@@ -105,6 +108,7 @@ export function understand(query: string): Filters {
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   let since: Filters['since']
   const day = 86_400_000
+  const NOW = currentTime()
   if (take(/ today /)) since = { label: 'Today', at: new Date(NOW.getTime() - 10 * 3_600_000) }
   else if (take(/ yesterday /)) since = { label: 'Since yesterday', at: new Date(NOW.getTime() - 34 * 3_600_000) }
   else if (take(/ (this|last|past) week /)) since = { label: 'Last 7 days', at: new Date(NOW.getTime() - 7 * day) }
@@ -182,9 +186,17 @@ function closeness(text: string, topic: readonly string[]): number {
 /** What a picture or file is searched by: the vision model's caption and tags. */
 const described = (a: Attachment) => `${a.caption ?? ''} ${a.tags.join(' ')}`
 
+/** Whether a message is from whom a search names: by one of your own addresses, from that one, not the others ME has. */
+export const isFrom = (m: Message, from: NonNullable<Filters['from']>): boolean =>
+  from.ids.includes(m.from) && (m.from !== ME || !ownAddresses().has(from.label) || m.header?.from?.email.toLowerCase() === from.label)
+
+/** The messages of a thread with the sender and the date a search asks for, each with both. */
+export const matching = (thread: Thread, filters: Filters): readonly Message[] =>
+  thread.messages.filter(m => (!filters.from || isFrom(m, filters.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)))
+
 /**
  * The threads that match, best first. `keep` names threads that stay in an unread search though they have
- * since been read (the one being shown), so showing a result doesn't make it vanish.
+ * since been read (unreadStays.ts), so reading a result doesn't make it vanish.
  */
 export function search(threads: readonly Thread[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const hits: Hit[] = []
@@ -192,9 +204,7 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
     if (thread.mailbox === 'trash') continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
-    const messages = thread.messages.filter(
-      m => (!filters.from || filters.from.ids.includes(m.from)) && (!filters.since || inSpan(new Date(m.at), filters.since)),
-    )
+    const messages = matching(thread, filters)
     if (!messages.length) continue
     const files = messages.flatMap(m => m.attachments ?? []).filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)
     if (filters.has && !files.length) continue
@@ -219,6 +229,90 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
   return hits.sort((a, b) => b.score - a.score || newestFirst(a.thread, b.thread))
 }
 
+/*
+ * How results are shown, apart from how they are scored. Whatever scores them (the stand-in above, the service's
+ * BM25, embeddings later), results come here as a score each, higher being better, and are shown as Apple Mail
+ * shows them: a few Top hits, when some stand clearly above the rest, then every result: best first for a search with
+ * words (its score counts how recent, #285), newest first without. The rule
+ * compares scores within one set of results only, never with a number fixed beforehand, so a new scorer, on
+ * whatever scale, plugs in unchanged.
+ */
+
+/** At most this many Top hits. */
+export const TOP_HITS = 3
+/** Fewer results than this fit on a screen, newest first, and have no Top hits: there is no "rest" to stand above. */
+export const TOP_HITS_MIN_RESULTS = 4
+/**
+ * How far above the rest a Top hit stands: its modified z-score (Iglewicz and Hoaglin's), the distance from the
+ * median score in robust standard deviations. 3.5 is their cut-off for an outlier: few results reach it by chance.
+ */
+export const TOP_HITS_Z = 3.5
+
+/** Results as shown: the Top hits (best first; none when no result stands out) and every result (`sections`). */
+export interface Sections<T> {
+  readonly top: readonly T[]
+  readonly all: readonly T[]
+}
+
+const median = (xs: readonly number[]): number => {
+  const s = [...xs].sort((a, b) => a - b)
+  const mid = s.length >> 1
+  return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2
+}
+
+/**
+ * How far each score stands above the rest, in robust standard deviations: (score − median) / spread, the spread
+ * being the median absolute deviation (× 1.4826, a standard deviation's worth for normal scores). When more than half
+ * the scores are the same, that is 0, and the mean absolute deviation (× 1.2533) stands in, as Iglewicz and Hoaglin
+ * advise; when every score is the same, nothing stands out (all 0). Unchanged by the scale or offset of the scores.
+ * A score that is not a finite number (a scorer's 0/0) is left out of the measure and stands at 0.
+ */
+export function standOut(scores: readonly number[]): number[] {
+  const known = scores.filter(Number.isFinite)
+  if (!known.length) return scores.map(() => 0)
+  const m = median(known)
+  const dev = known.map(s => Math.abs(s - m))
+  const mad = median(dev) * 1.4826
+  const spread = mad > 0 ? mad : (dev.reduce((a, b) => a + b, 0) / dev.length) * 1.2533
+  return scores.map(s => (spread > 0 && Number.isFinite(s) ? (s - m) / spread : 0))
+}
+
+/**
+ * Scored results as sections: up to [TOP_HITS] Top hits, best first, each standing [TOP_HITS_Z] or more above the
+ * rest (`standOut`), when there are at least [TOP_HITS_MIN_RESULTS] results and `ranked` (a search with words: one
+ * by sender or date alone has nothing to rank); and every result, Top hits too: `ranked`, in the order given, best
+ * first as the scorer ranked them, so a later page of the service's goes below the rows read (#285); else newest
+ * first by `at` (ISO times), then the better score, then `id`, so equal dates keep one order from search to search.
+ */
+export function sections<T extends { readonly score: number }>(
+  results: readonly T[],
+  at: (r: T) => string,
+  id: (r: T) => string,
+  ranked = true,
+): Sections<T> {
+  const newest = (a: T, b: T) => at(b).localeCompare(at(a)) || b.score - a.score || id(a).localeCompare(id(b))
+  const all = ranked ? [...results] : [...results].sort(newest)
+  if (!ranked || results.length < TOP_HITS_MIN_RESULTS) return { top: [], all }
+  const zs = standOut(results.map(r => r.score))
+  const z = new Map(results.map((r, i) => [r, zs[i]!] as const))
+  const top = all
+    .filter(r => z.get(r)! >= TOP_HITS_Z)
+    .sort((a, b) => b.score - a.score || newest(a, b))
+    .slice(0, TOP_HITS)
+  return { top, all }
+}
+
+/** Hits as sections (`sections`): by their thread's latest message, and its id. */
+export const hitSections = (hits: readonly Hit[], ranked: boolean): Sections<Hit> =>
+  sections(hits, h => latest(h.thread), h => h.thread.id, ranked)
+
+/**
+ * The count by the results: files in Media, else results, each once though a Top hit is also listed below
+ * (`sections.all` holds every result once).
+ */
+export const foundLabel = (scope: string, files: number, found: Sections<unknown> | null): string =>
+  scope === 'media' ? `${files} files` : `${found?.all.length ?? 0} found`
+
 /** The filters as words, for the chips under the search field. */
 export function chips(f: Filters): string[] {
   return [
@@ -230,6 +324,10 @@ export function chips(f: Filters): string[] {
     ...(f.topic.length ? [`About: ${f.topic.join(' ')}`] : []),
   ]
 }
+
+/** What a search that found nothing says: how to find more, of what was asked. With no topic there are no words to leave out. */
+export const nothingFound = (f: Filters): string =>
+  f.topic.length ? 'Nothing matches. Try fewer words.' : chips(f).length > 1 ? 'No mail matches all of these. Try fewer.' : 'No mail matches. Try another search.'
 
 /** The words to mark in a passage: each topic word, or the near word that stood in for it. */
 export function marks(text: string, topic: readonly string[]): string[] {
@@ -245,7 +343,7 @@ function bestPassage(messages: readonly Thread['messages'][number][], topic: rea
   let best: Hit['passage'] = null
   let bestScore = 0
   for (const m of messages) {
-    const sentences = m.body
+    const sentences = plainPreview(m.body)
       .replace(/\n+/g, ' ')
       .split(/(?<=[.!?])\s+/)
       .filter(x => x.length > 12 && !/^(hi|hey|morning|thanks|kind regards|warm regards|cheers)\b/i.test(x))
@@ -260,7 +358,7 @@ function bestPassage(messages: readonly Thread['messages'][number][], topic: rea
   }
   if (best) return best
   const last = messages.at(-1)
-  return last ? { text: last.body.replace(/\n+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 160), from: last.from, at: last.at } : null
+  return last ? { text: plainPreview(last.body).replace(/\n+/g, ' ').replace(/^(Hi|Hey|Morning)[^,]*,\s*/i, '').slice(0, 160), from: last.from, at: last.at } : null
 }
 
 /** Answers Qwen3 4B would give from the best thread; stand-ins keyed by thread. */
