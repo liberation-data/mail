@@ -534,6 +534,26 @@ class SendOnceTest {
     }
 
     @Test
+    fun `the drafts say which one may have been sent from another device, and Send's question is answered with that message (#179)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        assertEquals(200, mail.compose().first)
+        fun asked() = mail.call("GET", "/api/drafts/$draftId/sent")
+        val not = 200 to mapOf("sent" to false, "message" to null)
+        assertEquals(false, mail.drafts.single()["maybeSent"])
+        assertEquals(not, asked())
+        val account = Ids.account("bob@example.org")
+        mail.store.saveFetched(account, listOf(Mapping.parse(account, GmailMessage("m7", "t7", listOf("SENT"), "s", 3000L, 100, "text/plain", mapOf("from" to "bob@example.org", "to" to "tess@example.com", "subject" to "Lunch", "message-id" to "<m7@example.org>")))))
+        mail.store.noteSentAs(draftId, Ids.message(account, "m7"))
+        assertEquals(true, mail.drafts.single()["maybeSent"])
+        assertEquals(200 to mapOf("sent" to true, "message" to mapOf("id" to Ids.message(account, "m7"), "thread" to Ids.thread(account, "t7"))), asked())
+        // Its message no longer here: still asked about, with nothing to show.
+        mail.store.noteSentAs(draftId, Ids.message(account, "gone"))
+        assertEquals(200 to mapOf("sent" to true, "message" to null), asked())
+        assertEquals(not, mail.call("GET", "/api/drafts/d0000000-0000-4000-8000-000000000179/sent"))
+        assertEquals(405, mail.call("POST", "/api/drafts/$draftId/sent", emptyMap<String, Any>()).first)
+    }
+
+    @Test
     fun `with a file - stopped before it was handed over, it is sent with it`() {
         for ((entry, gmail) in listOf(imap(Presets.ICLOUD, smtp(files = false)) to null, AccountEntry("bob@example.org") to gmail())) {
             taken.clear()

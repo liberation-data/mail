@@ -58,7 +58,8 @@ describe('an IMAP account’s other addresses', () => {
   })
   const open = async () => {
     const { ServiceAccountsSettings } = await import('./accountsView')
-    render(<ServiceAccountsSettings />)
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    render(<ToastProvider><ServiceAccountsSettings /></ToastProvider>)
     // One field: Gmail says its own.
     return screen.findByLabelText<HTMLInputElement>('Other addresses')
   }

@@ -1399,6 +1399,18 @@ describe('drafts: one finished on another device (#43)', () => {
     expect(drafts.items.map(d => d.id).sort()).toEqual(ids.slice(1))
     await drafts.remove(ids[2]!)
   })
+  it('says one may have been sent from another device once the service does, though it was listed before that, and no more once it doesn’t (#179)', async () => {
+    const mem = memoryBackend()
+    const id = 'a-0000000000000001'
+    mem.kept.set(id, draft({ id, open: false, modifiedAt: 1, maybeSent: false }))
+    const drafts = createDrafts({ backend: mem })
+    await drafts.load()
+    for (const maybeSent of [true, false]) {
+      mem.kept.set(id, { ...mem.kept.get(id)!, maybeSent })
+      await drafts.refresh()
+      expect(drafts.get(id)?.maybeSent).toBe(maybeSent)
+    }
+  })
   it('asking for the list undoes nothing done while it is asked for: a Discard, its Undo, a save, one opened', async () => {
     const mem = memoryBackend()
     const ids = ['a-0000000000000001', 'b-0000000000000001', 'c-0000000000000001', 'd-0000000000000001']

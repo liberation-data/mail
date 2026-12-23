@@ -490,7 +490,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         val pressedAt = if (d.sendId == null) null else if (kept?.sendId == d.sendId) kept.pressedAt else if (kept != null || d.rev == 1L) System.currentTimeMillis() else null
         val left = if (kept == null) draftTombstone(d.id) else null
         if (kept != null && d.rev <= kept.rev) kept
-        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
+        else d.copy(adopt = kept?.adopt ?: d.adopt ?: left?.adopt, adopted = kept?.adopted ?: left?.adopted ?: d.adopted.takeIf { kept?.adopt == null && left?.adopt == null }, changedTo = kept?.changedTo ?: left?.changedTo, bccFrom = d.bccFrom ?: kept?.bccFrom, pressedAt = pressedAt, tookFiles = kept?.tookFiles ?: left?.tookFiles ?: d.tookFiles,
+            goneFrom = kept?.goneFrom ?: left?.goneFrom, goneAt = kept?.goneAt ?: left?.goneAt, sentAs = kept?.sentAs ?: left?.sentAs).noting(kept?.takeIf { it.inReplyTo == d.inReplyTo }?.answered() ?: d.inReplyTo?.let(::whenItLeft)).also {
             gom.save(it, nullPolicy = NullPolicy.CLEAR)
             named(it.attachments)
             exec("MATCH (g:DraftTombstone {id: \$id, reason: \$why}) DETACH DELETE g", mapOf("id" to d.id, "why" to DraftTombstoneNode.DISCARDED))
@@ -504,6 +505,32 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun noteAdopted(id: String, what: String, changedTo: String? = null): Unit = transaction {
         draft(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
             ?: draftTombstone(id)?.let { if (it.adopted != DraftNode.CHANGED && it.adopted != DraftNode.GONE) gom.save(it.copy(adopted = what, changedTo = changedTo), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /**
+     * Notes that draft [id]'s copy, made at [from], was found gone at [at] ([DraftNode.goneFrom], #179): on its tombstone once it
+     * is discarded, for an Undo. The earliest such copy's time stays. [sent]: its message is in Sent for certain.
+     */
+    fun noteGone(id: String, from: Long, at: Long, sent: Boolean = false): Unit = transaction {
+        val known = if (sent) DraftNode.SOMEWHERE else null
+        draft(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+            ?: draftTombstone(id)?.let { gom.save(it.copy(goneFrom = minOf(from, it.goneFrom ?: from), goneAt = at, sentAs = it.sentAs ?: known), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** Notes [message], in Sent, as what draft [id] was most likely sent as ([DraftNode.sentAs]). */
+    fun noteSentAs(id: String, message: String): Unit = transaction {
+        draft(id)?.let { gom.save(it.copy(sentAs = message), nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /** A message in Sent, as far as a draft is told by it: who it went to (To and Cc) and its subject. */
+    data class SentMessage(val id: String, val subject: String?, val to: List<String>)
+
+    /** [account]'s messages in Sent from [since] and before [until], newest first (#179). */
+    fun sentBetween(account: String, since: Long, until: Long): List<SentMessage> {
+        val spans = (TimeSpans.of(until) downTo TimeSpans.of(since)).toList()
+        val found = if (timeSpansKept) rows(SENT_IN_SPANS, within(listOf(account), since, until) + ("spans" to spans)) else rows(SENT_WITHIN, within(listOf(account), since, until))
+        return found.filter { isSent((it["labels"] as? List<*>).orEmpty().map(Any?::toString)) }
+            .map { m -> SentMessage(m["id"] as String, m["subject"] as String?, listOf("to", "cc").flatMap { (m[it] as? List<*>).orEmpty().map(Any?::toString) }) }
     }
 
     /** The store id of the version Mail made of draft [id], made elsewhere, by flagging it ([DraftVersionNode]); else [id]. */
@@ -601,6 +628,8 @@ class MailStore(private val file: Path) : AutoCloseable {
                 at = at, sentElsewhere = before?.sentElsewhere, adopt = kept?.adopt ?: before?.adopt,
                 adopted = if (kept != null) kept.adopted else before?.adopted, changedTo = if (kept != null) kept.changedTo else before?.changedTo,
                 tookFiles = if (kept != null) kept.tookFiles else before?.tookFiles,
+                goneFrom = if (kept != null) kept.goneFrom else before?.goneFrom, goneAt = if (kept != null) kept.goneAt else before?.goneAt,
+                sentAs = if (kept != null) kept.sentAs else before?.sentAs,
             ),
         )
         kept != null
@@ -1242,14 +1271,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun saveThreading(nodes: List<MessageNode>) {
         if (nodes.isEmpty()) return
         transaction {
-            exec(
-                """
-                UNWIND ${'$'}rows AS r MATCH (m:Message {id: r.m})
-                SET m.messageId = r.messageId, m.inReplyTo = r.inReplyTo, m.references = r.references, m.answersId = r.answersId, m.idsRead = true,
-                    m.subjectKey = r.subjectKey
-                """,
-                mapOf("rows" to nodes.map { mapOf("m" to it.id, "messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "answersId" to it.answersId, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) }),
-            )
+            setOnMessages(nodes.associate { it.id to mapOf("messageId" to it.messageId, "inReplyTo" to it.inReplyTo, "references" to it.references, "answersId" to it.answersId, "idsRead" to true, "subjectKey" to (it.subjectKey ?: Subjects.key(it.subject))) })
             // Linked only for messages still held: a deleted one's headers would leave a Message-ID no message is, with links.
             val held = nodes.chunked(500).flatMap { b -> ids("UNWIND \$ids AS id MATCH (m:Message {id: id}) RETURN m.id", b.map { it.id }) }.toHashSet()
             val read = nodes.filter { it.id in held }
@@ -1975,8 +1997,8 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Sets the flags of those of [messages] (as stored) that the mail doesn't say, and notes the spans they wait in. Call in a transaction. */
     private fun keepFlags(messages: Collection<Reads.Message>) {
         val off = messages.filter { Reads.unbodiedSpan(it) != it.unbodiedSpan }
-        // Each a statement of its own, and a flag taken away by a null written in it: one set from a row's null reads every
-        // node of the label for each row, in Drivine's SQL on SQLite (half a minute for a round at 300,000 messages).
+        // Each a statement of its own, and a flag taken away by a null written in it, as [messageSets] does and why (half a
+        // minute for a round at 300,000 messages).
         val (spanned, unspanned) = off.partition { Reads.unbodiedSpan(it) != null }
         for (batch in spanned.chunked(500)) exec(
             "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.unbodiedSpan = r.s",
@@ -2722,10 +2744,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     fun setSnippets(snippets: Map<String, String?>) {
         if (snippets.isEmpty()) return
         transaction {
-            exec(
-                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET m.snippet = r.s",
-                mapOf("rows" to snippets.map { (m, s) -> mapOf("m" to m, "s" to s) }),
-            )
+            setOnMessages(snippets.mapValues { (_, s) -> mapOf("snippet" to s) })
             refreshThreads(messages(snippets.keys).map { it.threadId }.toSet(), Changes.Kind.CONTENT)
         }
     }
@@ -2908,11 +2927,26 @@ class MailStore(private val file: Path) : AutoCloseable {
     internal fun count(cypher: String, params: Map<String, Any?>): Long =
         pm.query(QuerySpecification.withStatement(cypher).bind(params).transform(Long::class.javaObjectType)).firstOrNull() ?: 0
 
+    /** Sets each message's properties, all of them the same ones, by its id ([messageSets]). Call in a transaction. */
+    private fun setOnMessages(sets: Map<String, Map<String, Any?>>) = messageSets(sets).forEach { (cypher, params) -> exec(cypher, params) }
+
     private fun exec(cypher: String, params: Map<String, Any?>) =
         pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
 
     companion object {
         const val DB = "mail"
+
+        /**
+         * The statements that set [sets], properties by message id: one for each group of messages with the same ones null,
+         * those nulls written in it. A null anywhere in an UNWIND's rows has Drivine's SQL on SQLite read every node of the
+         * label for each row, not find it by its id (drivine-cypher-spec#923): seconds for 100 rows at 20,000 messages (#405).
+         */
+        internal fun messageSets(sets: Map<String, Map<String, Any?>>): List<Pair<String, Map<String, Any?>>> =
+            sets.entries.groupBy { (_, set) -> set.mapValues { it.value == null } }.map { (nulls, some) ->
+                val setting = nulls.entries.joinToString { (p, isNull) -> "m.$p = ${if (isNull) "null" else "r.$p"}" }
+                // Under "m", which is no property's name.
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) SET $setting" to mapOf("rows" to some.map { (id, set) -> set.filterValues { it != null } + ("m" to id) })
+            }
         /** The types a calendar part is stored as ([calendarFilesSince], [repliesUnread]). */
         private val CALENDAR_TYPES = listOf("text/calendar", "application/ics", "application/x-ics")
 
@@ -2984,6 +3018,15 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val MESSAGES_IN_SPANS =
             "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) " +
                 "WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC"
+
+        private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
+            "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"
+
+        /** [sentBetween]. */
+        internal const val SENT_IN_SPANS = "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) $WHICH_SENT"
+
+        /** [sentBetween], in a store whose spans aren't kept yet. */
+        internal const val SENT_WITHIN = "UNWIND \$accounts AS account MATCH (m:Message {account: account}) $WHICH_SENT"
 
         private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
             "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"

@@ -351,6 +351,17 @@ class GmailDraftsTest {
     }
 
     @Test
+    fun `a retry still says its copy has gone from Drafts, so it probably went, once Send has asked whether another device sent it (#179)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        store.updateDraftCopy(copy()!!) { it.copy(madeAt = System.currentTimeMillis() - 61_000) }
+        drafts.remove("r-1")
+        assertNull(up.sentElsewhere(id))
+        assertTrue(GmailOutbox(gmail, store).findSent(acct, SendRequest(to = "tess@example.org", subject = "Plans", text = "Hi", html = "<p>Hi</p>", sendId = "0b5b1a52-6c6e-4c1f-draft", draft = id, retry = true), System.currentTimeMillis()).copyGone)
+    }
+
+    @Test
     fun `a draft left holding the message by a drafts send that failed isn't taken for the message sent`() {
         save(1)
         uploader().round()
@@ -418,6 +429,24 @@ class GmailDraftsTest {
         assertNull(store.draft(id))
         assertNull(copy())
         assertEquals(listOf("POST /drafts"), writes())
+    }
+
+    @Test
+    fun `a Gmail draft sent from Gmail's own app, which gives it another Message-ID, stays and says so, and goes from here only as asked (#179)`() {
+        save(1)
+        val up = uploader()
+        up.round()
+        drafts.remove("r-1")
+        val phone = GmailMessage("m-phone", "gt-draft", listOf("SENT"), "s", System.currentTimeMillis(), 100, "text/plain", mapOf("from" to "me@example.com", "to" to "Tess <tess@example.org>", "subject" to "Plans", "message-id" to "<CA+1@mail.gmail.com>"))
+        store.saveFetched(acct, listOf(Mapping.parse(acct, phone)))
+        up.round()
+        val found = store.draft(id)!!
+        assertEquals("m-phone", store.messages(listOf(found.sentAs!!)).single().providerId)
+        assertEquals("<p>Draft 1</p>", found.html)
+        assertEquals(found.sentAs, up.sentElsewhere(id)!!.message)
+        // Send anyway: as any draft without a copy, once.
+        send()
+        assertEquals(1, plainSends.size)
     }
 
     @Test
