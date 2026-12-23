@@ -42,8 +42,9 @@ export function lacking(row: HTMLElement): number {
  * How many of a row's `steps` are folded. One more folds while the row lacks room, and the last unfolds once the row is
  * as wide as it needed before that fold: measured, so nothing flickers at the edge, nothing is cut that a step could
  * spare, and nothing stays folded in a row with room for it. Both happen before the browser paints, or, when the row
- * is resized, by the next frame. A new font, text size, look or padding (what the row's width is measured with) needs
- * a new measure, so each starts it again from nothing folded.
+ * is resized, by the next frame. A new font, text size, look or padding (what the row's width is measured with), or a
+ * button come or gone (Invite, with a calendar account), needs a new measure, so each starts it again from nothing
+ * folded.
  */
 export function useFold(steps: number): [folded: number, row: (element: HTMLElement | null) => void] {
   // The row, as a callback ref: one that mounts later, or anew (a sidebar shown again), is watched from then.
@@ -57,7 +58,7 @@ export function useFold(steps: number): [folded: number, row: (element: HTMLElem
   const check = useCallback(() => {
     if (!element) return
     const style = getComputedStyle(element)
-    const key = [steps, style.fontFamily, style.fontSize, style.paddingLeft, style.paddingRight, document.documentElement.dataset.look].join('\n')
+    const key = [steps, element.children.length, style.fontFamily, style.fontSize, style.paddingLeft, style.paddingRight, document.documentElement.dataset.look].join('\n')
     if (at.current !== key) {
       at.current = key
       needed.current = []

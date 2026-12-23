@@ -153,6 +153,32 @@ describe('a row that folds as it is drawn', () => {
     delete document.documentElement.dataset.look
   })
 
+  it('measures again from nothing folded when a button comes or goes (Invite, with a calendar account)', () => {
+    function Pair({ pair }: { readonly pair: boolean }) {
+      const [folded, row] = useFold(2)
+      return (
+        <div ref={row} data-folded={folded}>
+          <span />
+          {pair && <span />}
+        </div>
+      )
+    }
+    width = 180
+    needs = [150, 100, 60]
+    const { container, rerender } = render(<Pair pair />)
+    const row = container.firstElementChild as HTMLElement
+    const folded = () => Number(row.dataset.folded)
+    const [words, invite] = [...row.children] as HTMLElement[]
+    row.getBoundingClientRect = () => ({ width }) as DOMRect
+    Object.defineProperty(words, 'scrollWidth', { get: () => needs[folded()]! })
+    invite!.getBoundingClientRect = () => ({ width: 50 }) as DOMRect
+    resize(180)
+    expect(folded()).toBe(1)
+    // Invite gone: New message's 150 fits in 180, though the pair needed 200.
+    act(() => void rerender(<Pair pair={false} />))
+    expect(folded()).toBe(0)
+  })
+
   it('drops a check still waiting for its frame when the row goes', () => {
     const waiting = new Map<number, FrameRequestCallback>()
     vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (waiting.set(waiting.size + 1, run), waiting.size))

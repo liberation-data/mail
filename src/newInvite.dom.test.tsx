@@ -509,12 +509,13 @@ describe('the New invitation button in each look', () => {
     vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
     // What each step hides, from mail.css's own rules for the row: a part is hidden where a display:none rule matches it
     // (happy-dom's computed style doesn't follow a change to an ancestor's attribute).
-    const mailCss = readFileSync('src/mail.css', 'utf8')
-    const rules = mailCss.slice(mailCss.indexOf('.mail-side-head > .desk-button {'), mailCss.indexOf('/* A new version')).replace(/\/\*[^]*?\*\//g, '')
-    // Each a row's attribute and a part in it ("A B"), matched as the two (happy-dom's matches() misses this form).
+    const rules = readFileSync('src/mail.css', 'utf8').replace(/\/\*[^]*?\*\//g, '')
     const hiding = [...rules.matchAll(/([^{}]+)\{([^}]*)\}/g)]
       .filter(([, , body]) => /display:\s*none/.test(body!))
-      .flatMap(([, selectors]) => selectors!.split(',').map(selector => selector.trim().split(/\s+/) as [string, string]))
+      .flatMap(([, selectors]) => selectors!.split(',').map(selector => selector.trim()))
+      .filter(selector => selector.startsWith('.mail-side-head[data-fold'))
+      // Each a row's attribute and a part in it ("A B"), matched as the two (happy-dom's matches() misses this form).
+      .map(selector => selector.split(/\s+/) as [string, string])
     expect(hiding.length).toBeGreaterThan(2)
     const shown = (part: Element) => !hiding.some(([row, own]) => part.matches(own) && part.closest(row) !== null)
     try {
