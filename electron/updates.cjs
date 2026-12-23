@@ -54,28 +54,71 @@ const FILES = {
 const releasePage = version => `${REPO}/releases/tag/v${version}`;
 const releaseFolder = version => `${REPO}/releases/download/v${version}`;
 
+/** The file Mail's .rpm and .deb own (electron/build/linux/installed-by-package.*), as the package repository asks. */
+const MARKER = `/usr/share/${PACKAGE}/installed-by-package`;
+
 /**
- * How this copy of Mail was installed: { kind, arch, tool }. kind: 'mac', 'win', 'rpm', 'deb', 'appimage', or 'other' (an
- * unpacked folder). tool: what installs a package here, 'dnf', 'zypper' or 'apt'; null when none of them does. No package manager is asked.
- *
- * electron-builder writes resources/package-type into the rpm and the deb. An AppImage runs from where it mounted itself
- * ($APPDIR); $APPIMAGE alone may come from another AppImage that started this Mail, a terminal say.
+ * 'dnf' or 'apt' when this running copy of Mail is the one that package manager installed, else null: the marker
+ * (MARKER) is there, names Mail's package and a manager, and its prefix is the folder Mail runs from, real paths
+ * compared. A copy elsewhere (a build, an unpacked folder, a second copy) isn't, whatever the file says. The package
+ * repository's own reader (its README, "Installed-by-package"), with the file system passed in for the tests.
  */
-function installedAs({ platform = process.platform, arch = process.arch, env = process.env, execPath = process.execPath, resourcesPath = process.resourcesPath, read = readText, exists = fs.existsSync } = {}) {
-  if (platform === 'darwin') return { kind: 'mac', arch, tool: null };
-  if (platform === 'win32') return { kind: 'win', arch, tool: null };
-  if (platform !== 'linux') return { kind: 'other', arch, tool: null };
-  if (env.APPIMAGE && env.APPDIR && execPath.startsWith(`${env.APPDIR.replace(/\/+$/, '')}/`)) return { kind: 'appimage', arch, tool: null };
+function installedByPackage({ platform = process.platform, execPath = process.execPath, read = readText, realpath = fs.realpathSync, file = MARKER } = {}) {
+  if (platform !== 'linux') return null;
+  const text = read(file);
+  if (typeof text !== 'string') return null;
+  const fields = {};
+  for (const line of text.split('\n')) {
+    const at = line.indexOf('=');
+    if (at > 0 && !line.startsWith('#')) fields[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  if (fields.package !== PACKAGE || !['dnf', 'apt'].includes(fields.manager) || !fields.prefix) return null;
+  try {
+    const here = realpath(path.dirname(execPath));
+    const prefix = realpath(fields.prefix);
+    if (here !== prefix && !here.startsWith(prefix + path.sep)) return null;
+  } catch {
+    return null;
+  }
+  return fields.manager;
+}
+
+/**
+ * How this copy of Mail was installed: { kind, arch, tool, packaged }. kind: 'mac', 'win', 'rpm', 'deb', 'appimage', or
+ * 'other' (an unpacked folder). tool: what installs a package here, 'dnf', 'zypper' or 'apt'; null when none of them
+ * does. packaged: the package manager installed this very copy (installedByPackage), so it is updated by that alone. No
+ * package manager is asked.
+ *
+ * The marker comes first, where its manager is on this computer (and, for dnf, the system is neither an image nor
+ * openSUSE, whose own is zypper). Then electron-builder's resources/package-type, which the rpm and the deb carry too.
+ * An AppImage runs from where it mounted itself ($APPDIR); $APPIMAGE alone may come from another AppImage that started
+ * this Mail, a terminal say.
+ */
+function installedAs({ platform = process.platform, arch = process.arch, env = process.env, execPath = process.execPath, resourcesPath = process.resourcesPath, read = readText, exists = fs.existsSync, realpath = fs.realpathSync } = {}) {
+  if (platform === 'darwin') return { kind: 'mac', arch, tool: null, packaged: false };
+  if (platform === 'win32') return { kind: 'win', arch, tool: null, packaged: false };
+  if (platform !== 'linux') return { kind: 'other', arch, tool: null, packaged: false };
+  if (env.APPIMAGE && env.APPDIR && execPath.startsWith(`${env.APPDIR.replace(/\/+$/, '')}/`)) return { kind: 'appimage', arch, tool: null, packaged: false };
+  const manager = installedByPackage({ platform, execPath, read, realpath });
+  if (manager && exists(`/usr/bin/${manager}`) && !(manager === 'dnf' && (exists('/run/ostree-booted') || suse(read)))) {
+    return { kind: manager === 'dnf' ? 'rpm' : 'deb', arch, tool: manager, packaged: true };
+  }
+  return { ...installedFrom({ arch, resourcesPath, read, exists }), packaged: false };
+}
+
+/** installedAs without the marker: by electron-builder's resources/package-type, and what installs packages here. */
+function installedFrom({ arch, resourcesPath, read, exists }) {
   const type = (read(path.join(resourcesPath, 'package-type')) ?? '').trim();
   if (type === 'deb') return { kind: 'deb', arch, tool: exists('/usr/bin/apt') ? 'apt' : null };
   if (type !== 'rpm') return { kind: 'other', arch, tool: null };
   // An image-based system (Silverblue) has dnf, which can't change what the system is made of.
   if (exists('/run/ostree-booted')) return { kind: 'rpm', arch, tool: null };
   // openSUSE may have dnf too, and Fedora zypper: the system's own first.
-  const suse = /^ID(_LIKE)?=.*suse/m.test(read('/etc/os-release') ?? '');
-  const tool = (suse ? ['zypper', 'dnf'] : ['dnf', 'zypper']).find(name => exists(`/usr/bin/${name}`)) ?? null;
+  const tool = (suse(read) ? ['zypper', 'dnf'] : ['dnf', 'zypper']).find(name => exists(`/usr/bin/${name}`)) ?? null;
   return { kind: 'rpm', arch, tool };
 }
+
+const suse = read => /^ID(_LIKE)?=.*suse/m.test(read('/etc/os-release') ?? '');
 
 function readText(file) {
   try {
@@ -138,24 +181,38 @@ async function repositoryOffers(version, { tool, arch }, get) {
 }
 
 /**
+ * The package repository's setup, as its README gives it (packages.liberation-data.com), for a copy that dnf or apt
+ * installed from elsewhere. zypper has none: its copies are never marked (installedAs).
+ */
+const SETUP = {
+  dnf: `sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://${PACKAGES_HOST}/liberation-data.repo`,
+  apt: `sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://${PACKAGES_HOST}/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://${PACKAGES_HOST}/liberation-data.sources`,
+};
+
+/**
  * How this copy of Mail gets a version: { how, command, download, page }.
  * how: 'restart' (downloaded here, installed on a restart), 'command' (one to copy and run in a terminal) or 'download'.
  * `files`: the names of the release's files; a kind whose file isn't there gets the release's page.
- * `inRepository`: the package repository is set up here and has this version.
+ * `inRepository`: the package repository has this version, and is set up here or this copy is packaged (installedAs).
+ * `setUp`: the package repository is set up here; when it isn't, the repository's command starts with its setup (dnf's
+ * and apt's: zypper's copies are never packaged, so never get here without it).
  */
-function howToGet(version, { kind, arch, tool }, { files = [], inRepository = false } = {}) {
+function howToGet(version, { kind, arch, tool }, { files = [], inRepository = false, setUp = true } = {}) {
   if (!version || parseVersion(version) !== version) throw new Error('Not a version');
   const page = releasePage(version);
   const file = FILES[kind]?.[arch];
   if (!file || !files.includes(file)) return { how: 'download', command: null, download: page, page };
   if (kind === 'mac' || kind === 'win') return { how: 'restart', command: null, download: page, page };
   const download = `${releaseFolder(version)}/${file}`;
+  // A packaged copy on a computer without the repository (its package came from GitHub, say) is moved to the repository:
+  // its setup, then its upgrade.
+  const setup = inRepository && !setUp && SETUP[tool] ? `${SETUP[tool]} && ` : '';
   const command = {
-    dnf: inRepository ? `sudo dnf upgrade --refresh ${PACKAGE}` : `sudo dnf install ${download}`,
+    dnf: inRepository ? `${setup}sudo dnf upgrade --refresh ${PACKAGE}` : `sudo dnf install ${download}`,
     // The packages on GitHub aren't signed (the repository's are): dnf takes one named by its link, zypper asks to be told.
     zypper: inRepository ? `sudo zypper refresh && sudo zypper update ${PACKAGE}` : `sudo zypper install --allow-unsigned-rpm ${download}`,
     // In /tmp, where apt's own user can read it: from a home folder apt warns that it can't.
-    apt: inRepository ? `sudo apt update && sudo apt install --only-upgrade ${PACKAGE}` : `wget -O /tmp/${PACKAGE}.deb ${download} && sudo apt install /tmp/${PACKAGE}.deb`,
+    apt: inRepository ? `${setup}sudo apt update && sudo apt install --only-upgrade ${PACKAGE}` : `wget -O /tmp/${PACKAGE}.deb ${download} && sudo apt install /tmp/${PACKAGE}.deb`,
   }[tool];
   return command ? { how: 'command', command, download, page } : { how: 'download', command: null, download, page };
 }
@@ -258,14 +315,16 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     const same = found?.version === release.version;
     // Downloaded, on its way, or restarting into it: left as it is.
     if (found?.how === 'restart' && (['downloading', 'restarting'].includes(found.stage) || (same && found.stage === 'ready'))) return;
+    // A packaged copy asks the repository even where it isn't set up: its command then sets it up first.
     let inRepository = false;
-    if (installed.tool && setUp(installed.tool)) {
+    const here = installed.tool ? setUp(installed.tool) : false;
+    if (here || (installed.packaged && installed.tool)) {
       inRepository = await repositoryOffers(release.version, installed, get).catch(failure => {
         log('The package repository could not be asked:', failure.message);
         return false;
       });
     }
-    const way = howToGet(release.version, installed, { files: release.files, inRepository });
+    const way = howToGet(release.version, installed, { files: release.files, inRepository, setUp: here });
     if (way.how === 'restart' && !installer) way.how = 'download';
     if (!same) log(`Version ${release.version} is available (${way.how})`);
     const it = { version: release.version, ...way, stage: null, percent: null };
@@ -341,4 +400,4 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   return api;
 }
 
-module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, PACKAGES_HOST, createChoices, createUpdates, howToGet, installedAs, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp };
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, SETUP, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositoryOffers, repositorySetUp };

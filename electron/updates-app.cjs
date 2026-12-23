@@ -52,7 +52,7 @@ function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
   }
   const choices = createChoices(path.join(app.getPath('userData'), 'updates.json'), { log });
   const updates = createUpdates({ version: app.getVersion(), choices, changed: send, log, ...own });
-  log(`Installed as: ${own.installed.kind}${own.installed.tool ? ` (${own.installed.tool})` : ''}; checks for new versions: ${choices.automatic ? 'daily' : 'off'}`);
+  log(`Installed as: ${own.installed.kind}${own.installed.tool ? ` (${own.installed.tool}${own.installed.packaged ? ', which updates it' : ''})` : ''}; checks for new versions: ${choices.automatic ? 'daily' : 'off'}`);
 
   async function restart() {
     if (!updates.ready) return;

@@ -130,6 +130,10 @@ To cut a release, tag a commit on main `vX.Y.Z` (the patch number only goes up: 
 4. **Sums**: every file gets a `.sha256` beside it, and all of them are in `SHA256SUMS`.
 5. **Drafts the release**: a DRAFT GitHub Release on the tag, titled "Liberation Mail X.Y.Z", with every file and generated notes. A re-run replaces a draft's files; a published release is never touched.
 
+Before uploading, each Linux leg checks its `.rpm` and `.deb` as the package repository will (its README's policy), and fails otherwise: both carry the installed-by-package marker ("Updates", below) with a prefix where the package puts `liberation-mail`; each is named `liberation-mail`, at the tag's version (the rpm with no epoch), for the leg's arch; neither has Obsoletes, Conflicts, Breaks or Replaces; each provides only its own name (and the arch-qualified one rpm adds) at its own version; the rpm requires no file but the shells rpm adds, and the deb's relations are package names alone.
+
+**The package repository** (.github/workflows/packages.yml). Once a release is published as a full release (GitHub's `released`), the workflow checks it has `liberation-mail-linux-amd64.deb` and `liberation-mail-linux-x86_64.rpm`, uploaded, and sends liberation-data/packages a `repository_dispatch` (`publish-packages`, with this repository, the tag and `liberation-mail`); that repository downloads, checks and signs them and rebuilds its indexes. Actions › Package repository › Run workflow hands a tag over again. It is off until the repository variable `PACKAGES_PUBLISH` is `true`, and needs the `release` environment's secret `PACKAGES_DISPATCH_TOKEN`: a fine-grained token owned by liberation-data, for liberation-data/packages only, with Contents: Read and write. The `release` environment may ask for a reviewer, and must let `main` and `v*` tags deploy (a run by hand runs on a branch, one on a release on its tag). Nothing is signed here.
+
 CI never publishes. A person reads the draft (notes, files, sums), may try an installer, and presses Publish. A dry run is the same workflow run by hand (Actions › Release › Run workflow) on any branch: it builds, tests and sums package.json's version, keeps the files as the run's artifacts for 14 days (each leg's as `installers-<platform>`, and all of them with their sums as `liberation-mail-<version>`), and makes no release.
 
 **Signing** (#19) is in the next section.
@@ -181,10 +185,26 @@ Mail finds out that there is a new version the same way everywhere (#20, electro
 - **On Windows** builds aren't signed. What is checked is the SHA-512 in the release's `latest.yml`, both fetched over HTTPS from GitHub; there is no publisher to check, so whoever can publish a release can update Mail. The installer runs per user, with no administrator's question, shows its small progress window, and opens Mail again. SmartScreen's warning is for files a browser marked as downloaded, so it isn't expected on an update; Smart App Control, where it is on, may refuse an unsigned installer: Mail has quit by then, and the version already there opens as before.
 - **The packaged app has no node_modules**, so `npm run build:electron` bundles electron-updater's Mac and Windows updaters into one file, `electron/electron-updater.bundle.cjs` (electron/bundle-updater.mjs: about 250 KB, the licence of each package in it at its top). It isn't made on Linux, so the Linux packages have none; CI checks what each packaged app carries. Its version is pinned exactly, as updater.cjs overrides two of its methods (electron/updater.test.mjs runs the real one).
 
-**Linux** never downloads or installs anything. How Mail was installed is electron-builder's `resources/package-type`, or an AppImage's `$APPDIR` when Mail runs from inside it; no package manager is asked.
+**Linux** never downloads or installs anything. How Mail was installed is, first, the installed-by-package marker (below); then electron-builder's `resources/package-type`, or an AppImage's `$APPDIR` when Mail runs from inside it; no package manager is asked.
+
+**Liberation Data's package repository** (packages.liberation-data.com, #490) serves Mail's x86_64 `.rpm` and `.deb`, signed, so `dnf upgrade` and `apt upgrade` bring each release. Add it once and install Mail from it:
+
+```sh
+# Fedora, RHEL and other dnf systems
+sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install liberation-mail
+# Ubuntu (22.04+) and Debian (12+)
+sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources && sudo apt update && sudo apt install liberation-mail
+```
+
+On an older system make `/etc/apt/keyrings` first (`sudo install -d -m 0755 /etc/apt/keyrings`). The key is trusted for that repository alone (`Signed-By:`); the repository's README (liberation-data/packages) has the rest: earlier versions, removing it.
+
+- **The marker.** The `.rpm` and the `.deb` own `/usr/share/liberation-mail/installed-by-package` (`manager=dnf` or `manager=apt`, `package=liberation-mail`, `prefix=/opt/Liberation Mail`, `setup=https://packages.liberation-data.com`; from `electron/build/linux/installed-by-package.*`, put in by `package.json`'s `rpm.fpm` and `deb.fpm`). A copy is **packaged** when the file is there, names `liberation-mail` and dnf or apt, and its `prefix` is the folder Mail runs from, real paths compared (a link to it counts), where that manager is on the computer (dnf not on an image-based system or openSUSE). A build, an unpacked folder or a second copy isn't, whatever the file says, and is told as before. The package repository refuses a package without the marker.
+- **A packaged copy** is updated by its package manager alone. It asks the repository's package list whether it has the new version for this processor, set up here or not, and when it has, shows `sudo dnf upgrade --refresh liberation-mail` or `sudo apt update && sudo apt install --only-upgrade liberation-mail`. Where the repository isn't set up (the package came from GitHub), that command starts with the repository's setup above, so the next upgrades come from it too. Until the repository has the version, or when it can't be asked, the GitHub command below.
 
 | Installed as | What Mail shows |
 | --- | --- |
+| packaged (the marker), dnf, the repository has the version | `sudo dnf upgrade --refresh liberation-mail`, after the repository's setup where it isn't set up |
+| packaged (the marker), apt, the repository has the version | `sudo apt update && sudo apt install --only-upgrade liberation-mail`, after the repository's setup where it isn't set up |
 | rpm, with dnf | `sudo dnf install <the new rpm's link>` |
 | rpm, with zypper | `sudo zypper install --allow-unsigned-rpm <the new rpm's link>` (the files on GitHub aren't signed, and zypper refuses one otherwise) |
 | deb | `wget -O /tmp/liberation-mail.deb <link> && sudo apt install /tmp/liberation-mail.deb` (from `/tmp`, as apt's own user can't read a home folder, and says so) |
@@ -193,7 +213,7 @@ Mail finds out that there is a new version the same way everywhere (#20, electro
 | from the package repository, apt | `sudo apt update && sudo apt install --only-upgrade liberation-mail` |
 | AppImage, or an rpm where neither can install it (an image-based system) | a link to the download |
 
-The repository's command is shown when its address (`packages.liberation-data.com`) is in an enabled file of dnf's, zypper's or apt's, **and** its own package list has Mail in that version for this processor. The second matters: someone may have it set up for Fornax4j Studio alone, and a release can reach it after GitHub, when the command would find nothing. Only a computer with it set up asks it.
+For a copy that isn't packaged, the repository's command is shown when its address (`packages.liberation-data.com`) is in an enabled file of dnf's, zypper's or apt's, **and** its own package list has Mail in that version for this processor. The second matters: someone may have it set up for Fornax4j Studio alone, and a release can reach it after GitHub, when the command would find nothing. Of those copies, only one on a computer with it set up asks it.
 
 **A release carries** for this, beside the installers and under the same sums: `latest-mac.yml` and the zip's `.blockmap`, `latest.yml` and the installer's `.blockmap` (what changed, to download less). electron-builder makes them with the files. The zip's app is signed, notarized and stapled before it is zipped; the dmg is signed afterwards, so it is kept out of the list. A release without them still works: Mail links to its page.
 

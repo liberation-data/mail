@@ -118,6 +118,17 @@ npm run package:linux:installers   # release/liberation-mail-linux-x86_64.rpm, -
 
 Spellcheck in compose follows the system's languages and never downloads a dictionary: on Linux and Windows the app ships its own (English, German, French, Dutch, Swedish, Polish, Russian; licences in NOTICE), and a language it doesn't ship goes unchecked; a Mac uses the system's spellchecker. See docs/DESKTOP.md, "Spellcheck".
 
+**Installing on Linux** from Liberation Data's package repository (x86_64), so `dnf upgrade` or `apt upgrade` brings each release (docs/DESKTOP.md, "Updates"):
+
+```sh
+# Fedora, RHEL and other dnf systems
+sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install liberation-mail
+# Ubuntu (22.04+) and Debian (12+)
+sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources && sudo apt update && sudo apt install liberation-mail
+```
+
+The installers for every platform (arm64 Linux too) are on the [releases page](https://github.com/liberation-data/mail/releases).
+
 Releases are built by CI from a version tag, into a draft GitHub Release a person publishes: docs/DESKTOP.md, "Releases". The Mac app is signed with Developer ID and notarized; the Windows installer is unsigned for now (SmartScreen: More info › Run anyway); the Linux packages are signed by the package repository: docs/DESKTOP.md, "Signing".
 
 With no account signed in, the window shows Sign in with Google, and a way to add a Zoho Mail, iCloud Mail or other IMAP account, instead of the mail; when an account's sign-in stops working (Gmail stops taking it, or a server turns the password down), a dialog says so and points to Settings › Accounts.

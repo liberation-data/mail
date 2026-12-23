@@ -1,0 +1,4 @@
+manager=dnf
+package=liberation-mail
+prefix=/opt/Liberation Mail
+setup=https://packages.liberation-data.com
