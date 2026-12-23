@@ -31,6 +31,7 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
+import { useUnreadStays } from './unreadStays'
 import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
@@ -213,7 +214,7 @@ export function MailWindow({
   }
   // In a media place, the reading pane shows the grid until a message is opened from it.
   const [reading, setReading] = useState(false)
-  // A row read while the unread filter is on stays until the selection moves, as Apple Mail's do: its threads.
+  // The row whose threads were unread when it was selected, until the selection moves: the reader opens it as unread.
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
   const searchField = useRef<HTMLInputElement>(null)
   const mediaSearch = useRef<HTMLInputElement>(null)
@@ -228,12 +229,16 @@ export function MailWindow({
     () => (filters && scope === 'media' ? { ...filters, has: filters.has ?? 'attachment' } : filters),
     [filters, scope],
   )
-  // `kept`: in an unread search, the result being read stays, or reading it would empty the list one by one.
-  const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, kept) : null), [threads, searchFilters, kept])
+  // In an unread search what is read stays, as in an unread list, or reading would empty it one by one.
+  const unreadSearch = filters?.unread ? `${query.trim()}|${scope}` : null
+  const [foundStays, foundShown] = useUnreadStays(unreadSearch)
+  const localHits = useMemo(() => (searchFilters ? search(threads, searchFilters, foundStays) : null), [threads, searchFilters, foundStays])
   // Real mail: the service searches all of it, by words and by what narrows them, a moment after typing stops; the
   // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is. `next`:
-  // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more.
-  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null } | null>(null)
+  // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more. `read`: in an
+  // unread search, what was read here before it answered, which its answer may lack for that.
+  const [remote, setRemote] = useState<{ readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null; readonly read: ReadonlySet<string> } | null>(null)
+  const staysNow = useLatest(foundStays)
   // The next page being asked for: one at a time, dropped when the search changes.
   const paging = useRef<AbortController | null>(null)
   const searchesService = SOURCE === 'service' && searchFilters !== null && asksService(searchFilters)
@@ -245,12 +250,13 @@ export function MailWindow({
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
-      searchService(searchFilters, kept, fetch, abort.signal)
-        .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next }))
+      // `staysNow`: this effect ran before the rows found here were shown, so before any was held.
+      searchService(searchFilters, staysNow.current, fetch, abort.signal)
+        .then(found => setRemote({ filters: searchFilters, hits: found.hits, next: found.next, read: new Set([...staysNow.current].filter(id => !threadById(id)?.unread)) }))
         .catch(e => {
           if (abort.signal.aborted) return
           console.warn('Search failed.', e)
-          setRemote({ filters: searchFilters, hits: null, next: null })
+          setRemote({ filters: searchFilters, hits: null, next: null, read: NONE })
         })
     }, 180)
     return () => {
@@ -259,7 +265,7 @@ export function MailWindow({
       paging.current?.abort()
       paging.current = null
     }
-    // `kept` changes as results are read; the search need not run again for it.
+    // What is held changes as results are shown and read; the search need not run again for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchesService, searchFilters])
   /** Real mail: the next page of what the service found, as the list nears its end (nothing while one is asked for). */
@@ -270,8 +276,8 @@ export function MailWindow({
           const { filters: asked, hits: had, next } = remote
           const abort = new AbortController()
           paging.current = abort
-          searchService(asked, kept, fetch, abort.signal, next)
-            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { filters: asked, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
+          searchService(asked, foundStays, fetch, abort.signal, next)
+            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { ...now, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
             // The next scroll to the end asks again.
             .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
             .finally(() => {
@@ -286,12 +292,15 @@ export function MailWindow({
     // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
     // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
     const current = new Map(threads.map(t => [t.id, t]))
-    const served = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
-    if (!searchFilters.unread) return served
-    // The one being read was no longer unread to the service: it stays, below what the service ranked.
-    const reading = (localHits ?? []).filter(h => kept.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
+    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
+    if (!searchFilters.unread) return inMail
+    // From All to Messages is another list, of the same answer: what was read in the one is let go of here.
+    const served = inMail.filter(h => h.thread.unread || foundStays.has(h.thread.id))
+    // One read before it answered was no longer unread to the service: it stays, below what the service ranked. Not one
+    // still unread that it leaves out: it doesn't match.
+    const reading = (localHits ?? []).filter(h => remote.read.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
     return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
-  }, [searchesService, remote, searchFilters, localHits, threads, kept])
+  }, [searchesService, remote, searchFilters, localHits, threads, foundStays])
   const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
   const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
   // As shown: Top hits, for a search with words, then every result: best first with words, newest first without (search.ts, `sections`).
@@ -299,13 +308,21 @@ export function MailWindow({
   // Media shows files, newest first, with no Top hits.
   const topHits: readonly Thread[] = useMemo(() => (found && scope !== 'media' ? found.top.map(h => h.thread) : []), [found, scope])
 
+  const [inOutbox, setInOutbox] = useState(false)
+  // Going to the Outbox leaves it too, though `view` stays.
+  const unreadList = unreadOnly && !inOutbox ? placeId(view, account) : null
+  const [stays, shownInPlace] = useUnreadStays(unreadList)
   /** The place's own rows: the list, or what a search leaves for. */
   const inPlace: readonly Thread[] = useMemo(() => {
     // One row for each conversation: in an account's own mailbox, of that account's threads only.
     const inView = asConversations(inAccount(threadsIn(threads, view), account))
-    return unreadOnly ? inView.filter(t => t.unread || rowKept(t, kept)) : inView
-  }, [threads, view, account, unreadOnly, kept])
+    return unreadOnly ? inView.filter(t => t.unread || rowKept(t, stays)) : inView
+  }, [threads, view, account, unreadOnly, stays])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => shownInPlace(inPlace), [inPlace, unreadList])
   const listed: readonly Thread[] = useMemo(() => (found ? found.all.map(h => h.thread) : inPlace), [found, inPlace])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => foundShown(listed), [listed, unreadSearch])
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
   // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
@@ -381,7 +398,6 @@ export function MailWindow({
   const keptHere = view === 'drafts' && !filters ? closedDrafts(draftsHere, account).length : 0
   // The Outbox is a place in the sidebar only while it holds something, as in Apple Mail.
   const queued = useOutbox()
-  const [inOutbox, setInOutbox] = useState(false)
   useEffect(() => {
     if (queued.length === 0) setInOutbox(false)
   }, [queued.length])
@@ -389,8 +405,8 @@ export function MailWindow({
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
   const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
-  // Real mail: the place's count is the service's, until every thread of it is here.
-  const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : listed.length
+  // Real mail: the place's count is the service's, until every thread of it is here. In an unread list, what is left to read.
+  const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : unreadOnly ? listed.filter(t => t.unread).length : listed.length
   /** Real mail: the next page of a place, as its list nears the end. */
   const more = SOURCE === 'service' && !filters ? () => void loadMore(view) : undefined
   // One account's mailbox is the pages of all accounts', filtered: a list too short to scroll would never ask for
@@ -445,7 +461,7 @@ export function MailWindow({
   }
 
   // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
-  // One that was unread stays in an unread list until the selection moves (`kept`).
+  // One that was unread is still opened as such until the selection moves (`kept`).
   const selectedRow = listed.find(t => t.id === selected)
   // Not the one Mail opened on: that is read when it is chosen (`open`).
   const broughtBack = Boolean(selectedRow && rowKept(selectedRow, back))
@@ -487,10 +503,10 @@ export function MailWindow({
     if (keeps) keepWhereLeft({ place: placeNow, threads: threadsNow ? threadsNow.split('\n') : [] })
   }, [keeps, placeNow, threadsNow])
 
-  // Leaving the list lets go of it: back in Unread, or in another place, a conversation read here is gone, as in
-  // Apple Mail. And coming back to a list is not a removal from it: the selection doesn't slide onto the next
-  // conversation (which, in Unread, would mark it read unasked), so the conversation to go on to is let go,
-  // and, in a search, what was selected in the place it began in.
+  // Leaving the list lets go of `kept` (what was read in an unread list goes by itself: unreadStays.ts). And coming
+  // back to a list is not a removal from it: the selection doesn't slide onto the next conversation (which,
+  // in Unread, would mark it read unasked), so the conversation to go on to is let go, and, in a search, what was
+  // selected in the place it began in.
   const listChanges = useRef(0)
   useEffect(() => {
     if (listChanges.current++ === 0) return
