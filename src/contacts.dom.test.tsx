@@ -42,7 +42,8 @@ describe('an account’s contacts', () => {
   })
   const open = async () => {
     const { ServiceAccountsSettings } = await import('./accountsView')
-    render(<ServiceAccountsSettings />)
+    const { ToastProvider } = await import('@liberation-data/desk/react')
+    render(<ToastProvider><ServiceAccountsSettings /></ToastProvider>)
     return screen.findByRole('switch', { name: /^Suggest people from this account’s contacts/ })
   }
 

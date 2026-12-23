@@ -9,6 +9,7 @@ import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { listed, readField } from './addresses'
 import { Icon } from './icons'
+import { useKeptField } from './keptField'
 import { KeyringNotice } from './keyringView'
 import {
   addImapAccount,
@@ -28,6 +29,7 @@ import {
   signIn,
   signInAgainForm,
   signInProblem,
+  signedOut,
   signOut,
   suggestContacts,
   useAccounts,
@@ -332,13 +334,12 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
 }
 
 /**
- * An IMAP account's other addresses (#275), which its server can't say: typed as in To, and saved as the field is left or
- * on Return. One that isn't an address is said, and nothing is saved until it is put right.
+ * An IMAP account's other addresses (#275), which its server can't say: typed as in To, and saved as the field is left
+ * ([useKeptField]). One that isn't an address is said, and nothing is saved until it is put right.
  */
 function OtherAddresses({ account }: { readonly account: AccountJson }) {
   const kept = (account.aliases ?? []).join(', ')
   const [typed, setTyped] = useState(kept)
-  const [error, setError] = useState<string | null>(null)
   /** The field as last saved, or as the service gave it: anything else in it was typed since. */
   const saved = useRef(kept)
   // As the service keeps them, once it has: lower case, each once, the account's own left out. Never over what was typed on meanwhile.
@@ -347,17 +348,17 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
     saved.current = kept
     setTyped(now => (now === before ? kept : now))
   }, [kept])
-  const save = async () => {
+  const { error, field, typed: changed } = useKeptField(again => {
     const { emails, bad } = readField(typed)
-    if (bad.length) return setError(`${listed(bad)} ${bad.length === 1 ? 'isn’t an email address' : 'aren’t email addresses'}. Type whole addresses, with commas between.`)
-    if (emails.map(e => e.toLowerCase()).filter(e => e !== account.email.toLowerCase()).join(', ') === kept) {
-      setError(null)
+    if (bad.length) return `${listed(bad)} ${bad.length === 1 ? 'isn’t an email address' : 'aren’t email addresses'}. Type whole addresses, with commas between.`
+    if (!again && emails.map(e => e.toLowerCase()).filter(e => e !== account.email.toLowerCase()).join(', ') === kept) {
       saved.current = kept
-      return setTyped(kept)
+      setTyped(kept)
+      return null
     }
     saved.current = typed
-    setError(await setAliases(account.id, emails))
-  }
+    return setAliases(account.id, emails)
+  }, `The other addresses for ${account.email} weren’t saved.`, () => signedOut(account.id))
   return (
     <>
       <TextField
@@ -367,9 +368,11 @@ function OtherAddresses({ account }: { readonly account: AccountJson }) {
         placeholder="name@example.com"
         help={`Addresses whose mail also comes to ${account.email}, with commas between. Mail treats them as yours: Reply all leaves them out, and From offers them.`}
         error={error ?? undefined}
-        onChange={e => setTyped(e.target.value)}
-        onBlur={() => void save()}
-        onKeyDown={e => e.key === 'Enter' && void save()}
+        onChange={e => {
+          changed()
+          setTyped(e.target.value)
+        }}
+        {...field}
       />
       {/* Said as focus leaves the field, or stays in it: a screen reader hears that nothing was saved, and why. */}
       <span className="visually-hidden" role="status">{error}</span>
@@ -382,7 +385,10 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   // prefill (no one name yet) shows the field until a name is typed.
   const [own, setOwn] = useState(account.name != null)
   const [name, setName] = useState(account.name ?? '')
-  const [error, setError] = useState<string | null>(null)
+  const { error, setError, field, typed, keep } = useKeptField(again => {
+    const change = nameChange(account.name, name, again)
+    return change === null ? null : renameAccount(account.id, change)
+  }, `The name for ${account.email} wasn’t saved.`, () => signedOut(account.id))
   const [asking, setAsking] = useState(false)
   const [leaving, setLeaving] = useState(false)
   // Off once the row is gone: the account left out of the list on its way out (#252), a sign-out failing after says so on the page.
@@ -415,17 +421,13 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     setSuggestError(await suggestContacts(account.id, on))
     setSuggest(null)
   }
-  const save = async () => {
-    const change = nameChange(account.name, name)
-    if (change !== null) setError(await renameAccount(account.id, change))
-  }
-  const switchOwn = async (on: boolean) => {
+  const switchOwn = (on: boolean) => {
     setOwn(on)
     setError(null)
     // On: the one name to start from, kept at once so it stays this account's; off: its own name cleared.
     const start = on ? (oneName ?? '') : ''
     setName(start)
-    if ((account.name ?? '') !== start) setError(await renameAccount(account.id, start))
+    keep(again => (again || (account.name ?? '') !== start ? renameAccount(account.id, start) : null))
   }
   return (
     <Section title={account.email} className="account">
@@ -435,7 +437,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         </p>
         <Toggle
           checked={own}
-          onChange={(on: boolean) => void switchOwn(on)}
+          onChange={(on: boolean) => switchOwn(on)}
           label="Use a different name for this account"
           description={own ? undefined : sentAs(account, oneName)}
         />
@@ -445,9 +447,11 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
             value={name}
             help={`Who your mail from ${account.email} says it’s from.`}
             error={error ?? undefined}
-            onChange={e => setName(e.target.value)}
-            onBlur={() => void save()}
-            onKeyDown={e => e.key === 'Enter' && void save()}
+            onChange={e => {
+              typed()
+              setName(e.target.value)
+            }}
+            {...field}
           />
         )}
         {!own && error && <p className="signin-status bad" role="alert">{error}</p>}
@@ -563,11 +567,10 @@ function OneNameSetting({ preferences: [prefs, save] }: { readonly preferences: 
 
 function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly save: PreferencesState[1] }) {
   const [name, setName] = useState(prefs.name ?? '')
-  const [error, setError] = useState<string | null>(null)
-  const commit = async () => {
-    const change = nameChange(prefs.name, name)
-    if (change !== null) setError(await save({ name: change || null }))
-  }
+  const { error, field, typed } = useKeptField(again => {
+    const change = nameChange(prefs.name, name, again)
+    return change === null ? null : save({ name: change || null })
+  }, 'Your name wasn’t saved.')
   return (
     <div className="desk-fields">
       <TextField
@@ -575,9 +578,11 @@ function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly s
         value={name}
         help="Who your mail says it’s from, on every account. Left empty, each service’s own name for you, or the address alone."
         error={error ?? undefined}
-        onChange={e => setName(e.target.value)}
-        onBlur={() => void commit()}
-        onKeyDown={e => e.key === 'Enter' && void commit()}
+        onChange={e => {
+          typed()
+          setName(e.target.value)
+        }}
+        {...field}
       />
     </div>
   )
