@@ -2186,7 +2186,7 @@ button.attached-open:focus-visible {
  * The desktop app's splash while the Mail service starts (start.tsx, #51, #57), and where a start that failed says so:
  * Mail's artwork filling a 640×400 window, the name and tagline over its sky, a footer on Desk's surface, as Mail's
  * window is, and a thin progress line along the bottom edge. On Linux the window is transparent and the splash is drawn
- * inside it with its own corners and shadow (.splash-own-edge); a Mac and Windows round and shadow the window themselves.
+ * inside it with its own corners and shadow (.splash-own-edge), or square where no window can be; a Mac and Windows round and shadow the window themselves.
  */
 :root.splash-page,
 :root.splash-page body {

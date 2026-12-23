@@ -8,7 +8,7 @@
 // Mail's artwork fills it (an eagle soaring over red ranges at sunrise; the same light or dark, it is a picture), the
 // app's name and the website's tagline over its sky, and a footer on Desk's surface, as Mail's window is, saying what
 // is happening (Desk's Loading) and the version; a thin progress line along its bottom edge. Dragging the art moves the
-// window. On Linux the window is transparent and the page draws the corners and the shadow, ?edge= pixels inside it
+// window. On Linux the window is transparent (where the session can) and the page draws the corners and the shadow, ?edge= pixels inside it
 // (main.cjs, start-up.cjs splashOptions); a Mac and Windows draw their own.
 //
 // The artwork was made for Mail with an image model: 1536×1024, cropped to the splash's 16:10 and kept at twice its
