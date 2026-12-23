@@ -95,7 +95,8 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads?ids=<id>,<id>…     those threads, wherever they are; `missing` names the ids that are gone
  *   GET /api/threads/<id>               one thread, every message's headers, snippet and files
  *   GET /api/threads/<id>/bodies        its messages' bodies: text, and HTML made safe (HtmlSafety); those not
- *                                       fetched yet are fetched now, ahead of the background
+ *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
+ *                                       its text too small to be among its files, when it has any
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)

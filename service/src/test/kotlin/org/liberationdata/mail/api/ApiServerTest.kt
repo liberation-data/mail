@@ -263,6 +263,20 @@ class ApiServerTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
+    fun `a body's pictures are only those not among its files, and only pictures`() {
+        val m3 = Ids.message(acct, "m3")
+        val t2 = Ids.thread(acct, "t2")
+        fun file(n: Int, name: String, type: String, listed: Boolean) =
+            AttachmentNode("$m3:a:$n", m3, acct, t2, 2000, "$n", null, name, type, 3, contentId = "c$n", inline = true, listed = listed)
+        store.saveContent(listOf(MailStore.Content(m3, t2, null, listOf(
+            file(1, "photo.jpg", "image/jpeg", true), file(2, "logo.png", "Image/PNG", false), file(3, "style.css", "text/css", false),
+        ))))
+        val message = (get("/api/threads/${enc(t2)}/bodies").second["messages"] as List<Map<String, Any?>>).single()
+        assertEquals(listOf("logo.png"), (message["pictures"] as List<Map<String, Any?>>).map { it["name"] })
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
     fun `a message whose body can't be had counts as fetched, so its snippet is all there is, but a draft doesn't, so it isn't opened as if whole`() {
         val parsed = Mapping.parse(acct, GmailMessage("d1", "t4", listOf("DRAFT"), "Hi Te", 4000, 100, "text/plain", mapOf("from" to "me@example.com", "subject" to "From the phone")))
         store.saveFetched(acct, listOf(parsed))
