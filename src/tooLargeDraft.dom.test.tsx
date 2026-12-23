@@ -14,8 +14,11 @@ import { outbox } from './outbox'
 
 /** What quitting asks of the page: heard once, as the app starts. */
 const app = vi.hoisted(() => {
-  const heard: { flush?: () => Promise<{ unsaved: string[]; saved: number }> } = {}
-  ;(globalThis as { mailNative?: unknown }).mailNative = { onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((heard.flush = save), () => {}) }
+  const heard: { flush?: () => Promise<{ unsaved: string[]; saved: number }>; windows: number[] } = { windows: [] }
+  ;(globalThis as { mailNative?: unknown }).mailNative = {
+    onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((heard.flush = save), () => {}),
+    composeWindows: (count: number) => void heard.windows.push(count),
+  }
   return heard
 })
 delete (globalThis as { mailNative?: unknown }).mailNative
@@ -204,5 +207,29 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     // Not in the log as kept in the page's storage: it is kept nowhere. Nor as saved (#489).
     expect(unsaved).toEqual([])
     expect(saved).toBe(0)
+  })
+})
+
+describe('the desktop app, told how many Compose windows are open and how many drafts were saved (#489)', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('says each Compose window opening and closing, and at a flush counts the draft written in one as saved', async () => {
+    expect(app.windows.at(-1)).toBe(0)
+    const { id, form } = open()
+    expect(app.windows.at(-1)).toBe(1)
+    await write(form(), 'Hello Tess')
+    let saved: number | undefined
+    await act(() => app.flush!().then(answer => void (saved = answer.saved)))
+    expect(saved).toBe(1)
+    act(() => desk.close(id))
+    expect(app.windows.at(-1)).toBe(0)
   })
 })

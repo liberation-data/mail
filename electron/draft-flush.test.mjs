@@ -104,6 +104,18 @@ describe('what the log says of drafts (#489)', () => {
     expect(windows.open).toBe(3)
   })
 
+  it('forgets the Compose windows of a window closed once its page saved them, and keeps those of one that did not answer', () => {
+    const log = vi.fn()
+    const windows = composeWindows({ log })
+    windows.told(2)
+    // Linux: the last window closes, its page not answering, and Mail quits with no page left to ask.
+    windows.closed(false)
+    expect(quitLine({ answered: false, unsaved: [], saved: 0 }, windows.open)).toBe('Quitting: 0 drafts saved, 2 not answered')
+    windows.closed(true)
+    expect(windows.open).toBe(0)
+    expect(log.mock.calls).toEqual([['Compose windows open: 2'], ['Compose windows open: 0']])
+  })
+
   it('says at quit how many drafts were saved, and how many Compose windows had no answer', () => {
     expect(quitLine({ answered: true, unsaved: [], saved: 2 }, 2)).toBe('Quitting: 2 drafts saved, 0 not answered')
     // The page didn't answer: what was in its windows is only what was saved before.

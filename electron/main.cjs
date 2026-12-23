@@ -522,6 +522,8 @@ function createWindow(url) {
   // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
   // seconds at most) before the page goes.
   let draftsSaved = false;
+  // Whether the page answered as the window closed: if not, its Compose windows stay counted as not answered (#489).
+  let closeAnswered = true;
   win.on('close', event => {
     // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
     if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) {
@@ -533,6 +535,7 @@ function createWindow(url) {
     event.preventDefault();
     void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {
       logFlush('Closing', flushed);
+      closeAnswered = flushed.answered;
       draftsSaved = true;
       if (!win.isDestroyed()) win.close();
     });
@@ -544,9 +547,9 @@ function createWindow(url) {
     if (mainWindow !== win) return;
     mainWindow = null;
     // Its Outbox went with it, as agreed: nothing to ask about at a later quit (a Mac). Its Compose windows too, their
-    // drafts saved as it closed (or logged as not confirmed then): none for a later quit to say had no answer.
+    // drafts saved as it closed; unless its page didn't answer then, so a later quit says so (draft-flush.cjs).
     outboxGuard.reset();
-    composing.told(0);
+    composing.closed(closeAnswered);
   });
 
   // A link out of Mail, or a new window, opens in the browser: the window stays on Mail's own page (in development
