@@ -136,6 +136,78 @@ describe('the swipe log', () => {
   })
 })
 
+/*
+ * The wheel's end goes by the wheel's clock (e.timeStamp), not by when a timer ran (#497): on a busy page a wheel event
+ * waits for a frame while timers don't, so the end's timer ran with the next step still waiting (capture 55: the end at
+ * 1167074 on the page's clock, then a step stamped 1166953.9), and let the swipe go under moving fingers.
+ */
+describe('the wheel’s end, by the wheel’s clock (#497)', () => {
+  const rows = () =>
+    render(
+      <div>
+        {['a', 'b'].map(id => (
+          <div key={id} data-id={id}>
+            <SwipeRow leading={{ label: 'Flag', icon: null, tone: 'flag', removes: false, run: () => {} }} trailing={{ label: 'Trash', icon: null, tone: 'bad', removes: true, run: () => {} }}>
+              {id}
+            </SwipeRow>
+          </div>
+        ))}
+      </div>,
+    )
+  /** Sends a wheel step to the first row, stamped `t` after `base`, without running any timer. */
+  const send = (base: number, t: number, dx: number) => {
+    const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: 0, bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'timeStamp', { value: base + t })
+    act(() => void document.querySelector('.swipe')!.dispatchEvent(ev))
+  }
+  const kinds = (lines: string[]) => swipeRecords(lines.join('\n')).filter(r => r.k !== 'wheel' || r.did !== 'moves').map(r => (r.k === 'wheel' ? `${r.k} ${r.did}` : r.k))
+
+  it('a step that came in time, though the page handles it after the end’s timer ran, goes on with the swipe', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    rows()
+    const base = freshTime()
+    for (const e of SWIPE.slice(0, 10)) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, e.t, e.dx)
+    }
+    // The page busy until the end's timer has run, the next step (16 ms after the last) still waiting for a frame.
+    act(() => vi.advanceTimersByTime(121))
+    send(base, SWIPE[9]!.t + 16, 32)
+    expect(kinds(lines)).toEqual(['wheel undecided'])
+    act(() => vi.advanceTimersByTime(3000))
+    expect(kinds(lines)).toEqual(['wheel undecided', 'end'])
+  })
+
+  it('a step that comes long after the last, before the end’s timer could run, ends the swipe first', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    rows()
+    const base = freshTime()
+    for (const e of SWIPE) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, e.t, e.dx)
+    }
+    // The page busy from the last step on: no timer ran, and the next step is stamped 300 ms after the last.
+    send(base, SWIPE.at(-1)!.t + 300, 6)
+    expect(kinds(lines).slice(1)).toEqual(['end', 'commit', 'wheel spent'])
+  })
+
+  it('a short swipe on a page that draws few frames opens its button, as on one that draws all of them', () => {
+    // Five frames a second: the row is drawn only a little of the way the fingers went when the wheel ends.
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 200))
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
+    rows()
+    const base = freshTime()
+    for (let i = 1; i <= 4; i++) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, 16 * i, 20)
+    }
+    act(() => vi.advanceTimersByTime(3000))
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
+  })
+})
+
 describe('replay: a recorded swipe log played through real rows', () => {
   /** Records a play of these events and gives the log, as the app's stdout would have it. */
   const recordOf = (events: readonly Wheel[], options?: Parameters<typeof play>[1]) => {
@@ -283,6 +355,29 @@ describe('a press on the button a half swipe left open (#465)', () => {
  * swipe, and 84 px of finger travel opened the row to Flag. The swipes on row 24 after it (three steps, then sixteen)
  * and row 25's (sent away) were meant.
  */
+/*
+ * A double delete on a busy machine (#497), recorded on a Magic Mouse (capture 55, load about 22 on 32 threads): row 31
+ * (w, 20th in the list) swiped, its events late and merged (3897 px in one, 470 ms after the first notch), the row
+ * drawn only 25 px; the fingers lifted (a glide of 75 to 32 px a frame onto the row below, the list scrolled 96 px)
+ * and swiped again at once, in notches 11 ms apart, from 1166716. Row 31 had committed at its wheel's end, 33 ms
+ * before (1166683 on the wheel's clock), and that second stroke rose past the slowest since and took row 32 (x), which
+ * had slid into its place, and its glide sent x away 1.0 s after w.
+ */
+describe('a second push begun as the first committed, on a busy machine (#497)', () => {
+  it('sends only the row it was aimed at away; the swipes before still send theirs', { timeout: 30_000 }, () => {
+    const log = capture(55)
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash b', 'Trash e', 'Trash d', 'Trash w', 'Trash x'])
+    expect(ran.done).toEqual(['Trash b', 'Trash e', 'Trash d', 'Trash w'])
+  })
+
+  it('...and moves no other row after its commit', { timeout: 30_000 }, () => {
+    const text = upTo(capture(55), 1168000)
+    const ran = replay(text, { from: at(text, 1166702) })
+    expect(Object.entries(ran.moved).filter(([id, px]) => id !== 'w' && px > 0)).toEqual([])
+  })
+})
+
 describe('a stray flick of two notches (#488)', () => {
   const log = capture(53)
   /** The furthest any row was drawn from rest between these two times (the app's clock), the recording played to the second. */

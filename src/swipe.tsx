@@ -39,7 +39,8 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * modelled Magic Mouse and laptop glides with stalls, the page at 60 and 120 Hz (swipeGlide.dom.test.tsx): at RISE 2
  * a gentle second swipe after a fast one could stay dead in whole-notch scrolling, at 1.3 a glide with uneven timing
  * could move the next row. A second swipe moves within about its first four steps, a frame or two later than one on a
- * list at rest, however soon after the first; only a very short, gentle one in whole notches (two notches and a short glide) can stay dead.
+ * list at rest, however soon after the first, once begun after the first's row could be seen to go (REACT_MS); only a
+ * very short, gentle one in whole notches (two notches and a short glide) can stay dead.
  *
  * Speed alone is read off timing, though, and page stalls corrupt timing. Shape doesn't change with it: through
  * mousetouch, fingers send whole notches (48 px and multiples, 11 or 22 ms apart) and the glide after them smooth steps
@@ -95,6 +96,17 @@ const WHEEL_END_MS = 120 // a trackpad swipe ends when its wheel events stop thi
 const RISE = 1.5
 const RISE_STEPS = 2
 const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide lasts longer (mousetouch's longest is about 2.3 s)
+/**
+ * A new swipe after a commit is one the person began once they could see the row go: a stroke begun less than REACT_MS
+ * after the commit (on the wheel's clock) began before that, and is the same push, still aimed at the row that left,
+ * however it rises (#497). On a busy machine (capture 55, load 22 on 32 threads) the row barely moved as the fingers
+ * swiped, so they lifted and swiped again at once; the commit came 33 ms before that second stroke's first notch, which
+ * then rose and sent the row that slid into its place away too. In every other recording a meant swipe after a commit
+ * began 657 ms after it or more (19 of them); a person sees a change and acts on it in 150 ms at the quickest.
+ * The stroke's start is where its rise counts from (the slowest since the commit, `from`), or its first step after a
+ * pause (REST_MS); a later stroke, after the fingers lift and the glide slows again, starts afresh.
+ */
+const REACT_MS = 150
 const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
 /**
  * A step more than GAP_MS after the last, and more than GAP_RATIO times as long as the shortest of the three steps
@@ -246,9 +258,12 @@ export interface Gesture {
 }
 
 interface Spent {
-  /** When it committed, and which way it went (the sign of a step across). */
+  /** When its last step came, and which way it went (the sign of a step across). */
   at: number
   dir: number
+  /** When it committed, on the wheel's clock (REACT_MS); and when the stroke a rise would start began: its slowest step since. */
+  made: number
+  from: number
   /** The slowest it has gone since, px/ms, and how many steps since have been at least RISE times that. */
   floor: number
   rising: number
@@ -257,14 +272,17 @@ interface Spent {
   /** The steps from the slowest on, which count for a swipe that starts there. */
   carry: { dx: number; ax: number; ay: number; n: number }
   /** Notched, steps since a pause that began with a notch, and how many of them were notches (REST_MS). */
-  fresh: { steps: number; notches: number; sure: boolean } | null
+  fresh: { steps: number; notches: number; sure: boolean; at: number } | null
 }
 
 export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, across: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
 
-/** The gesture committed its row, going `dir` (the sign of its steps across): the rest of it is spent. */
-export function spend(g: Gesture, dir: number) {
-  g.spent = { at: g.last, dir, floor: Infinity, rising: 0, pause: null, carry: { dx: 0, ax: 0, ay: 0, n: 0 }, fresh: null }
+/**
+ * The gesture committed its row, going `dir` (the sign of its steps across), at `made` on the wheel's clock (its last
+ * step's time, or that plus WHEEL_END_MS for a commit at the wheel's end): the rest of it is spent.
+ */
+export function spend(g: Gesture, dir: number, made = g.last) {
+  g.spent = { at: g.last, dir, made, from: made, floor: Infinity, rising: 0, pause: null, carry: { dx: 0, ax: 0, ay: 0, n: 0 }, fresh: null }
 }
 
 /**
@@ -301,13 +319,14 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
     if (dt > REST_MS && !s.fresh) {
       // Sure (rested), the next step goes with it whatever its shape: the page can lose the fingers' other notches, or
       // add them up with their glide.
-      s.fresh = notch ? { steps: 1, notches: 1, sure: isNotch(g.lastD) } : null
+      s.fresh = notch ? { steps: 1, notches: 1, sure: isNotch(g.lastD), at: now } : null
       if (s.fresh) s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     } else if (s.fresh) {
       s.fresh.steps++
       if (notch) s.fresh.notches++
       if (s.fresh.notches >= RISE_STEPS || s.fresh.sure) {
-        if (smooth) return said(true, 'fingers again')
+        // Begun before the person could see the row go: the same push (REACT_MS).
+        if (smooth && s.fresh.at - s.made >= REACT_MS) return said(true, 'fingers again')
         s.fresh = null
       } else if (s.fresh.steps - s.fresh.notches >= RISE_STEPS) s.fresh = null
     }
@@ -320,14 +339,21 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   const pastGlide = !!p && now - p.at <= PAUSE_MS && speed >= RISE * p.low && speed > PAST_GLIDE * p.glide * GLIDE_DECAY ** (now - p.at)
   const rose = speed >= RISE * s.floor || pastGlide
   let why = 'not rising'
+  // After a pause, what comes is a stroke of its own, from here (REACT_MS).
+  if (dt > REST_MS) s.from = now
   if (pace < s.floor) {
     s.floor = pace
     s.rising = 0
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
+    s.from = now
     why = 'slowest yet'
   } else if (!rose || (g.notched && g.smooth && !isNotch(raw))) s.rising = 0
-  else if (++s.rising >= RISE_STEPS) return said(true, 'rose', speed, slowest, s.rising, pace)
-  else why = 'rising'
+  else if (++s.rising >= RISE_STEPS) {
+    if (s.from - s.made >= REACT_MS) return said(true, 'rose', speed, slowest, s.rising, pace)
+    // A stroke begun before the person could see the row go: it rises, but it is the push that sent the row away.
+    s.rising = 0
+    why = 'too soon'
+  } else why = 'rising'
   s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
   return said(false, why, speed, slowest, s.rising, pace)
 }
@@ -532,8 +558,11 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // `snap`/`snapV`/`snapFrame`: the latch's own spring, 0 (resisting) to 1 (latched), while the fingers are on.
   // `open`: the side whose button the row is heading to or resting on; `openedAt`: when it first showed all of that
   // button (Infinity while it slides open, or the fingers have it), for `clickCommits`.
-  const live = useRef({ open: 0, openedAt: 0, x: 0, raw: 0, v: 0, at: 0, frame: 0, latched: false, leaving: false, side: null as 'leading' | 'trailing' | null, snap: 0, snapV: 0, snapFrame: 0, target: 0, chaseFrame: 0 })
+  const live = useRef({ open: 0, openedAt: 0, x: 0, raw: 0, v: 0, at: 0, frame: 0, latched: false, leaving: false, side: null as 'leading' | 'trailing' | null, snap: 0, snapV: 0, snapFrame: 0, target: 0, chaseFrame: 0, reach: 0, reachAt: 0 })
   const wheel = useRef<number>(0)
+  // The frame the wheel's end waits for (`endWheel`), and when this row's last wheel step came, on the wheel's clock.
+  const wheelEnd = useRef<number>(0)
+  const wheelAt = useRef(-Infinity)
   // This swipe's sideways steps, and whether its glide is being swallowed until the wheel goes quiet.
   const steps = useRef<number[]>([])
   const gliding = useRef(false)
@@ -679,8 +708,24 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   }
 
   /**
-   * A wheel swipe: the fingers are at `target`, and the row chases them at chaseLimit at most. What is drawn is
-   * what counts, so a flick that the row hasn't caught up with when the fingers stop ends where it is seen.
+   * Where a wheel swipe's chase has got to by `t` on the wheel's clock (`reach`, finger travel): as `chase` draws it, but
+   * by the wheel events' own times, not by frames, which a busy page draws few of (#497: a swipe whose fingers went
+   * 678 px let go with the row still drawn at 0, and closed). What the row is let go at decides by this.
+   */
+  const reachBy = (t: number) => {
+    const l = live.current
+    for (let left = Math.max(0, t - l.reachAt); left > 0 && l.reach !== l.target; left -= 8) {
+      const most = (chaseLimit(l.reach) * Math.min(8, left)) / 1000
+      l.reach += Math.max(-most, Math.min(most, l.target - l.reach))
+    }
+    l.reachAt = Math.max(l.reachAt, t)
+    return l.reach
+  }
+
+  /**
+   * A wheel swipe: the fingers are at `target`, and the row chases them at chaseLimit at most. Where the chase
+   * has got to is what counts, so a flick that the row hasn't caught up with when the fingers stop ends where it is
+   * seen, on a page that draws every frame (on one that doesn't, where it would have been: `reachBy`).
    */
   const chase = (target: number) => {
     const l = live.current
@@ -698,16 +743,20 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     l.chaseFrame = requestAnimationFrame(step)
   }
 
-  /** `byWheel`: what is left of the wheel's gesture is spent, so it acts on no row again (#220). */
-  const commit = (action: RowAction, direction: 1 | -1, byWheel = false) => {
+  /**
+   * `byWheel`: what is left of the wheel's gesture is spent, so it acts on no row again (#220); `made`, when on the
+   * wheel's clock (`spend`).
+   */
+  const commit = (action: RowAction, direction: 1 | -1, byWheel = false, made?: number) => {
     const l = live.current
     if (swipeLog) record({ k: 'commit', t: round(performance.now()), row: rowNo(row.current), dir: direction, action: action.removes ? 'removes' : 'stays', byWheel, ignored: l.leaving })
     if (l.leaving) return
     // A row drawn left (trailing) went with steps across of the other sign.
     if (byWheel) {
-      spend(gesture, -direction)
+      spend(gesture, -direction, made)
       // Done with this swipe's wheel: a glide it let go of must not swallow a new swipe on this row (one that stays).
       window.clearTimeout(wheel.current)
+      cancelAnimationFrame(wheelEnd.current)
       wheel.current = 0
       gliding.current = false
     }
@@ -742,7 +791,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // The click a touch swipe ends in is not a choice of the row (Apple Mail selects nothing on a swipe).
   const swiped = useRef(false)
 
-  const release = (byWheel = false) => {
+  const release = (byWheel = false, made?: number) => {
     swiped.current = true
     window.setTimeout(() => (swiped.current = false), 0)
     const l = live.current
@@ -755,13 +804,15 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     // Where the fingers got decides, not where the row has caught up to: the row chases a flick at a capped speed, so
     // deciding by the row would let speed decide (a quick full swipe would only open the button).
     const fingers = l.target
+    // A wheel's swipe, where its chase got to by the wheel's clock (`reachBy`); else where it is drawn.
+    const shown = made === undefined ? l.x : Math.max(-width(), Math.min(width(), resist(reachBy(made))))
     l.target = l.raw
     const toward = (fingers || l.x) < 0 ? -1 : 1
-    if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward, byWheel)
-    else if (Math.abs(l.x) >= OPEN * 0.6) {
+    if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward, byWheel, made)
+    else if (Math.abs(shown) >= OPEN * 0.6) {
       setPhase('open')
       l.v = Math.max(-MAX_CARRY, Math.min(MAX_CARRY, l.v * CARRY))
-      springTo(Math.sign(l.x) * OPEN)
+      springTo(Math.sign(shown) * OPEN)
     } else {
       setPhase('rest')
       springTo(0)
@@ -780,9 +831,28 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
   {
+    /**
+     * The wheel went quiet on this row (WHEEL_END_MS since its last step, on the wheel's clock): the fingers let go
+     * where they were. The timer alone can't tell: on a busy page a wheel event waits for a frame, while timers don't,
+     * so the timer ran with the next step, 8 ms after the last, still waiting (capture 55: it waited 120 ms or more), and
+     * the swipe was let go under moving fingers. So the end waits for the next frame, whose input comes first: a step
+     * that came in time goes on with the swipe, and one stamped after the time ends it first (`onWheel`).
+     */
+    const endWheel = () => {
+      window.clearTimeout(wheel.current)
+      cancelAnimationFrame(wheelEnd.current)
+      wheel.current = 0
+      wheelEnd.current = 0
+      steps.current = []
+      if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current })
+      if (gliding.current) gliding.current = false
+      else release(true, wheelAt.current + WHEEL_END_MS)
+    }
     /** One wheel step; what it did, for the swipe log. */
     const onWheel = (e: WheelEvent): string => {
       if (e.ctrlKey || e.shiftKey) return 'modifier key'
+      // This row's swipe ended before this step came (it waited for a frame): it ends first, as it would have.
+      if (wheel.current && e.timeStamp - wheelAt.current > WHEEL_END_MS) endWheel()
       const unit = e.deltaMode === 1 ? LINE_PX : e.deltaMode === 2 ? width() : 1
       // Undecided before this step, spent (a step that starts a new swipe decides it afresh), or not yet any row's (all
       // of it so far is this row's to take up).
@@ -797,30 +867,30 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       // What is left of the swipe that sent the row away, the row still here: not another.
       if (gesture.spent) return 'spent'
       window.clearTimeout(wheel.current)
-      wheel.current = window.setTimeout(() => {
-        wheel.current = 0
-        steps.current = []
-        if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current })
-        if (gliding.current) gliding.current = false
-        else release(true)
-      }, WHEEL_END_MS)
+      cancelAnimationFrame(wheelEnd.current)
+      wheelEnd.current = 0
+      wheelAt.current = Math.max(wheelAt.current, e.timeStamp)
+      wheel.current = window.setTimeout(() => (wheelEnd.current = requestAnimationFrame(endWheel)), WHEEL_END_MS)
       // The glide after the fingers lift moves nothing; the row was let go when it began.
       if (gliding.current) return 'glide'
       if (live.current.leaving) return 'leaving'
       // Deciding: the travel across so far counts, not just this step.
       const dx = before === 'x' ? wheelStep(e.deltaX, unit) : gesture.dx
       if (!swiping) {
-        live.current.raw = live.current.target = unresist(live.current.x)
+        live.current.raw = live.current.target = live.current.reach = unresist(live.current.x)
+        live.current.reachAt = e.timeStamp
         steps.current = []
       }
       steps.current.push(dx)
       // A mouse whose glide is smooth: a notch is fingers, never its glide.
       if (!(gesture.notched && gesture.smooth && isNotch(e.deltaX * unit)) && isGlide(steps.current)) {
         gliding.current = true
-        release(true)
+        release(true, e.timeStamp)
         return 'glide: let go'
       }
       setPhase('moving')
+      // Until this step the chase went after where the fingers were at the last.
+      reachBy(e.timeStamp)
       chase(live.current.target - dx)
       return 'moves'
     }
@@ -851,6 +921,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     () => () => {
       stop()
       window.clearTimeout(wheel.current)
+      cancelAnimationFrame(wheelEnd.current)
     },
     [],
   )
