@@ -65,6 +65,8 @@ class ImapConnection(
     private val refusedMillis: Long = 300_000,
     /** How long this computer has slept, in milliseconds, from some moment on ([SLEPT]). */
     private val slept: () -> Long = SLEPT,
+    /** Where the account is signed in to again, in words. */
+    internal val signInPlace: String = "in Settings › Accounts",
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /**
@@ -141,13 +143,13 @@ class ImapConnection(
         fun connect(password: () -> String? = this@ImapConnection.password): IMAPStore {
             if (ended) throw ImapSignInException("Mail has signed out of ${settings.username}, or signed in to it again.", refused = false)
             val s = session().getStore(protocol) as IMAPStore
-            val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again in Settings › Accounts.", refused = true, noPassword = true)
+            val pw = password() ?: throw ImapSignInException("Mail has no password for ${settings.username}. Sign in to it again $signInPlace.", refused = true, noPassword = true)
             // A password the server turned down isn't tried again every round (servers lock accounts that keep failing):
             // only a new one, from signing in again.
             val tried = pw.hashCode()
             // One the account's own connection was turned down with isn't tried for the others either.
             val again = refusedFor != null && System.nanoTime() - refusedAt >= refusedFor * 1_000_000
-            if (tried == signIn.refusedPassword || (tried == refusedPassword && !again)) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings)), refused = true)
+            if (tried == signIn.refusedPassword || (tried == refusedPassword && !again)) throw ImapSignInException(REFUSED_AGAIN.format(Presets.label(settings), signInPlace), refused = true)
             putOff?.let { (why, at) -> if (System.nanoTime() - at < putOffMillis * 1_000_000) throw why }
             try {
                 s.connect(settings.imapHost, settings.imapPort, settings.username, pw)
@@ -398,7 +400,7 @@ class ImapConnection(
         private val SLEPT = { System.currentTimeMillis() - System.nanoTime() / 1_000_000 }
         /** RFC 5530's codes for it, and what servers with no code say of too many connections (Gmail's IMAP: `[ALERT] Too many simultaneous connections`; Zoho Mail: `…exceed the maximum number of simultaneous IMAP connections allowed`). */
         private val PUT_OFF = Regex("""^\s*\[(UNAVAILABLE|LIMIT)\b|(too many|maximum number of) (\w+ ){0,2}connections""", RegexOption.IGNORE_CASE)
-        const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again in Settings › Accounts with a new app password."
+        const val REFUSED_AGAIN = "%s turned down Mail's password for this account. Sign in to it again %s with a new app password."
 
         /**
          * Logs in with the first of [candidates] that works, and logs out: the settings that worked. A refusal of

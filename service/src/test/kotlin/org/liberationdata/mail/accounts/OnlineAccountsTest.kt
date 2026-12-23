@@ -61,6 +61,16 @@ class OnlineAccountsTest {
     }
 
     @Test
+    fun `an SMTP server with a name and password of its own has them, and one that takes no sign-in is left out`() {
+        gnome.addImap("i1", "bo@example.net", "made-up", "SmtpUseAuth" to true, "SmtpUserName" to "bo-sends")
+        gnome.setSmtpPassword("i1", "made-up-too")
+        assertEquals(listOf("bo@example.net", "bo-sends"), Presets.found(imapOf("i1")!!).run { listOf(username, smtpUsername) })
+        assertEquals(listOf("made-up", "made-up-too"), listOf(accounts.password("i1"), accounts.password("i1", smtp = true)))
+        gnome.addImap("i1", "bo@example.net", "made-up", "SmtpUseAuth" to false)
+        assertNull(Presets.found(imapOf("i1")!!).smtpHost)
+    }
+
+    @Test
     fun `gives an account's password while its mail is on, and doesn't take a refusal for its end`() {
         gnome.addImap("i1", "bo@example.net", "made-up")
         assertEquals("made-up", accounts.password("i1"))
@@ -76,6 +86,7 @@ class OnlineAccountsTest {
     fun `none where GNOME Online Accounts isn't there`() {
         gnome.close()
         assertEquals(emptyList<OnlineAccount>(), accounts.list())
+        assertThrows(Exception::class.java) { accounts.ask() }
         assertThrows(Exception::class.java) { accounts.password("i1") }
     }
 

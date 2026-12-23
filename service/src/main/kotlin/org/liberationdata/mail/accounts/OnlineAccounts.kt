@@ -31,18 +31,17 @@ class OnlineAccounts(private val connect: () -> DBusConnection = { DBusConnectio
     /** Those with mail switched on; none where there is no GNOME Online Accounts, or it doesn't answer. */
     fun list(): List<OnlineAccount> = runCatching(::ask).getOrDefault(emptyList())
 
-    /** Whether account [id] is there with its mail switched on. Throws when GNOME doesn't answer. */
-    fun has(id: String): Boolean = ask().any { it.id == id }
-
-    private fun ask(): List<OnlineAccount> = connect().use { bus -> objects(bus).values.mapNotNull(::account) }
+    /** Those of [list], but that it throws when GNOME doesn't answer: that is no word on any account. */
+    fun ask(): List<OnlineAccount> = connect().use { bus -> objects(bus).values.mapNotNull(::account) }
 
     /**
-     * The password of account [id]'s IMAP server; null: it isn't there any more, or its mail is switched off. Throws when
-     * GNOME doesn't answer or give it (its keyring is locked, say), which is no word on the account.
+     * The password of account [id]'s IMAP server, or [smtp] its SMTP one, which GNOME keeps apart; null: it isn't there any
+     * more, or its mail is switched off. Throws when GNOME doesn't answer or give it (its keyring is locked, say), which is
+     * no word on the account.
      */
-    fun password(id: String): String? = connect().use { bus ->
+    fun password(id: String, smtp: Boolean = false): String? = connect().use { bus ->
         val path = objects(bus).entries.firstOrNull { account(it.value)?.id == id }?.key ?: return null
-        bus.getRemoteObject(NAME, path, PasswordBased::class.java).GetPassword("imap-password")
+        bus.getRemoteObject(NAME, path, PasswordBased::class.java).GetPassword(if (smtp) "smtp-password" else "imap-password")
     }
 
     /** Each object's interfaces with their properties, by its path. */
@@ -61,10 +60,11 @@ class OnlineAccounts(private val connect: () -> DBusConnection = { DBusConnectio
 
     private fun servers(email: String, mail: Map<String, Variant<*>>): ImapRequest? {
         val (host, port) = hostAndPort(mail.text("ImapHost") ?: return null)
-        val smtp = mail.text("SmtpHost")?.let(::hostAndPort)
+        // One that takes mail with no sign-in is left out: Mail always signs in, and its password isn't for that server.
+        val smtp = mail.text("SmtpHost")?.takeIf { mail["SmtpUseAuth"]?.value != false }?.let(::hostAndPort)
         return ImapRequest(
             email = email, service = Presets.OTHER, imapHost = host, imapPort = port, imapSecurity = security(mail, "Imap"),
-            smtpHost = smtp?.first, smtpPort = smtp?.second, smtpSecurity = smtp?.let { security(mail, "Smtp") }, username = mail.text("ImapUserName"),
+            smtpHost = smtp?.first, smtpPort = smtp?.second, smtpSecurity = smtp?.let { security(mail, "Smtp") }, username = mail.text("ImapUserName"), smtpUsername = mail.text("SmtpUserName"),
         )
     }
 

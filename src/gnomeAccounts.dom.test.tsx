@@ -59,7 +59,10 @@ describe('GNOME’s accounts in Settings', () => {
     expect((await row('ada@example.org')).getByText('Already in Mail')).toBeTruthy()
     const bo = await row('bo@example.net')
     expect(bo.getByText('iCloud Mail')).toBeTruthy()
-    fireEvent.click(bo.getByRole('button', { name: 'Add bo@example.net' }))
+    const add = bo.getByRole('button', { name: 'Add bo@example.net' })
+    // Pressed twice, it is asked for once.
+    fireEvent.click(add)
+    fireEvent.click(add)
     await waitFor(async () => expect((await row('bo@example.net')).getByText('Already in Mail')).toBeTruthy())
     expect(added).toEqual([{ id: 'i1' }])
     expect(startSignIn).not.toHaveBeenCalled()
@@ -92,8 +95,12 @@ describe('GNOME’s accounts in Settings', () => {
   })
 
   it('switched off in GNOME, it says where to turn it on, and asks for no password', async () => {
-    accounts = [{ ...MINE, state: 'signed-out' }]
+    accounts = [MINE]
     await open()
+    await screen.findByRole('button', { name: 'Sign out…' })
+    // Switched off there, and the window come back to.
+    accounts = [{ ...MINE, state: 'signed-out' }]
+    fireEvent(window, new Event('focus'))
     await screen.findByText('This account was removed, or its mail was turned off, in GNOME’s Settings, so no new mail comes in. Turn it on there, under Online Accounts, and Mail will get new mail again.')
     expect(screen.queryByRole('button', { name: 'Sign in again…' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Sign out…' }))

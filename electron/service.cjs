@@ -36,7 +36,7 @@ function paths(env = process.env, home = os.homedir()) {
  */
 function signInFromAccounts(accounts) {
   const list = Array.isArray(accounts) ? accounts : [];
-  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail' }) => ({ email, provider }));
+  const refused = list.filter(a => a?.state === 'refused').map(({ email, provider = 'gmail', gnome }) => ({ email, provider, ...(gnome && { gnome }) }));
   if (refused.length) return { state: 'expired', reason: 'No new mail comes in for an account until it is signed in to again.', refused };
   if (list.some(a => a && a.state !== 'signed-out')) return { state: 'signed-in', reason: null, refused };
   return { state: 'signed-out', reason: 'Mail isn’t signed in to any account.', refused };
@@ -49,17 +49,22 @@ function refusedIn(status) {
   return each.filter(a => a?.state === 'refused').map(a => String(a.account).toLowerCase());
 }
 
-/** The dialog for accounts to sign in to again (signInFromAccounts' `refused`): Open Settings leads to Sign in again there. */
+/** The dialog for accounts to sign in to again (signInFromAccounts' `refused`): Open Settings leads to Sign in again there. One of GNOME's is signed in to again in GNOME's Settings (#308). */
 function signInQuestion(refused) {
   const one = refused.length === 1 ? refused[0] : null;
   const names = new Intl.ListFormat('en', { type: 'conjunction' }).format(refused.map(a => a.email));
   const why = !one
     ? `No new mail comes in for ${names}, as their servers no longer accept Mail’s sign-in.`
-    : `${one.provider === 'imap' ? 'Its server turned down Mail’s password' : one.provider === 'microsoft' ? 'Microsoft no longer accepts Mail’s sign-in' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
+    : `${one.gnome ? 'Its server turned down the password GNOME has' : one.provider === 'imap' ? 'Its server turned down Mail’s password' : one.provider === 'microsoft' ? 'Microsoft no longer accepts Mail’s sign-in' : 'Gmail no longer accepts Mail’s sign-in'}, so no new mail comes in.`;
+  const how = one?.gnome
+    ? 'Sign in to it again in GNOME’s Settings, under Online Accounts.'
+    : refused.some(a => a.gnome)
+      ? 'Settings › Accounts says under each account how to sign in again.'
+      : `Choose Sign in again under ${one ? 'this' : 'each'} account in Settings › Accounts.`;
   return {
     type: 'info',
     message: one ? `Sign in to ${one.email} again` : `Sign in to ${refused.length} accounts again`,
-    detail: `${why} The mail already on this computer is still shown.\n\nChoose Sign in again under ${one ? 'this' : 'each'} account in Settings › Accounts.`,
+    detail: `${why} The mail already on this computer is still shown.\n\n${how}`,
     buttons: ['Open Settings', 'Not now'],
     defaultId: 0,
     cancelId: 1,

@@ -24,6 +24,7 @@ import {
   IMAP_SERVICES,
   nameChange,
   pastedAppPassword,
+  refreshAccounts,
   providerName,
   renameAccount,
   setAliases,
@@ -530,16 +531,22 @@ function GnomeAccounts({ mine, onGoogle, busy }: { readonly mine: readonly Accou
   const [error, setError] = useState<{ readonly id: string; readonly text: string } | null>(null)
   // Asked again as Mail's own change, and as the window is come back to: from GNOME's Settings, perhaps.
   const ids = mine.map(a => `${a.id} ${a.state}`).join()
+  const has = mine.some(a => a.gnome)
   useEffect(() => {
     let gone = false
     const ask = () => void gnomeAccounts().then(now => !gone && setAll(now))
     ask()
-    window.addEventListener('focus', ask)
+    const back = () => {
+      ask()
+      // One Mail has may have been switched off or on there: its own row says so.
+      if (has) void refreshAccounts()
+    }
+    window.addEventListener('focus', back)
     return () => {
       gone = true
-      window.removeEventListener('focus', ask)
+      window.removeEventListener('focus', back)
     }
-  }, [ids])
+  }, [ids, has])
   const shown = all.filter(a => a.kind === 'imap' || a.inMail || onGoogle)
   if (!shown.length) return null
   const add = async (a: GnomeAccountJson) => {

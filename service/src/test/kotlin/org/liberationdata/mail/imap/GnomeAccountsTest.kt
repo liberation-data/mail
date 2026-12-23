@@ -14,9 +14,13 @@ import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.accounts.OnlineAccounts
 import org.liberationdata.mail.accounts.elsewhere
 import org.liberationdata.mail.api.ApiServer
+import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -25,10 +29,13 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -38,7 +45,7 @@ import kotlin.test.assertTrue
 class GnomeAccountsTest {
     private val email = "bo@example.net"
     private val password = "made-up-app-password"
-    private val green = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP).dynamicPort()).apply { start(); setUser(email, email, password) }
+    private val green = GreenMail(arrayOf(ServerSetup.PROTOCOL_IMAP, ServerSetup.PROTOCOL_SMTP).map { ServerSetup(0, "127.0.0.1", it).dynamicPort() }.toTypedArray()).apply { start(); setUser(email, email, password) }
     private val dir = Files.createTempDirectory("gnome-accounts-test")
     private val bus = FakeSecretService(dir)
     private val gnome = FakeOnlineAccounts(bus.connect())
@@ -46,9 +53,10 @@ class GnomeAccountsTest {
     private val secrets = MemorySecrets()
     private val list = AccountList(dir.resolve("accounts.json"))
     private val logged = java.util.Collections.synchronizedList(mutableListOf<String>())
-    private fun accounts(sync: Boolean) = Accounts(
+    private val connections = AtomicInteger()
+    private fun accounts(sync: Boolean, addressBooks: AddressBooks? = null) = Accounts(
         store, secrets, list, ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null,
-        sync = sync, everyMillis = 200, log = { logged += it }, gnome = OnlineAccounts(bus::connect),
+        sync = sync, everyMillis = 200, log = { logged += it }, addressBooks = addressBooks, gnome = OnlineAccounts { connections.incrementAndGet(); bus.connect() },
     )
     private val accounts = accounts(sync = false)
     private val id = Ids.account(email, "imap")
@@ -68,8 +76,8 @@ class GnomeAccountsTest {
         dir.deleteRecursively()
     }
 
-    private fun addImap(goa: String = "i1", pw: String = password) =
-        gnome.addImap(goa, email, pw, "ImapHost" to "127.0.0.1:${green.imap.port}", "ImapUseSsl" to false, "SmtpHost" to "")
+    private fun addImap(goa: String = "i1", pw: String = password, vararg smtp: Pair<String, Any> = arrayOf("SmtpHost" to "")) =
+        gnome.addImap(goa, email, pw, "ImapHost" to "127.0.0.1:${green.imap.port}", "ImapUseSsl" to false, *smtp)
 
     private fun call(method: String, path: String, body: Any? = null, secret: Boolean = true): Pair<Int, Map<String, Any?>> {
         val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path"))
@@ -120,10 +128,63 @@ class GnomeAccountsTest {
         gnome.addGoogle("g1", "ada@example.org")
         assertEquals(404, add("g1").first)
         addImap(pw = "another")
-        assertEquals(401, add("i1").first)
+        assertEquals(401 to "127.0.0.1 turned down the password GNOME has. Sign in to it again in GNOME’s Settings, under Online Accounts.", add("i1").let { it.first to it.second["error"] })
         gnome.locked = true
         assertEquals(400 to "GNOME didn't give Mail this account's password. If your keyring is locked, unlock it, then try again.", add("i1").let { it.first to it.second["error"] })
+        // GNOME not answering isn't the account gone.
+        gnome.close()
+        assertEquals(400, add("i1").first)
         assertEquals(emptyList(), accounts.all())
+    }
+
+    @Test
+    fun `a password turned down is said, and a new one in GNOME is taken up by all its work`() {
+        addImap()
+        accounts.addGnome("i1")
+        accounts.runs().forEach { it.stop() }
+        addImap(pw = "from-before")
+        val later = accounts(sync = true).apply { startAll() }
+        try {
+            await { later.all().single().state == "refused" && later.run(id)?.idle?.running == false }
+            addImap()
+            await { later.all().single().state == "signed-in" && later.run(id)?.idle?.running == true }
+        } finally {
+            later.runs().forEach { it.stop() }
+        }
+    }
+
+    @Test
+    fun `sends with the name and password GNOME has for its SMTP server, and says where they are put right`() {
+        val smtp = arrayOf("SmtpHost" to "127.0.0.1:${green.smtp.port}", "SmtpUseTls" to false, "SmtpUserName" to "bo-sends")
+        green.setUser("bo-sends@example.net", "bo-sends", "made-up-for-sending")
+        addImap(smtp = smtp)
+        accounts.addGnome("i1")
+        fun send(sendId: String) = accounts.run(id)!!.outbox.send(id, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = sendId))
+        assertContains(assertFailsWith<SendRefusedException> { send("send-id-refused-0") }.message!!, "sign in to this account again in GNOME’s Settings, under Online Accounts.")
+        assertEquals("send-refused", accounts.all().single().state)
+        gnome.locked = true
+        assertContains(assertFailsWith<NotSentException> { send("send-id-locked-00") }.message!!, "Nothing was sent: GNOME didn't give Mail the password")
+        assertFalse(accounts.waitsForKeyring(id))
+        gnome.locked = false
+        gnome.setSmtpPassword("i1", "made-up-for-sending")
+        send("send-id-goes-0000")
+        assertEquals("signed-in", accounts.all().single().state)
+        assertFalse(logged.any { "made-up" in it })
+    }
+
+    @Test
+    fun `contacts turned down before are tried again at the start, and GNOME is asked once for all the accounts`() {
+        val icloud = ImapSettings(Presets.ICLOUD, null, "imap.mail.me.com", 993, username = email)
+        list.save(listOf(AccountEntry(email, provider = "imap", imap = icloud, gnome = "i1"), AccountEntry("di@example.org", provider = "imap", imap = icloud, gnome = "i2")))
+        val books = AddressBooks(dir.resolve("contacts")).apply { notAllowed(id) }
+        assertEquals("refused", books.problem(id))
+        // Nothing is synced or read: only started.
+        val later = accounts(sync = false, books).apply { startAll() }
+        assertNull(books.problem(id))
+        connections.set(0)
+        assertEquals(listOf("signed-out", "signed-out"), later.all().map { it.state })
+        assertEquals(1, connections.get())
+        later.runs().forEach { it.stop() }
     }
 
     @Test
@@ -161,6 +222,8 @@ class GnomeAccountsTest {
         accounts.addImap(ImapRequest(email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE), password)
         assertEquals(listOf(null), list.all().map { it.gnome })
         assertEquals(password, secrets.get("imap:$email"))
+        // A Mail from before can still read a list with none of GNOME's.
+        assertFalse("gnome" in Files.readString(dir.resolve("accounts.json")) || "smtpUsername" in Files.readString(dir.resolve("accounts.json")))
         assertEquals(400, call("POST", "/api/accounts/gnome", mapOf("id" to "i9")).first)
     }
 

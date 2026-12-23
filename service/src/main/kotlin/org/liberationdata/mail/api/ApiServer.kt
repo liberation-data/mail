@@ -1000,7 +1000,7 @@ class ApiServer(
         // As Settings shows it: with no sign-in kept there may be no work to ask at all.
         val state = accounts?.all()?.firstOrNull { it.id == account }?.state
         val signIn = when {
-            state == "signed-out" -> "Mail isn't signed in to ${Ids.emailOf(account)}. Sign in to it again in Settings › Accounts."
+            state == "signed-out" -> "Mail isn't signed in to ${Ids.emailOf(account)}. Sign in to it again ${accounts?.signInPlace(account)}."
             state == "refused" || e is DraftSignInRefused || SyncProblem.of(e) == SyncProblem.SIGN_IN -> signInEnded(account, service)
             else -> null
         }
@@ -1285,7 +1285,7 @@ class ApiServer(
     /** What to say when a send, a change or a question about a draft finds [account]'s sign-in withdrawn; and a round soon, for Settings to say the same. */
     private fun signInEnded(account: String, service: String, so: String = ""): String {
         accounts?.run(account)?.syncSoon()
-        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again in Settings › Accounts."
+        return "$service no longer accepts Mail's sign-in$so. Sign in to ${Ids.emailOf(account)} again ${accounts?.signInPlace(account) ?: "in Settings › Accounts"}."
     }
 
     private fun shownThread(id: String, shown: Set<String>): ThreadNode? = store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }

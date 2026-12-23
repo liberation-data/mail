@@ -107,6 +107,8 @@ class ImapOutbox(
     private val filesOf: FilesOf = NO_FILES,
     /** How long a copy with files that couldn't be put in Sent waits for its next try, twice as long after each, a day at most: each can send all of it again. */
     private val copyAgain: Duration = Duration.ofMinutes(10),
+    /** Gives the password SMTP signs in with: IMAP's, but for a GNOME account, where it can be another. */
+    private val password: () -> String? = connection.password,
 ) : Outbox {
     private val settings get() = connection.settings
     private val service get() = Presets.label(settings)
@@ -169,8 +171,13 @@ class ImapOutbox(
         val boundary = "mail-" + UUID.randomUUID()
         val mail = Outgoing.written(message, date, boundary, bcc = false)
         // IMAP turned the password down already: SMTP, with the same one, would too.
-        if (connection.refused) throw SendRefusedException(REFUSED.format(service))
-        val password = connection.password() ?: throw SendRefusedException("Mail has no password for $email. Sign in to it again in Settings › Accounts.")
+        if (connection.refused) throw SendRefusedException(REFUSED.format(service, connection.signInPlace))
+        val password = try {
+            this.password()
+        } catch (e: ImapSignInException) {
+            // GNOME didn't give it just now: in words already.
+            throw NotSentException("Nothing was sent: ${e.message}")
+        } ?: throw SendRefusedException("Mail has no password for $email. Sign in to it again ${connection.signInPlace}.")
         if (refusedPassword == password.hashCode()) throw SendRefusedException(refusedWords())
 
         val session = session(host, port, answer)
@@ -196,6 +203,11 @@ class ImapOutbox(
             } catch (e: MessagingException) {
                 log("$service: couldn't sign in to send (${(e.cause ?: e).javaClass.simpleName})")
                 throw NotSentException("Nothing was sent: " + ImapConnection.explain(e, settings, host, port).message)
+            }
+            // Turned down before, and taken now: GNOME has a new one, with no new sign-in in Mail.
+            if (refusedPassword != null) {
+                refusedPassword = null
+                syncSoon()
             }
             takes = sizeOf(transport)
             takes?.takeIf { it > 0 && mail.size > it }?.let {
@@ -415,12 +427,12 @@ class ImapOutbox(
     private fun sentFolder(): String? = ImapFolders.named(connection, store, account, FolderRole.SENT)
 
     /** iCloud's SMTP signs in with the whole address, also where its IMAP takes the address's own part. */
-    private fun smtpUsername() = if (settings.service == Presets.ICLOUD) email else settings.username
+    private fun smtpUsername() = if (settings.service == Presets.ICLOUD) email else settings.smtpUsername ?: settings.username
 
     private fun refusedWords() = when (settings.service) {
-        Presets.ICLOUD -> "iCloud Mail turned down Mail's password for sending, so nothing was sent. Make a new app-specific password at account.apple.com (Sign-In and Security › App-Specific Passwords) and sign in to this account again in Settings › Accounts."
-        Presets.ZOHO -> "Zoho Mail turned down Mail's password for sending, so nothing was sent. Check that SMTP access is allowed for your account in Zoho Mail, and if you made a new app password, sign in to this account again in Settings › Accounts."
-        else -> "$service turned down Mail's username and password for sending, so nothing was sent. Check that the server allows sending with them, and sign in to this account again in Settings › Accounts."
+        Presets.ICLOUD -> "iCloud Mail turned down Mail's password for sending, so nothing was sent. Make a new app-specific password at account.apple.com (Sign-In and Security › App-Specific Passwords) and sign in to this account again ${connection.signInPlace}."
+        Presets.ZOHO -> "Zoho Mail turned down Mail's password for sending, so nothing was sent. Check that SMTP access is allowed for your account in Zoho Mail, and if you made a new app password, sign in to this account again ${connection.signInPlace}."
+        else -> "$service turned down Mail's username and password for sending, so nothing was sent. Check that the server allows sending with them, and sign in to this account again ${connection.signInPlace}."
     }
 
     private val protocol get() = if (settings.smtpSecurity == Security.SSL) "smtps" else "smtp"
@@ -458,7 +470,7 @@ class ImapOutbox(
         /** How long the sync waits for the copies left unmade ([fileWaiting]). */
         private val ASIDE: Duration = Duration.ofSeconds(10)
 
-        const val REFUSED = "%s turned down Mail's password for this account, so nothing was sent. Sign in to it again in Settings › Accounts with a new app password."
+        const val REFUSED = "%s turned down Mail's password for this account, so nothing was sent. Sign in to it again %s with a new app password."
 
         /**
          * The waits before each look in Sent for the server's own copy: Zoho Mail files mail sent over SMTP in Sent
