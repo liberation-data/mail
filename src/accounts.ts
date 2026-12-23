@@ -341,11 +341,12 @@ const DRAFTS_WAIT_MS = 15_000
  * Before signing out of an account: what is being written is saved (`save`: the account's drafts as the service now has them, each with its revision; null when it didn't take them all), its
  * drafts are copied to its own Drafts, and how many still aren't there is given, and how many of those another device may have sent (#179). Null when that isn't known: the service
  * can't count what it doesn't have, one written on while it looked included. Never rejects, nor waits longer than that, so the account can always be signed out of (#66).
+ * `unsaved`: its drafts too large to keep (#445), which the service hasn't as they are here, or at all: counted among them, once each.
  */
-export async function draftsNotCopied(id: string, save: () => Promise<string | null>, fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
+export async function draftsNotCopied(id: string, save: () => Promise<string | null>, unsaved: () => readonly string[] = () => [], fetcher: typeof fetch = fetch): Promise<DraftsLeft | null> {
   const ask = async () => {
     const saved = await save()
-    const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`)
+    const res = await write(fetcher, 'POST', `${accountPath(id)}/drafts`, { unsaved: unsaved() })
     if (saved === null || typeof res === 'string') return null
     const left = (await res.json()) as Partial<DraftsLeft>
     if ((await save()) !== saved) return null

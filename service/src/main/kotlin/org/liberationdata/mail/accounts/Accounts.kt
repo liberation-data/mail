@@ -1530,15 +1530,17 @@ class Accounts(
      * Before signing out of [id]: its drafts copied to its own Drafts now, [copyDraftsWithin] at most, and how many still
      * aren't there as they are here (too large, just written, deleted, changed or sent there since), which signing out would delete for good (#66).
      * Null: no such account. Only a copy its server just said is there counts as one: throws an IOException when it didn't say of
-     * each (offline, too slow, its sign-in refused), as the count could be too low.
+     * each (offline, too slow, its sign-in refused), as the count could be too low. [unsaved]: its drafts the page couldn't
+     * save here, too large to keep (#445), so not there as they are here whatever the server says: counted once each, an
+     * earlier version kept here or not.
      */
-    fun draftsNotCopied(id: String): DraftsLeft? {
+    fun draftsNotCopied(id: String, unsaved: Collection<String> = emptyList()): DraftsLeft? {
         if (id !in ids()) return null
         val seen = runs[id]?.drafts?.flush(copyDraftsWithin.toMillis(), look = true).orEmpty()
         val (copied, not) = store.draftsCopied(id)
         if (!seen.keys.containsAll(copied)) throw java.io.IOException("not every draft's copy could be looked at")
         // Changed or sent there since, the server's may not say what the one here does.
-        val left = not + copied.filter { seen[it] != CopyState.SAME }
+        val left = (not + copied.filter { seen[it] != CopyState.SAME } + unsaved).toSet()
         return DraftsLeft(left.size, left.count { seen[it] == CopyState.SENT || store.draft(it)?.sentAs != null })
     }
 

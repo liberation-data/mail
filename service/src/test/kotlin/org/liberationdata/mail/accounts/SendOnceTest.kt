@@ -748,6 +748,26 @@ class SendOnceTest {
     }
 
     @Test
+    fun `before signing out, the drafts Compose couldn't save, too large to keep, are counted once each (#445)`() {
+        val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
+        val id = Ids.account("bob@example.org")
+        fun left(vararg unsaved: String) = mail.call("POST", "/api/accounts/$id/drafts", mapOf("unsaved" to unsaved.toList())).second["notCopied"]
+        val other = "d0000000-0000-4000-8000-000000000445"
+        // Its uploader isn't running: nothing is copied or asked.
+        assertEquals(0, left())
+        // Never kept here.
+        assertEquals(1, left(other))
+        // Kept here, not copied, and a newer version written since that couldn't be kept: one draft.
+        mail.compose()
+        assertEquals(1, left())
+        assertEquals(1, left(draftId))
+        assertEquals(1, left(draftId, draftId))
+        assertEquals(2, left(draftId, other))
+        // What isn't a list of ids is none.
+        assertEquals(1, mail.call("POST", "/api/accounts/$id/drafts", mapOf("unsaved" to listOf(1, "", null))).second["notCopied"])
+    }
+
+    @Test
     fun `Send of a draft whose From was changed hears from one account though another's look fails (#434)`() {
         val mail = Service(home(), AccountEntry("bob@example.org"), gmail())
         val before = Ids.account("bob@example.org")

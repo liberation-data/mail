@@ -406,13 +406,15 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     setLooking(true)
     // What is being written goes to the service first, then on to the account's own Drafts.
     const its = (d: Draft) => d.account?.toLowerCase() === account.email.toLowerCase()
+    // One too large to keep (#445) is known not to be there: counted, not taken for one not known.
     const saveAll = async () => {
-      const failed = (await drafts.flushAll()).map(id => drafts.get(id))
+      const failed = (await drafts.flushAll()).filter(id => !drafts.tooLarge(id)).map(id => drafts.get(id))
       return failed.some(d => !d || its(d)) || drafts.unread.some(its) ? null : drafts.items.filter(its).map(d => `${d.id} ${d.rev}`).sort().join()
     }
     // A file on its way is given a moment, as when Mail quits: its draft isn't copied without it, so it would count as lost (#450).
     if (sendFiles.coming) await sendFiles.settled(1500)
-    setLost(draftsLost(await draftsNotCopied(account.id, saveAll)))
+    const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === account.email.toLowerCase())
+    setLost(draftsLost(await draftsNotCopied(account.id, saveAll, tooLarge)))
     setLooking(false)
     setAsking(true)
   }

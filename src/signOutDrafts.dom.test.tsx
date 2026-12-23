@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 describe('signing out of an account with drafts', () => {
   const ID = 'gmail:ada@example.org'
   let asked: string[]
-  let answer: () => Response | Promise<Response>
+  let answer: (init?: RequestInit) => Response | Promise<Response>
   /** What the service says of a draft saved; null: as it does when it takes it. */
   let saves: ((body: string) => Response | Promise<Response>) | null
   /** What it says of a file to send. */
@@ -21,7 +21,7 @@ describe('signing out of an account with drafts', () => {
     answer = () => Response.json({ notCopied: 0 })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method) asked.push(`${init.method} ${decodeURIComponent(url)}`)
-      if (url.endsWith('/drafts') && init?.method === 'POST') return answer()
+      if (url.endsWith('/drafts') && init?.method === 'POST') return answer(init)
       if (url.startsWith('/api/drafts/')) return saves ? saves(init!.body as string) : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
       if (url.startsWith('/api/outgoing?name=')) return outgoing()
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: ID, email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: null }], canSignIn: true, signIn: null })
@@ -165,6 +165,27 @@ describe('signing out of an account with drafts', () => {
     drafts.change('d-0000000000000001', () => written(from))
     fireEvent.click(button)
     expect(within(await question()).getByText(words)).toBeTruthy()
+    await drafts.remove('d-0000000000000001')
+  })
+
+  it.each([
+    ['ada@example.org', [`1 draft isn’t in the account’s Drafts yet, and will be deleted. ${REMOVED}`, ['d-0000000000000001']]],
+    ['bob@example.org', [REMOVED, []]],
+  ] as const)('one from %s too large to keep (#445) is named to the service, which counts it among those not there', async (from, [words, named]) => {
+    saves = () => Response.json({ error: 'This draft is too large to keep.' }, { status: 413 })
+    let unsaved: unknown = null
+    // As the service counts: those it hasn't as they are here (none), and these.
+    answer = init => {
+      unsaved = (JSON.parse(String(init?.body)) as { unsaved: string[] }).unsaved
+      return Response.json({ notCopied: (unsaved as string[]).length, maybeSent: 0 })
+    }
+    const button = await open()
+    const { drafts } = await import('./drafts')
+    drafts.change('d-0000000000000001', () => written(from))
+    fireEvent.click(button)
+    expect(within(await question()).getByText(words)).toBeTruthy()
+    expect(unsaved).toEqual(named)
+    expect(drafts.tooLarge('d-0000000000000001')).toBe(true)
     await drafts.remove('d-0000000000000001')
   })
 

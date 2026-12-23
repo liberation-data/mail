@@ -263,6 +263,25 @@ class ApiDraftsTest {
     }
 
     @Test
+    fun `a draft over 10 MB is too large to keep (413), counted in UTF-8 bytes as sent, and the version kept stays (#445)`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft())
+        // ApiServer.MAX_SEND_BYTES, as the page has it too (drafts.ts, MOST_DRAFT_BYTES).
+        val most = 10 * 1024 * 1024
+        // Fewer characters than the limit, but two bytes each: the page measures it the same way (drafts.ts, overLimit).
+        val accents = draft(html = "é".repeat(most / 2), rev = 2)
+        assertTrue(accents.length < most)
+        assertEquals(413 to mapOf<String, Any?>("error" to "This draft is too large to keep."), call(port, "PUT", "/api/drafts/$draftId", accents))
+        assertEquals(413, call(port, "PUT", "/api/drafts/$draftId", draft(html = "a".repeat(most), rev = 2)).first)
+        assertEquals("<p>Hello Tess</p>", store.draft(draftId)!!.html)
+        // Just under it, whole: kept.
+        val fits = draft(html = "a", rev = 2).let { draft(html = "a".repeat(most - it.toByteArray().size + 1), rev = 2) }
+        assertEquals(most, fits.toByteArray().size)
+        assertEquals(200, call(port, "PUT", "/api/drafts/$draftId", fits).first)
+        assertEquals(most - draft(html = "", rev = 2).toByteArray().size, store.draft(draftId)!!.html.length)
+    }
+
+    @Test
     fun `a send that went forgets its draft, and a save that comes after doesn't bring it back`() {
         val port = serve()
         call(port, "PUT", "/api/drafts/$draftId", draft())

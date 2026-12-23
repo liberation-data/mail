@@ -664,7 +664,8 @@ class ApiServer(
      *                                   {aliases: [address]}: an IMAP account's other addresses, all of them (404: another's, whose provider says them)
      *   POST /api/accounts/<id>/drafts  before signing out: copies its drafts to its own Drafts, seconds at most, and gives
      *                                   {notCopied, maybeSent}, how many aren't there as they are here (#66), and how many of
-     *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy
+     *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy.
+     *                                   JSON {unsaved: [draft id]}: its drafts Compose couldn't save, too large to keep (#445), counted too
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -726,7 +727,10 @@ class ApiServer(
             }
             ex.requestMethod == "POST" && rest.endsWith("/drafts") ->
                 try {
-                    accounts.draftsNotCopied(rest.removeSuffix("/drafts"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                    // Ids only, a few hundred at most: anything else in it is not one.
+                    val asked = if (jsonBody(ex)) runCatching { json.readTree(ex.requestBody.readNBytes(64 * 1024)) }.getOrNull() else null
+                    val unsaved = asked?.path("unsaved")?.takeIf { it.isArray }?.mapNotNull { n -> n.takeIf { it.isTextual }?.asText()?.takeIf { it.isNotEmpty() && it.length <= 128 } }?.distinct()?.take(500).orEmpty()
+                    accounts.draftsNotCopied(rest.removeSuffix("/drafts"), unsaved)?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
                 } catch (e: IOException) {
                     notAsked(ex, rest.removeSuffix("/drafts"), e)
                 }

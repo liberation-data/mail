@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, NotSavedYet, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, triesBefore } from './drafts'
+import { asWritten, closedDrafts, createDrafts, draftFromElsewhere, draftIdOf, draftRoute, isBlank, isDraft, liveDraft, memoryBackend, MOST_DRAFT_BYTES, NotSavedYet, overLimit, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf, serverDraftRoute, serviceBackend, storageCopies, textHtml, textOf, TooLarge, triesBefore } from './drafts'
 import { fromAccount } from './compose'
 import type { Draft, DraftBackend, LocalCopies } from './drafts'
 import { createOutbox } from './outbox'
@@ -972,6 +972,184 @@ describe('drafts: the service', () => {
     expect(asked[0]!.signal).toBeInstanceOf(AbortSignal)
     asked[0]!.signal!.dispatchEvent(new Event('abort'))
     await expect(saving).rejects.toBeInstanceOf(NotSavedYet)
+  })
+})
+
+describe('drafts: too large to keep (#445)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  /** A backend over memory that takes no draft saying "BIG", as the service takes none over its limit. */
+  function sized() {
+    const counted = counting()
+    const backend: DraftBackend = {
+      ...counted.backend,
+      save: async d => {
+        counted.saves.push(d)
+        if (d.html.includes('BIG')) throw new TooLarge()
+        return counted.mem.save(d)
+      },
+    }
+    return { ...counted, backend }
+  }
+
+  it('stays listed as written, named by flushAll, and isn’t tried again until it changes; once it fits it is saved', async () => {
+    const { saves, mem, backend } = sized()
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend, copies })
+    let told = 0
+    drafts.subscribe(() => told++)
+    let now = draft({ html: '<p>BIG</p>' })
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(drafts.tooLarge(now.id)).toBe(true)
+    expect(drafts.tooLargeIds).toEqual([now.id])
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>BIG</p>'])
+    expect(told).toBeGreaterThan(0)
+    // Not kept here either: the next start would only be refused it again.
+    expect(copies.list()).toEqual([])
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(saves).toHaveLength(1)
+    await expect(drafts.flushAll()).resolves.toEqual([now.id])
+    expect(saves).toHaveLength(1)
+    // Shortened: saved, and no longer too large.
+    now = { ...now, html: '<p>Short</p>' }
+    drafts.change(now.id, () => now)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(drafts.tooLarge(now.id)).toBe(false)
+    expect(mem.kept.get(now.id)?.html).toBe('<p>Short</p>')
+    await expect(drafts.flushAll()).resolves.toEqual([])
+  })
+
+  it('is no longer too large once discarded', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    drafts.change(draft().id, () => draft({ html: '<p>BIG</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    await drafts.remove(draft().id)
+    expect(drafts.tooLarge(draft().id)).toBe(false)
+    await expect(drafts.flushAll()).resolves.toEqual([])
+  })
+
+  it('closed anyway, the version the service keeps stays, closed; with none kept it goes', async () => {
+    const { mem, backend } = sized()
+    const drafts = createDrafts({ backend })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Kept</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    expect(drafts.tooLarge(id)).toBe(true)
+    await drafts.leaveUnsaved(id)
+    expect(drafts.tooLarge(id)).toBe(false)
+    expect(drafts.items.map(d => [d.html, d.open])).toEqual([['<p>Kept</p>', false]])
+    expect(mem.kept.get(id)).toMatchObject({ html: '<p>Kept</p>', open: false })
+
+    const other = 'd-0000000000000002'
+    drafts.change(other, () => draft({ id: other, html: '<p>BIG</p>' }))
+    await drafts.flush(other)
+    await drafts.leaveUnsaved(other)
+    expect(drafts.items.map(d => d.id)).toEqual([id])
+    expect(mem.kept.has(other)).toBe(false)
+  })
+
+  it('closed anyway with the service away, it leaves the list; the version the service has comes back at the next start, open', async () => {
+    const { mem, backend } = sized()
+    let away = false
+    const drafts = createDrafts({ backend: { ...backend, list: () => (away ? Promise.reject(new Error('away')) : backend.list()) } })
+    const id = draft().id
+    drafts.change(id, () => draft({ html: '<p>Kept</p>' }))
+    await vi.advanceTimersByTimeAsync(1000)
+    drafts.change(id, () => draft({ html: '<p>BIG</p>', open: false }))
+    await drafts.flush(id)
+    away = true
+    await drafts.leaveUnsaved(id)
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+    // Not marked closed: the service wasn't asked what it has.
+    expect(mem.kept.get(id)).toMatchObject({ html: '<p>Kept</p>', open: true })
+    expect((await createDrafts({ backend }).load()).map(d => [d.html, d.open])).toEqual([['<p>Kept</p>', true]])
+  })
+
+  it('isn’t let go when it isn’t too large', async () => {
+    const { backend } = sized()
+    const drafts = createDrafts({ backend })
+    drafts.change(draft().id, () => draft())
+    await drafts.flush(draft().id)
+    await drafts.leaveUnsaved(draft().id)
+    expect(drafts.items.map(d => d.html)).toEqual(['<p>Hello Tess</p>'])
+  })
+
+  it('an earlier copy kept here, the service away, stays when a version too large follows: a crash keeps its words', async () => {
+    // The made-up mail's backend keeps to the service's limit itself.
+    const { mem, backend } = counting()
+    const BIG = `<p>${'a'.repeat(MOST_DRAFT_BYTES)}</p>`
+    let away = true
+    const store = storage()
+    const copies = storageCopies(() => store)
+    const drafts = createDrafts({ backend: { ...backend, save: d => (away && d.html !== BIG ? Promise.reject(new NotSavedYet()) : backend.save(d)) }, copies })
+    drafts.change(draft().id, () => draft({ html: '<p>Written while away</p>' }))
+    await drafts.flush(draft().id)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    drafts.change(draft().id, () => draft({ html: BIG }))
+    await drafts.flush(draft().id)
+    expect(drafts.tooLarge(draft().id)).toBe(true)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Written while away</p>'])
+    // The next start, the service back: saved from it.
+    away = false
+    await createDrafts({ backend, copies }).load()
+    expect(mem.kept.get(draft().id)?.html).toBe('<p>Written while away</p>')
+    // Closed anyway instead, it goes with the rest of what wasn't saved, as the question says.
+    const other = 'd-0000000000000002'
+    away = true
+    drafts.change(other, () => draft({ id: other, html: '<p>Away</p>' }))
+    await drafts.flush(other)
+    drafts.change(other, () => draft({ id: other, html: BIG, open: false }))
+    await drafts.flush(other)
+    expect(copies.list().map(c => c.html)).toEqual(['<p>Away</p>'])
+    await drafts.leaveUnsaved(other)
+    expect(copies.list()).toEqual([])
+  })
+
+  it('a copy too large read at start is let go, as one refused is', async () => {
+    const { backend } = sized()
+    const store = storage()
+    const copies = storageCopies(() => store)
+    copies.put(copied({ html: '<p>BIG</p>' }))
+    const drafts = createDrafts({ backend, copies })
+    await drafts.load()
+    expect(drafts.items).toEqual([])
+    expect(drafts.tooLargeIds).toEqual([])
+    expect(copies.list()).toEqual([])
+  })
+})
+
+describe('drafts: the limit the service keeps (#445)', () => {
+  it('is 10 MB, counted as the service counts it: UTF-8 bytes of the save as sent, not JS string length', () => {
+    expect(MOST_DRAFT_BYTES).toBe(10 * 1024 * 1024)
+    expect(overLimit('a'.repeat(MOST_DRAFT_BYTES))).toBe(false)
+    expect(overLimit('a'.repeat(MOST_DRAFT_BYTES + 1))).toBe(true)
+    // Two bytes each: under the limit in length, over it in bytes.
+    const accents = 'é'.repeat(MOST_DRAFT_BYTES / 2 + 1)
+    expect(accents.length).toBeLessThan(MOST_DRAFT_BYTES)
+    expect(overLimit(accents)).toBe(true)
+    expect(overLimit('é'.repeat(MOST_DRAFT_BYTES / 2))).toBe(false)
+  })
+
+  it('the service’s 413 says too large; one over the limit isn’t sent at all', async () => {
+    let asked = 0
+    const answering = (status: number) => serviceBackend((async () => (asked++, new Response('{}', { status }))) as typeof fetch)
+    await expect(answering(413).save(draft())).rejects.toBeInstanceOf(TooLarge)
+    expect(asked).toBe(1)
+    await expect(answering(200).save(draft({ html: 'é'.repeat(MOST_DRAFT_BYTES / 2) }))).rejects.toBeInstanceOf(TooLarge)
+    expect(asked).toBe(1)
+  })
+
+  it('the made-up mail keeps none over it either', async () => {
+    const mem = memoryBackend()
+    await expect(mem.save(draft({ html: 'a'.repeat(MOST_DRAFT_BYTES) }))).rejects.toBeInstanceOf(TooLarge)
+    expect(mem.kept.size).toBe(0)
   })
 })
 
