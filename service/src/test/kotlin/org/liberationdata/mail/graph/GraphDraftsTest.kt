@@ -736,6 +736,111 @@ class GraphDraftsTest {
         assertFalse(same())
         sync()
         assertEquals(DraftUploader.Opened(false, changed = true, latest = stored("p1").id), up.asOpened(id, opened.id, opened.messageId))
+        // Flagged after that: as it was for a window opened from the edited one, not for the first.
+        val edited = stored("p1")
+        flag(false)
+        sync()
+        assertTrue(up.asOpened(id, edited.id, edited.messageId).same)
+        assertFalse(same())
+    }
+
+    @Test
+    fun `a draft flagged from Mail, then edited in Outlook before the sync knew, has no newer version here to open (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        sync()
+        ms.edit("p1", "Second words")
+        // The one stored is the one Mail made: the same words the window has.
+        assertEquals(DraftUploader.Opened(false, changed = true, latest = null), uploader().asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
+    fun `a flag undone, and one whose first answer was lost, are no change to a draft open in Compose (#379)`() {
+        val opened = outlooks("p1")
+        fun same() = uploader().asOpened(id, opened.id, opened.messageId).same
+        val changes = GraphChanges(graph, store, acct)
+        val did = mutableListOf<org.liberationdata.mail.gmail.Did>()
+        changes.apply(stored("p1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true), null) { did += it }
+        sync()
+        changes.undo(did)
+        sync()
+        assertFalse(ms.messages.getValue("p1").flagged)
+        assertTrue(same())
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failWrites.set(1)
+        flag(true)
+        sync()
+        assertTrue(same())
+    }
+
+    @Test
+    fun `a draft flagged from Mail whose new version the sync stores as it is taken over is listed once (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        save(1, subject = "Edited here", adopt = opened.id, open = true)
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 2, modifiedAt = System.currentTimeMillis()))
+        var synced = false
+        ms.afterRead = {
+            if (!synced) {
+                synced = true
+                sync()
+            }
+        }
+        // Being written still: taken over at once, copied in a while.
+        DraftUploader(acct, store, GraphDrafts(graph, store, acct), nameFor = { null }, log = { logged += it }, quietMillis = 600_000, maxWaitMillis = 600_000).round()
+        assertTrue(synced)
+        assertEquals("p1", copy()!!.serverId)
+        assertEquals(listOf("First words"), drafts().map { it.subjectNow })
+        assertEquals(emptyList(), listed())
+    }
+
+    @Test
+    fun `a draft whose new version the sync stores as the uploader waits to take it over is taken once its text is read (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        save(1, subject = "Edited here", adopt = opened.id)
+        val up = uploader()
+        val round = Thread { up.round() }
+        var synced = false
+        ms.afterRead = {
+            // Send's question holds the drafts' lock: the round has found the older version, whole, and waits.
+            if (!synced) {
+                synced = true
+                round.start()
+                val until = System.nanoTime() + 10_000_000_000
+                while (round.stackTrace.none { it.className.endsWith("ReentrantLock") } || round.stackTrace.none { it.methodName == "adopt" }) {
+                    check(System.nanoTime() < until) { "the round never waited" }
+                    Thread.sleep(5)
+                }
+                sync()
+            }
+        }
+        up.asOpened(id, opened.id, opened.messageId)
+        round.join(10_000)
+        assertTrue(synced)
+        assertNull(copy())
+        assertEquals(listOf("First words"), drafts().map { it.subjectNow })
+        store.readForTest(stored("p1"), acct)
+        up.round()
+        assertEquals("p1", copy()!!.serverId)
+        assertEquals(listOf("Edited here"), drafts().map { it.subjectNow })
+    }
+
+    @Test
+    fun `a draft flagged from Mail before its Bcc was read isn't taken over, nor copied, until it has been (#379)`() {
+        val opened = outlooks("p1")
+        flag(true)
+        sync()
+        store.readForTest(stored("p1"), acct)
+        val up = uploader()
+        store.saveDraftIfNewer(save(1, subject = "Edited here", adopt = opened.id).copy(rev = 2, bccFrom = opened.id))
+        up.round()
+        assertNull(copy())
+        assertEquals(listOf("First words"), drafts().map { it.subjectNow })
+        store.saveDraftIfNewer(store.draft(id)!!.copy(rev = 3, bccFrom = ""))
+        up.round()
+        assertEquals("p1", copy()!!.serverId)
+        assertEquals(listOf("Edited here"), drafts().map { it.subjectNow })
     }
 
     @Test
@@ -793,9 +898,12 @@ class GraphDraftsTest {
         ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z")))
         sync()
         var asked = 0
+        val before = ms.requests.size
         GraphChanges(graph, store, acct, syncSoon = { asked++ }).apply(stored("m1").threadId, org.liberationdata.mail.gmail.ThreadChange(flagged = true), null)
         assertTrue(ms.messages.getValue("m1").flagged)
         assertEquals(0, asked)
+        // Nor for the version it is, first (#379).
+        assertEquals(1, ms.requests.size - before)
     }
 
     @Test

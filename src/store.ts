@@ -657,10 +657,11 @@ export function messageHolding(id: string): { readonly thread: Thread; readonly 
 
 /**
  * The version of draft [id] here now, [id] having gone: on a Microsoft account each version is a message of its own, named
- * by the draft's id there and, after a `~`, its version, new with each edit and each flag (#379).
+ * by the draft's id there and, after a `~`, its version, new with each edit and each flag (#379). Only such an id: a `~` in
+ * the account's address names none.
  */
 export function draftVersionNow(id: string): string | undefined {
-  const draft = id.slice(0, id.lastIndexOf('~') + 1)
+  const draft = /^(.+~)[0-9a-f]{16}$/.exec(id)?.[1]
   return draft ? state.threads.flatMap(t => t.messages).find(m => m.draft && m.id !== id && m.id.startsWith(draft))?.id : undefined
 }
 

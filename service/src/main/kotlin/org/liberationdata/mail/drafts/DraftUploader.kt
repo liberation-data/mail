@@ -190,11 +190,6 @@ class DraftUploader(
                 // kept, and the copy would be a second draft. Neither until it has, while that one is still here.
                 // Nor while a file of it is still to come from there (#157): taken over, its message goes from here, and its files.
                 if ((awaits(d) || !d.bccFrom.isNullOrEmpty()) && store.draftOpened(d.adopt) != null) continue
-                // Flagged from Mail since, its text still to be read as the version it is now (#379): not taken without it, the copy would be a second draft.
-                if (store.draftOpened(d.adopt)?.let { it.id != d.adopt && it.bodyFetched == null } == true) {
-                    later(now + retryMillis.first())
-                    continue
-                }
                 if (waiting(d.id, now, all) == null) {
                     later(failures.getValue(d.id).at)
                     continue
@@ -203,6 +198,7 @@ class DraftUploader(
                 // Not asked (offline, quitting or not; the sign-in refused): a copy made now would be a second draft for good.
                 if (store.draftCopy(d.id, account) == null) {
                     failures[d.id]?.let { later(it.at) }
+                    if (unread(d, store.draftOpened(d.adopt))) later(now + retryMillis.first())
                     continue
                 }
             }
@@ -302,6 +298,12 @@ class DraftUploader(
      * for a day (its window left as it opened). Compose fetches it from the one made elsewhere, so that one isn't taken over yet.
      */
     private fun awaits(d: DraftNode): Boolean = d.awaitsFiles || (d.tookFiles == true && store.outgoing(d.attachments).size < d.attachments.distinct().size)
+
+    /**
+     * Whether [m], the one made elsewhere [d] was opened from, was flagged from Mail since, its text still to be read as the
+     * version it is now (#379): not taken without it, the copy would be a second draft, so it is waited for.
+     */
+    private fun unread(d: DraftNode, m: MessageNode?): Boolean = m != null && m.id != d.adopt && m.bodyFetched == null
 
     private fun large(d: DraftNode) = d.attachments.isNotEmpty() && filesSize(d) >= LARGE
 
@@ -408,7 +410,7 @@ class DraftUploader(
      * Whether the draft made elsewhere that draft [id] was opened from is still the version Compose read (#347), asked of
      * the server now: [opened] is its message's store id, for a draft not kept yet, and [messageId] its Message-ID as
      * Compose read it, to find its newer version by once the sync has put that in its place. Throws when the server can't
-     * be asked. Mail's own changes to it, once taken over, are no change. With an upload under way, which can take minutes
+     * be asked. Mail's own changes to it, a flag (#379) or any once taken over, are no change. With an upload under way, which can take minutes
      * with files (#157), only that it is as it was can be told ([stillAsOpened]); else it throws.
      */
     fun asOpened(id: String, opened: String?, messageId: String? = null): Opened {
@@ -436,7 +438,7 @@ class DraftUploader(
             if (m != null && server.adopt(m) != null) return Opened.SAME
             // Its newer version, if the sync has brought it: an Outlook draft keeps its id, others may keep their Message-ID.
             val now = (m?.messageId ?: messageId)?.let { server.find("<${it.trim().removeSurrounding("<", ">")}>") }
-            val latest = now?.let(server::storedAs)?.let { store.heldAs(account, listOf(it)) }.orEmpty().firstOrNull { it != from }
+            val latest = now?.let(server::storedAs)?.let { store.heldAs(account, listOf(it)) }.orEmpty().firstOrNull { it != from && it != m?.id }
             return Opened(false, now != null, latest)
         } finally {
             lock.unlock()
@@ -527,7 +529,9 @@ class DraftUploader(
      */
     private fun adopt(id: String): Unit = lock.withLock {
         val d = mine(id)?.takeIf { it.adopt != null && store.draftCopy(id, account) == null && (!awaits(it) || store.draftOpened(it.adopt) == null) } ?: return
-        val m = store.draftOpened(d.adopt!!)?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
+        val opened = store.draftOpened(d.adopt!!)
+        if (unread(d, opened)) return
+        val m = opened?.takeIf { it.account == account && Gmail.DRAFT in it.labelIds.orEmpty() && copyHoldsAll(it, d) }
         // Its Bcc, read from the server as it isn't stored (#254): each of them must still be one this draft goes to.
         val h = m?.takeIf { bccHeld(it, d) }?.let { server.adopt(it) }
         val adopted = store.transaction {
@@ -542,7 +546,8 @@ class DraftUploader(
             ours
         }
         // Now this computer's draft: listed once, as it. Not adopted, it stays the server's draft, listed.
-        if (adopted) store.deleteMessages(listOf(m!!.id), forget)
+        // By its provider id: flagged just before, the sync may have stored its new version meanwhile (#379).
+        if (adopted) store.deleteMessages(store.heldAs(account, listOf(m!!.providerId)), forget)
     }
 
     /**
