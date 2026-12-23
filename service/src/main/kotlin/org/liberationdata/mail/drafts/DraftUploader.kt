@@ -308,8 +308,9 @@ class DraftUploader(
     private fun due(d: DraftNode, c: DraftCopyNode?) = c == null || c.rev < d.rev
 
     private fun upload(id: String): Unit = lock.withLock {
+        if (copied(id) == null) return
+        val c = settled(id)
         val d = copied(id) ?: return
-        val c = store.draftCopy(id, account)
         if (!due(d, c)) return
         var h = c?.handle()
         // A copy whose making's answer was lost: found by its Message-ID, it is ours; not found, it is made now.
@@ -324,7 +325,9 @@ class DraftUploader(
                 store.updateDraftCopy(c) { it.copy(rev = d.rev) }
                 return
             }
-            return made(c!!, sent(d) { server.replace(h, copyOf(d, h.messageId)) }, d)
+            val version = if (server.versionsApart) java.util.UUID.randomUUID().toString() else null
+            if (version != null && !store.updateDraftCopy(c!!) { it.copy(serverId = h.id, making = version) }) return
+            return made(c!!, sent(d) { server.replace(h, copyOf(d, h.messageId, version)) }, d)
         }
         if (h != null) noteAdopted(id, h, state!!)
         // Newer here, but saying what was sent there (a Discard undone before it could be looked for): nothing changed here.
@@ -332,6 +335,16 @@ class DraftUploader(
         // None yet; or changed, sent or missing elsewhere, and changed here since: both are kept. The server's stays as
         // it is, and this one is a new copy.
         create(d, c, Outgoing.draftMessageId(email), theirs = h?.takeIf { state == CopyState.CHANGED }?.let(server::changed))
+    }
+
+    /** Draft [id]'s copy, once what became of a new version of it whose answer was lost is known ([DraftServer.unanswered]). */
+    private fun settled(id: String): DraftCopyNode? {
+        val c = store.draftCopy(id, account) ?: return null
+        val version = c.making ?: return c
+        val now = c.handle()?.let { server.unanswered(it, version) }
+        // Its rev stays the older one's: it is copied again, whatever went.
+        if (store.updateDraftCopy(c) { it.copy(serverId = now?.id ?: it.serverId, making = null) } && now != null) forgetStored(now)
+        return store.draftCopy(id, account)
     }
 
     /**
@@ -364,7 +377,7 @@ class DraftUploader(
      */
     private fun made(c: DraftCopyNode, h: CopyHandle, d: DraftNode) {
         firstPending.remove(c.draftId)
-        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = d.rev, says = d.says()) }) forgetStored(h)
+        if (store.updateDraftCopy(c) { it.copy(serverId = h.id, serverMessage = h.message, rev = d.rev, says = d.says(), making = null) }) forgetStored(h)
     }
 
     /** The sync may have stored the copy before its handle was kept: it isn't the server's draft, so it goes. */
@@ -397,7 +410,7 @@ class DraftUploader(
         if (stopped || refused) throw java.io.IOException("the drafts are busy")
         if (!lock.tryLock(lookWaitMillis, TimeUnit.MILLISECONDS)) return if (stillAsOpened(id, opened)) Opened.SAME else throw java.io.IOException("the drafts are busy")
         try {
-            val c = store.draftCopy(id, account)
+            val c = if (tookOne(id)) settled(id) else store.draftCopy(id, account)
             val h = c?.handle()?.takeIf { it.id != null }
             // Taken before that was noted: its message went from here as it was. A copy Mail made (or none) doesn't say it was.
             if (c?.messageId?.startsWith("<d-") == false && store.draft(id)?.let { it.adopted == null && it.adopt != null && store.messages(listOf(it.adopt)).isEmpty() } == true) store.noteAdopted(id, DraftNode.TAKEN)
@@ -443,8 +456,8 @@ class DraftUploader(
 
     /** Removes draft [id]'s copy, the draft gone, going from another account, or with files it can't hold. An Undo meanwhile makes a new one. */
     private fun remove(id: String): Unit = lock.withLock {
-        val c = store.draftCopy(id, account) ?: return
         if (copied(id) != null) return
+        val c = settled(id) ?: return
         noteIfSent(c)
         // Undone, or signed out of, while it was asked.
         if (copied(id) != null || store.draftCopy(id, account) != c) return
@@ -645,7 +658,7 @@ class DraftUploader(
     private fun DraftCopyNode.handle(): CopyHandle? = messageId?.let { CopyHandle(serverId, serverMessage, it) }
 
     /** The copy's message: as a send would write it, with Bcc, recipients that aren't addresses yet left out. */
-    private fun copyOf(d: DraftNode, messageId: String): CopyMessage {
+    private fun copyOf(d: DraftNode, messageId: String, version: String? = null): CopyMessage {
         val reply = answered(d)
         val message = OutgoingMessage(
             from = (d.fromAddress ?: email).let { Address(it, nameFor(it)) },
@@ -659,6 +672,7 @@ class DraftUploader(
             references = reply?.references.orEmpty(),
             messageId = messageId,
             draft = true,
+            draftVersion = version,
             files = filesOf(d.attachments),
         )
         return CopyMessage(Outgoing.written(message), reply?.thread)

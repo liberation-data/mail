@@ -35,8 +35,16 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
     fun freeze() { frozen = true }
 
     /** [freeze] for the connections there are now; new ones work. */
-    fun freezeThese() = synchronized(sockets) { pairs.forEach { (client, upstream) -> lost += client; lost += upstream } }
-    private val lost = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    fun freezeThese() = synchronized(sockets) { pairs.forEach { (client, upstream) -> silent += client; silent += upstream } }
+    private val silent = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+
+    /**
+     * A command whose next answer never comes ("APPEND", "EXPUNGE"): the server does what it asks, and the connection is dropped as
+     * it says so. Null again then.
+     */
+    @Volatile var losesAnswerTo: String? = null
+    /** The tag of that command. */
+    @Volatile private var lost: String? = null
 
     private fun pipe(from: Socket, to: Socket) = Thread({
         runCatching {
@@ -46,8 +54,14 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
-                if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) appending = from
-                if (!frozen && from !in lost) { out.write(buf, 0, n); out.flush() }
+                if (" APPEND " in String(buf, 0, minOf(n, 40), Charsets.US_ASCII)) { appending = from; onAppend() }
+                val text = String(buf, 0, n, Charsets.US_ASCII)
+                losesAnswerTo?.let { what -> Regex("(?m)^(\\S+) (UID )?$what\\b").find(text)?.let { lost = it.groupValues[1]; losesAnswerTo = null } }
+                if (lost?.let { "$it OK" in text } == true) {
+                    lost = null
+                    break
+                }
+                if (!frozen && from !in silent) { out.write(buf, 0, n); out.flush() }
             }
         }
         runCatching { from.close() }
@@ -72,6 +86,9 @@ internal class ImapProxy(private val target: Int, @Volatile var refuse: Boolean 
 
     /** How many connections are open now. */
     val live: Int get() = synchronized(sockets) { pairs.count { !it.first.isClosed } }
+
+    /** Run as an APPEND comes, before the server has it. */
+    @Volatile var onAppend: () -> Unit = {}
 
     /** The connection an APPEND came on last. */
     @Volatile var appending: Socket? = null

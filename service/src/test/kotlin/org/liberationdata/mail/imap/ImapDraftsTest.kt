@@ -741,6 +741,120 @@ class ImapDraftsTest {
         }
     }
 
+    /** A relay before GreenMail, and an uploader through it, its draft's first copy made; [then], given how to keep the draft again. */
+    private fun losing(files: Boolean, lacking: Set<String> = emptySet(), then: (ImapProxy, DraftUploader, (Long) -> Unit) -> Unit) {
+        filing()
+        ImapProxy(green.imap.port).use { proxy ->
+            ImapConnection(settings.copy(imapPort = proxy.port), { password }).use { c ->
+                val up = DraftUploader(
+                    acct, store, ImapDrafts(c, store, acct, log = { logged += it }, lacking = lacking), log = { logged += it }, quietMillis = 0, maxWaitMillis = 0,
+                    retryMillis = listOf(0), checkEveryMillis = 0,
+                    filesOf = { ids -> store.outgoing(ids).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) } },
+                )
+                val keep = { rev: Long -> if (files) saveWithFile(rev) else save(rev); Unit }
+                keep(1)
+                up.round()
+                assertEquals(1, drafts().size)
+                then(proxy, up, keep)
+            }
+        }
+        store.execForTest("MATCH (n) WHERE n:Draft OR n:DraftCopy OR n:DraftTombstone DETACH DELETE n")
+        for (name in listOf("Drafts", "Sent")) folder(name).deleteAllMessages()
+        sync()
+    }
+
+    private fun listed() = store.threads(acct, Place.DRAFTS, 10, null).size
+
+    @Test
+    fun `a new version whose answer was lost is one draft in the end, whichever answer it was (#388)`() {
+        for (files in listOf(false, true)) for (lacking in listOf(emptySet(), setOf("UIDPLUS"))) for (what in listOf("APPEND", "STORE", "EXPUNGE")) losing(files, lacking) { proxy, up, keep ->
+            proxy.losesAnswerTo = what
+            keep(2)
+            up.round()
+            assertNull(proxy.losesAnswerTo, "$what wasn't sent")
+            assertNotNull(copy()!!.making, "$what, files: $files")
+            // Seen by a sync before it is settled.
+            sync()
+            val messageId = copy()!!.messageId
+            up.round(all = true)
+            val told = "$what, files: $files, lacking: $lacking, $logged"
+            assertEquals(1, drafts().size, told)
+            assertEquals(2, copy()!!.rev, told)
+            assertNull(copy()!!.making, told)
+            assertEquals(messageId, copy()!!.messageId, told)
+            sync()
+            assertEquals(0, listed(), told)
+        }
+    }
+
+    @Test
+    fun `a new version whose answer was lost goes with its draft, discarded before it was looked for (#388)`() {
+        for (files in listOf(false, true)) losing(files) { proxy, up, keep ->
+            proxy.losesAnswerTo = "APPEND"
+            keep(2)
+            up.round()
+            assertEquals(2, drafts().size)
+            store.removeDraft(id, DraftTombstoneNode.DISCARDED)
+            up.round(all = true)
+            assertEquals(0, drafts().size)
+            assertNull(copy())
+        }
+    }
+
+    @Test
+    fun `a new version whose answer was lost goes, and another app's edit of the draft with its Message-ID stays (#388)`() = losing(files = false) { proxy, up, keep ->
+        val before = copy()!!
+        proxy.losesAnswerTo = "APPEND"
+        keep(2)
+        up.round()
+        elsewhere("From the phone", before.messageId!!)
+        expunge(ImapFolders.parse(before.serverId!!)!!.third)
+        up.round(all = true)
+        assertEquals(setOf("From the phone", "Plans"), drafts().map { it.mimeMessage.subject }.toSet())
+        assertEquals(2, drafts().size)
+        assertNotEquals(before.messageId, copy()!!.messageId)
+        sync()
+        assertEquals(1, listed())
+    }
+
+    @Test
+    fun `the older version sent by another app before the newer one's lost answer is looked for - known as sent (#388)`() = losing(files = false) { proxy, up, keep ->
+        val before = copy()!!
+        proxy.losesAnswerTo = "APPEND"
+        keep(2)
+        up.round()
+        folder("Sent").appendMessage(MimeMessage(session, java.io.ByteArrayInputStream("Message-ID: ${before.messageId}\r\nSubject: Plans\r\n\r\nHi\r\n".toByteArray())), Flags(Flags.Flag.SEEN), Date())
+        expunge(ImapFolders.parse(before.serverId!!)!!.third)
+        up.round(all = true)
+        // What was written here since is kept, as a draft of its own: one there, not carrying what was sent.
+        assertEquals(1, drafts().size)
+        assertNotEquals(before.messageId, copy()!!.messageId)
+        assertEquals(2, copy()!!.rev)
+    }
+
+    @Test
+    fun `signed out of as a new version with a file goes up, one draft is left there (#388)`() {
+        val up = filing()
+        saveWithFile(1)
+        up.round()
+        val signedOut = java.util.concurrent.CountDownLatch(1)
+        ImapProxy(green.imap.port).use { proxy ->
+            val going = ImapConnection(settings.copy(imapPort = proxy.port), { password })
+            val server = ImapDrafts(going, store, acct)
+            val m = org.liberationdata.mail.gmail.Outgoing.written(
+                org.liberationdata.mail.gmail.OutgoingMessage(
+                    from = Address(email, null), to = emptyList(), subject = "Plans, again", text = "v2", html = "<p>v2</p>", messageId = copy()!!.messageId, draft = true,
+                    files = store.outgoing(listOf("plan.pdf")).map { org.liberationdata.mail.gmail.OutgoingFile(it.name, it.type, null, it.size, it.sha256, dir.resolve(it.id)) },
+                ),
+            )
+            proxy.onAppend = { going.end(); signedOut.countDown() }
+            server.replace(copy()!!.let { org.liberationdata.mail.drafts.CopyHandle(it.serverId, null, it.messageId!!) }, org.liberationdata.mail.drafts.CopyMessage(m, null))
+            assertEquals(0, signedOut.count)
+        }
+        assertEquals(1, drafts().size)
+        assertEquals("Plans, again", drafts().single().mimeMessage.subject)
+    }
+
     @Test
     fun `a copy its server says is too big is said to be on this computer only, and not sent again`() {
         filing()
