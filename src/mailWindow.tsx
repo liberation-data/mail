@@ -31,7 +31,7 @@ import { Reader } from './reader'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
-import { asConversations, backToInbox, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, useLatest, usePerson, When } from './ui'
@@ -618,19 +618,24 @@ export function MailWindow({
   const madeElsewhere = (t: Thread) => t.messages.findLast(m => m.draft)
   const openDraft = (t: Thread) => {
     const m = madeElsewhere(t)
-    if (!m || openingDraft === m.id) return
-    setOpeningDraft(m.id)
-    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(m.id)?.thread.id ?? t.id).then(filesKnown => {
-      setOpeningDraft(now => (now === m.id ? null : now))
+    if (m && openingDraft !== m.id) openVersion(m.id, t.id)
+  }
+  const openVersion = (id: string, thread: string) => {
+    setOpeningDraft(id)
+    void (SOURCE === 'service' ? loadDraft : loadBodies)(messageHolding(id)?.thread.id ?? thread).then(filesKnown => {
+      setOpeningDraft(now => (now === id ? null : now))
+      // Another version of it came meanwhile (just flagged here, or edited in Outlook): that is the one to open.
+      const now = messageHolding(id) ? undefined : draftVersionNow(id)
+      if (now) return openVersion(now, thread)
       // Not come: opened, it would show only its first words as if they were all of it. Gone meanwhile (sent, or a newer
       // version of it made, elsewhere): a blank message.
-      const held = messageHolding(m.id)
+      const held = messageHolding(id)
       if (!held) toast.show({ id: 'open-draft', message: 'This draft was changed, sent or deleted on another device. If it’s still in Drafts, open it again from there.', tone: 'bad' })
       else if (held.message.loaded === false) toast.show({ id: 'open-draft', message: 'Mail couldn’t get this draft’s text. Try again in a moment.', tone: 'bad' })
       else if (filesKnown === false) toast.show({ id: 'open-draft', message: 'Mail couldn’t find out what files are on this draft. Try again in a moment.', tone: 'bad' })
       // The service keeps no draft with more: what was written in it would be lost.
       else if ((held.message.attachments?.length ?? 0) > MOST_FILES) toast.show({ id: 'open-draft', message: `This draft has more than ${MOST_FILES} files, the most Mail can send. Open it in the app it was made in.`, tone: 'bad' })
-      else onCompose(serverDraftRoute(m.id))
+      else onCompose(serverDraftRoute(id))
     })
   }
 

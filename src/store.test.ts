@@ -293,6 +293,18 @@ describe('threads from the service', () => {
     store.undo()
     expect(get('g2').messages[0]!.body).toBe('Body two')
   })
+
+  it("the version a draft is now is found by its Outlook id, never another draft's (#379)", () => {
+    const draft = (id: string) => real({ id: `t-${id}`, mailbox: 'drafts', messages: [{ id, from: 'me', to: ['ada@example.org'], at: '2026-12-15T08:00:00Z', body: '', draft: true }] })
+    const outlook = 'microsoft:a~b@example.org:m:'
+    store.replaceThreads([draft(`${outlook}AAkB~00000000000000b1`), draft(`${outlook}AAk~00000000000000a2`), draft('gmail:a~b@example.org:m:18c0000000000001')])
+    expect(store.draftVersionNow(`${outlook}AAk~00000000000000a1`)).toBe(`${outlook}AAk~00000000000000a2`)
+    expect(store.draftVersionNow(`${outlook}AAk~00000000000000a2`)).toBeUndefined()
+    expect(store.draftVersionNow(`${outlook}gone~00000000000000a1`)).toBeUndefined()
+    // No version of one: another draft of an account with a ~ in its address.
+    expect(store.draftVersionNow('gmail:a~b@example.org:m:18c0000000000002')).toBeUndefined()
+    expect(store.draftVersionNow(`${outlook}AAk`)).toBeUndefined()
+  })
 })
 
 describe('saving changes to Gmail', () => {

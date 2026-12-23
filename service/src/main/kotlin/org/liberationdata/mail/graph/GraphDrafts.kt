@@ -95,8 +95,8 @@ class GraphDrafts(
     override fun adopt(message: MessageNode): CopyHandle? = call {
         val n = graph.fields(message.providerId, "id,changeKey,isDraft,parentFolderId,internetMessageId") ?: return@call null
         if (!n.path("isDraft").asBoolean(false) || n.path("parentFolderId").asText() != folderId(FolderRole.DRAFTS)) return@call null
-        // Changed in Outlook since the version stored, which the draft here was opened from: taken, it would lose that.
-        if (message.id != GraphSync.draftId(account, n)) return@call null
+        // Changed in Outlook since the version stored, which the draft here was opened from: taken, it would lose that. Not by a flag of Mail's (#379).
+        if (!store.isDraftVersion(message.id, GraphSync.draftId(account, n))) return@call null
         val messageId = n.path("internetMessageId").asText("").ifBlank { null } ?: message.messageId?.let { "<${it.removePrefix("<").removeSuffix(">")}>" }
             ?: Outgoing.draftMessageId(Ids.emailOf(account))
         handle(n, messageId)

@@ -655,6 +655,16 @@ export function messageHolding(id: string): { readonly thread: Thread; readonly 
   return thread && message ? { thread, message } : undefined
 }
 
+/**
+ * The version of draft [id] here now, [id] having gone: on a Microsoft account each version is a message of its own, named
+ * by the draft's id there and, after a `~`, its version, new with each edit and each flag (#379). Only such an id: a `~` in
+ * the account's address names none.
+ */
+export function draftVersionNow(id: string): string | undefined {
+  const draft = /^(.+~)[0-9a-f]{16}$/.exec(id)?.[1]
+  return draft ? state.threads.flatMap(t => t.messages).find(m => m.draft && m.id !== id && m.id.startsWith(draft))?.id : undefined
+}
+
 /** The account of the loaded thread holding message [id]: a conversation's messages come from threads of several. */
 export const accountHolding = (id: string): string | undefined => threadHolding(id)?.account
 

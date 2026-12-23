@@ -600,6 +600,20 @@ data class DraftCopyNode(
 }
 
 /**
+ * A version of a draft made elsewhere that Mail itself made into another by flagging it (#379): on a Microsoft account each version
+ * is a message of its own here, so what was opened from [id] follows it to [now]. Kept as long as the account: a window may
+ * name the one it was opened from at any time later.
+ */
+@NodeFragment(labels = ["DraftVersion"])
+data class DraftVersionNode(
+    /** The message's store id as the version it was. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    /** Its store id as the version Mail last made of it. */
+    val now: String,
+)
+
+/**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late
  * one, or a copy the page kept) is refused by it, so the draft isn't made again: always once its message was sent, and
  * after a Discard unless its revision is above [rev] (Undo). Never pruned: a copy the page kept may come any time later.

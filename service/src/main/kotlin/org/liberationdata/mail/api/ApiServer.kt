@@ -491,7 +491,7 @@ class ApiServer(
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
             segments.size == 4 && segments[1] == "messages" && segments[3] == "bcc" -> {
-                val m = store.messages(listOf(segments[2])).firstOrNull()?.takeIf { it.account in shown && Gmail.DRAFT in it.labelIds.orEmpty() }
+                val m = store.draftOpened(segments[2])?.takeIf { it.account in shown && Gmail.DRAFT in it.labelIds.orEmpty() }
                     ?: return send(ex, 404, mapOf("error" to "no such draft"))
                 val bcc = try {
                     accounts?.draftBcc(m) ?: return send(ex, 404, mapOf("error" to "no such draft"))
