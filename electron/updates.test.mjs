@@ -150,9 +150,8 @@ describe('the package repository', () => {
   const repo = '# https://packages.liberation-data.com\n[liberation-data]\nname=Liberation Data\nbaseurl=https://packages.liberation-data.com/rpm\nenabled=1\n'
   const sources = 'Types: deb\nURIs: https://packages.liberation-data.com/deb\nSuites: stable\nComponents: main\n'
 
-  it('is set up when a file of dnf’s, zypper’s or apt’s has its address', () => {
+  it('is set up when a file of dnf’s or apt’s has its address', () => {
     expect(set('dnf', { 'a.repo': '[fedora]\nbaseurl=https://example.org/\n', 'b.repo': repo })).toBe(true)
-    expect(set('zypper', { 'b.repo': repo })).toBe(true)
     expect(set('apt', { 'b.sources': sources })).toBe(true)
     expect(set('apt', { 'b.list': 'deb [signed-by=/k.asc] https://packages.liberation-data.com/deb stable main\n' })).toBe(true)
     expect(set('apt', {}, 'deb https://packages.liberation-data.com/deb stable main\n')).toBe(true)
@@ -167,6 +166,8 @@ describe('the package repository', () => {
     expect(set('apt', { 'b.list': '# deb https://packages.liberation-data.com/deb stable main\n' })).toBe(false)
     expect(set('dnf', {})).toBe(false)
     expect(set(null, { 'b.repo': repo })).toBe(false)
+    // zypper's copies are never packaged, so its files aren't read.
+    expect(set('zypper', { 'b.repo': repo })).toBe(false)
   })
 })
 
@@ -370,9 +371,12 @@ describe('following new versions', () => {
     })
 
     it('gets today’s command on arm64, which the repository doesn’t carry', async () => {
-      const at = following({ installed: { ...dnf, arch: 'arm64' }, setUp: () => true })
-      await at.updates.check()
-      expect(at.updates.state().update.command).toBe('sudo dnf install https://github.com/liberation-data/mail/releases/download/v0.2.0/liberation-mail-linux-aarch64.rpm')
+      const gh = 'https://github.com/liberation-data/mail/releases/download/v0.2.0'
+      for (const [installed, command] of [[dnf, `sudo dnf install ${gh}/liberation-mail-linux-aarch64.rpm`], [apt, `wget -O /tmp/liberation-mail.deb ${gh}/liberation-mail-linux-arm64.deb && sudo apt install /tmp/liberation-mail.deb`]]) {
+        const at = following({ installed: { ...installed, arch: 'arm64' }, setUp: () => true })
+        await at.updates.check()
+        expect(at.updates.state().update.command).toBe(command)
+      }
     })
 
     it('never downloads or replaces itself, even given an updater', async () => {

@@ -16,7 +16,7 @@ const REPO = 'https://github.com/liberation-data/mail';
 /** GitHub's latest published release: never a draft or a pre-release. */
 const LATEST = 'https://api.github.com/repos/liberation-data/mail/releases/latest';
 const PACKAGE = 'liberation-mail';
-/** The house's package repositories, for dnf and zypper (/rpm) and apt (/deb). */
+/** The house's package repository: its address in dnf's or apt's files means it is set up (repositorySetUp). */
 const PACKAGES_HOST = 'packages.liberation-data.com';
 
 /** The first look, once Mail has settled, then one a day. Whether a day has passed is asked each hour: a computer sleeps. */
@@ -138,8 +138,8 @@ function readFolder(dir, ending) {
 }
 
 /**
- * Whether the house's package repository is set up for this tool, and on: by its address in the files dnf, zypper and
- * apt read. `folder(dir, ending)` gives the files' text (readFolder), `read(file)` one file's.
+ * Whether the house's package repository is set up for this tool, and on: by its address in the files dnf and apt
+ * read. `folder(dir, ending)` gives the files' text (readFolder), `read(file)` one file's.
  */
 function repositorySetUp(tool, { folder = readFolder, read = readText } = {}) {
   const ours = text => new RegExp(`\\bhttps?://${PACKAGES_HOST.replaceAll('.', '\\.')}(?=[/\\s]|$)`, 'm').test(text);
@@ -151,9 +151,8 @@ function repositorySetUp(tool, { folder = readFolder, read = readText } = {}) {
     const stanzas = folder('/etc/apt/sources.list.d', /\.sources$/).flatMap(text => bare(text).split(/\n\s*\n/));
     return stanzas.some(stanza => ours(stanza) && !/^Enabled:\s*(no|false|0|off)\s*$/im.test(stanza));
   }
-  const dir = { dnf: '/etc/yum.repos.d', zypper: '/etc/zypp/repos.d' }[tool];
-  if (!dir) return false;
-  const sections = folder(dir, /\.repo$/).flatMap(text => bare(text).split(/^(?=\s*\[)/m));
+  if (tool !== 'dnf') return false;
+  const sections = folder('/etc/yum.repos.d', /\.repo$/).flatMap(text => bare(text).split(/^(?=\s*\[)/m));
   return sections.some(section => ours(/^\s*baseurl\s*=.*(?:\n[ \t]+.*)*/m.exec(section)?.[0] ?? '') && !/^\s*enabled\s*=\s*(0|no|false|off)\s*$/im.test(section));
 }
 
@@ -360,4 +359,4 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   return api;
 }
 
-module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, PACKAGES_HOST, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
