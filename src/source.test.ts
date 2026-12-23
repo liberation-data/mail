@@ -1153,6 +1153,23 @@ describe('the service, live', () => {
     expect(m2()).toMatchObject({ body: 'All of it', loaded: true })
   })
 
+  it('a draft said to lack words while its body couldn’t be fetched isn’t once it has come whole (#438)', async () => {
+    let fetched = false
+    const { f } = fakeFetch({
+      '/api/threads?place=': () => page(['t1'], null),
+      // Its HTML lost from the disk, only its words are kept until it is fetched again.
+      '/api/threads/t1/bodies': () => ({ thread: 't1', messages: [{ id: 't1-m2', text: 'All of it', html: fetched ? '<p>All of it</p>' : null, remoteImages: false, fetched, ...(fetched ? {} : { apart: true }) }] }),
+    })
+    await source.loadFromService(f)
+    await source.loadBodies('t1', f)
+    fetched = true
+    await source.loadBodies('t1', f)
+    const thread = store.threadById('t1')!
+    const draft = draftFromElsewhere('t1-m2', { thread, message: thread.messages.find(m => m.id === 't1-m2')! })
+    expect(draft).toMatchObject({ server: 't1-m2', html: '<p>All of it</p>' })
+    expect(draft).not.toHaveProperty('apart')
+  })
+
   it("a body that couldn't be fetched as its message was opened is shown once the service has it, the message still open", async () => {
     let fetched = false
     const { f, asked } = fakeFetch({

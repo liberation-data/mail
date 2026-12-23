@@ -809,7 +809,8 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
         ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : {}),
-        ...(b.apart ? { apart: true } : {}),
+        // Said either way: a body not fetched may have said so of the words kept meanwhile, and whole now, it has them all.
+        apart: b.apart === true,
         ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),
       },
     ]),
