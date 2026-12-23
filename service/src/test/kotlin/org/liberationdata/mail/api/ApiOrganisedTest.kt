@@ -15,6 +15,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.SignInEndedException
@@ -783,6 +784,52 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed once its first try was forgotten, another try of that going still - what may have gone is kept, not the change that didn't go (#314)`() {
+        val sendId = "crossed-00000-1"
+        val organised = Organised(store, { null })
+        fun plan(to: String) = organised.plan(SendRequest(to = to, subject = "", text = "", html = "", sendId = sendId), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        val (first, second) = plan("bo@example.net") to plan("bo@example.net")
+        organised.begin(first)
+        organised.notSent(first)
+        val changed = plan("kai@example.com")
+        organised.begin(changed)
+        organised.mayHaveGone(second)
+        organised.notSent(changed)
+        assertEquals(listOf(second.attempt), store.eventTries(second.event.id))
+        // Asked again, the change follows as the version above it, and Bo is told he is off it.
+        val again = plan("kai@example.com")
+        assertEquals(listOf(1L, true, true), listOf(again.event.sequence, again.fresh, again.edited))
+        assertEquals("bo@example.net", organised.owed(again.event, again.send)!!.to)
+    }
+
+    @Test
+    fun `asked twice at once, the second gone and not kept, the disk full - the first, known not to have, doesn't forget it (#314)`() {
+        val organised = Organised(store, { null })
+        fun plan() = organised.plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "unkept-0000001-1"), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        val first = plan()
+        organised.begin(first)
+        val second = plan()
+        diskFull(dir, true)
+        assertTrue(runCatching { organised.keep(second) }.isFailure)
+        diskFull(dir, false)
+        organised.notSent(first)
+        assertEquals(listOf(first.attempt), store.eventTries(first.event.id))
+    }
+
+    @Test
+    fun `an invitation at times the clocks skip, tried before those were refused - asked again it is that one still (#314)`() {
+        fun asked(end: String, zone: String) = Organised(store, { null }, here = { ZoneId.of(zone) })
+            .plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "skipped-000001-1"), NewEvent("Planning", "2026-10-04", "02:30", end), acct, null, emptySet())
+        // As an older Mail took it: planned where the clocks skip nothing.
+        val before = asked("03:00", "Asia/Tokyo")
+        Organised(store, { null }).begin(before)
+        assertEquals(before.attempt to false, asked("03:00", "Australia/Sydney").let { it.attempt to it.fresh })
+        // Changed to others like it, it is refused, never as though the first surely hadn't gone.
+        val why = assertFailsWith<SendRefusedException> { asked("03:15", "Australia/Sydney") }.message!!
+        assertTrue("so nothing more was sent" in why, why)
+    }
+
+    @Test
     fun `an invitation that went, edited, and may have gone - its banners are told, for the next change (#314)`() {
         val sendId = "retold-0000000-1"
         assertEquals(200, invite(sendId).first)
@@ -802,7 +849,7 @@ class ApiOrganisedTest {
     fun `times the clocks skip that leave a meeting no length are refused, and never sent as one no calendar can read (#314)`() {
         fun at(start: String, end: String, zone: String = "Australia/Sydney", sendId: String) =
             invite(sendId, event = meeting.replace("Australia/Sydney", zone).replace("2026-12-22", "2026-10-04").replace("08:00", start).replace("09:00", end))
-        val why = "The clocks go forward then, which leaves no time between the meeting’s start and its end, so nothing was sent. Choose other times."
+        val why = "The clocks go forward from 2:00 to 3:00 that day, which leaves this meeting no length, so nothing was sent. Choose a start at 3:00 or later, and an end after it."
         assertEquals(400 to why, at("02:30", "03:00", sendId = "skipped-000000-1").let { it.first to it.second["error"] })
         assertEquals(400 to why, at("02:30", "03:30", sendId = "skipped-000000-2").let { it.first to it.second["error"] })
         assertTrue(sent.isEmpty())

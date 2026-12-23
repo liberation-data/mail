@@ -134,6 +134,14 @@ class Organised(
         val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
         val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
         again(asked, planned, tries, said)?.let { return it }
+        // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
+        // Not of a version tried already, by a Mail from before this: that one may have gone.
+        if (!planned.allDay && !planned.end!!.atZone(planned.zone).toInstant().isAfter(planned.start!!.atZone(planned.zone).toInstant())) {
+            val more = if (kept?.sendId == asked.sendId || tries.any { it.press == asked.sendId }) "nothing more" else "nothing"
+            // Only a start in the hour skipped comes to this: any other keeps its order.
+            val (from, to) = planned.zone.rules.getTransition(planned.start).let { InviteRequest.TIME.format(it.dateTimeBefore) to InviteRequest.TIME.format(it.dateTimeAfter) }
+            throw SendRefusedException("The clocks go forward from $from to $to that day, which leaves this meeting no length, so $more was sent. Choose a start at $to or later, and an end after it.")
+        }
         val next = update(asked, planned.copy(sequence = above(kept, tries)), kept, unsettled(kept, tries), account)
         return fresh(asked, planned, next, kept, tries, said)
     }
@@ -201,13 +209,19 @@ class Organised(
         }
     }
 
-    /** The versions another try of which may have gone, in this run: never forgotten by one that surely didn't ([notSent]), whichever is told of first. */
-    private val maybeGone = HashSet<String>()
+    /**
+     * The versions a try of which may have gone, or went and isn't kept, in this run, by id: never forgotten by a try that
+     * surely didn't ([notSent]), whichever is told of first, nor for another that took its SEQUENCE meanwhile.
+     */
+    private val maybeGone = HashMap<String, EventTryNode>()
 
     /** [p] surely didn't go: forgotten, unless another try of the same went, or may have, meanwhile (#314). */
     fun notSent(p: Plan): Unit = synchronized(counting) {
-        if (!p.fresh || p.attempt.id in maybeGone) return
-        runCatching { if ((store.organisedEvent(p.event.id)?.sequence ?: -1) < p.attempt.sequence) store.dropEventTry(p.attempt.id) }
+        if (!p.fresh) return
+        runCatching {
+            if ((store.organisedEvent(p.event.id)?.sequence ?: -1) >= p.attempt.sequence) return
+            maybeGone[p.attempt.id]?.let(store::saveEventTry) ?: store.dropEventTry(p.attempt.id)
+        }
     }
 
     /**
@@ -218,7 +232,7 @@ class Organised(
         runCatching {
             val kept = store.organisedEvent(p.event.id)
             if ((kept?.sequence ?: -1) >= p.attempt.sequence) return
-            maybeGone += p.attempt.id
+            maybeGone.putIfAbsent(p.attempt.id, p.attempt)
             // Never in place of another that has its SEQUENCE by now, which may have gone too.
             if (store.eventTries(p.event.id).none { it.id == p.attempt.id }) store.saveEventTry(p.attempt)
             if (kept != null) store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id))
@@ -300,6 +314,8 @@ class Organised(
             val counted = guests(now).associateBy { Invites.normal(it.email) }
             e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.copy(email = g.email, name = g.name) ?: g }))
         }
+        // Until it is kept: the disk may be full.
+        maybeGone[p.attempt.id] = p.attempt
         store.transaction {
             store.saveOrganisedEvent(next)
             // Again: another try of it that didn't go may have dropped it meanwhile.
@@ -368,8 +384,6 @@ class Organised(
         }
         if (e.allDay && last < first) throw SendRefusedException("The last day is before the first, so nothing was sent.")
         if (!e.allDay && !end!!.isAfter(start)) throw SendRefusedException("The meeting ends before it starts, so nothing was sent.")
-        // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
-        if (!e.allDay && !end!!.atZone(zone).toInstant().isAfter(start!!.atZone(zone).toInstant())) throw SendRefusedException("The clocks go forward then, which leaves no time between the meeting’s start and its end, so nothing was sent. Choose other times.")
         val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")
