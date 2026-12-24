@@ -282,7 +282,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             label="Data centre"
             value={form.region}
             onChange={set('region')}
-            options={ZOHO_REGIONS.map(r => ({ value: r.value, label: r.label, description: r.description }))}
+            options={ZOHO_REGIONS}
           />
         )}
         <TextField

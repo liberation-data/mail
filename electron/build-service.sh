@@ -26,7 +26,7 @@ if command -v cygpath > /dev/null; then jdk="$(cygpath -u "$jdk")"; fi
 [ -x "$jdk/bin/jlink" ] || { echo "No jlink in $jdk: set JAVA_HOME to a JDK 21 or later" >&2; exit 1; }
 
 if [ -z "${MAIL_SKIP_GRADLE:-}" ]; then
-  (cd "$here/service" && ./gradlew --no-daemon -Dkotlin.compiler.daemon=false -q installDist)
+  (cd "$here/service" && ./gradlew --no-daemon -q installDist)
 fi
 [ -f "$dist/bin/mail-service" ] || { echo "No $dist: the service's installDist failed" >&2; exit 1; }
 

@@ -328,9 +328,39 @@ export async function pageDies() {
     await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
     await pause(1500)
     assert.ok(!(await mail.page(`document.body.textContent.includes('Mail stopped and opened again')`)), 'and it is said once')
-    await mail.main(`require('electron').dialog.showMessageBoxSync = () => 1; void require('electron').app.quit()`)
+    const quitAsking = `{ const { app, dialog } = require('electron'); const { showMessageBox } = dialog; globalThis.quitAsked = []; dialog.showMessageBox = (...args) => (quitAsked.push(args.at(-1).message), showMessageBox.apply(dialog, args)); void app.quit() }`
+    // With Quit's own question on the screen, and nobody there to answer (#541): Mail goes on under it, hears the SIGTERM,
+    // and closes it.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(quitAsking)
+    await until(() => mail.main('quitAsked.length === 1'), 'the question')
+    assert.equal(await mail.main('quitAsked[0]'), 'A message is still in the Outbox.')
+    await pause(1000)
+    assert.equal(await mail.page('1 + 1'), 2, 'the page goes on under it')
+    assert.equal(await mail.main('win.isEnabled()'), false, 'and nobody can write or send in it meanwhile')
+    assert.equal(mail.said('Mail quit'), 0, 'nobody answered')
+    mail.app.kill('SIGTERM')
     await mail.quits()
-    console.log('ok - page dies: stopped by a SIGTERM with a message waiting, it asked nothing, and the message is open again at the next start')
+    assert.equal(mail.said('Quitting: 1 waiting message kept'), 1, 'the log says how many')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    // Its page dying under the question: nothing is left to ask, and Mail quits.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(quitAsking)
+    await until(() => mail.main('quitAsked.length === 1'), 'the question')
+    await pause(500)
+    await mail.die()
+    await mail.quits()
+    assert.equal(mail.said('Loading the page again'), 0, 'no page loaded for a window about to go')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.main(`require('electron').dialog.showMessageBox = async () => ({ response: 1 }); void require('electron').app.quit()`)
+    await mail.quits()
+    console.log('ok - page dies: stopped by a SIGTERM with a message waiting, it asked nothing, or closed the question already asked, and the message is open again at the next start')
 
     // 6. An invitation, which is no draft.
     const before = (await sent()).length

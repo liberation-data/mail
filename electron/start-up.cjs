@@ -384,6 +384,17 @@ function bringForward({ page, shown = false, splash }, reopen, recover = () => {
 }
 
 /**
+ * Before a question is asked on Mail's window: restored if minimized, shown if hidden (a Mac's app too, Cmd+H). There a
+ * question is part of its window, so on one not seen nobody would see it, and Quit from the dock would seem to do nothing.
+ */
+function toBeSeen(win, app) {
+  if (win.isMinimized()) win.restore();
+  if (win.isVisible()) return;
+  app.show?.(); // A Mac's only.
+  win.show();
+}
+
+/**
  * Who draws the top of Mail's window on a platform. On Linux no title bar of the system's: the page's menu bar is the
  * frame, dragging the window and drawing its controls through mailNative.window, and the system keeps the shadow,
  * corners and resizing edges. A Mac draws its own controls over the page's first row, which keeps clear of them and
@@ -419,6 +430,7 @@ module.exports = {
   splashPosition,
   splashUrl,
   startUp,
+  toBeSeen,
   watchSplash,
   windowBar,
 };

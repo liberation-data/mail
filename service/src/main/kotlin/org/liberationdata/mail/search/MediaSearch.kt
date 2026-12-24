@@ -35,7 +35,7 @@ enum class MediaKind(val id: String) {
 }
 
 class MediaSearch(private val store: MailStore, private val batch: Int = 500, private val scan: Int = 10_000) {
-    /** A file found, with its thread (for the app to open). */
+    /** A file found, what [MailStore.filesBySpan] reads of it, with its thread (for the app to open). */
     data class Found(val file: AttachmentNode, val thread: ThreadNode)
 
     /** A page of files found, newest first; [next] is where the next page starts, null when there are no more. */
@@ -43,8 +43,9 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
 
     /**
      * The newest [limit] files of [accounts] of [kind] that hold every word of [query], after [after] when given. The
-     * listed files are read newest first a batch at a time until a page is found or none are left: those of threads
-     * outside Media (the Trash, Spam) and of messages in the Trash or Spam are passed, as the grid never shows them.
+     * listed files are read newest first, what names, dates and kinds each and no more ([MailStore.filesBySpan]), and looked
+     * at a batch at a time until a page is found or none are left: those of threads outside Media (the Trash, Spam) and
+     * of messages in the Trash or Spam are passed, as the grid never shows them.
      * At most [scan] files are read for one page, so a rare word doesn't read a whole mailbox in one request: the page
      * then holds fewer (perhaps none), and [Page.next] is where reading goes on.
      */
@@ -53,12 +54,8 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
         val found = mutableListOf<Found>()
         var cursor = after
         var read = 0
-        while (true) {
-            if (read >= scan) return Page(found, cursor)
-            val asked = minOf(batch, scan - read)
-            val files = store.listedFiles(accounts, cursor, asked)
+        for (files in store.filesBySpan(accounts, null, null, scan, before = after).chunked(batch)) {
             read += files.size
-            if (files.isEmpty()) return Page(found, null)
             val kinds = files.filter { kind == MediaKind.ALL || MediaKind.ofFile(it.mimeType, it.name) == kind }
             val ofKind = kinds.mapTo(HashSet()) { it.id }
             val messages = store.messages(kinds.map { it.messageId }.distinct()).associateBy { it.id }
@@ -79,8 +76,8 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
                 found += Found(a, t)
                 if (found.size == limit) return Page(found, cursor)
             }
-            if (files.size < asked) return Page(found, null)
         }
+        return Page(found, if (read < scan) null else cursor)
     }
 
     companion object {

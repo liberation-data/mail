@@ -5,19 +5,23 @@ import { describe, expect, it, vi } from 'vitest'
 import guard from './outbox-guard.cjs'
 const { createOutboxGuard, keptUnsaid, outboxQuestion } = guard
 
+/** True to go ahead: nothing to ask, or the person chose to. */
+const mayLeave = async (guard, leaving) => !guard.asks(leaving) || guard.ask(leaving)
+
 describe('leaving with messages in the Outbox', () => {
-  it('goes ahead when nothing waits, without asking', () => {
+  it('goes ahead when nothing waits, without asking', async () => {
     const ask = vi.fn()
-    expect(createOutboxGuard(ask).mayLeave('quit')).toBe(true)
+    expect(await mayLeave(createOutboxGuard(ask), { how: 'quit' })).toBe(true)
     expect(ask).not.toHaveBeenCalled()
   })
 
-  it('asks while something waits, with Cancel the default, and stays on Cancel', () => {
+  it('asks while something waits, with Cancel the default, and stays on Cancel', async () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(2)
-    expect(g.mayLeave('quit')).toBe(false)
-    expect(ask).toHaveBeenCalledWith(outboxQuestion(2, 'quit'))
+    expect(await mayLeave(g, leaving)).toBe(false)
+    expect(ask).toHaveBeenCalledWith(outboxQuestion(2, 'quit'), undefined)
     const q = outboxQuestion(2, 'quit')
     expect(q.buttons[q.defaultId]).toBe('Cancel')
     expect(q.cancelId).toBe(q.defaultId)
@@ -28,36 +32,70 @@ describe('leaving with messages in the Outbox', () => {
     expect(outboxQuestion(2, 'close').detail).toBe("If you close Mail now, they won't be sent. Open the Outbox to see what they wait for.")
   })
 
-  it('leaves on Quit anyway, and asks only once on the way out', () => {
+  it('leaves on Quit anyway, and asks only once on the way out', async () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(1)
-    expect(g.mayLeave('quit')).toBe(true)
-    expect(g.mayLeave('close')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(await mayLeave(g, { ...leaving, how: 'close' })).toBe(true)
     expect(ask).toHaveBeenCalledTimes(1)
   })
 
-  it('asks again once the Outbox has emptied and filled since', () => {
+  it('takes a yes for what the question said: not for one sent while it was open (#539)', async () => {
+    const g = createOutboxGuard(async () => (g.report(2), 1))
+    const leaving = { how: 'quit' }
+    g.report(1)
+    expect(await g.ask(leaving)).toBe(true)
+    expect(g.asks(leaving)).toBe(true)
+    g.report(3)
+    const other = createOutboxGuard(async () => (other.report(1), 1))
+    other.report(2)
+    expect(await other.ask(leaving)).toBe(true)
+    expect(other.asks(leaving)).toBe(false)
+  })
+
+  it('a question closed meanwhile was not answered, whatever button that gives', async () => {
+    const closed = new AbortController()
+    const g = createOutboxGuard(async () => (closed.abort(), 1))
+    const leaving = { how: 'quit' }
+    g.report(1)
+    expect(await g.ask(leaving, closed.signal)).toBe(false)
+    expect(g.asks(leaving)).toBe(true)
+  })
+
+  it('takes no answer given for one leaving for another', async () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
     g.report(1)
-    g.mayLeave('close')
-    g.report(0)
-    g.report(1)
-    g.mayLeave('close')
+    await mayLeave(g, { how: 'quit' })
+    await mayLeave(g, { how: 'quit' })
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
-  it('asks again about one sent after the person chose to leave the others, not as those go', () => {
+  it('asks again once the Outbox has emptied and filled since', async () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
-    g.report(2)
-    g.mayLeave('quit')
+    const leaving = { how: 'close' }
     g.report(1)
-    g.mayLeave('quit')
+    await mayLeave(g, leaving)
+    g.report(0)
+    g.report(1)
+    await mayLeave(g, leaving)
+    expect(ask).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks again about one sent after the person chose to leave the others, not as those go', async () => {
+    const ask = vi.fn(() => 1)
+    const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
+    g.report(2)
+    await mayLeave(g, leaving)
+    g.report(1)
+    await mayLeave(g, leaving)
     expect(ask).toHaveBeenCalledTimes(1)
     g.report(2)
-    g.mayLeave('quit')
+    await mayLeave(g, leaving)
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
@@ -70,52 +108,56 @@ describe('leaving with messages in the Outbox', () => {
     expect(g.waiting()).toBe(false)
   })
 
-  it("ignores a count that isn't a whole number", () => {
+  it("ignores a count that isn't a whole number", async () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     for (const bad of [-1, 1.5, '3', null, 1e9]) {
       g.report(bad)
       g.report(0, bad)
     }
-    expect(g.mayLeave('quit')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
   })
 
-  it('asks about a draft too large to save, which nothing keeps, and both in one question (#454)', () => {
+  it('asks about a draft too large to save, which nothing keeps, and both in one question (#454)', async () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(0, 1)
     expect(g.waiting()).toBe(true)
-    expect(g.mayLeave('quit')).toBe(false)
-    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 1))
+    expect(await mayLeave(g, leaving)).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(0, 'quit', 1), undefined)
     g.report(2, 1)
-    expect(g.mayLeave('close')).toBe(false)
-    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(2, 'close', 1))
+    expect(await mayLeave(g, { ...leaving, how: 'close' })).toBe(false)
+    expect(ask).toHaveBeenLastCalledWith(outboxQuestion(2, 'close', 1), undefined)
     g.report(0, 0)
     expect(g.waiting()).toBe(false)
-    expect(g.mayLeave('quit')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
   })
 
-  it('asks again about a draft found too large as the drafts are saved, not about one agreed to', () => {
+  it('asks again about a draft found too large as the drafts are saved, not about one agreed to', async () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(1, 0)
-    expect(g.mayLeave('quit')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
     g.report(1, 1)
-    expect(g.mayLeave('quit')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
     expect(ask).toHaveBeenCalledTimes(2)
     // The message goes meanwhile: the draft was agreed to.
     g.report(0, 1)
-    expect(g.mayLeave('quit')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
-  it('forgets drafts too large with their page', () => {
+  it('forgets drafts too large with their page', async () => {
     for (const end of ['gone', 'reset']) {
       const ask = vi.fn(() => 0)
       const g = createOutboxGuard(ask)
+      const leaving = { how: 'quit' }
       g.report(0, 1)
       g[end]()
-      expect(g.mayLeave('quit')).toBe(true)
+      expect(await mayLeave(g, leaving)).toBe(true)
       expect(g.lost).toBe(0)
       expect(ask).not.toHaveBeenCalled()
     }
@@ -145,13 +187,14 @@ describe('leaving with messages in the Outbox', () => {
     expect(outboxQuestion(3, 'quit').detail).toContain("they won't be sent")
   })
 
-  it('never asks once the page has died, and says how many messages waited there, across deaths, once', () => {
+  it('never asks once the page has died, and says how many messages waited there, across deaths, once', async () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(2)
     expect(g.gone()).toEqual({ kept: 2, notKept: 0 })
-    expect(g.mayLeave('quit')).toBe(true)
-    expect(g.mayLeave('close')).toBe(true)
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(await mayLeave(g, { ...leaving, how: 'close' })).toBe(true)
     expect(ask).not.toHaveBeenCalled()
     expect(g.waiting()).toBe(false)
     g.report(1)
@@ -213,14 +256,15 @@ describe('leaving with messages in the Outbox', () => {
     expect(g.lost).toBe(0)
   })
 
-  it('asks again for what the page loaded again puts in its Outbox, whatever was answered before', () => {
+  it('asks again for what the page loaded again puts in its Outbox, whatever was answered before', async () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(1)
-    g.mayLeave('quit')
+    await mayLeave(g, leaving)
     g.gone()
     g.report(1)
-    g.mayLeave('quit')
+    await mayLeave(g, leaving)
     expect(ask).toHaveBeenCalledTimes(2)
   })
 })
@@ -229,69 +273,69 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
   const outside = (answer, ...report) => {
     const ask = vi.fn(() => answer)
     const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
     g.report(...report)
-    g.fromOutside()
-    return { ask, g }
+    leaving.outside = true
+    return { ask, g, leaving }
   }
 
-  it('asks nothing while each is a draft, and tells how many it leaves', () => {
-    const { ask, g } = outside(0, 2)
-    expect(g.mayLeave('quit')).toBe(true)
-    expect(g.mayLeave('close')).toBe(true)
+  it('asks nothing while each is a draft, and tells how many it leaves', async () => {
+    const { ask, g, leaving } = outside(0, 2)
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(await mayLeave(g, { ...leaving, how: 'close' })).toBe(true)
     expect(ask).not.toHaveBeenCalled()
-    expect(g.leftUnasked).toEqual({ count: 2, toSay: 2 })
+    expect(g.leftUnasked(leaving)).toEqual({ count: 2, toSay: 2 })
   })
 
-  it('asks about a draft too large to save, and about a message kept nowhere', () => {
+  it('asks about a draft too large to save, and about a message kept nowhere', async () => {
     for (const report of [[0, 1], [2, 1], [2, 0, 1]]) {
-      const { ask, g } = outside(1, ...report)
-      expect(g.mayLeave('quit')).toBe(true)
+      const { ask, g, leaving } = outside(1, ...report)
+      expect(await mayLeave(g, leaving)).toBe(true)
       expect(ask).toHaveBeenCalledTimes(1)
-      expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
+      expect(g.leftUnasked(leaving)).toEqual({ count: 0, toSay: 0 })
     }
   })
 
-  it('called off, the next quit is the person’s, and asks', () => {
-    const { ask, g } = outside(0, 1, 1)
-    expect(g.mayLeave('quit')).toBe(false)
+  it('called off, the next quit is the person’s, and asks', async () => {
+    const { ask, g, leaving } = outside(0, 1, 1)
+    expect(await mayLeave(g, leaving)).toBe(false)
     g.report(1)
-    expect(g.mayLeave('quit')).toBe(false)
+    const next = { how: 'quit', outside: false }
+    expect(await mayLeave(g, next)).toBe(false)
     expect(ask).toHaveBeenCalledTimes(2)
-    expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
+    expect(g.leftUnasked(next)).toEqual({ count: 0, toSay: 0 })
   })
 
-  it('counts those of a page that died first, and those left before that no page has said yet', () => {
+  it('counts those of a page that died first, and those left before that no page has said yet', async () => {
     const g = createOutboxGuard(() => 0)
+    const leaving = { how: 'quit', outside: true }
     g.report(1)
     g.gone()
-    g.fromOutside()
-    expect(g.mayLeave('quit')).toBe(true)
-    expect(g.leftUnasked).toEqual({ count: 1, toSay: 1 })
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(g.leftUnasked(leaving)).toEqual({ count: 1, toSay: 1 })
     // Not one kept nowhere: it went with the page.
     const mixed = createOutboxGuard(() => 0)
     mixed.report(2, 0, 1)
     expect(mixed.gone()).toEqual({ kept: 1, notKept: 1 })
-    mixed.fromOutside()
-    expect(mixed.leftUnasked).toEqual({ count: 1, toSay: 1 })
+    expect(mixed.leftUnasked(leaving)).toEqual({ count: 1, toSay: 1 })
     const again = createOutboxGuard(() => 0, { before: 2 })
     again.report(1)
-    again.fromOutside()
-    expect(again.leftUnasked).toEqual({ count: 3, toSay: 3 })
+    expect(again.leftUnasked(leaving)).toEqual({ count: 3, toSay: 3 })
   })
 
-  it('counts one the page keeps itself once, before its page dies, after, and back in the next, and never says it is open again (#512)', () => {
+  it('counts one the page keeps itself once, before its page dies, after, and back in the next, and never says it is open again (#512)', async () => {
     const g = createOutboxGuard(() => 0)
+    const leaving = { how: 'quit', outside: true }
     g.report(2, 0, 0, 1)
-    g.fromOutside()
-    expect(g.mayLeave('quit')).toBe(true)
-    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    expect(await mayLeave(g, leaving)).toBe(true)
+    expect(g.leftUnasked(leaving)).toEqual({ count: 2, toSay: 1 })
     expect(g.gone()).toEqual({ kept: 2, notKept: 0 })
     expect(g.lost).toBe(2)
-    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    expect(g.leftUnasked(leaving)).toEqual({ count: 2, toSay: 1 })
     g.report(1, 0, 0, 1)
-    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    expect(g.leftUnasked(leaving)).toEqual({ count: 2, toSay: 1 })
     expect(g.takeLost()).toBe(1)
-    expect(g.leftUnasked).toEqual({ count: 1, toSay: 0 })
+    expect(g.leftUnasked(leaving)).toEqual({ count: 1, toSay: 0 })
   })
 
   it('one back in the Outbox doesn’t take the word of those told and still open (#512)', () => {
@@ -308,11 +352,12 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(g.takeLost()).toBe(0)
   })
 
-  it('leaves nothing to say after a quit that asked', () => {
+  it('leaves nothing to say after a quit that asked', async () => {
     const g = createOutboxGuard(() => 1)
+    const leaving = { how: 'quit' }
     g.report(2)
-    g.mayLeave('quit')
-    expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
+    await mayLeave(g, leaving)
+    expect(g.leftUnasked(leaving)).toEqual({ count: 0, toSay: 0 })
   })
 
   it('says at the next start how many were left, once', () => {
