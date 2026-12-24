@@ -1,5 +1,6 @@
 package org.liberationdata.mail
 
+import org.liberationdata.mail.pictures.DomainIcons
 import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.HttpCrlFetcher
 import org.liberationdata.mail.pictures.HttpsMarkFetcher
@@ -158,7 +159,7 @@ fun main(args: Array<String>) {
                 pictureDns = SystemTxtResolver(),
                 pictureMarks = HttpsMarkFetcher(),
                 pictureCrls = HttpCrlFetcher(),
-                pictureSources = listOf(Gravatar()),
+                pictureSources = listOf(Gravatar(), DomainIcons()),
                 files = files,
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },

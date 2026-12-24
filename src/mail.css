@@ -732,6 +732,16 @@ textarea {
   outline-offset: -1px;
 }
 
+/* The icon of the sender's domain, not of them and not verified: small, in the middle of a white circle, where a logo
+   fills its own. */
+.avatar-picture[data-icon] {
+  box-sizing: border-box;
+  padding: 20%;
+  object-fit: contain;
+  /* Its corners aren't rounded with the circle's. */
+  overflow: visible;
+}
+
 /* ---- Reader ---- */
 
 /* Light reads in layers (desk#391): the messages, white cards, stand on the recessed ground, under a header band with the

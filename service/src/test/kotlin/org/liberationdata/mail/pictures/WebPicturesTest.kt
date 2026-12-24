@@ -7,6 +7,7 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.PictureNode
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
@@ -40,7 +41,7 @@ class WebPicturesTest {
         override fun keyOf(sender: MailStore.Sender) = sender.email
         override fun fetch(key: String): Fetched { asked += key; return give(key) }
     }
-    private fun pictures(perRound: Int = 25) = WebPictures(store, files, source, { on.get() }, { setOf("ada@example.org") }, { now.get() }, perRound, log = {})
+    private fun pictures(perRound: Int = 25) = WebPictures(store, files, source, { on.get() }, { setOf("ada@example.org") }, clock = { now.get() }, perRound = perRound, log = {})
     private val web = pictures()
 
     init {
@@ -223,6 +224,123 @@ class WebPicturesTest {
         assertEquals(0, pictures().refresh(ada))
         assertEquals(emptyList(), store.webPictures(ada))
         assertNull(files.file(file))
+    }
+
+    @Test
+    fun `a domain's icon is asked for once, only where the source before has no picture, and shows on all its mail`() {
+        for (d in listOf("news.example.net", "shop.example.net", "gmail.com")) lookedUp(d)
+        mail("m1", "cy@news.example.net")
+        mail("m2", "jo@shop.example.net")
+        mail("m3", "friend@gmail.com")
+        val icons = object : PictureSource {
+            override val name = "icons"
+            override val icon = true
+            override fun keyOf(sender: MailStore.Sender) = DomainIcons().keyOf(sender)
+            override fun fetch(key: String): Fetched { asked += "icon $key"; return Fetched.Got(png(32, 32)) }
+        }
+        val after = WebPictures(store, files, icons, { on.get() }, after = web, clock = { now.get() }, log = {})
+        assertEquals(0, after.refresh(ada), "nobody has been asked about before it")
+        assertEquals(3, web.refresh(ada))
+        asked.clear()
+        assertEquals(0, after.refresh(ada), "each has a picture of their own")
+        web.forgetAll()
+        give = { if (it.startsWith("cy")) Fetched.Got(png(9, 9)) else Fetched.Refused }
+        web.refresh(ada)
+        asked.clear()
+        val told = mutableSetOf<String>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.CONTENT) told += ids }
+        now.addAndGet(WebPictures.SETTLED_MILLIS)
+        assertEquals(1, after.refresh(ada))
+        assertEquals(listOf("icon example.net"), asked)
+        assertEquals(setOf(Ids.thread(ada, "tm1"), Ids.thread(ada, "tm2")), told)
+        told.clear()
+        after.forgetAll()
+        assertEquals(setOf(Ids.thread(ada, "tm1"), Ids.thread(ada, "tm2")), told)
+        assertEquals(listOf("test"), store.webPictures(ada).map { it.source }.distinct())
+    }
+
+    @Test
+    fun `the next source is asked only about those the one before has answered it has no picture for`() {
+        for (i in 1..5) {
+            lookedUp("d$i.example")
+            mail("m$i", "cy@d$i.example", at = now.get() - i * 1000)
+        }
+        val icons = mutableListOf<String>()
+        val second = object : PictureSource {
+            override val name = "icons"
+            override val icon = true
+            override fun keyOf(sender: MailStore.Sender) = sender.domain
+            override fun fetch(key: String): Fetched { icons += key; return Fetched.Refused }
+        }
+        val first = pictures(perRound = 2)
+        val after = WebPictures(store, files, second, { on.get() }, after = first, clock = { now.get() }, log = {})
+        fun round() { first.refresh(ada); after.refresh(ada) }
+        give = { Fetched.Refused }
+        round()
+        assertEquals(listOf("d1.example", "d2.example"), icons)
+        // One it doesn't answer about: not known to have none.
+        give = { if (it == "cy@d4.example") Fetched.Failed else Fetched.Refused }
+        round()
+        assertEquals(listOf("d1.example", "d2.example", "d3.example"), icons)
+        now.addAndGet(WebPictures.FAILED_MILLIS)
+        repeat(3) { round() }
+        assertEquals(listOf("d1.example", "d2.example", "d3.example", "d5.example"), icons)
+        give = { Fetched.Refused }
+        now.addAndGet(WebPictures.KEY_FAILED_MILLIS)
+        repeat(3) { round() }
+        assertEquals("d4.example", icons.last())
+        assertEquals(5, icons.size)
+    }
+
+    @Test
+    fun `the next source looks through all recent mail for as long as the one before is still asking`() {
+        // The newest has a picture, the other, from days ago, has none.
+        for ((i, days) in listOf(0, 10).withIndex()) {
+            lookedUp("d$i.example")
+            mail("m$i", "cy@d$i.example", at = now.get() - days * 24 * 3600_000L - 1000)
+        }
+        give = { if (it == "cy@d0.example") Fetched.Got(png(9, 9)) else Fetched.Refused }
+        val icons = mutableListOf<String>()
+        val second = object : PictureSource {
+            override val name = "icons"
+            override fun keyOf(sender: MailStore.Sender) = sender.domain
+            override fun fetch(key: String): Fetched { icons += key; return Fetched.Refused }
+        }
+        val first = pictures(perRound = 1)
+        val after = WebPictures(store, files, second, { on.get() }, after = first, clock = { now.get() }, log = {})
+        repeat(2) { first.refresh(ada); after.refresh(ada) }
+        assertEquals(listOf("d1.example"), icons)
+    }
+
+    @Test
+    fun `turning it off with many icons kept takes no long time`() {
+        val many = 1500
+        store.saveFetched(ada, (1..many).map { Mapping.parse(ada, GmailMessage("m$it", "t$it", listOf("INBOX"), "s", now.get() - it, 1, "text/plain", mapOf("from" to "cy@news.d$it.com"), authResults = "mx.google.com; dmarc=pass header.from=news.d$it.com")) })
+        val icons = WebPictures(store, files, DomainIcons(connect = { _, _ -> error("never asked") }), { on.get() }, clock = { now.get() }, log = {})
+        for (i in 1..many) store.saveWebPicture(WebPictureNode(WebPictureNode.idOf(ada, DomainIcons.NAME, "d$i.com"), ada, DomainIcons.NAME, "d$i.com", "a".repeat(64), "pictures/none$i.jpg", 1, Long.MAX_VALUE))
+        val told = mutableSetOf<String>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.CONTENT) told += ids }
+        val from = System.nanoTime()
+        icons.forgetAll()
+        val took = (System.nanoTime() - from) / 1_000_000
+        println("forgot $many icons in $took ms")
+        assertTrue(took < 15_000, "$took ms")
+        assertEquals(many, told.size)
+    }
+
+    @Test
+    fun `two accounts' rounds at once ask about a sender once`() {
+        for (a in listOf(ada, bob)) {
+            lookedUp("example.net", a)
+            mail("m1", "cy@example.net", a)
+        }
+        var other = -1
+        give = { if (other < 0) { other = 0; other = web.refresh(bob) }; Fetched.Got(png(9, 9)) }
+        assertEquals(1, web.refresh(ada))
+        assertEquals(0, other)
+        assertEquals(1, web.refresh(bob))
+        assertEquals(listOf("cy@example.net"), asked)
+        assertEquals(1, store.webPictures(bob).size)
     }
 
     @Test

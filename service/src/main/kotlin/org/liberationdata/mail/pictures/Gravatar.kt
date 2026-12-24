@@ -20,7 +20,7 @@ class Gravatar(
     tls: SSLSocketFactory = PinnedGet.SYSTEM_TLS,
 ) : PictureSource {
     private val get = PinnedGet(
-        accept = "image/jpeg, image/png, image/webp, image/gif", MAX_BYTES, Duration.ofSeconds(5), addresses, connect, tls,
+        accept = "image/jpeg, image/png, image/webp, image/gif", MAX_BYTES, Duration.ofSeconds(5), addresses, connect, tls, known = true,
         redirect = { _, to -> itsOwn(to) },
     )
 

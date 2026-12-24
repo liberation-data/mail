@@ -91,6 +91,22 @@ object Thumbnailer {
         ImageIO.createImageInputStream(bytes.inputStream())?.use { decoded(it, size) }?.let { oriented(it, orientationOf(bytes)) }?.let(::jpeg)
     }
 
+    /**
+     * The website's icon in [bytes] (an .ico, by [IconFile], or any picture Java reads) as a JPEG on white [size] px at
+     * most on its longest side; none for one that couldn't be made out: under 16 px, or white on white.
+     */
+    fun icon(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        val held = if (IconFile.isOne(bytes)) IconFile.largest(bytes) else null
+        val image = if (held == null || held.isPng) ImageIO.createImageInputStream((held?.bytes ?: bytes).inputStream())?.use { decoded(it, size) } else IconFile.bitmap(held.bytes)?.let { fit(it, size) }
+        image?.takeIf { max(it.width, it.height) >= 16 && shows(it) }?.let(::jpeg)
+    }
+
+    /** Whether at least one dot in fifty of [image], on white, can be told from it. */
+    private fun shows(image: BufferedImage): Boolean {
+        val dots = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        return dots.count { minOf(it shr 16 and 0xff, it shr 8 and 0xff, it and 0xff) < 215 } * 50 >= dots.size
+    }
+
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */
     fun pageCount(path: Path): Drawn<Pair<Int, Int>> = draw { pdf(path) { doc -> min(doc.numberOfPages, PAGES) to doc.numberOfPages } }
 

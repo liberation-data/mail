@@ -6,6 +6,7 @@ import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isDomainIcon } from './source'
 import { modelDoes } from './models'
 import type { ModelJob } from './models'
 import { plainPreview } from './plainPreview'
@@ -185,7 +186,8 @@ const subscribePictureLookups = (l: () => void) => {
 /**
  * A person's initials on their colour, or their picture (a sender's logo, from the service) in the same circle once it
  * has loaded: the initials stay until then, and if it never loads. The picture is only ever an <img>, which draws an SVG
- * without running anything in it. `name`: the name this message gives them, when it isn't their usual one.
+ * without running anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a
+ * verified logo, or for a picture of them. `name`: the name this message gives them, when it isn't their usual one.
  */
 export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
   const p = usePerson(id)
@@ -204,6 +206,7 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
           alt=""
           draggable={false}
           data-loaded={loaded === shown || undefined}
+          data-icon={isDomainIcon(shown) || undefined}
           onLoad={() => setLoaded(shown)}
           onError={() => setLoaded(null)}
         />

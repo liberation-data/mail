@@ -257,7 +257,7 @@ describe('the first look at what Mail does by default', () => {
   })
 
   describe('asking Gravatar for pictures (#482)', () => {
-    const gravatar = () => screen.findByRole('switch', { name: /^Ask Gravatar for pictures/ })
+    const gravatar = () => screen.findByRole('switch', { name: /^Ask Gravatar and DuckDuckGo for pictures/ })
     const kept = (body: object) => Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, pictureServices, ...body })
 
     it('shows on, and the service is told so only at Continue: until then it asks nothing', async () => {
