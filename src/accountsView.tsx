@@ -19,6 +19,7 @@ import {
   addImapAccount,
   appPasswordPage,
   cancelContacts,
+  COMPUTER_CONTACTS_HELP,
   contactsHelp,
   contactsPlace,
   contactsProblem,
@@ -41,6 +42,7 @@ import {
   signOut,
   suggestContacts,
   useAccounts,
+  useComputerContacts,
   usePreferences,
   wholeAddress,
   ZOHO_REGIONS,
@@ -646,7 +648,10 @@ export function ServiceAccountsSettings() {
             : 'Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.'}
         </p>
       </div>
-      {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
+      <div className="settings-rows accounts-every">
+        {accounts.accounts.length > 0 && <ComputerContactsSetting />}
+        {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
+      </div>
     </div>
   )
 }
@@ -683,12 +688,31 @@ function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly s
   )
 }
 
+/** People from this computer's own address books, suggested for every account; nothing where it has none. */
+function ComputerContactsSetting() {
+  const [contacts, turn] = useComputerContacts()
+  const [error, setError] = useState<string | null>(null)
+  if (!contacts) return null
+  return (
+    <div>
+      <Toggle
+        checked={contacts.on}
+        onChange={(on: boolean) => void turn(on).then(setError)}
+        label="Suggest people from this computer’s contacts"
+        description={COMPUTER_CONTACTS_HELP}
+      />
+      {contacts.on && contacts.failing && <p className="signin-status">Mail can’t read all of this computer’s contacts at the moment and will try again later. People it read before are still suggested.</p>}
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </div>
+  )
+}
+
 /** Mark my own replies from my other accounts as read: the service does it as mail arrives. */
 function OwnRepliesSetting({ preferences: [prefs, save] }: { readonly preferences: PreferencesState }) {
   const [error, setError] = useState<string | null>(null)
   if (!prefs) return null
   return (
-    <div className="account-own-replies">
+    <div>
       <Toggle
         checked={prefs.ownRepliesRead}
         onChange={(on: boolean) => void save({ ownRepliesRead: on }).then(setError)}

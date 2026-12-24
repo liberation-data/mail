@@ -50,8 +50,7 @@ class AddressBooks(
         fun people(): List<Contact> {
             val before = people
             if (made && before != null) return before
-            val now = kept.books.values.flatMap { it.cards.values }.mapNotNull { it.card }.filter { it.emails.isNotEmpty() }
-                .map { Contact(listOfNotNull(it.name), it.emails, aliases = it.aliases, saved = true) }
+            val now = kept.books.values.flatMap { it.cards.values }.mapNotNull { it.card }.filter { it.emails.isNotEmpty() }.map(Card::contact)
             made = true
             return (if (now == before) before else now).also { people = it }
         }

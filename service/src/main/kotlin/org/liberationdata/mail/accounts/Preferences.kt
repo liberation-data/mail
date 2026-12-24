@@ -41,12 +41,22 @@ data class PreferenceValues(
     val contactsOff: Set<String> = emptySet(),
     /** The same switch where it is off until someone turns it on, as it takes a permission of its own: the Google accounts it is on for. */
     val contactsOn: Set<String> = emptySet(),
+    /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
+    val computerContacts: Boolean? = null,
 ) {
+    /** The same, with its default. */
+    fun wantsComputerContacts(): Boolean = computerContacts ?: COMPUTER_CONTACTS
+
     /** What the API shows and the app sets: not the service's own bookkeeping. */
     fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups)
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT
+
+    companion object {
+        /** Whether this computer's contacts are read before anyone has set it. */
+        const val COMPUTER_CONTACTS = true
+    }
 }
 
 /** [PreferenceValues] in a file beside accounts.json (null: kept in memory only, as in tests); a damaged file reads as defaults. */

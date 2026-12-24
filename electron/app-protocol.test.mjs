@@ -152,10 +152,12 @@ describe('appHandler', () => {
     expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/preferences`, { method: 'PUT', body: '{"ownRepliesRead":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
-    for (const [path, method] of [['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+    expect((await handle(new Request(`${ORIGIN}/api/contacts/computer`, { method: 'PUT', body: '{"on":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
+    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
   it('names or signs out of an account with the secret; a sign-in starts only in the app, never from the page', async () => {
