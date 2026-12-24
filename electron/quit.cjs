@@ -121,7 +121,8 @@ async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logEr
   } catch (error) {
     logError('The update could not be made ready:', error);
     // The person agreed to lose messages for a restart that isn't coming: asked again at the next quit.
-    stay();
+    // Not while Mail quits anyway, for another reason: what was decided for that holds.
+    if (!quitting.underway) stay();
     return 'failed';
   }
   if (quitting.stays !== stays) return 'stayed';
@@ -164,11 +165,15 @@ function printsToNobody(streams = [process.stdout, process.stderr]) {
  * is ready (`on`: process.on), so after Electron's own, which they replace. A signal while Mail quits is logged and
  * nothing more: it doesn't quit again (quitThen's install would go at once, as before-quit no longer stops anything
  * then), nor go at once, which would lose what quitting is there to keep. Quitting is bounded (the page's answer, then
- * GONE_MS); whoever can't wait has SIGKILL. A quit called off (Cancel at the Outbox's question) is quit again by the next.
+ * GONE_MS); whoever can't wait has SIGKILL. Messages waiting in the Outbox are drafts, open again at the next start, so it
+ * asks only about what would be lost (outbox-guard.cjs fromOutside, #494). A quit called off (Cancel at that question) is
+ * quit again by the next.
  */
-function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
+function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, outside = () => {}, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
   for (const signal of signals) {
     on(signal, () => {
+      // Of a quit already begun too: what it still asks, nobody may be there to answer.
+      outside();
       if (underway()) return log(`${signal}: already quitting`);
       log(`${signal}: quitting`);
       quit();

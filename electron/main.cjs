@@ -9,7 +9,7 @@
 // guarded window) and Fornax4j Studio (main.cjs, server-start.cjs: a JVM backend told the app's pid, waited for,
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
-const { createOutboxGuard } = require('./outbox-guard.cjs');
+const { createOutboxGuard, keptUnsaid } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
@@ -581,14 +581,15 @@ function createWindow(url) {
     if (!mainShown()) return logError('The page stopped:', JSON.stringify(details));
     // What it held is gone with it: its Outbox (kept as drafts), a flush it was asked for, and a Mac's menus, which would
     // reach no one; the page loaded again publishes its own.
-    const waited = outboxGuard.gone();
+    const waited = outboxGuard.gone(); // { kept, notKept }
     draftFlush.gone();
     if (drawn.win === win) {
       drawn = { win: null, bar: null, inTextField: false };
       setMenu();
     }
     life.gone(details);
-    if (waited && !quitting) log(`Its Outbox held ${waited} message(s), kept as drafts`);
+    if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept as drafts`);
+    if (waited.notKept) logError(`Its Outbox held ${waited.notKept} message(s) kept nowhere else, which may not have been sent`);
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
 
@@ -758,15 +759,21 @@ let quitSaved = false;
 
 // Messages still in the page's Outbox, or drafts too large to save: closing the window or quitting asks first
 // (outbox-guard.cjs).
-const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options));
-ipcMain.on('mail:outbox', (event, count, drafts) => {
+const unsaid = keptUnsaid(path.join(app.getPath('userData'), 'kept-messages'), { logError });
+const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options), { before: unsaid.get() });
+ipcMain.on('mail:outbox', (event, count, drafts, notDrafts) => {
   if (!fromPage(event)) return;
-  outboxGuard.report(count, drafts);
+  outboxGuard.report(count, drafts, notDrafts);
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
   if (event.sender === mainWindow?.webContents) pageLife?.up();
 });
-// The page loaded again after one that died: how many messages waited in that one's Outbox, told once.
-ipcMain.handle('mail:lost-outbox', event => (fromPage(event) ? outboxGuard.takeLost() : 0));
+// The page loaded again after one that died, or after a quit from outside: how many messages waited in that one's Outbox, told once.
+ipcMain.handle('mail:lost-outbox', event => {
+  // Not to a page about to go, which nobody will read it in: what a quit from outside left is said by the next start.
+  if (!fromPage(event) || quit.underway) return 0;
+  unsaid.set(0);
+  return outboxGuard.takeLost();
+});
 ipcMain.on('mail:lost-still-open', (event, count) => fromPage(event) && outboxGuard.stillOpen(count));
 
 let drawn = { win: null, bar: null, inTextField: false };
@@ -935,7 +942,7 @@ app.whenReady().then(async () => {
   setMenu();
   updates = connectUpdates({ fromPage, send: tellUpdates, guard: outboxGuard, quitting: quit, log, logError });
   // Once ready, so after Electron's own handlers, which these replace (quit.cjs).
-  quitOnSignals({ underway: () => quit.underway, quit: () => app.quit(), log });
+  quitOnSignals({ underway: () => quit.underway, outside: () => outboxGuard.fromOutside(), quit: () => app.quit(), log });
   // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
   // build) nothing shows until Mail's window, and a failure is a dialog.
   await starts.begin(() => {
@@ -1014,6 +1021,11 @@ const quit = createQuit({
   },
   hide: () => mainWindow?.hide(),
   stopService: () => {
+    const left = outboxGuard.leftUnasked;
+    if (left) {
+      log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept as drafts`);
+      unsaid.set(left);
+    }
     devServer?.kill('SIGTERM');
     archiving?.stop();
     const running = service.owned ? service.child : null;
