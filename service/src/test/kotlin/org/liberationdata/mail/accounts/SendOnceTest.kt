@@ -1475,11 +1475,12 @@ class SendOnceTest {
         val home = home()
         val request = SendRequest(to = "tess@example.com", subject = "Invitation: Lunch", text = "Friday.", html = "<p>Friday.</p>", sendId = sendId)
         var handed = 0
-        fun once(outcomes: OnceOutbox.Outcomes, lost: Boolean) = OnceOutbox(object : Outbox {
+        fun once(outcomes: OnceOutbox.Outcomes, lost: Boolean, refused: Boolean = false) = OnceOutbox(object : Outbox {
             override fun send(account: String, request: SendRequest): String {
                 outcomes.leaving(account, request)
                 handed++
                 if (lost) throw SendUncertainException("the connection was lost")
+                if (refused) throw NotSentException("The server turned it down")
                 return "sent"
             }
         }, find = { _, _, _ -> Look() }, outcomes = outcomes)
@@ -1502,6 +1503,36 @@ class SendOnceTest {
             assertContains(from("b"), "Mail didn't find it in Sent")
             assertContains(from("a"), "It may have gone from ${Ids.emailOf("b")}: look in that account's Sent")
             assertEquals(1, handed)
+            // Sent again all the same from A, and turned down there: still only B's may have gone.
+            val left = store.sends(sendId).single { it.account == "a" }
+            assertTrue(runCatching { once(outcomes, lost = false, refused = true).send("a", again.copy(anyway = true)) }.isFailure)
+            assertContains(from("a"), "It may have gone from ${Ids.emailOf("b")}: look in that account's Sent")
+            // And again from B, whose own earlier try that was: looked for as far back.
+            assertTrue(runCatching { once(outcomes, lost = false, refused = true).send("b", again.copy(anyway = true)) }.isFailure)
+            assertContains(from("b"), "Mail didn't find it in Sent")
+            assertEquals(null to (left.since ?: left.at), store.sends(sendId).single { it.account == "b" }.let { it.wentFrom to it.since })
+            assertEquals(3, handed)
+        }
+    }
+
+    @Test
+    fun `one being sent now may go yet, so it isn't told as not sent (#516)`() {
+        val request = SendRequest(to = "tess@example.com", subject = "Lunch", text = "Friday.", html = "<p>Friday.</p>", sendId = sendId)
+        MailStore(home().resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "a", provider = "imap", email = "a@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val during = mutableListOf<Boolean>()
+            val once = OnceOutbox(object : Outbox {
+                override fun send(account: String, request: SendRequest): String {
+                    // Not handed over yet; Mail's window, opened anew, has asked again.
+                    during += outcomes.mayHaveGone(account, request.copy(retry = true))
+                    throw NotSentException("The server turned it down")
+                }
+            }, find = { _, _, _ -> Look() }, outcomes = outcomes)
+            assertTrue(runCatching { once.send("a", request) }.isFailure)
+            assertEquals(listOf(true), during)
+            // Turned down, it surely hasn't.
+            assertFalse(outcomes.mayHaveGone("a", request.copy(retry = true)))
         }
     }
 

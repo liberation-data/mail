@@ -420,10 +420,10 @@ class OnceOutbox(
 
         /**
          * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though it can't be
-         * sent now from [account] (null: none is signed in to). A retry of which nothing is kept may have (signing out
+         * sent now from [account] (null: none is signed in to). One going now may go yet. A retry of which nothing is kept may have (signing out
          * forgets); a first try surely hasn't, which is kept.
          */
-        fun mayHaveGone(account: String?, request: SendRequest): Boolean = try {
+        fun mayHaveGone(account: String?, request: SendRequest): Boolean = attempts.containsKey(request.sendId.orEmpty()) || try {
             val known = known(account.orEmpty(), request.sendId.orEmpty())
             if (known == null && !request.retry && account != null) notGone(account, request)
             if (known == null) request.retry else known.state != SendNode.BEGUN
@@ -435,9 +435,9 @@ class OnceOutbox(
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
 
-        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null, wentFrom: String? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since, wentFrom)
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
                 store?.saveSend(node, message)
@@ -462,11 +462,12 @@ class OnceOutbox(
         fun leaving(account: String, request: SendRequest) {
             try {
                 val kept = known(account, request.sendId.orEmpty())
-                val before = kept?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                // Its own earlier try, or one kept in its name, or in another's since it was signed out of ([forget]).
+                val before = kept?.takeIf { (it.account == account || it.wentFrom == account) && it.state == SendNode.LEFT }
                 // Nothing kept of an earlier try, which may have gone too: looked for as far back as that one.
                 val first = if (kept == null && request.retry) pressed(request) ?: (clock() - KEEP.toMillis()) else clock()
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first)
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first, wentFrom = before?.wentFrom?.takeIf { it != account })
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
