@@ -2148,7 +2148,7 @@ button.attached-open:focus-visible {
 /* The ranges and the sun, with the eagle over them; in a short window, where that would put its wing over the title, the eagle. */
 @media (min-height: 720px) {
   /* All of it in the window first run opens in: what there is to do fills the rest, with no empty band. */
-  .welcome .first-run-picture { block-size: min(475px, 54vh); }
+  .welcome .first-run-picture { block-size: min(475px, 56vh); }
   .welcome .first-run-picture img { object-position: center 85%; }
 }
 .welcome-body {
