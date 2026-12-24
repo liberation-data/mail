@@ -51,7 +51,7 @@ class ScaleIndexesTest {
     @Test
     fun `the newest mail and files, the unread and the flagged are found by indexes, never by all of an account's (#361)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
-            val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L)
+            val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L, "before" to "")
             store.searchesBy("MessageaccounttimeSpan", MailStore.MESSAGES_IN_SPANS, within, equalities = 4)
             store.searchesBy("AttachmentaccounttimeSpan", MailStore.FILES_IN_SPANS, within, equalities = 4)
             store.searchesBy("MessageaccounttimeSpan", MailStore.SENT_IN_SPANS, within, equalities = 4)
