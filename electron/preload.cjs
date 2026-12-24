@@ -9,6 +9,7 @@
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
 //   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
+//   zoom(what)      View's Zoom in ('in'), Zoom out ('out') and Actual size ('actual'): the whole page's size
 //   showLog()       shows the app's log file in the file manager
 //   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
@@ -88,6 +89,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     onSelect: listener => hear('mail:menu', listener),
   },
   quit: () => ipcRenderer.send('mail:quit'),
+  zoom: what => ipcRenderer.send('mail:zoom', String(what)),
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),

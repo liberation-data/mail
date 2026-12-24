@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, menuAction, useContextMenu, useDesk } from '@liberation-data/desk/react'
+import { Button, menuAction, useContextMenu, useDesk, useTextScale } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
 import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
-import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
+import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
@@ -74,9 +74,11 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
     }
   }
   const attached = useRef<Document | null>(null)
+  const scale = useTextScale()
   const loaded = () => {
-    fit()
     const d = frame.current?.contentDocument
+    if (d?.documentElement) setMailTextScale(d, scale)
+    fit()
     if (!d?.body || d === attached.current) return
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
@@ -93,7 +95,8 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
     }
   }
   // Fitted as soon as the page is parsed, not only at load, which waits for its pictures (whenParsed).
-  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc])
+  // And again at a new text size, which makes its text taller.
+  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc, scale])
   return (
     <>
       {remote && !images && (
