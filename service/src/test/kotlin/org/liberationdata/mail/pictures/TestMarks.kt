@@ -5,6 +5,7 @@ import java.net.URI
 import java.math.BigInteger
 import java.security.KeyPair
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.TrustAnchor
@@ -38,6 +39,11 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
     ))
     /** Every CRL URL asked for, in order. */
     val crlsFetched: MutableList<URI> = Collections.synchronizedList(mutableListOf())
+
+    private val logKeys = keys()
+
+    /** The one log this CA's mark certificates are in, unless a test says otherwise. */
+    val logs = CtLogs(listOf(logKeys.public))
 
     /** This CA's CRLs, as [served]; anything else isn't there. */
     fun crls(): Crls = Crls { url -> crlsFetched += url; served[url] ?: Fetched.Refused }
@@ -82,11 +88,16 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
         issuer: X509Certificate = intermediate,
         withRoot: Boolean = false,
         crl: String? = if (issuer === root) ROOT_CRL else INTER_CRL,
+        /** The SCTs in it: each as [Sct] says, by this CA's log unless it has its own. */
+        scts: List<Sct>? = listOf(Sct()),
+        /** Their list as it goes in the certificate, given as it should be. */
+        sctList: (ByteArray) -> ByteArray = { it },
     ): ByteArray {
         val issuerKeys = if (issuer === root) rootKeys else interKeys
         val leaf = cert(
             "Example Brand", issuer.subjectX500Principal.name.substringAfter("CN=").substringBefore(','), keys(), issuerKeys,
             ca = false, eku = eku, names = names, logotype = logotype, notBefore = notBefore, notAfter = notAfter, crl = crl,
+            scts = scts?.map { it.copy(log = it.log ?: logKeys) }, listed = sctList,
         )
         return pemOf(listOfNotNull(leaf, issuer.takeIf { it !== root }, root.takeIf { withRoot }))
     }
@@ -98,6 +109,9 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
         val leaf = cert("Example Brand", "Test Plain CA", keys(), plainKeys, ca = false, eku = listOf(MarkCertificates.BIMI_EKU), names = listOf("example.com"), logotype = logotype())
         return pemOf(listOf(leaf, plain))
     }
+
+    /** A log's signature that it has a certificate; each part can be made wrong. */
+    data class Sct(val log: KeyPair? = null, val at: Long = NOW - 1000, val version: Int = 0, val algorithm: Int = 0x0403, val otherIssuer: Boolean = false, val changed: Boolean = false, val extensions: ByteArray = ByteArray(0), val after: ByteArray = ByteArray(0))
 
     companion object {
         val NOT_BEFORE: Instant = Instant.parse("2026-01-01T00:00:00Z")
@@ -129,13 +143,13 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
             "-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(it.encoded) + "\n-----END CERTIFICATE-----\n"
         }.toByteArray()
 
-        private fun keys(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        fun keys(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
 
         private fun cert(
             subject: String, issuer: String, keys: KeyPair, signer: KeyPair, ca: Boolean,
             eku: List<String>? = null, names: List<String> = emptyList(), logotype: ByteArray? = null,
             notBefore: Instant = Instant.parse("2025-01-01T00:00:00Z"), notAfter: Instant = Instant.parse("2035-01-01T00:00:00Z"),
-            crl: String? = null,
+            crl: String? = null, scts: List<Sct>? = null, listed: (ByteArray) -> ByteArray = { it },
         ): X509Certificate {
             val alg = seq(oid("1.2.840.10045.4.3.2"))
             val exts = buildList {
@@ -146,9 +160,10 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
                 // CRL Distribution Points: one point, its full name one URI.
                 crl?.let { add(ext(Crls.CRL_DISTRIBUTION_POINTS, seq(seq(tlv(0xa0, tlv(0xa0, tlv(0x86, it.toByteArray()))))))) }
             }
-            val tbs = seq(
+            val number = serial.getAndIncrement()
+            fun signedPart(exts: List<ByteArray>) = seq(
                 tlv(0xa0, integer(BigInteger.TWO)),
-                integer(BigInteger.valueOf(serial.getAndIncrement())),
+                integer(BigInteger.valueOf(number)),
                 alg,
                 name(issuer),
                 seq(time(notBefore), time(notAfter)),
@@ -156,9 +171,25 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
                 keys.public.encoded,
                 tlv(0xa3, seq(*exts.toTypedArray())),
             )
+            // In the middle, as nothing says it comes last.
+            val tbs = signedPart(if (scts == null) exts else exts.take(2) + ext(CtLogs.SCT_LIST, octets(listed(sctList(scts, signedPart(exts), signer)))) + exts.drop(2))
             val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(signer.private); update(tbs) }.sign()
             val der = seq(tbs, alg, tlv(0x03, byteArrayOf(0) + sig))
             return CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream()) as X509Certificate
+        }
+
+        /** [b] after its length, in two bytes. */
+        fun block(b: ByteArray) = byteArrayOf((b.size shr 8).toByte(), b.size.toByte()) + b
+
+        /** A SignedCertificateTimestampList: [scts], each signed over [entry], the certificate without them. */
+        private fun sctList(scts: List<Sct>, entry: ByteArray, issuer: KeyPair): ByteArray {
+            fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b)
+            return block(scts.fold(ByteArray(0)) { all, s ->
+                val signed = CtLogs.signedPart(s.at, sha((if (s.otherIssuer) keys() else issuer).public.encoded), if (s.changed) entry + 0 else entry, s.extensions)
+                val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(s.log!!.private); update(signed) }.sign()
+                val time = java.nio.ByteBuffer.allocate(8).putLong(s.at).array()
+                all + block(byteArrayOf(s.version.toByte()) + sha(s.log!!.public.encoded) + time + block(s.extensions) + byteArrayOf((s.algorithm shr 8).toByte(), s.algorithm.toByte()) + block(sig) + s.after)
+            })
         }
 
         private fun issuingDistributionPoint(urls: List<String>, onlyCaCerts: Boolean): ByteArray {
@@ -190,7 +221,7 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
         private fun octets(b: ByteArray) = tlv(0x04, b)
         private fun integer(n: BigInteger) = tlv(0x02, n.toByteArray())
 
-        private fun oid(dotted: String): ByteArray {
+        fun oid(dotted: String): ByteArray {
             val parts = dotted.split('.').map { it.toLong() }
             val out = ByteArrayOutputStream()
             out.write((parts[0] * 40 + parts[1]).toInt())
