@@ -397,7 +397,7 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     // Against capture 55's 1192 px after 268 ms (swipeStress.dom.test.tsx), the hand moving all through the stall.
     expect(after([[15, 96], [11, 96], [62, 96], [8, 48], [450, 96], [11, 96], [11, 144]]).g.spent).toBeNull()
   })
-  // A stall's lost or merged steps don't lower the slowest since the commit, nor restart the stroke there (#514).
+  // A stall's lost or merged steps don't lower the slowest since the commit, though the stroke can restart there (#514).
   // A fast push of notches whose commit comes as it goes on, as capture 55's on a busy machine.
   const push = () => {
     const g = newGesture()

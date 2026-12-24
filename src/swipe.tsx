@@ -184,7 +184,7 @@ const REST_MS = 250
  * 3.9 to 8.3 (1152 px after 298 ms, 3897 after 470: capture 55, a busy machine). Read as a pause, capture 55's second
  * push (begun as the row went, so REACT_MS) became a stroke of its own at the batch, rose and took the next row: 33
  * carry-overs in its stress run (MAIL_SWIPE_STRESS=12), 16 of them commits; 14 and 6 with BATCH (10 and 4 with FLOOR_MS too), the rest where a stall
- * lost steps instead (the slowest yet, after it, started the stroke afresh: none since `Pace.gap`, #514). The step's size alone can't say it: fingers
+ * lost steps instead (the slowest yet, after it, lowered the floor: none since `Pace.gap`, #514). The step's size alone can't say it: fingers
  * at speed send 433-481 px in one step. Merged, steps lose their notch shape too, so MOVE_NOTCHES and "fingers again"
  * can't read them; nothing here guesses a batch's shape.
  */
