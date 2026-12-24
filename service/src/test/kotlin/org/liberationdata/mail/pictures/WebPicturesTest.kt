@@ -290,6 +290,26 @@ class WebPicturesTest {
     }
 
     @Test
+    fun `the next source looks through all recent mail for as long as the one before is still asking`() {
+        // The newest has a picture, the other, from days ago, has none.
+        for ((i, days) in listOf(0, 10).withIndex()) {
+            lookedUp("d$i.example")
+            mail("m$i", "cy@d$i.example", at = now.get() - days * 24 * 3600_000L - 1000)
+        }
+        give = { if (it == "cy@d0.example") Fetched.Got(png(9, 9)) else Fetched.Refused }
+        val icons = mutableListOf<String>()
+        val second = object : PictureSource {
+            override val name = "icons"
+            override fun keyOf(sender: MailStore.Sender) = sender.domain
+            override fun fetch(key: String): Fetched { icons += key; return Fetched.Refused }
+        }
+        val first = pictures(perRound = 1)
+        val after = WebPictures(store, files, second, { on.get() }, after = first, clock = { now.get() }, log = {})
+        repeat(2) { first.refresh(ada); after.refresh(ada) }
+        assertEquals(listOf("d1.example"), icons)
+    }
+
+    @Test
     fun `turning it off with many icons kept takes no long time`() {
         val many = 1500
         store.saveFetched(ada, (1..many).map { Mapping.parse(ada, GmailMessage("m$it", "t$it", listOf("INBOX"), "s", now.get() - it, 1, "text/plain", mapOf("from" to "cy@news.d$it.com"), authResults = "mx.google.com; dmarc=pass header.from=news.d$it.com")) })

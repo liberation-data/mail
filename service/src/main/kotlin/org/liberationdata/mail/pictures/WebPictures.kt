@@ -33,7 +33,7 @@ interface PictureSource {
  * never gets the real one's picture), once a sender in [KEPT_MILLIS] whether it has one or not, and only by the sync,
  * never as mail is opened, so when mail is read isn't told either.
  *
- * What comes is drawn again, small, by Mail ([Thumbnailer.small]) and only that is kept, so nothing a stranger made is
+ * What comes is drawn again, small, by Mail ([PictureSource.draw]) and only that is kept, so nothing a stranger made is
  * shown as it was. A source that doesn't answer is left alone for [FAILED_MILLIS]: a sender without a picture has
  * their initials.
  */

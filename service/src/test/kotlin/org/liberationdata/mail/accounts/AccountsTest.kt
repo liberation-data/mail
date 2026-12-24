@@ -105,6 +105,14 @@ class AccountsTest {
         assertNull(files.file(file))
         round()
         assertEquals(2, asked.size)
+
+        // Mail stopped as it was being turned off: what was left goes, though the person's other addresses aren't known.
+        accounts.setPictureLookups(true)
+        round()
+        assertEquals(1, kept().size)
+        accounts.preferences.update { it.copy(pictureServices = false, aliasesRead = emptySet()) }
+        round()
+        assertEquals(emptyList(), store.webPictures(ada))
     }
 
     @Test
