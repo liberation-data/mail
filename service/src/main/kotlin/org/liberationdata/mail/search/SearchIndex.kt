@@ -94,6 +94,13 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         }
     }
 
+    /**
+     * The matches with their times and nothing else of `doc`, from an index that holds only that (#421): `doc`'s own rows are
+     * wide with ids, and read from the disk for a common word they were most of the wait. SQLite keeps it with `doc`, but by
+     * itself takes the wide rows. Where it can't be made (the disk full, say), Mail starts all the same and searches by those.
+     */
+    private val times = "body JOIN doc ${if (runCatching { conn.createStatement().use { it.execute("CREATE INDEX IF NOT EXISTS doc_time ON doc (rowid, at)") } }.isSuccess) "INDEXED BY doc_time" else ""} ON doc.rowid = body.rowid"
+
     /** The highest row `doc` has had: SQLite gives a deleted last row's number to the next one, which a [Ranking] still held would take for its match. */
     private var lastRow = conn.createStatement().use { st -> st.executeQuery("SELECT coalesce(max(rowid), 0) FROM doc").use { it.next(); it.getLong(1) } }
 
@@ -267,9 +274,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         if (words.isEmpty()) return emptyList()
         // bm25() is lower for better; the hits are given as positive scores, best first.
         val sql = """
-            SELECT doc.mid, doc.tid, bm25(body, 3.0, 2.0, 1.0) AS s
-            FROM body JOIN doc ON doc.rowid = body.rowid
-            WHERE body MATCH ? AND $WITHIN ORDER BY s LIMIT ?
+            SELECT doc.mid, doc.tid, s
+            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $times WHERE body MATCH ? AND $WITHIN ORDER BY s, r LIMIT ?)
+            JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
         return conn.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
@@ -321,7 +328,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         if (words.isEmpty()) return Ranking { null }
         val sql = """
             SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0) / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
-            FROM body JOIN doc ON doc.rowid = body.rowid
+            FROM $times
             WHERE body MATCH ? AND $WITHIN ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
         var rows = LongArray(1024)
@@ -372,6 +379,6 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         /** The `user_version` of an index built in full, with messages' times (#285). */
         const val BUILT = 1
         /** Of the times asked for ([within]), or with none kept. */
-        const val WITHIN = "(doc.at IS NULL OR (doc.at >= ? AND doc.at < ?))"
+        const val WITHIN = "coalesce(doc.at >= ? AND doc.at < ?, 1)"
     }
 }
