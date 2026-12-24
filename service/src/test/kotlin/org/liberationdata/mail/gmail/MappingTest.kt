@@ -3,6 +3,7 @@ package org.liberationdata.mail.gmail
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MappingTest {
@@ -47,12 +48,27 @@ class MappingTest {
     }
 
     @Test
-    fun `mail is proven for its sender only when From names one`() {
+    fun `mail is proven for its sender only when From can be read one way only`() {
         fun from(from: String) = Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "s", 1, 1, "text/plain", mapOf("from" to from), authResults = "mx.google.com; dmarc=pass header.from=example.net")).node
         for (one in listOf("Jo <jo@example.net>", "=?utf-8?Q?cy=40example.net=2C?= <jo@example.net>", "\"cy@example.net,\" <jo@example.net>")) {
             assertEquals("jo@example.net" to "example.net", from(one).let { it.fromEmail to it.dmarcDomain }, one)
         }
         for (several in listOf("cy@example.net, jo@example.net", "cy@example.net, <jo@example.net>")) assertEquals("cy@example.net" to null, from(several).let { it.fromEmail to it.dmarcDomain }, several)
+        // One reading, but not of the sender shown.
+        assertNull(from("Jo <=?utf-8?Q?jo?=@example.net>").dmarcDomain)
+    }
+
+    @Test
+    fun `mail with two From headers is proven for nobody, though together they may read as one sender`() {
+        fun message(vararg froms: String) = GmailClient.parseMessage(jacksonObjectMapper().valueToTree(mapOf(
+            "id" to "m1", "threadId" to "t1", "labelIds" to listOf("INBOX"), "payload" to mapOf("headers" to
+                (listOf("Authentication-Results" to "mx.google.com; dmarc=pass header.from=example.net") + froms.map { "From" to it }).map { (n, v) -> mapOf("name" to n, "value" to v) }),
+        )))
+        fun proven(vararg froms: String) = Mapping.parse(acct, message(*froms)).node.dmarcDomain
+        assertEquals("example.net", proven("Jo <jo@example.net>"))
+        assertNull(proven("Jo <jo@example.net>", "Jo <jo@example.net>"))
+        assertNull(proven("Jo \"", "\" <jo@example.net>"))
+        assertNull(proven())
     }
 
     @Test

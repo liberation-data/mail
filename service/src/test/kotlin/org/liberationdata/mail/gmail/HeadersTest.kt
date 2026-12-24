@@ -2,7 +2,9 @@ package org.liberationdata.mail.gmail
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class HeadersTest {
     private fun a(email: String, name: String? = null) = Address(email, name)
@@ -54,16 +56,57 @@ class HeadersTest {
     }
 
     @Test
-    fun `one sender beyond doubt, or none`() {
+    fun `an address some program encoded too is read, though it is never one that could be read one way only`() {
+        val jo = "jo@example.net"
+        for ((from, name) in listOf(
+            "=?utf-8?Q?Jo_=3Cjo=40example.net=3E?=" to "Jo", "=?utf-8?Q?jo=40example.net?=" to null, "Jo <=?utf-8?Q?jo=40example.net?=>" to "Jo", "Jo <=?utf-8?Q?jo?=@example.net>" to "Jo",
+        )) {
+            assertEquals(listOf(a(jo, name)), Headers.addresses(from), from)
+            assertNotEquals(jo, Headers.soleAddress(from), from)
+        }
+        assertEquals(listOf(a("a@example.org"), a("b@example.org")), Headers.addresses("=?utf-8?Q?a=40example.org=2C_b=40example.org?="))
+    }
+
+    @Test
+    fun `an encoded word is one piece, whatever is in it as written`() {
+        for ((word, name) in listOf("Jo_(Work)" to "Jo (Work)", "Jo_\"Smith" to "Jo \"Smith", "Smith,Jo" to "Smith,Jo", "=27Jo=27" to "Jo", "a:b;c" to "a:b;c", "<cy@example.net>" to "<cy@example.net>")) {
+            assertEquals(listOf(a("jo@example.net", name), a("bo@example.net", "Bo")), Headers.addresses("=?utf-8?Q?$word?= <jo@example.net>, =?utf-8?Q?Bo?= <bo@example.net>"), word)
+        }
+        // The characters that stand for one while it is read are nobody's.
+        assertEquals(listOf(a("jo@example.net", "0 Jo")), Headers.addresses("\uE0000\uE001 =?utf-8?Q?Jo?= <jo@example.net>"))
+        assertEquals(listOf(a("jo@example.net", "7")), Headers.addresses("\uE0007\uE001 <jo@example.net>"))
+    }
+
+    @Test
+    fun `a sender that can be read one way only, or none`() {
         for (from in listOf(
-            "j@example.org", "<J@Example.org>", "Jo <j@example.org>", "\"cy@example.net, Jo\" <j@example.org>", "j@example.org (Jo)", "cy@example.net <j@example.org>",
-            "=?utf-8?Q?cy=40example.net=2C?= <j@example.org>", "=?utf-8?Q?<cy@example.net>,?= <j@example.org>", "\"a \\\" <cy@example.net>\" <j@example.org>",
+            "j@example.org", "<J@Example.org>", " Jo\r\n <j@example.org> ", "\"cy@example.net, Jo\" <j@example.org>", "j@example.org (Jo)", "Jo (Work) <j@example.org>", "O'Neil & Co. <j@example.org>",
+            "Jürgen <j@example.org>", "J@example.org <j@Example.org>", "\"j@example.org\" <j@example.org>", "=?utf-8?Q?cy=40example.net=2C?= <j@example.org>", "\"<cy@example.net>\" <j@example.org>",
         )) assertEquals("j@example.org", Headers.soleAddress(from), from)
+        assertEquals("o'neil+x@example.org", Headers.soleAddress("O'Neil+x@example.org"))
         for (from in listOf(
-            null, "", "Jo", "cy@example.net, j@example.org", "cy@example.net, <j@example.org>", "cy@example.net, Jo <j @example.org>", "cy@example.net; j@example.org",
-            "<cy@example.net> <j@example.org>", "\"Jo <cy@example.net>", "cy@example.net ((x) <j@example.org>", "=?utf-8?Q?cy=40example.net?=", "=?utf-8?Q?<cy@example.net>?=", "<cy@example.net@example.org>",
-            "\"" + "\\\"".repeat(100_000) + "\" <j@example.org>", "a".repeat(100_000) + " <j@example.org>",
+            null, "", "Jo", "Jo <>", "Jo <j>", "@example.org",
+            // Several, or what could be.
+            "cy@example.net, j@example.org", "cy@example.net, <j@example.org>", "cy@example.net; j@example.org", "cy@example.net j@example.org", "cy@example.net <j@example.org>", "<cy@example.net> j@example.org",
+            "<cy@example.net> <j@example.org>", "Team: j@example.org;", "Smith, Jo <j@example.org>", "=?utf-8?Q?<cy@example.net>,?= <j@example.org>", "<cy@example.net@example.org>",
+            // Quotes and comments: one not ended, or with a quoted pair, or one in the other.
+            "\"Jo <cy@example.net>", "Jo\" <j@example.org>", "\"a \\\" b\" <j@example.org>", "(a\\) <cy@example.net>) j@example.org", "cy@example.net ((x) <j@example.org>", "(\") <j@example.org> (\")",
+            "<cy@example.net> \" <j@example.org> (\")", "\\\"<cy@example.net>\" \" \" <j@example.org>", "((a) b) <j@example.org>",
+            // Something after it.
+            "<j@example.org> Jo", "<j@example.org> (Jo)", "j@example.org (Jo) (Jo)", "j@example.org>",
+            // An address that isn't as written, or no address.
+            "'j@example.org", "<'j@example.org>", "mailto:j@example.org", "<j @example.org>", "bac\u212A@example.org", "j\u200B@example.org", "j\u0000@example.org", "\u0441y@example.org", "j@ex\u00E4mple.org",
+            "=?utf-8?Q?cy=40example.net?=", "a".repeat(100_000) + " <j@example.org>", "\"" + "\\\"".repeat(100_000) + "\" <j@example.org>",
         )) assertNull(Headers.soleAddress(from), from?.take(80))
+        // As long as is taken: no trouble with it.
+        for (c in listOf("a", "(a)", "\"a\"", "(", "\"", "a (", " ")) Headers.soleAddress(c.repeat(1980 / c.length) + "<j@example.org>")
+    }
+
+    @Test
+    fun `a long header takes a time in proportion to its length`() {
+        val started = System.nanoTime()
+        for (long in listOf("(".repeat(50_000), "()" + "(".repeat(50_000) + " <jo@example.net>", "a".repeat(50_000) + "@" + ":".repeat(50_000))) Headers.addresses(long)
+        assertTrue(System.nanoTime() - started < 2_000_000_000, "some ms each; it was half a minute")
     }
 
     @Test

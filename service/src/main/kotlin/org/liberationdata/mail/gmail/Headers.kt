@@ -14,11 +14,10 @@ data class Address(val email: String, val name: String?)
  * Header values as Gmail gives them. Gmail usually decodes RFC 2047 encoded words already; what it leaves is decoded
  * here. Address lists follow RFC 5322 closely enough for real mail: quoted names may hold commas and angle brackets,
  * comments in parentheses are dropped (or kept as the name for `ada@example.com (Ada)`), groups (`Team: a@x, b@y;`)
- * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped. An encoded word is only ever
- * part of a name (RFC 2047, section 5), so a list is split, and its addresses read, before any is decoded.
+ * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped. An encoded word is never
+ * part of an address (RFC 2047, section 5), so a list is split, and its addresses read, before any is decoded.
  */
 object Headers {
-    private val encodedWord = Regex("""=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=""")
 
     /**
      * The message ids in a Message-ID, In-Reply-To or References header (RFC 5322 msg-id, `<left@right>`), in order,
@@ -36,49 +35,66 @@ object Headers {
     /** The addresses of a From, To or Cc header, in order, each address once, lowercased. */
     fun addresses(value: String?): List<Address> {
         if (value.isNullOrBlank()) return emptyList()
-        val seen = LinkedHashMap<String, Address>()
-        for (part in splitList(value)) {
-            val a = mailbox(part) ?: continue
-            seen.putIfAbsent(a.email, a.copy(name = a.name?.let(::decodedName)?.takeUnless { it.equals(a.email, ignoreCase = true) }))
-        }
-        return seen.values.toList()
+        // Each encoded word is set aside while the list is read, whatever is in it, and read back in the name it is of.
+        val words = mutableListOf<String>()
+        val bare = encodedWord.replace(value.replace(ASIDE, "").replace(ASIDE_END, "")) { "$ASIDE${words.size}$ASIDE_END".also { _ -> words += it.value } }
+        val found = mailboxes(bare).filter { ASIDE !in it.email }
+            .map { a -> a.copy(name = a.name?.let { nameOf(it, words) }?.takeUnless { it.equals(a.email, ignoreCase = true) }) }
+        // Some programs encode the address too, though it can't be read then without a guess: better than nobody.
+        return found.ifEmpty { if (words.isEmpty()) found else mailboxes(decodeWords(value)) }
     }
 
+    private fun mailboxes(list: String): List<Address> = splitList(list).mapNotNull(::mailbox).distinctBy { it.email }
+
+    /** A name as [mailbox] gives it, its encoded [words] put back and read. */
+    private fun nameOf(name: String, words: List<String>): String? {
+        if (ASIDE !in name) return name
+        val whole = asideWord.replace(name) { words[it.groupValues[1].toInt()] }
+        val s = decodeWords(whole).replace(Regex("""\s+"""), " ").trim()
+        return (if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s.substring(1, s.length - 1) else s).trim().trim('\'').trim().ifEmpty { null }
+    }
+
+    /** Around the number of an encoded word set aside: characters of no script (Unicode's private use). */
+    private const val ASIDE = "\uE000"
+    private const val ASIDE_END = "\uE001"
+    private val asideWord = Regex("$ASIDE([0-9]+)$ASIDE_END")
+
     /**
-     * The address of a From header that names one sender beyond doubt; null for several, or where which it is could be
-     * read two ways. For what is said of the address itself, as that it is proven: [addresses] is for showing.
+     * The address of a From header that can be read one way only: a name, or none, and one address after it in angle
+     * brackets; or an address alone, or with a comment after it. Null for every other, though it may well be right: this
+     * is for what is said of the address itself, as that it is proven. [addresses] is for showing, and takes what comes.
      */
     fun soleAddress(value: String?): String? {
         if (value == null || value.length > MAX_SOLE) return null
-        val part = splitList(value).singleOrNull() ?: return null
-        val bare = part.replace(encodedWord, " ").replace(Regex(""""(?:[^"\\]++|\\.)*+""""), " ").replace(Regex("""\([^()]*\)"""), " ")
-        if ('"' in bare || '(' in bare || bare.count { it == '<' } > 1) return null
-        return mailbox(bare)?.email?.takeIf { it.count { c -> c == '@' } == 1 }
+        val (named, twice, bracketed, alone) = (oneSender.matchEntire(value) ?: return null).destructured
+        // An address for a name is one more address, unless it is the same.
+        if (named.isNotEmpty() && !named.equals(twice, ignoreCase = true)) return null
+        return (bracketed + twice + alone).lowercase(Locale.ROOT)
     }
 
     /** Far longer than a name and an address are. */
     private const val MAX_SOLE = 2000
 
-    /** A name as written, its encoded words read; quotes around the whole of it go. */
-    private fun decodedName(written: String): String? {
-        val s = decodeWords(written).replace(Regex("""\s+"""), " ").trim()
-        return (if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s.substring(1, s.length - 1) else s).trim().ifEmpty { null }
+    private val oneSender = run {
+        val address = """[A-Za-z0-9!#$%&*+/=?^_`{|}~.-][A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]*@[A-Za-z0-9.-]+"""
+        val comment = """\([^()"\\<>@]*+\)"""
+        val name = """(?:[^"\\<>(),;:@]++|"[^"\\]*+"|$comment)*+"""
+        Regex("""\s*(?:($address)\s*<($address)>|$name<($address)>|($address)\s*(?:$comment)?)\s*""")
     }
 
-    /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets, comments and encoded words. */
+    /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
     internal fun splitList(value: String): List<String> {
         val out = mutableListOf<String>()
         val cur = StringBuilder()
         var quoted = false
         var angle = 0
         var comment = 0
+        var at = false
         var i = 0
         while (i < value.length) {
             val c = value[i]
-            val word = if (c == '=' && !quoted && angle == 0) encodedWord.matchAt(value, i) else null
             when {
-                word != null -> { cur.append(word.value); i += word.value.length - 1 }
-                quoted && c == '\\' && i + 1 < value.length -> { cur.append(c).append(value[i + 1]); i++ }
+                quoted && c == '\\' && i + 1 < value.length -> { cur.append(c).append(value[i + 1]); at = at || value[i + 1] == '@'; i++ }
                 c == '"' && comment == 0 -> { quoted = !quoted; cur.append(c) }
                 quoted -> cur.append(c)
                 c == '(' -> { comment++; cur.append(c) }
@@ -88,10 +104,11 @@ object Headers {
                 c == '>' && angle > 0 -> { angle--; cur.append(c) }
                 angle > 0 -> cur.append(c)
                 // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
-                c == ':' && !cur.contains('@') -> cur.clear()
-                c == ',' || c == ';' -> { out += cur.toString(); cur.clear() }
+                c == ':' && !at -> cur.clear()
+                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false }
                 else -> cur.append(c)
             }
+            at = at || c == '@'
             i++
         }
         out += cur.toString()
@@ -105,14 +122,22 @@ object Headers {
             val gt = text.indexOf('>', lt)
             text.substring(0, lt) to text.substring(lt + 1, if (gt > lt) gt else text.length)
         } else {
-            val comment = Regex("""\(([^)]*)\)""").find(text)?.groupValues?.get(1)
-            (comment ?: "") to text.replace(Regex("""\([^)]*\)"""), "")
+            val comment = text.takeIf { ')' in it }?.let(comments::find)?.value?.drop(1)?.dropLast(1)
+            (comment ?: "") to replaceComments(text, "")
         }
         val email = rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
         if (!email.contains('@') || email.startsWith('@') || email.endsWith('@') || email.any { it.isWhitespace() }) return null
         val name = cleanName(rawName)
         return Address(email, name?.takeUnless { it.equals(email, ignoreCase = true) })
     }
+
+    /** Each `(…)` of [text] as [by]. No further than the last `)`, past which each `(` would be looked for one to the end. */
+    private fun replaceComments(text: String, by: String): String {
+        val end = text.lastIndexOf(')') + 1
+        return text.substring(0, end).replace(comments, by) + text.substring(end)
+    }
+
+    private val comments = Regex("""\([^)]*\)""")
 
     private fun lastOutsideQuotes(text: String, ch: Char): Int {
         var quoted = false
@@ -125,11 +150,13 @@ object Headers {
     }
 
     private fun cleanName(raw: String): String? {
-        var s = raw.replace(Regex("""\([^)]*\)"""), " ").trim()
+        var s = replaceComments(raw, " ").trim()
         if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.substring(1, s.length - 1)
         s = s.replace("\\\"", "\"").replace("\\\\", "\\").replace(Regex("""\s+"""), " ").trim().trim('\'').trim()
         return s.ifEmpty { null }
     }
+
+    private val encodedWord = Regex("""=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=""")
 
     /** Decodes RFC 2047 encoded words (`=?UTF-8?B?…?=`); whitespace between two of them goes, as the RFC says. */
     fun decodeWords(value: String): String {
