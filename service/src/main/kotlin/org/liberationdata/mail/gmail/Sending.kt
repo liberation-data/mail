@@ -418,6 +418,19 @@ class OnceOutbox(
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
 
+        /**
+         * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though it can't be
+         * sent now from [account] (null: from none Mail knows). A retry of which nothing is kept may have (signing out
+         * forgets); a first try surely hasn't, which is kept.
+         */
+        fun mayHaveGone(account: String?, request: SendRequest): Boolean = try {
+            val known = known(account.orEmpty(), request.sendId.orEmpty())
+            if (known == null && !request.retry && account != null) notGone(account, request)
+            if (known == null) request.retry else known.state != SendNode.BEGUN
+        } catch (_: Exception) {
+            true
+        }
+
         /** When Send was first pressed on [request], epoch millis: no try of it was made before, and any since is kept. Null: not known. */
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
@@ -522,6 +535,9 @@ class OnceOutbox(
     }
 
     private val attempts = outcomes.attempts
+
+    /** [Outcomes.mayHaveGone]. */
+    fun mayHaveGone(account: String?, request: SendRequest): Boolean = outcomes.mayHaveGone(account, request)
 
     override fun filesLimit(account: String): Long? = inner.filesLimit(account)
     override fun addresses(account: String): Set<String> = inner.addresses(account)

@@ -25,6 +25,7 @@ import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NotSentException
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.invites.GuestReplies
@@ -1205,7 +1206,7 @@ class ApiServer(
         val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
         // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
         val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
-        if (going?.sendId != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        if (going?.sendId != asked.sendId) return send(ex, 400, notSent(asked, null, "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
@@ -1219,35 +1220,44 @@ class ApiServer(
     /** The change or cancellation [sendId] of an event being sent now, by so many [tries] of it at once. */
     data class Changing(val sendId: String, val tries: Int)
 
+    /** Whether an earlier try of [request] may have gone, or did ([OnceOutbox.Outcomes.mayHaveGone]). */
+    private fun mayHaveGone(account: String?, request: SendRequest): Boolean = accounts?.mayHaveGone(account, request) ?: (outbox as? OnceOutbox)?.mayHaveGone(account, request) ?: false
+
+    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516). */
+    private fun notSent(asked: SendRequest, from: String?, why: String?): Map<String, Any?> =
+        if (mayHaveGone(from, asked)) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
+
     /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
     private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
+        // Nothing goes now; but an earlier try of it may have, or did, and then it isn't said not to have (#516).
+        fun refused(from: String?, why: String?, status: Int = 400) = notSent(asked, from, why).let { send(status, it) }
         // From the account that sent the invitation, whatever the page says.
-        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(400, mapOf("error" to "This invitation is no longer in Mail, so nothing more was sent.")) }
+        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return refused(null, "This invitation is no longer in Mail, so nothing more was sent.") }
         val cancelling = asked.cancel?.let { version ->
             try {
                 invites.organised.cancel(asked, version)
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(changed, e.message)
             }
         }
         val inviting = cancelling ?: asked.event?.let { event ->
             val from = changed ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
-                ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
-            if (from !in shown()) return send(400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
+                ?: return refused(null, "Mail isn't signed in to any account.", 503)
+            if (from !in shown()) return refused(from, "Mail isn't signed in to ${Ids.emailOf(from)}.")
             try {
                 // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
                 val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
                 invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(from, e.message)
             }
         }
         val answering = asked.invite?.let { choice ->
-            if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return send(400, mapOf("error" to "That invitation isn't in an account Mail is signed in to."))
+            if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return refused(Ids.accountOf(choice.message), "That invitation isn't in an account Mail is signed in to.")
             try {
                 invites.reply(asked, choice)
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(Ids.accountOf(choice.message), e.message)
             }
         }
         val given = answering?.first ?: inviting?.send?.copy(fromAddress = null) ?: asked
@@ -1260,7 +1270,7 @@ class ApiServer(
             ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
         val request = given.copy(fromAddress = otherFrom(account, given.fromAddress))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
-        fun notNow(status: Int, why: String) = send(status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        fun notNow(status: Int, why: String) = send(status, mapOf("error" to why) + if (inviting?.edited == true || mayHaveGone(account, request)) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         request.fromAddress?.takeIf { it !in accounts?.sendsFrom(account).orEmpty() }?.let {
             return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now. Choose another in From.")

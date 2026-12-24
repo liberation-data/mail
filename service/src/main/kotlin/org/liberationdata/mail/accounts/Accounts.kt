@@ -1445,17 +1445,8 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
-    /**
-     * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though [account] can't
-     * send now. A retry of which nothing is kept may have (signing out forgets); a first try surely hasn't, which is kept.
-     */
-    fun mayHaveGone(account: String, request: SendRequest): Boolean = try {
-        val known = outcomes.known(account, request.sendId.orEmpty())
-        if (known == null && !request.retry) outcomes.notGone(account, request)
-        if (known == null) request.retry else known.state != SendNode.BEGUN
-    } catch (_: Exception) {
-        true
-    }
+    /** [OnceOutbox.Outcomes.mayHaveGone]. */
+    fun mayHaveGone(account: String?, request: SendRequest): Boolean = outcomes.mayHaveGone(account, request)
 
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
