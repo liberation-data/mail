@@ -178,7 +178,7 @@ export function NewInvitation() {
   // One sent already, being changed (#241): as it is now, its times in its own zone, from the account that sent it.
   const [change] = useState(() => {
     const event = changedBy(route)
-    return event === null ? undefined : changing.get(event)
+    return event === null ? undefined : (restored?.changes ?? changing.get(event))
   })
   const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
@@ -253,7 +253,7 @@ export function NewInvitation() {
   }
   // The window came back without what it was changing, or what was taken back into it (the page started again): never a
   // new invitation in its place.
-  const lost = route.startsWith('outbox:') ? !restored : changedBy(route) !== null && !change
+  const lost = (route.startsWith('outbox:') && !restored) || (changedBy(route) !== null && !change)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (lost && close()), [lost])
 
@@ -289,6 +289,7 @@ export function NewInvitation() {
       },
       route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
+      ...(change ? { changes: change } : {}),
       tries: restored?.tries ?? 0,
       ...(restored?.maybe ? { maybe: true } : {}),
     })

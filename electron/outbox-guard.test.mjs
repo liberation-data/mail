@@ -239,7 +239,7 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(g.mayLeave('quit')).toBe(true)
     expect(g.mayLeave('close')).toBe(true)
     expect(ask).not.toHaveBeenCalled()
-    expect(g.leftUnasked).toBe(2)
+    expect(g.leftUnasked).toEqual({ count: 2, toSay: 2 })
   })
 
   it('asks about a draft too large to save, and about a message that is no draft', () => {
@@ -247,7 +247,7 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
       const { ask, g } = outside(1, ...report)
       expect(g.mayLeave('quit')).toBe(true)
       expect(ask).toHaveBeenCalledTimes(1)
-      expect(g.leftUnasked).toBe(0)
+      expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
     }
   })
 
@@ -257,7 +257,7 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     g.report(1)
     expect(g.mayLeave('quit')).toBe(false)
     expect(ask).toHaveBeenCalledTimes(2)
-    expect(g.leftUnasked).toBe(0)
+    expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
   })
 
   it('counts those of a page that died first, and those left before that no page has said yet', () => {
@@ -266,24 +266,39 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     g.gone()
     g.fromOutside()
     expect(g.mayLeave('quit')).toBe(true)
-    expect(g.leftUnasked).toBe(1)
+    expect(g.leftUnasked).toEqual({ count: 1, toSay: 1 })
     // Not one that was no draft: it went with the page.
     const mixed = createOutboxGuard(() => 0)
     mixed.report(2, 0, 1)
     expect(mixed.gone()).toEqual({ kept: 1, notKept: 1 })
     mixed.fromOutside()
-    expect(mixed.leftUnasked).toBe(1)
+    expect(mixed.leftUnasked).toEqual({ count: 1, toSay: 1 })
     const again = createOutboxGuard(() => 0, { before: 2 })
     again.report(1)
     again.fromOutside()
-    expect(again.leftUnasked).toBe(3)
+    expect(again.leftUnasked).toEqual({ count: 3, toSay: 3 })
+  })
+
+  it('counts one the page keeps itself once, before its page dies, after, and back in the next, and never says it is open again (#512)', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(2, 0, 0, 1)
+    g.fromOutside()
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    expect(g.gone()).toEqual({ kept: 2, notKept: 0 })
+    expect(g.lost).toBe(2)
+    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    g.report(1, 0, 0, 1)
+    expect(g.leftUnasked).toEqual({ count: 2, toSay: 1 })
+    expect(g.takeLost()).toBe(1)
+    expect(g.leftUnasked).toEqual({ count: 1, toSay: 0 })
   })
 
   it('leaves nothing to say after a quit that asked', () => {
     const g = createOutboxGuard(() => 1)
     g.report(2)
     g.mayLeave('quit')
-    expect(g.leftUnasked).toBe(0)
+    expect(g.leftUnasked).toEqual({ count: 0, toSay: 0 })
   })
 
   it('says at the next start how many were left, once', () => {

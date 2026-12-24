@@ -10,6 +10,10 @@
  *
  * One the service couldn't try for want of the keyring (locked, or not answering) is held, not failed: no try was made,
  * and it goes by itself once the keyring is open, however that came about.
+ *
+ * A message is a draft too until it is sent, so it opens again should Mail stop or its page die. One that is none (an
+ * invitation, an answer to one, a cancellation) is kept in the page's own storage meanwhile, and is back in the Outbox at
+ * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
 import { keyringOpen, refreshAccounts, whenKeyringOpens } from './accounts'
@@ -17,6 +21,7 @@ import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
 import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
 import type { Draft, Drafts } from './drafts'
+import type { ChangeStart } from './invites'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -42,6 +47,8 @@ export interface Queued {
   /** An invitation's answer: the event it answers (invites.ts), whose every banner holds its buttons meanwhile. Never sent. */
   readonly event?: string
   readonly state: OutboxState
+  /** A change to an invitation sent before: what it changes, for its window should it be edited again (newInvite.tsx). */
+  readonly changes?: ChangeStart
   /** Tries made so far: the second and later are retries. */
   readonly tries: number
   /** Send again was pressed on one said to have been looked for and not found: this try sends it whether or not it went. */
@@ -69,8 +76,54 @@ export type OutboxEvent = {
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
-/** The queue. One per app; made separately in tests, with their own send and clock. */
-export function createOutbox({ send = sendMessage as Send, now = () => Date.now(), undoSeconds = UNDO_SECONDS } = {}) {
+/** Where the messages that are no draft are kept until they are sent, by send id. */
+export interface KeptMessages {
+  /** False when it couldn't be kept. */
+  readonly put: (item: Omit<Queued, 'state'>) => boolean
+  readonly remove: (sendId: string) => void
+  readonly list: () => readonly Omit<Queued, 'state'>[]
+}
+
+const KEPT_KEY = 'mail.outbox:'
+
+/** Whether [v], read from storage, is one [KeptMessages.put] there. */
+function isKept(v: unknown, sendId: string): v is Omit<Queued, 'state'> {
+  if (typeof v !== 'object' || v === null) return false
+  const { message, route, toShown, tries } = v as Partial<Queued>
+  return (
+    typeof message === 'object' && message !== null && message.sendId === sendId && typeof message.to === 'string' && typeof message.subject === 'string' &&
+    Boolean(message.event ?? message.invite ?? message.cancel) && typeof route === 'string' && typeof toShown === 'string' && Number.isSafeInteger(tries)
+  )
+}
+
+/** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
+export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
+  const quietly = <T>(f: (s: Storage) => T, otherwise: T): T => {
+    try {
+      const s = storage()
+      return s ? f(s) : otherwise
+    } catch {
+      return otherwise
+    }
+  }
+  return {
+    put: item => quietly(s => (s.setItem(KEPT_KEY + item.message.sendId, JSON.stringify(item)), true), false),
+    remove: sendId => quietly(s => s.removeItem(KEPT_KEY + sendId), undefined),
+    list: () =>
+      quietly(s => {
+        const keys = Array.from({ length: s.length }, (_, i) => s.key(i)).filter(k => k?.startsWith(KEPT_KEY)) as string[]
+        return keys.flatMap(key => {
+          const item = quietly<unknown>(() => JSON.parse(s.getItem(key) ?? ''), null)
+          if (isKept(item, key.slice(KEPT_KEY.length))) return [item]
+          s.removeItem(key)
+          return []
+        })
+      }, []),
+  }
+}
+
+/** The queue. One per app; made separately in tests, with their own send and clock, and `kept` nowhere. */
+export function createOutbox({ send = sendMessage as Send, now = () => Date.now(), undoSeconds = UNDO_SECONDS, kept = null as KeptMessages | null } = {}) {
   let items: readonly Queued[] = []
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
   const listeners = new Set<() => void>()
@@ -82,9 +135,20 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
   }
   const find = (sendId: string) => items.find(i => i.message.sendId === sendId)
   const update = (sendId: string, change: (i: Queued) => Queued) => set(items.map(i => (i.message.sendId === sendId ? change(i) : i)))
+  /** Those kept as they are now ([KeptMessages]). */
+  const safe = new Set<string>()
+  /** Keeps a message that is no draft as it is; [going]: as one that may have gone, should nothing more be heard of it. */
+  const keep = (sendId: string, going = false) => {
+    const item = find(sendId)
+    if (!kept || !item || item.message.draft) return
+    const { state: _, ...rest } = item
+    if (kept.put(going ? { ...rest, tries: rest.tries + 1, maybe: true } : rest)) safe.add(sendId)
+    else safe.delete(sendId)
+  }
   const remove = (sendId: string) => {
     clearTimeout(timers.get(sendId))
     timers.delete(sendId)
+    if (safe.delete(sendId)) kept?.remove(sendId)
     set(items.filter(i => i.message.sendId !== sendId))
   }
 
@@ -92,6 +156,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     timers.delete(sendId)
     const item = find(sendId)
     if (!item || item.state.k !== 'waiting') return
+    keep(sendId, true)
     update(sendId, i => ({ ...i, state: { k: 'sending' } }))
     // A send that throws may have gone: it is kept as not sent, uncertain, never left 'sending' with nothing to do.
     const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}), ...(item.anyway ? { anyway: true } : {}) }
@@ -113,6 +178,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       // Nothing was tried: its tries stay as they were.
       const held: Queued = { ...current, toldAt: now(), state: { k: 'held', keyring: result.locked === 'locked' ? 'locked' : 'missing' } }
       update(sendId, () => held)
+      keep(sendId)
       watchers.forEach(w => w({ kind: 'held', item: held }))
       return
     }
@@ -125,6 +191,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }
     update(sendId, () => failed)
+    keep(sendId)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
 
@@ -138,10 +205,31 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     add(item: Omit<Queued, 'state' | 'tries'> & { readonly tries?: number }) {
       if (find(item.message.sendId)) return
       const queued: Queued = { ...item, tries: item.tries ?? 0, state: { k: 'waiting', until: now() + undoSeconds * 1000 } }
-      set([...items, queued])
+      // Kept before anyone is told of it, so the app hears of it as kept (outboxView.tsx).
+      items = [...items, queued]
+      keep(item.message.sendId)
+      set(items)
       timers.set(item.message.sendId, setTimeout(() => void deliver(item.message.sendId), undoSeconds * 1000))
       watchers.forEach(w => w({ kind: 'added', item: queued }))
     },
+    /**
+     * Puts back what was kept when Mail stopped or its page died (#512), as not sent: nothing goes unasked, so long after
+     * it was pressed. Told as one that failed is.
+     */
+    restore() {
+      for (const { ...item } of kept?.list() ?? []) {
+        const { sendId } = item.message
+        if (find(sendId)) continue
+        safe.add(sendId)
+        const uncertain = item.tries > 0 && item.maybe === true
+        const error = uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.'
+        const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
+        set([...items, back])
+        watchers.forEach(w => w({ kind: 'failed', item: back }))
+      }
+    },
+    /** Whether a message is kept should Mail stop now: a draft of [drafts], or kept as one that is none. */
+    isSafe: (item: Queued, isDraft: (id: string) => boolean): boolean => (item.message.draft ? isDraft(item.message.draft) : safe.has(item.message.sendId)),
     /**
      * Takes a message out to edit it again: one still waiting (Undo Send), or one that wasn't sent. Not one that is
      * going now. Gives it back, with its tries, so a message whose answer was lost keeps its sendId and is still sent
@@ -193,7 +281,7 @@ export type Outbox = ReturnType<typeof createOutbox>
 const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
-export const outbox = createOutbox({ send: SOURCE === 'service' ? sendMessage : pretend })
+export const outbox = createOutbox(SOURCE === 'service' ? { send: sendMessage, kept: storedMessages() } : { send: pretend })
 whenKeyringOpens(() => outbox.release())
 // Opened as it was asked, the change may be told already.
 outbox.watch(e => {

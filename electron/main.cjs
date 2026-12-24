@@ -761,9 +761,9 @@ let quitSaved = false;
 // (outbox-guard.cjs).
 const unsaid = keptUnsaid(path.join(app.getPath('userData'), 'kept-messages'), { logError });
 const outboxGuard = createOutboxGuard(options => dialog.showMessageBoxSync(mainWindow ?? undefined, options), { before: unsaid.get() });
-ipcMain.on('mail:outbox', (event, count, drafts, notDrafts) => {
+ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft) => {
   if (!fromPage(event)) return;
-  outboxGuard.report(count, drafts, notDrafts);
+  outboxGuard.report(count, drafts, unkept, noDraft);
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
   if (event.sender === mainWindow?.webContents) pageLife?.up();
 });
@@ -1021,10 +1021,10 @@ const quit = createQuit({
   },
   hide: () => mainWindow?.hide(),
   stopService: () => {
-    const left = outboxGuard.leftUnasked;
+    const { count: left, toSay } = outboxGuard.leftUnasked;
     if (left) {
       log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept as drafts`);
-      unsaid.set(left);
+      unsaid.set(toSay);
     }
     devServer?.kill('SIGTERM');
     archiving?.stop();

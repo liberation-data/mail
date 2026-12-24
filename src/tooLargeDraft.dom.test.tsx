@@ -188,22 +188,22 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     const { form } = open()
     await write(form(), 'Hello Tess')
     await act(() => drafts.flushAll())
-    expect(told).toEqual([[0, 0, 0]])
+    expect(told).toEqual([[0, 0, 0, 0]])
     await write(form(), TOO_MUCH)
-    await waitFor(() => expect(told.at(-1)).toEqual([0, 1, 0]), { timeout: 5000 })
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 1, 0, 0]), { timeout: 5000 })
     await write(form(), 'Shorter now.')
-    await waitFor(() => expect(told.at(-1)).toEqual([0, 0, 0]), { timeout: 5000 })
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 0, 0, 0]), { timeout: 5000 })
   })
 
   it('has the count of one written just now before the drafts count as saved, so it is asked about', async () => {
     const { form } = open()
     await write(form(), TOO_MUCH)
-    expect(told.at(-1)).toEqual([0, 0, 0])
+    expect(told.at(-1)).toEqual([0, 0, 0, 0])
     let at: number[] | undefined
     let unsaved: string[] | undefined
     let saved: number | undefined
     await act(() => app.flush!().then(answer => void ((unsaved = answer.unsaved), (saved = answer.saved), (at = told.at(-1)))))
-    expect(at).toEqual([0, 1, 0])
+    expect(at).toEqual([0, 1, 0, 0])
     // Not in the log as kept in the page's storage: it is kept nowhere. Nor as saved (#489).
     expect(unsaved).toEqual([])
     expect(saved).toBe(0)
@@ -216,14 +216,14 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     const draft = drafts.items[0]!.id
     const message = (sendId: string, more = {}) => ({ message: { to: 'tess@example.org', subject: '', text: '', html: '', sendId, ...more }, route: '', toShown: 'Tess' })
     act(() => outbox.add(message('kept', { draft })))
-    expect(told.at(-1)).toEqual([1, 0, 0])
+    expect(told.at(-1)).toEqual([1, 0, 0, 0])
     act(() => outbox.add(message('answer', { invite: { message: 'imap:ada@example.org:m:1', answer: 'accepted' } })))
-    expect(told.at(-1)).toEqual([2, 0, 1])
+    expect(told.at(-1)).toEqual([2, 0, 1, 0])
     act(() => void outbox.takeBack('answer'))
-    expect(told.at(-1)).toEqual([1, 0, 0])
+    expect(told.at(-1)).toEqual([1, 0, 0, 0])
     // Its draft gone, as one the service turned down for good: kept no more.
     await act(() => drafts.remove(draft))
-    expect(told.at(-1)).toEqual([1, 0, 1])
+    expect(told.at(-1)).toEqual([1, 0, 1, 0])
     act(() => void outbox.takeBack('kept'))
   })
 })

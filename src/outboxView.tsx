@@ -97,24 +97,29 @@ export function OutboxToasts() {
     [toast],
   )
 
+  // Those kept as Mail stopped, once what becomes of them is heard above.
+  useEffect(() => outbox.restore(), [])
+
   // Stays until it is read: the person had pressed Send.
   useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
 
   // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
   // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, notDrafts: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, unkept: number, noDraft: number) => void } }).mailNative
     if (!native?.outbox) return
     let told = ''
     const tell = () => {
       const large = drafts.tooLargeIds.length
       // Drafts tell of every change to any of them.
-      // None ever, or one the service turned down for good, so kept no more.
-      const notDrafts = outbox.items.filter(i => !i.message.draft || !drafts.get(i.message.draft)).length
-      const now = `${outbox.items.length} ${large} ${notDrafts}`
+      // Its draft turned down by the service for good, or the page's storage full.
+      const safe = outbox.items.filter(i => outbox.isSafe(i, id => Boolean(drafts.get(id))))
+      const unkept = outbox.items.length - safe.length
+      const noDraft = safe.filter(i => !i.message.draft).length
+      const now = `${outbox.items.length} ${large} ${unkept} ${noDraft}`
       if (now === told) return
       told = now
-      native.outbox?.(outbox.items.length, large, notDrafts)
+      native.outbox?.(outbox.items.length, large, unkept, noDraft)
     }
     tell()
     const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]

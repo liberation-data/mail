@@ -72,8 +72,12 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   let unsent = 0;
   /** Drafts written in the page that nothing keeps, as they are too large. */
   let unsaved = 0;
-  /** Messages in the Outbox that are no draft (an invitation, an answer to one, a cancellation): kept nowhere else. */
+  /** Messages in the Outbox kept nowhere else: whose draft the service turned down for good, or with the page's storage full. */
   let unkept = 0;
+  /** Those that are no draft, kept by the page: back in its Outbox as it starts, which says so itself (#512). */
+  let listed = 0;
+  /** The same, of a page that died, until the next one reports them again. */
+  let listedGone = 0;
   let leaving = false;
   /** Quitting was asked from outside, with perhaps nobody there to answer. */
   let outside = false;
@@ -86,14 +90,16 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   let told = 0;
   return {
     /** The page's counts, as it reports them: whole numbers, else ignored. */
-    report(count, drafts = 0, notDrafts = 0) {
-      if (isCount(count) && isCount(drafts) && isCount(notDrafts)) {
+    report(count, drafts = 0, nowhere = 0, noDraft = 0) {
+      if (isCount(count) && isCount(drafts) && isCount(nowhere) && isCount(noDraft)) {
         // One sent, or grown too large, since the person chose to leave the others wasn't part of that choice: asked about.
         if (count + drafts === 0 || count > unsent || drafts > unsaved) leaving = false;
         if (count > 0) told = 0;
         unsent = count;
         unsaved = drafts;
-        unkept = notDrafts;
+        unkept = nowhere;
+        listed = noDraft;
+        listedGone = 0;
       }
     },
     /** True to go ahead with closing or quitting: nothing would be lost, or the person chose to leave it. */
@@ -110,11 +116,12 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       outside = true;
     },
     /**
-     * How many messages a quit from outside leaves without having asked: to log, and to say at the next start. Those of a
-     * page that died too, not told yet: what stops Mail may stop its page first.
+     * How many messages a quit from outside leaves without having asked, to log: those of a page that died too, not told
+     * yet, as what stops Mail may stop its page first. `toSay`: how many of them the next start says are open again.
      */
     get leftUnasked() {
-      return outside && !leaving ? unsent + lost : 0;
+      if (!outside || leaving) return { count: 0, toSay: 0 };
+      return { count: unsent + lost + listedGone, toSay: unsent - listed + lost };
     },
     /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
     stay() {
@@ -128,23 +135,26 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     },
     /**
      * The page died, and its Outbox with it (page-life.cjs): nothing there is sent any more, however long Mail waits, so
-     * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id: gives how many
-     * (`kept`), and how many were none (an invitation), so went with it (`notKept`). A draft too large to save went too, but for what was saved of it before.
+     * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id, or kept by the page
+     * (outbox.ts): gives how many (`kept`), and how many were neither, so went with it (`notKept`). A draft too large to
+     * save went too, but for what was saved of it before.
      */
     gone() {
       const notKept = Math.min(unkept, unsent);
       const kept = unsent - notKept;
-      lost += kept + told;
+      lost += kept - listed + told;
+      listedGone += listed;
       told = 0;
       unsent = 0;
       unsaved = 0;
       unkept = 0;
+      listed = 0;
       leaving = false;
       return { kept, notKept };
     },
     /** How many messages waited in the pages that died, not told yet, or told to a page that died too: to say so. */
     get lost() {
-      return lost;
+      return lost + listedGone;
     },
     /** The same, told once to a page: the one loaded again says that they are open again. */
     takeLost() {
@@ -161,6 +171,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       unsent = 0;
       unsaved = 0;
       unkept = 0;
+      listed = 0;
       leaving = false;
       told = 0;
     },
