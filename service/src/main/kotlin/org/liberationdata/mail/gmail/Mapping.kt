@@ -60,6 +60,7 @@ object Mapping {
         val to = Headers.addresses(m.headers["to"])
         val cc = Headers.addresses(m.headers["cc"])
         val replyTo = Headers.addresses(m.headers["reply-to"])
+        val passed = dmarcDomain(account, m, from)
         val node = MessageNode(
             id = Ids.message(account, m.id),
             account = account,
@@ -82,7 +83,8 @@ object Mapping {
             replyToEmails = replyTo.map { it.email }.ifEmpty { null },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
-            dmarcDomain = dmarcDomain(account, m, from),
+            dmarcDomain = passed,
+            senderRead = passed?.let { MessageNode.SENDER_STRICTLY },
         ).withThreading(m.headers)
         return ParsedMessage(node, from, to, cc)
     }
