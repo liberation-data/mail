@@ -128,4 +128,6 @@ contextBridge.exposeInMainWorld('mailNative', {
     state: () => windowState,
     onState: listener => hear('mail:window-state', listener),
   },
+  // Whether first run shows: Mail's window is small for it. Waits, so that it is known before the page first paints.
+  firstRun: first => void ipcRenderer.sendSync('mail:first-run', first === true),
 });

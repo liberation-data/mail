@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar,
 } from './start-up.cjs'
 import { exitedBeforeAnswer } from './service.cjs'
@@ -216,6 +216,65 @@ describe('goneQuestion: the service stopped while Mail is open', () => {
       detail: 'Another program is using Mail’s database. Close it, then try again.\nThe Mail service exited (code 1) before it answered on port 6000.\n\nThe log is at /tmp/mail.log.',
       buttons,
     })
+  })
+})
+
+describe('firstRunWindow: Mail’s window small and centred while first run shows, then filling the screen (#507)', () => {
+  const large = { x: 100, y: 40, width: 1920, height: 1040 }
+  const usual = { width: 1280, height: 820 }
+  const small = { x: 680, y: 130, width: 760, height: 860 }
+  function made({ shown = false, background = false, area = large } = {}) {
+    const win = fakeWindow('main')
+    const at = { shown, maximized: false }
+    win.isMaximized = () => at.maximized
+    win.isFullScreen = () => false
+    win.setBounds = b => win.calls.push(b)
+    return { win, at, first: firstRunWindow(win, { area: () => area, usual, shown: () => at.shown, background }) }
+  }
+
+  it('told before it shows, it shows so, not maximized; told it is over, it fills the screen, its usual size under that', () => {
+    const { win, at, first } = made()
+    first.told(true)
+    first.told(true)
+    handOver(win, { closeSplash: () => {}, maximize: () => !first.small })
+    win.emit('ready-to-show')
+    expect(win.calls).toEqual([small, 'show'])
+    at.shown = true
+    win.calls.length = 0
+    first.told(false)
+    first.told(false)
+    expect(win.calls).toEqual([{ x: 420, y: 150, ...usual }, 'maximize'])
+  })
+
+  it('is never as high as a low screen, nor its usual size larger than one', () => {
+    const { win, at, first } = made({ area: { x: 0, y: 30, width: 1200, height: 690 } })
+    first.told(true)
+    at.shown = true
+    first.told(false)
+    expect(win.calls).toEqual([{ x: 220, y: 65, width: 760, height: 621 }, { x: 0, y: 30, width: 1200, height: 690 }, 'maximize'])
+  })
+
+  it('is as at any start when first run was seen, and one already shown is never made small', () => {
+    const { win, first } = made()
+    first.told(false)
+    expect(win.calls).toEqual([])
+    const open = made({ shown: true })
+    open.first.told(true)
+    expect(open.win.calls).toEqual([])
+    expect(open.first.small).toBe(false)
+  })
+
+  it('is left as it is if the person had it fill the screen already, and doesn’t fill it for a test in the background', () => {
+    const filled = made()
+    filled.first.told(true)
+    Object.assign(filled.at, { shown: true, maximized: true })
+    filled.first.told(false)
+    expect(filled.win.calls).toEqual([small])
+    const behind = made({ background: true })
+    behind.first.told(true)
+    behind.at.shown = true
+    behind.first.told(false)
+    expect(behind.win.calls).not.toContain('maximize')
   })
 })
 

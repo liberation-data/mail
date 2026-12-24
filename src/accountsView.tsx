@@ -8,9 +8,9 @@ import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { listed, readField } from './addresses'
-import { Icon } from './icons'
 import { drafts } from './drafts'
 import type { Draft } from './drafts'
+import { FirstRunPicture } from './firstRunPicture'
 import { useKeptField } from './keptField'
 import { sendFiles } from './sendFiles'
 import { KeyringNotice } from './keyringView'
@@ -110,27 +110,28 @@ export function Welcome() {
   const cannot = accounts && !accounts.canSignIn
   return (
     <div className="welcome">
-      <Icon name="inbox" size={48} />
-      <h1>Welcome to Liberation Mail</h1>
-      <p>Sign in with Google to bring in your Gmail. Your mail is kept on this computer, and searched here too.</p>
-      {cannot ? (
-        <p className="signin-status bad" role="alert">
-          This copy of Mail has no Google sign-in set up. Put Google&rsquo;s client_secret.json in ~/.config/mail, then open Mail again.
-        </p>
-      ) : (
-        <Button intent="default" onClick={() => void start()} disabled={phase.k === 'waiting' || !accounts}>
-          {phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in with Google'}
-        </Button>
-      )}
-      <SignInStatus phase={phase} onCancel={cancel} />
-      <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
-      <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
-      <OtherAccountChoice
-        onGoogle={null}
-        onMicrosoft={accounts?.canSignInMicrosoft ? () => void microsoft.start() : null}
-        label={accounts?.canSignInMicrosoft ? 'Use Outlook, Zoho Mail, iCloud Mail or another server…' : 'Use Zoho Mail, iCloud Mail or another server…'}
-        disabled={microsoft.phase.k === 'waiting'}
-      />
+      <FirstRunPicture title="Welcome to Liberation Mail" />
+      <div className="welcome-body">
+        <p>Sign in with Google to bring in your Gmail. Your mail is kept on this computer, and searched here too.</p>
+        {cannot ? (
+          <p className="signin-status bad" role="alert">
+            This copy of Mail has no Google sign-in set up. Put Google&rsquo;s client_secret.json in ~/.config/mail, then open Mail again.
+          </p>
+        ) : (
+          <Button intent="default" onClick={() => void start()} disabled={phase.k === 'waiting' || !accounts}>
+            {phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in with Google'}
+          </Button>
+        )}
+        <SignInStatus phase={phase} onCancel={cancel} />
+        <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
+        <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
+        <OtherAccountChoice
+          onGoogle={null}
+          onMicrosoft={accounts?.canSignInMicrosoft ? () => void microsoft.start() : null}
+          label={accounts?.canSignInMicrosoft ? 'Use Outlook, Zoho Mail, iCloud Mail or another server…' : 'Use Zoho Mail, iCloud Mail or another server…'}
+          disabled={microsoft.phase.k === 'waiting'}
+        />
+      </div>
     </div>
   )
 }

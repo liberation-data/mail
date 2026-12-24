@@ -6,6 +6,7 @@ import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { Button } from '@liberation-data/desk/react'
 import { ComputerContactsSetting } from './accountsView'
 import { hasSignIn, useAccounts } from './accounts'
+import { FirstRunPicture } from './firstRunPicture'
 import { LoadPictures, MailSounds, ServicePictureLookups } from './settingsRows'
 import { AutomaticUpdates } from './updatesView'
 
@@ -52,7 +53,19 @@ export function useFirstLook(): { readonly due: boolean; readonly done: () => vo
     state,
     () => 'seen',
   )
-  return { due: kept === 'due' || (kept === null && FOR_THOSE_BEFORE), done: () => keep('seen') }
+  return { due: isDue(kept), done: () => keep('seen') }
+}
+
+const isDue = (kept: string | null) => kept === 'due' || (kept === null && FOR_THOSE_BEFORE)
+
+/**
+ * The desktop app's window is small, in the middle of the screen, while first run shows, and fills it as the mail comes
+ * (electron/start-up.cjs, firstRunWindow). Called as the page starts, before it paints, so the window never shows large first.
+ */
+export function sizeWindow(): void {
+  const tell = () => (globalThis as { mailNative?: { firstRun?: (first: boolean) => void } }).mailNative?.firstRun?.(isDue(state()))
+  tell()
+  listeners.add(tell)
 }
 
 export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
@@ -67,8 +80,8 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
   return (
     <section className="first-look" aria-labelledby="first-look-title">
       <div className="first-look-scroll">
+        <FirstRunPicture id="first-look-title" title="What Mail does by default" />
         <div className="first-look-column">
-          <h1 id="first-look-title">What Mail does by default</h1>
           <p>Mail is ready to use as it is. Change anything here now, or later in Settings.</p>
           <div className="settings-rows">
             <ComputerContactsSetting />

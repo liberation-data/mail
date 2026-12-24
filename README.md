@@ -136,7 +136,7 @@ Releases are built by CI from a version tag, into a draft GitHub Release a perso
 
 With no account signed in, the window shows Sign in with Google, and a way to add a Zoho Mail, iCloud Mail or other IMAP account, instead of the mail; when an account's sign-in stops working (Gmail stops taking it, or a server turns the password down), a dialog says so and points to Settings › Accounts.
 
-Once the first account is signed in, one screen shows what Mail does by default, each with its switch: people suggested from this computer's contacts, pictures from the web, sender pictures, the daily look for new versions, and sounds (#496, `src/firstLook.tsx`). Nothing there has to be answered: Continue goes on to the mail, and it isn't shown again. The switches are the ones in Settings, which stays their home. People who had accounts before Mail had this screen see it once too (`FOR_THOSE_BEFORE`).
+Once the first account is signed in, one screen shows what Mail does by default, each with its switch: people suggested from this computer's contacts, pictures from the web, sender pictures, the daily look for new versions, and sounds (#496, `src/firstLook.tsx`). Nothing there has to be answered: Continue goes on to the mail, and it isn't shown again. The switches are the ones in Settings, which stays their home. People who had accounts before Mail had this screen see it once too (`FOR_THOSE_BEFORE`). In the desktop app, first run (this screen, and the sign-in before it) has a smaller window in the middle of the screen, under the splash's picture; the window fills the screen as the mail opens (#507).
 
 ## What to try
 
