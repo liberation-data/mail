@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, menuAction, useContextMenu, useDesk, useTextScale } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
 import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
+import { keepPlace, settlePlace } from './readingPlace'
 import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
@@ -77,11 +78,21 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
       setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
     }
   }
+  // The window's size and the page's zoom change the width its text has: heard before that is laid out.
+  useEffect(() => {
+    const resized = () => settlePlace(scrollerOf(frame.current))
+    window.addEventListener('resize', resized)
+    return () => window.removeEventListener('resize', resized)
+  }, [])
+  useLayoutEffect(() => keepPlace(scrollerOf(frame.current)), [height])
   const attached = useRef<Document | null>(null)
   const scale = useTextScale()
   const loaded = () => {
     const d = frame.current?.contentDocument
-    if (d?.documentElement) setMailTextScale(d, scale)
+    if (d?.documentElement) {
+      settlePlace(scrollerOf(frame.current))
+      setMailTextScale(d, scale)
+    }
     fit()
     if (!d?.body || d === attached.current) return
     attached.current = d

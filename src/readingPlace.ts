@@ -1,0 +1,142 @@
+/*
+ * Where the reader is in a long message, kept as its text is laid out again: at another text size or zoom, in a wider or
+ * narrower window, or as a picture above comes (#525). The browser keeps the place in a page by itself, but it doesn't
+ * see into a frame, and a message's HTML is in one: as the frame grew, the words being read moved down out of view.
+ *
+ * So each pane remembers the words at its top edge once it has come to rest, and puts them back there when a frame in it
+ * has another height ([keepPlace]). A pane at its very top stays there, and one being scrolled is left alone.
+ */
+
+/** How long after the last scroll a pane counts as at rest. */
+export const REST_MS = 100
+
+/** How long a new layout may take: scrolling in that time is the browser's, keeping its own place around the frames. */
+export const LAYOUT_MS = 300
+
+/** How far down from the pane's edge words are looked for, and how far apart: past a gap between paragraphs, or a picture. */
+const LOOK = 160
+const STEP = 8
+
+interface Mark {
+  readonly frame: HTMLIFrameElement
+  /** The first character at the edge; where a frame has no words there, the element that is. */
+  readonly at: Range | Element
+  /** How far below the pane's top edge it was. */
+  readonly below: number
+}
+
+class Place {
+  private mark: Mark | null = null
+  private moving: ReturnType<typeof setTimeout> | undefined
+  private laying: ReturnType<typeof setTimeout> | undefined
+  /** Where [restore] left it: a scroll event there isn't the person's. */
+  private put: number | null = null
+
+  constructor(private readonly pane: HTMLElement) {
+    pane.addEventListener('scroll', this.scrolled, { passive: true })
+    this.look()
+  }
+
+  private readonly scrolled = () => {
+    if (this.laying !== undefined || this.put === this.pane.scrollTop) return
+    this.put = null
+    clearTimeout(this.moving)
+    this.moving = setTimeout(this.look, REST_MS)
+  }
+
+  /** Remembers the words at the edge now. */
+  private readonly look = () => {
+    clearTimeout(this.moving)
+    this.moving = undefined
+    this.mark = this.pane.scrollTop > 0 ? markIn(this.pane) : null
+  }
+
+  /** The text is about to be laid out again. Where the person has only just scrolled to counts too. */
+  settle(): void {
+    if (this.moving !== undefined) this.look()
+    this.lay()
+  }
+
+  private lay(): void {
+    clearTimeout(this.laying)
+    this.laying = setTimeout(() => {
+      this.laying = undefined
+      // Not where it was left: scrolled meanwhile, or nothing in a frame changed and the browser kept the place.
+      if (this.put !== this.pane.scrollTop) this.scrolled()
+    }, LAYOUT_MS)
+  }
+
+  restore(): void {
+    if (!this.mark || this.moving !== undefined) return
+    const top = topOf(this.mark)
+    if (top === null) return
+    const by = top - this.pane.getBoundingClientRect().top - this.mark.below
+    if (Math.abs(by) >= 1) this.pane.scrollTop += by
+    this.put = this.pane.scrollTop
+    if (this.laying !== undefined) this.lay()
+  }
+}
+
+function markIn(pane: HTMLElement): Mark | null {
+  const edge = pane.getBoundingClientRect().top
+  for (const frame of pane.querySelectorAll<HTMLIFrameElement>('iframe.mail-html')) {
+    const box = frame.getBoundingClientRect()
+    if (box.top > edge || box.bottom <= edge) continue
+    const d = frame.contentDocument
+    if (!d) return null
+    let element: Element | null = null
+    for (let y = edge - box.top; y < Math.min(edge - box.top + LOOK, box.height); y += STEP) {
+      for (const x of [box.width / 4, box.width / 2, 24]) {
+        const at = wordsAt(d, x, y)
+        // The nearest words, though they may be a little to the side: not those of the line cut by the edge, half gone.
+        const top = at && topIn(at)
+        if (at && top !== null && top >= edge - box.top - 1) return { frame, at, below: box.top + top - edge }
+      }
+      element ??= d.elementFromPoint(box.width / 2, y)
+    }
+    if (!element || element === d.body || element === d.documentElement) return null
+    return { frame, at: element, below: box.top + element.getBoundingClientRect().top - edge }
+  }
+  return null
+}
+
+function wordsAt(d: Document, x: number, y: number): Range | null {
+  const at = d.caretRangeFromPoint?.(x, y)
+  const text = at?.startContainer
+  if (!at || text?.nodeType !== Node.TEXT_NODE || !text.nodeValue?.trim()) return null
+  const from = Math.min(at.startOffset, text.nodeValue.length - 1)
+  at.setStart(text, from)
+  at.setEnd(text, from + 1)
+  return at
+}
+
+/** Its top in its frame; null when it isn't drawn. */
+function topIn(at: Range | Element): number | null {
+  const box = at.getBoundingClientRect()
+  return box.height > 0 ? box.top : null
+}
+
+function topOf({ frame, at }: Mark): number | null {
+  const node = at instanceof Element || 'tagName' in at ? (at as Element) : at.startContainer
+  if (!frame.isConnected || node.ownerDocument !== frame.contentDocument || !node.isConnected) return null
+  const top = topIn(at)
+  return top === null || frame.offsetHeight === 0 ? null : frame.getBoundingClientRect().top + top
+}
+
+const places = new WeakMap<HTMLElement, Place>()
+
+function placeIn(pane: HTMLElement): Place {
+  let place = places.get(pane)
+  if (!place) places.set(pane, (place = new Place(pane)))
+  return place
+}
+
+/** The text of a frame in [pane] is about to be laid out again. */
+export const settlePlace = (pane: HTMLElement | null): void => {
+  if (pane) placeIn(pane).settle()
+}
+
+/** A frame in [pane] has another height: what was at the pane's edge is put back there. */
+export const keepPlace = (pane: HTMLElement | null): void => {
+  if (pane) placeIn(pane).restore()
+}
