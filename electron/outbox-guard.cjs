@@ -106,7 +106,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     /** True to go ahead with closing or quitting: nothing would be lost, or the person chose to leave it. */
     mayLeave(how) {
       if (unsent + unsaved === 0 || leaving) return true;
-      // From outside: nothing asked while all of them are drafts, open again at the next start (#494).
+      // From outside: nothing asked while all of them are kept, there again at the next start (#494).
       if (outside && unsaved + unkept === 0) return true;
       leaving = ask(outboxQuestion(unsent, how, unsaved)) === 1;
       if (!leaving) outside = false;

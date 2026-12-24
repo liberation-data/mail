@@ -336,6 +336,8 @@ export async function pageDies() {
     const before = (await sent()).length
     mail = await launch(dir)
     await mail.lists()
+    // Those open again take the keyboard as they come: all there first, or what is typed below goes to one of them.
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
     await mail.page(`[...document.querySelectorAll('button')].find(b => /invit/i.test(b.getAttribute('aria-label') ?? b.textContent)).click()`)
     await until(() => mail.page(`Boolean(document.querySelector('form.new-invite'))`), 'the invitation’s window')
     for (const [what, value] of [['What', 'Planning'], ['Guests', 'kai@example.org']]) {
