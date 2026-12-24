@@ -257,7 +257,7 @@ class ContentFetcher(
     private val filesWanted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val fileLocks = ConcurrentHashMap<String, Any>()
     private val wake = Semaphore(0)
-    private val putOff = PutOff(clock)
+    internal val putOff = PutOff(clock)
     @Volatile private var closed = false
     /** New mail is here since the last batch was chosen. */
     @Volatile private var newer = false
@@ -331,6 +331,7 @@ class ContentFetcher(
     /** Every body not stored yet, newest first, then the files [download] asks for; then returns. */
     fun runOnce(account: String, stop: () -> Boolean = { false }) {
         putOff.begin()
+        forgetGone()
         try {
             reindexIfEmpty()
             // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
@@ -350,6 +351,14 @@ class ContentFetcher(
         } finally {
             progress.phase = "idle"
         }
+    }
+
+    /** What is put off goes with its message, or its file: kept, it would stay until a restart (#279). */
+    private fun forgetGone() {
+        val held = putOff.ids
+        if (held.isEmpty()) return
+        val messages = store.messages(held).mapTo(HashSet()) { it.id }
+        putOff.forget(held.filter { it !in messages && store.attachment(it) == null })
     }
 
     /**
