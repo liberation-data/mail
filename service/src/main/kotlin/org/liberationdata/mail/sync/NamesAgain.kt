@@ -51,15 +51,18 @@ class NamesAgain(
      */
     fun run(stop: () -> Boolean, rest: () -> Unit) {
         val passed = HashSet<String>()
+        fun tried(work: () -> Unit) = triedTwice(stop, rest, retryMillis, { e, again ->
+            log("Couldn't read the names in older mail's To and Cc (${(e.cause ?: e).javaClass.simpleName}): ${if (again) "trying again later" else "passed over until Mail next starts"}")
+        }, work)
         while (true) {
             rest()
             val unnamed = store.unnamed(account, SLICE + passed.size).filter { it.id !in passed }
             if (unnamed.isEmpty()) return
             // Those that went to nobody have nothing to ask about.
             val (some, none) = unnamed.partition { it.to.isNotEmpty() || it.cc.isNotEmpty() }
-            if (none.isNotEmpty() && !tried(stop, rest) { save(none.map { Triple(it, emptyList(), emptyList()) }, stop) }) none.mapTo(passed) { it.id }
+            if (none.isNotEmpty() && !tried { save(none.map { Triple(it, emptyList(), emptyList()) }, stop) }) none.mapTo(passed) { it.id }
             for (batch in some.chunked(source.atOnce)) {
-                val done = tried(stop, rest) {
+                val done = tried {
                     val headers = source.headers(batch)
                     save(batch.map { m ->
                         val h = headers[m.providerId].orEmpty()
@@ -71,25 +74,6 @@ class NamesAgain(
         }
     }
 
-    /** [work], some messages' names read and stored, tried twice; whether it was done. */
-    private fun tried(stop: () -> Boolean, rest: () -> Unit, work: () -> Unit): Boolean {
-        for (attempt in 0..1) {
-            if (attempt > 0) Thread.sleep(retryMillis)
-            rest()
-            try {
-                work()
-                return true
-            } catch (e: InterruptedException) {
-                throw e
-            } catch (e: Exception) {
-                // Whatever stopping it made of what it was at.
-                if (stop()) throw SyncStoppedException()
-                log("Couldn't read the names in older mail's To and Cc (${(e.cause ?: e).javaClass.simpleName}): ${if (attempt == 0) "trying again later" else "passed over until Mail next starts"}")
-            }
-        }
-        return false
-    }
-
     private fun save(named: List<Triple<MailStore.Unnamed, List<String>, List<String>>>, stop: () -> Boolean) = store.alone {
         if (stop()) throw SyncStoppedException()
         store.saveNames(named)
@@ -99,4 +83,26 @@ class NamesAgain(
         /** How many messages are looked for in the store at once. */
         const val SLICE = 1000
     }
+}
+
+/**
+ * [work] on older mail, tried again after [retryMillis] if it fails, [rest] waited in before each try; whether it was
+ * done. [failed] is told of each failure, and whether it is tried again.
+ */
+internal fun triedTwice(stop: () -> Boolean, rest: () -> Unit, retryMillis: Long, failed: (Exception, again: Boolean) -> Unit, work: () -> Unit): Boolean {
+    for (again in listOf(true, false)) {
+        if (!again) Thread.sleep(retryMillis)
+        rest()
+        try {
+            work()
+            return true
+        } catch (e: InterruptedException) {
+            throw e
+        } catch (e: Exception) {
+            // Whatever stopping it made of what it was at.
+            if (stop()) throw SyncStoppedException()
+            failed(e, again)
+        }
+    }
+    return false
 }

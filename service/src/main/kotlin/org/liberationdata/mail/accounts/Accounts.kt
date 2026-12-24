@@ -69,6 +69,7 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
 import org.liberationdata.mail.sync.SyncStoppedException
@@ -198,6 +199,8 @@ class AccountRun(
     private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
     /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
     private val names: NamesAgain? = null,
+    /** A Gmail account's older mail, its sender checked again, on threads of its own: while the sync rests, and as it is opened. */
+    internal val senders: SendersAgain? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -311,14 +314,14 @@ class AccountRun(
             startAfter { stopped }
             content.run({ if (stopped) null else id }, stop = { stopped })
         }
-        if (names != null) threads += worker("names") {
-            try {
-                names.run({ stopped }) {
-                    while (!resting && !stopped) Thread.sleep(REST_LOOK)
-                    if (stopped) throw SyncStoppedException()
-                }
-            } catch (_: SyncStoppedException) {
-            }
+        val rest = {
+            while (!resting && !stopped) Thread.sleep(REST_LOOK)
+            if (stopped) throw SyncStoppedException()
+        }
+        names?.let { threads += worker("names") { it.run({ stopped }, rest) } }
+        senders?.let {
+            threads += worker("senders") { it.run({ stopped }, rest) }
+            threads += worker("senders opened") { it.whenOpened { stopped } }
         }
         threads.forEach(Thread::start)
         idle?.start()
@@ -330,6 +333,8 @@ class AccountRun(
             work()
         } catch (e: InterruptedException) {
             // [stop], and nothing else, interrupts it.
+            if (!stopped) throw e
+        } catch (e: SyncStoppedException) {
             if (!stopped) throw e
         }
     }, "$name $email").apply { isDaemon = true }
@@ -795,7 +800,7 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log))
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, log))
         replaceWork(entry, run)
     }
 

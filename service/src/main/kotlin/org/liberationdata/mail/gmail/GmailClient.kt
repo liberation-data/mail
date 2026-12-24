@@ -290,6 +290,9 @@ class GmailClient(
     /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders], but given up after a few tries, for its caller to put off: they would go on into a sync's round. */
     fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc", putsOff = true)
 
+    /** A message's From and Authentication-Results only, for messages stored before From was read strictly (#551); put off as [recipientHeaders]. */
+    fun senderHeaders(id: String): GmailMessage? = headersLater(id, "From,Authentication-Results", putsOff = true)
+
     private fun headersLater(id: String, headers: String, putsOff: Boolean = false): GmailMessage? {
         val q = query("format" to "metadata", "metadataHeaders" to headers, "fields" to "id,threadId,payload(headers)")
         val n = try {

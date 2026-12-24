@@ -164,6 +164,11 @@ data class MessageNode(
      */
     @RangeIndex val dmarcDomain: String? = null,
     /**
+     * How From was read for [dmarcDomain], when there is one: [SENDER_STRICTLY]. [SENDER_LATER] with none: older mail to be read so when it is opened,
+     * its domain gone meanwhile. Null with one: as before #546 ([org.liberationdata.mail.sync.SendersAgain]).
+     */
+    val senderRead: String? = null,
+    /**
      * Fetched, its body not ([MailStore.unbodied]): the span of its time ([Listings.spanOf]; [Reads.TIMELESS] with none),
      * else null. Kept by the store ([Reads.unbodiedSpan]), never set from outside it.
      */
@@ -172,7 +177,12 @@ data class MessageNode(
     val threadingUnread: Boolean? = null,
     /** The span [at] is in ([TimeSpans]), worked out from it here; null on mail stored before they were kept, until [MailStore.keepTimeSpans] has run. */
     val timeSpan: Long? = at?.let(TimeSpans::of),
-)
+) {
+    companion object {
+        const val SENDER_STRICTLY = "strictly"
+        const val SENDER_LATER = "later"
+    }
+}
 
 /**
  * A message as the world knows it, by its Message-ID: every copy (a Message in each account that holds it) IS it, and
