@@ -827,7 +827,7 @@ const searchedFrom = (filters: Filters): readonly string[] => {
 }
 
 /** How many addresses the service takes in one search. */
-const MOST_SENDERS = 20
+const MOST_SENDERS = 100
 
 /** What narrows a search, as the service takes it (GET /api/search); '' when nothing does. */
 const narrowing = (filters: Filters): string => {

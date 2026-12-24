@@ -1215,11 +1215,11 @@ describe('the service, live', () => {
     expect(here(store.allThreads(), understand('from me')).length).toBe(2)
   })
 
-  it('asks for the 20 addresses the service takes, however many senders a word names', async () => {
+  it('asks for the 100 addresses the service takes, however many senders a word names', async () => {
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
     const ids = Array.from({ length: 900 }, (_, i) => `person${i}@example.org`)
     await source.searchService({ from: { label: 'Example', ids }, topic: [] }, undefined, f)
-    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 20))
+    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 100))
   })
 
   it('searches every body on the service, narrowed here by what it does not filter', async () => {
@@ -1249,8 +1249,8 @@ describe('the service, live', () => {
     expect(asked).toEqual(['/api/search?q=&limit=200&from=ada%40example.org'])
     await source.searchService({ from: { label: 'Ada', ids: ['ada@example.org'] }, topic: ['kiwi'] }, undefined, f)
     expect(asked[1]).toBe('/api/search?q=kiwi&limit=200&from=ada%40example.org')
-    // More senders than it takes: with words, the first 20's mail would leave the others' out, so they narrow here.
-    const ids = Array.from({ length: 21 }, (_, i) => `person${i}@example.org`)
+    // More senders than it takes: with words, the first 100's mail would leave the others' out, so they narrow here.
+    const ids = Array.from({ length: 101 }, (_, i) => `person${i}@example.org`)
     await source.searchService({ from: { label: 'Example', ids }, topic: ['kiwi'] }, undefined, f)
     expect(asked[2]).toBe('/api/search?q=kiwi&limit=200')
   })
