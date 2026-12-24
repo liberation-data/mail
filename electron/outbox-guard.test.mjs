@@ -260,6 +260,19 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(g.leftUnasked).toBe(0)
   })
 
+  it('counts those of a page that died first, and those left before that no page has said yet', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(1)
+    g.gone()
+    g.fromOutside()
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(g.leftUnasked).toBe(1)
+    const again = createOutboxGuard(() => 0, { before: 2 })
+    again.report(1)
+    again.fromOutside()
+    expect(again.leftUnasked).toBe(3)
+  })
+
   it('leaves nothing to say after a quit that asked', () => {
     const g = createOutboxGuard(() => 1)
     g.report(2)

@@ -109,7 +109,8 @@ export function OutboxToasts() {
     const tell = () => {
       const large = drafts.tooLargeIds.length
       // Drafts tell of every change to any of them.
-      const notDrafts = outbox.items.filter(i => !i.message.draft).length
+      // None ever, or one the service turned down for good, so kept no more.
+      const notDrafts = outbox.items.filter(i => !i.message.draft || !drafts.get(i.message.draft)).length
       const now = `${outbox.items.length} ${large} ${notDrafts}`
       if (now === told) return
       told = now

@@ -9,7 +9,9 @@
 //   2. a message that wasn't sent: the page dies, and it is open again;
 //   3. the third death in five minutes asks instead; Mail opened again takes the question back and loads the page; the
 //      next asks at once: Show log asks again, Try again loads it, and closing the window then quits at once;
-//   4. started again, Mail has them all, as after any restart; Quit in the question quits at once.
+//   4. started again, Mail has them all, as after any restart; Quit in the question quits at once;
+//   5. stopped from outside with a message waiting (#494): it asks nothing, and the next start says that it is open again;
+//      and so when the page is stopped first.
 //
 //   node electron/e2e-page-dies.mjs        (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 //   MAIL_E2E_SHOTS=<dir>                   keeps pictures there
@@ -294,6 +296,16 @@ export async function pageDies() {
     await mail.quits()
     assert.equal(mail.said('Quitting: 1 waiting message kept as drafts'), 1, 'the log says how many')
     assert.equal((await sent()).length, 5, 'it wasn’t sent')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.text('Mail stopped and opened again. A message you had sent may not have gone, so it’s open again.')
+    // Again, its page stopped first, as when a whole session is.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(`{ win.webContents.once('render-process-gone', () => process.kill(process.pid, 'SIGTERM')); win.webContents.forcefullyCrashRenderer() }`)
+    await mail.quits()
+    assert.equal(mail.said('Quitting: 1 waiting message kept as drafts'), 1, 'the log says how many')
     mail = await launch(dir)
     await mail.lists()
     await mail.composes('Still writing', 'Stopped before it went', 'Turned down')

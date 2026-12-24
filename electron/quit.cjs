@@ -121,7 +121,8 @@ async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logEr
   } catch (error) {
     logError('The update could not be made ready:', error);
     // The person agreed to lose messages for a restart that isn't coming: asked again at the next quit.
-    stay();
+    // Not while Mail quits anyway, for another reason: what was decided for that holds.
+    if (!quitting.underway) stay();
     return 'failed';
   }
   if (quitting.stays !== stays) return 'stayed';
@@ -168,9 +169,11 @@ function printsToNobody(streams = [process.stdout, process.stderr]) {
  * asks only about what would be lost (outbox-guard.cjs fromOutside, #494). A quit called off (Cancel at that question) is
  * quit again by the next.
  */
-function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
+function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, outside = () => {}, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
   for (const signal of signals) {
     on(signal, () => {
+      // Of a quit already begun too: what it still asks, nobody may be there to answer.
+      outside();
       if (underway()) return log(`${signal}: already quitting`);
       log(`${signal}: quitting`);
       quit();

@@ -209,14 +209,21 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     expect(saved).toBe(0)
   })
 
-  it('counts apart the messages in the Outbox that are no draft: a quit from outside asks about those (#494)', () => {
+  it('counts apart the messages in the Outbox that are no draft: a quit from outside asks about those (#494)', async () => {
+    const { form } = open()
+    await write(form(), 'Hello Tess')
+    await act(() => drafts.flushAll())
+    const draft = drafts.items[0]!.id
     const message = (sendId: string, more = {}) => ({ message: { to: 'tess@example.org', subject: '', text: '', html: '', sendId, ...more }, route: '', toShown: 'Tess' })
-    act(() => outbox.add(message('kept', { draft: 'a-draft' })))
+    act(() => outbox.add(message('kept', { draft })))
     expect(told.at(-1)).toEqual([1, 0, 0])
     act(() => outbox.add(message('answer', { invite: { message: 'imap:ada@example.org:m:1', answer: 'accepted' } })))
     expect(told.at(-1)).toEqual([2, 0, 1])
     act(() => void outbox.takeBack('answer'))
     expect(told.at(-1)).toEqual([1, 0, 0])
+    // Its draft gone, as one the service turned down for good: kept no more.
+    await act(() => drafts.remove(draft))
+    expect(told.at(-1)).toEqual([1, 0, 1])
     act(() => void outbox.takeBack('kept'))
   })
 })

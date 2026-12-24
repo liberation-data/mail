@@ -1,7 +1,8 @@
 /*
  * Messages still in the page's Outbox live only in the page: closing its window, or quitting, would drop
  * them unsent. So do the words of a draft too large to save (#454). While there are any, both ask first, with Cancel the
- * default (the HIG: Return never does what can't be taken back).
+ * default (the HIG: Return never does what can't be taken back). A quit from outside (a SIGTERM), with perhaps nobody there
+ * to answer, asks only about what is kept nowhere else (#494).
  */
 
 /**
@@ -108,9 +109,12 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     fromOutside() {
       outside = true;
     },
-    /** How many messages a quit from outside leaves without having asked: to log, and to say at the next start. */
+    /**
+     * How many messages a quit from outside leaves without having asked: to log, and to say at the next start. Those of a
+     * page that died too, not told yet: what stops Mail may stop its page first.
+     */
     get leftUnasked() {
-      return outside && !leaving ? unsent : 0;
+      return outside && !leaving ? unsent + lost : 0;
     },
     /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
     stay() {

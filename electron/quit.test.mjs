@@ -254,7 +254,7 @@ describe('restart to update', () => {
 function signalled(a) {
   const process = new EventEmitter()
   const logged = []
-  quitOnSignals({ on: (signal, fn) => process.on(signal, fn), underway: () => a.q.underway, quit: a.quit, log: line => logged.push(line) })
+  quitOnSignals({ on: (signal, fn) => process.on(signal, fn), underway: () => a.q.underway, outside: () => a.guard.fromOutside(), quit: a.quit, log: line => logged.push(line) })
   return { send: signal => process.emit(signal), logged }
 }
 
@@ -269,6 +269,22 @@ describe('a SIGTERM or SIGINT from outside (#489)', () => {
       expect(s.logged).toEqual([`${signal}: quitting`])
     })
   }
+
+  it('asks nothing about messages waiting, nor does a quit by hand it comes in the middle of (#494)', async () => {
+    const a = app()
+    a.guard.report(1)
+    signalled(a).send('SIGTERM')
+    await a.settled()
+    expect(a.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
+
+    let s
+    const page = { onFlush: () => (b.guard.report(1), s.send('SIGTERM')) }
+    const b = app({ page })
+    s = signalled(b)
+    b.quit()
+    await b.settled()
+    expect(b.did).toEqual(['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
+  })
 
   it('another while Mail quits neither quits again nor cuts it short', async () => {
     let stop
@@ -298,10 +314,20 @@ describe('a SIGTERM or SIGINT from outside (#489)', () => {
     expect(s.logged).toEqual(['SIGTERM: already quitting'])
   })
 
-  it('asks about messages waiting, as Quit does; cancelled, the next one asks again', async () => {
+  it('still asks nothing when an update fails to be made ready meanwhile (#494)', async () => {
+    let s
+    const a = app({ stage: async () => (a.guard.report(1), s.send('SIGTERM'), Promise.reject(new Error('full'))) })
+    s = signalled(a)
+    await expect(a.restart()).resolves.toBe('failed')
+    await a.settled()
+    expect(a.did).not.toContain('asked')
+    expect(a.did.at(-1)).toBe('gone')
+  })
+
+  it('asks about a draft too large to save, as Quit does; cancelled, the next one asks again', async () => {
     const a = app({ answers: [0, 1] })
     const s = signalled(a)
-    a.guard.report(1)
+    a.guard.report(1, 1)
     s.send('SIGTERM')
     await a.settled()
     expect(a.did).toEqual(['asked', 'stayed'])

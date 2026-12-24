@@ -929,7 +929,7 @@ app.whenReady().then(async () => {
   setMenu();
   updates = connectUpdates({ fromPage, send: tellUpdates, guard: outboxGuard, quitting: quit, log, logError });
   // Once ready, so after Electron's own handlers, which these replace (quit.cjs).
-  quitOnSignals({ underway: () => quit.underway, quit: () => (outboxGuard.fromOutside(), app.quit()), log });
+  quitOnSignals({ underway: () => quit.underway, outside: () => outboxGuard.fromOutside(), quit: () => app.quit(), log });
   // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
   // build) nothing shows until Mail's window, and a failure is a dialog.
   await starts.begin(() => {
