@@ -35,7 +35,7 @@ enum class MediaKind(val id: String) {
 }
 
 class MediaSearch(private val store: MailStore, private val batch: Int = 500, private val scan: Int = 10_000) {
-    /** A file found, with its thread (for the app to open). */
+    /** A file found, what [MailStore.filesBySpan] reads of it, with its thread (for the app to open). */
     data class Found(val file: AttachmentNode, val thread: ThreadNode)
 
     /** A page of files found, newest first; [next] is where the next page starts, null when there are no more. */
@@ -74,16 +74,10 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
                     if (!words.all { it in text }) continue
                 }
                 found += Found(a, t)
-                if (found.size == limit) return page(found, cursor)
+                if (found.size == limit) return Page(found, cursor)
             }
         }
-        return page(found, if (read < scan) null else cursor)
-    }
-
-    /** [found], each file read whole: one gone since is left out. */
-    private fun page(found: List<Found>, next: PageCursor?): Page {
-        val whole = store.attachments(found.map { it.file.id }).associateBy { it.id }
-        return Page(found.mapNotNull { f -> whole[f.file.id]?.let { f.copy(file = it) } }, next)
+        return Page(found, if (read < scan) null else cursor)
     }
 
     companion object {

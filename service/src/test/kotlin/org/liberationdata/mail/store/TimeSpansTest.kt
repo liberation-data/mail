@@ -87,11 +87,11 @@ class TimeSpansTest {
         for (kind in MediaKind.entries) assertEquals(media(kind, 10_000), media(kind, 3), "$kind")
     }
 
-    /** Media's files of [kind], a page of [limit] at a time, each read whole. */
+    /** Media's files of [kind], a page of [limit] at a time. */
     private fun MailStore.media(kind: MediaKind, limit: Int): List<String> {
         val search = MediaSearch(this, batch = 7, scan = 50)
         val pages = generateSequence(search.find(both.toSet(), kind, "", limit)) { p -> p.next?.let { search.find(both.toSet(), kind, "", limit, it) } }
-        return pages.flatMap { it.files }.map { (file, _) -> file.id.also { assertEquals(attachment(it), file) } }.toList()
+        return pages.flatMap { it.files }.map { it.file.id }.toList()
     }
 
     /** Every search with no words the window can ask, each in one page and a page at a time. */
