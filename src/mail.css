@@ -386,6 +386,8 @@ textarea {
    text (past the unread gutter) and set apart by space, not a rule; the second section's heading has more space above. */
 .list-section-heading {
   margin: 0;
+  /* It slides with the rows: as theirs (.row). */
+  transform: translateY(0);
   padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1) calc(var(--desk-space-1) + 14px + var(--desk-space-2));
 }
 
@@ -410,7 +412,22 @@ textarea {
   /* Rows out of sight are skipped in layout and paint: a long list scrolls as smoothly as a short one. */
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
+  /* Moves nothing: a row given its first transform, or losing its last, has Chromium lay out the whole list again, so
+     one that slides (listMotion.ts) starts and ends with this. */
+  transform: translateY(0);
   border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
+}
+
+/* The rows that left, as they fade: under the others, and laid out by itself, never with every row (listMotion.ts). */
+.list-leaving {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: -1;
+  block-size: 0;
+  contain: layout size style;
+  pointer-events: none;
+  overflow-anchor: none;
 }
 
 /* Coming in, from behind the row above; or gone, under those that slide over its place (listMotion.ts). */

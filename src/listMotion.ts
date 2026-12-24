@@ -120,15 +120,19 @@ interface Before {
 }
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
+/**
+ * The class of the list's layer for the rows that left, its last child (list.tsx). It is laid out by itself (mail.css), so
+ * that one put there, and taken out again as it has faded, doesn't lay out every row of the list each time.
+ */
+export const LEAVING = 'list-leaving'
 const rowId = (key: string) => `row-${key}`
 
 /**
  * What moves: the rows, and a search's two headings, in order down the list. By the list's own children, as a selector
- * would look through every row's insides (4 ms of a list of 2,000). Those that left (`fade`) are not among them, wherever
- * they are: a row that joins the end of the list is put after them.
+ * would look through every row's insides (4 ms of a list of 2,000). The layer of those that left (`fade`) is not one.
  */
 function itemsIn(list: HTMLElement): HTMLElement[] {
-  const all = ([...list.children] as HTMLElement[]).filter(el => el.getAttribute('data-moving') !== 'out')
+  const all = ([...list.children] as HTMLElement[]).filter(el => el.className !== LEAVING)
   return all[0]?.className === 'list-section' ? all.flatMap(section => [...section.children] as HTMLElement[]) : all
 }
 
@@ -193,7 +197,7 @@ export class ListMotion {
   rest() {
     if (this.cut) this.stop()
     else if (this.before) this.settle()
-    // At the end of the list, a picture of a row gone before keeps room there: the list would jump as it went.
+    // At the end of the list, a row gone scrolls it back, and a picture of one gone before would jump with it.
     if (this.before?.changes && this.before.scroll > 0) this.clear()
   }
 
@@ -300,7 +304,7 @@ export class ListMotion {
     el.inert = true
     el.dataset.moving = 'out'
     el.style.top = `${place.top + scroll}px`
-    list.append(el)
+    list.querySelector(`:scope > .${LEAVING}`)?.append(el)
     this.leaving.add(el)
     el.animate([{ opacity: 1 }, { opacity: 0, offset: FADED }, { opacity: 0 }], { duration: SLIDE_MS, fill: 'forwards' }).onfinish = () => {
       el.remove()
