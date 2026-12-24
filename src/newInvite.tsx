@@ -270,7 +270,8 @@ export function NewInvitation() {
 
   // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
   const fromFixed = Boolean(restored?.maybe)
-  const zone = change?.event.zone
+  // Its times are in the zone they were set in: one kept since before Mail stopped may be edited in another (#512).
+  const zone = change?.event.zone ?? restored?.message.event?.zone
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const send = () => {
@@ -282,7 +283,7 @@ export function NewInvitation() {
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
     else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
     if (Object.keys(problems).length) return
-    const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
+    const event = eventOf(form, zone)
     // Once a try of it may have gone, it is sent all the same: the guests may have what that said.
     if (change && !fromFixed && !change.unsure && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
     playSound('sent')

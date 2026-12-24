@@ -209,7 +209,7 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     expect(saved).toBe(0)
   })
 
-  it('counts apart the messages in the Outbox that are no draft: a quit from outside asks about those (#494)', async () => {
+  it('counts apart the messages in the Outbox kept nowhere (the made-up mail keeps none that is no draft): a quit from outside asks about those (#494)', async () => {
     const { form } = open()
     await write(form(), 'Hello Tess')
     await act(() => drafts.flushAll())

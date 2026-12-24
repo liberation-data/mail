@@ -85,9 +85,9 @@ export function OutboxToasts() {
             id,
             message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again. So is one back
-            // from before Mail stopped, with nothing wrong in it; the Outbox's list has Edit.
-            action: restored || !editable(item)
+            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again. So is one
+            // Mail stopping kept from going, with nothing wrong in it; the Outbox's list has Edit.
+            action: restored === 'stopped' || !editable(item)
               ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
               : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
             // One Mail can't be sure about stays until it is read; so does one from before, as nobody may have been there.

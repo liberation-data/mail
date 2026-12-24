@@ -323,7 +323,7 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
     start(disk).box.add(answer())
     vi.clearAllTimers()
     const { box, sent, events } = start(disk)
-    expect(events.map(e => [e.kind, e.restored])).toEqual([['failed', true]])
+    expect(events.map(e => [e.kind, e.restored])).toEqual([['failed', 'stopped']])
     expect(box.items[0]).toMatchObject({ ...answer(), tries: 0, state: { k: 'failed', uncertain: false, error: 'Mail stopped before it went. Send again to send it.' } })
     await vi.advanceTimersByTimeAsync(600_000)
     expect(sent).toEqual([])
@@ -353,6 +353,26 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(start(disk).box.items[0]!.state).toMatchObject({ k: 'failed', uncertain: false })
     }
+  })
+
+  it('says again what was wrong with one that had failed, but not the offer to send one looked for all the same', async () => {
+    const disk = storage()
+    start(disk, { sent: false, error: 'This invitation has been changed since.', uncertain: false }).box.add(answer())
+    await vi.advanceTimersByTimeAsync(10_000)
+    for (let i = 0; i < 2; i++) {
+      const { box, events } = start(disk)
+      expect(box.items[0]).toMatchObject({ tries: 1, state: { k: 'failed', uncertain: false, error: 'This invitation has been changed since.' } })
+      expect(box.items[0]).not.toHaveProperty('why')
+      expect(events.at(-1)!.restored).toBe('failed')
+    }
+    const looked = storage()
+    start(looked, { sent: false, error: 'Send again sends it a second time if it did.', uncertain: true, looked: true }).box.add(answer())
+    await vi.advanceTimersByTimeAsync(10_000)
+    const { box, sent } = start(looked)
+    expect(box.items[0]!.state).toEqual({ k: 'failed', uncertain: true, error: "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." })
+    box.retry(answer().message.sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([{ ...answer().message, retry: true }])
   })
 
   it('leaves nothing behind when the storage fills up after it was kept, and isn’t called safe', async () => {

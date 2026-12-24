@@ -242,7 +242,7 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(g.leftUnasked).toEqual({ count: 2, toSay: 2 })
   })
 
-  it('asks about a draft too large to save, and about a message that is no draft', () => {
+  it('asks about a draft too large to save, and about a message kept nowhere', () => {
     for (const report of [[0, 1], [2, 1], [2, 0, 1]]) {
       const { ask, g } = outside(1, ...report)
       expect(g.mayLeave('quit')).toBe(true)
@@ -267,7 +267,7 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     g.fromOutside()
     expect(g.mayLeave('quit')).toBe(true)
     expect(g.leftUnasked).toEqual({ count: 1, toSay: 1 })
-    // Not one that was no draft: it went with the page.
+    // Not one kept nowhere: it went with the page.
     const mixed = createOutboxGuard(() => 0)
     mixed.report(2, 0, 1)
     expect(mixed.gone()).toEqual({ kept: 1, notKept: 1 })

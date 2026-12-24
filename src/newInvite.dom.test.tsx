@@ -199,6 +199,17 @@ describe('New Invitation, in its window', () => {
     for (const d of [...drafts.items]) await drafts.remove(d.id)
   })
 
+  it('taken back in another time zone, keeps the one its times were set in, and says so (#512)', async () => {
+    const event = { summary: 'Planning', date: '2027-01-05', start: '09:00', end: '10:00', zone: 'Pacific/Chatham' }
+    act(() => outbox.add({ message: { to: 'bo@example.net', subject: 'Invitation: Planning', text: '', html: '', sendId: 'zone-000000000001', event }, route: 'invite', toShown: 'bo' }))
+    act(() => void reopen('zone-000000000001'))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    expect(within(form()).getByText('Times are in Pacific/Chatham.')).toBeTruthy()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.event).toEqual(event)
+  })
+
   it('taken back, then cancelled, is let go; not while its window is open (#512)', async () => {
     const letGo = vi.spyOn(outbox, 'letGo')
     try {

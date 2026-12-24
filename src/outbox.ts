@@ -65,7 +65,7 @@ export interface Queued {
  * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it;
  * `organised`: an invitation sent from Mail, the event the service keeps for it (its calendar copy, #238); `answered`: an
  * invitation answered yes or maybe, the event to hand to the calendar app now that the answer has gone (#289);
- * `restored`, with failed: it is back from before Mail stopped (#512), rather than just tried.
+ * `restored`, with failed: it is back from before Mail stopped (#512), which kept it from going, or it had failed before.
  */
 export type OutboxEvent = {
   readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'
@@ -74,28 +74,31 @@ export type OutboxEvent = {
   readonly draft?: Draft
   readonly organised?: string
   readonly answered?: string
-  readonly restored?: boolean
+  readonly restored?: 'stopped' | 'failed'
 }
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
+/** One kept as it was; `why`: what was wrong, if it had failed. */
+export type Kept = Omit<Queued, 'state'> & { readonly why?: string }
+
 /** Where the messages that are no draft are kept until they are sent, by send id. */
 export interface KeptMessages {
   /** False when it couldn't be kept. */
-  readonly put: (item: Omit<Queued, 'state'>) => boolean
+  readonly put: (item: Kept) => boolean
   readonly remove: (sendId: string) => void
-  readonly list: () => readonly Omit<Queued, 'state'>[]
+  readonly list: () => readonly Kept[]
 }
 
 const KEPT_KEY = 'mail.outbox:'
 
 /** Whether [v], read from storage, is one [KeptMessages.put] there. */
-function isKept(v: unknown, sendId: string): v is Omit<Queued, 'state'> {
+function isKept(v: unknown, sendId: string): v is Kept {
   if (typeof v !== 'object' || v === null) return false
-  const { message, route, toShown, tries } = v as Partial<Queued>
+  const { message, route, toShown, tries, why } = v as Partial<Kept>
   return (
     typeof message === 'object' && message !== null && message.sendId === sendId && typeof message.to === 'string' && typeof message.subject === 'string' &&
-    Boolean(message.event ?? message.invite ?? message.cancel) && typeof route === 'string' && typeof toShown === 'string' && Number.isSafeInteger(tries)
+    Boolean(message.event ?? message.invite ?? message.cancel) && typeof route === 'string' && typeof toShown === 'string' && Number.isSafeInteger(tries) && (why === undefined || typeof why === 'string')
   )
 }
 
@@ -138,8 +141,10 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
   const keep = (sendId: string, going = false) => {
     const item = find(sendId)
     if (!kept || !item || item.message.draft) return
-    const { state: _, ...rest } = item
-    if (kept.put(going ? { ...rest, tries: rest.tries + 1, maybe: true } : rest)) safe.add(sendId)
+    const { state, ...rest } = item
+    // Not the words of one looked for and not found: they offer to send it all the same, and it is looked for again.
+    const why = state.k === 'failed' && !state.looked ? { why: state.error } : {}
+    if (kept.put(going ? { ...rest, tries: rest.tries + 1, maybe: true } : { ...rest, ...why })) safe.add(sendId)
     else {
       // What was kept before no longer says how it is (that it may have gone since): better none, and the app told so.
       safe.delete(sendId)
@@ -222,15 +227,15 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
      * it was pressed. Told as one that failed is.
      */
     restore() {
-      for (const { ...item } of kept?.list() ?? []) {
+      for (const { why, ...item } of kept?.list() ?? []) {
         const { sendId } = item.message
         if (find(sendId)) continue
         safe.add(sendId)
         const uncertain = item.tries > 0 && item.maybe === true
-        const error = uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.'
+        const error = why ?? (uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.')
         const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
         set([...items, back])
-        watchers.forEach(w => w({ kind: 'failed', item: back, restored: true }))
+        watchers.forEach(w => w({ kind: 'failed', item: back, restored: why === undefined ? 'stopped' : 'failed' }))
       }
     },
     /** Whether a message is kept should Mail stop now: a draft of [drafts], or kept as one that is none. */
