@@ -1,7 +1,7 @@
 // Adapted from Drivine Studio's native-menus.test.mjs, as native-menus.cjs is from its native-menus.cjs.
 import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
-import { accelerator, menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle } from './native-menus.cjs'
+import { accelerator, menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, ROLES, runKey, showsSublabels, windowTitle, zoomLevel } from './native-menus.cjs'
 
 describe('showsSublabels', () => {
   it('is true on a Mac from macOS 14.4, where Electron draws a sublabel', () => {
@@ -125,7 +125,8 @@ function mailMenus(editing) {
     { id: 'view', label: 'View', items: [
       it('view', 'Show unread only', 'mod+shift+u', { checked: false }), it('view', 'Media', 'mod+alt+t'), sep,
       it('view', 'Show Bcc field', 'mod+alt+b', { checked: false, enabled: editing }), sep,
-      it('view', 'Expand all messages', 'mod+alt+arrowright'), it('view', 'Collapse all messages', 'mod+alt+arrowleft'),
+      it('view', 'Expand all messages', 'mod+alt+arrowright'), it('view', 'Collapse all messages', 'mod+alt+arrowleft'), sep,
+      it('view', 'Make text bigger', 'mod+=', { showOnly: true }), it('view', 'Default text size', 'mod+0', { showOnly: true }), sep, it('view', 'Zoom out'),
     ] },
     { id: 'format', label: 'Format', items: [it('format', 'Bold', 'mod+b'), it('format', 'Italic', 'mod+i'), sep, it('format', 'Increase quote level', "mod+'")] },
     { id: 'message', label: 'Message', items: [it('message', 'Send', 'mod+shift+d', { enabled: editing }), sep, it('message', 'Reply', 'mod+r'), it('message', 'Reply all', 'mod+shift+r'), it('message', 'Archive', 'mod+ctrl+a'), it('message', 'Move to Trash', 'mod+backspace')] },
@@ -183,24 +184,12 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
         expect(quotation).toMatchObject({ accelerator: 'CmdOrCtrl+Shift+V', enabled: editing })
       })
 
-      it('has the page’s View items first, then the app’s zoom, developer tools and full screen', () => {
+      it('has the page’s View items first, then the app’s developer tools and full screen', () => {
         expect(names(menu(bar, 'View'))).toEqual([
           'Show unread only', 'Media', '|', 'Show Bcc field', '|', 'Expand all messages', 'Collapse all messages', '|',
-          'toggleDevTools', '|', 'resetZoom', 'zoomIn', 'Zoom Out', '|', 'togglefullscreen',
+          'Make text bigger', 'Default text size', '|', 'Zoom out', '|',
+          'toggleDevTools', '|', 'togglefullscreen',
         ])
-      })
-
-      it('zooms out as the role does, but not so far that the window’s controls cover the sidebar’s buttons (#449)', () => {
-        const zoomOut = menu(bar, 'View').find(i => i.label === 'Zoom Out')
-        expect(zoomOut.accelerator).toBe('CmdOrCtrl+-')
-        let level = 0
-        const win = { webContents: { getZoomLevel: () => level, setZoomLevel: to => { level = to } } }
-        const seen = Array.from({ length: 8 }, () => (zoomOut.click({}, win), level))
-        expect(seen).toEqual([-0.5, -1, -1.5, -2, -2.5, -3, -3, -3])
-        // The buttons start 53 px down the page, the controls end 27 px down the window.
-        expect(1.2 ** level * 53).toBeGreaterThan(27)
-        // With no window in front, nothing.
-        zoomOut.click({}, undefined)
       })
 
       it('gives each key to one item in the whole bar', () => {
@@ -340,23 +329,19 @@ describe('offMacKey', () => {
   it('answers the keys the native bar answered, with no menu bar off a Mac', () => {
     expect(offMacKey(key('q', { control: true }))).toBe('quit')
     expect(offMacKey(key('I', { control: true, shift: true }))).toBe('toggleDevTools')
-    expect(offMacKey(key('0', { control: true }))).toBe('resetZoom')
-    expect(offMacKey(key('=', { control: true }))).toBe('zoomIn')
-    expect(offMacKey(key('+', { control: true, shift: true }))).toBe('zoomIn')
-    expect(offMacKey(key('-', { control: true }))).toBe('zoomOut')
     expect(offMacKey(key('F11'))).toBe('togglefullscreen')
   })
 
   it('answers them by the key pressed on a layout that types no Latin letter there', () => {
     expect(offMacKey(key('й', { control: true, code: 'KeyQ' }))).toBe('quit')
     expect(offMacKey(key('Ш', { control: true, shift: true, code: 'KeyI' }))).toBe('toggleDevTools')
-    expect(offMacKey(key('à', { control: true, code: 'Digit0' }))).toBe('resetZoom')
     expect(offMacKey(key('a', { control: true, code: 'KeyQ' }))).toBeNull()
   })
 
-  it('leaves Mail its own keys: Reply and Reply all (Ctrl+R, Ctrl+Shift+R), Settings, Show Mail (Ctrl+Alt+0)', () => {
+  it('leaves Desk the text size’s keys (Ctrl+=, Ctrl+-, Ctrl+0: #522), and Mail its own: Reply and Reply all (Ctrl+R, Ctrl+Shift+R), Settings, Show Mail (Ctrl+Alt+0)', () => {
     for (const k of [key('r', { control: true }), key('R', { control: true, shift: true }), key('к', { control: true, code: 'KeyR' }),
       key(',', { control: true }), key('0', { control: true, alt: true }), key('m', { control: true }), key('q'),
+      key('0', { control: true }), key('=', { control: true }), key('+', { control: true, shift: true }), key('-', { control: true }),
       key('r', { meta: true }), key('F11', { control: true }), { ...key('q', { control: true }), type: 'keyUp' }]) {
       expect(offMacKey(k)).toBeNull()
     }
@@ -366,23 +351,34 @@ describe('offMacKey', () => {
 
 describe('runKey', () => {
   it('does what the native bar’s role did for each key offMacKey names', () => {
-    let zoom = 0
     let full = false
     const win = {
-      webContents: { toggleDevTools: vi.fn(), getZoomLevel: () => zoom, setZoomLevel: vi.fn(level => { zoom = level }) },
+      webContents: { toggleDevTools: vi.fn() },
       isFullScreen: () => full,
       setFullScreen: vi.fn(f => { full = f }),
     }
     const quit = vi.fn()
-    for (const action of ['toggleDevTools', 'zoomIn', 'zoomIn', 'zoomOut', 'togglefullscreen']) runKey(win, action, quit)
+    for (const action of ['toggleDevTools', 'togglefullscreen']) runKey(win, action, quit)
     expect(win.webContents.toggleDevTools).toHaveBeenCalledTimes(1)
-    expect(win.webContents.setZoomLevel.mock.calls).toEqual([[0.5], [1], [0.5]])
     expect(win.setFullScreen).toHaveBeenCalledWith(true)
-    runKey(win, 'resetZoom', quit)
-    expect(zoom).toBe(0)
     expect(quit).not.toHaveBeenCalled()
     runKey(win, 'quit', quit)
     expect(quit).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('zoomLevel', () => {
+  const eightOut = platform => Array.from({ length: 8 }).reduce(levels => [...levels, zoomLevel(levels.at(-1), 'out', platform)], [0]).slice(1)
+
+  it('goes half a level a step, and back to none', () => {
+    expect([zoomLevel(0, 'in'), zoomLevel(1, 'out', 'linux'), zoomLevel(2.5, 'actual'), zoomLevel(1, 'else')]).toEqual([0.5, 0.5, 0, 1])
+    expect(eightOut('linux').at(-1)).toBe(-4)
+  })
+
+  it('stops on a Mac before the window’s controls cover the sidebar’s buttons (#449)', () => {
+    expect(eightOut('darwin')).toEqual([-0.5, -1, -1.5, -2, -2.5, -3, -3, -3])
+    // The buttons start 53 px down the page, the controls end 27 px down the window.
+    expect(1.2 ** -3 * 53).toBeGreaterThan(27)
   })
 })
 

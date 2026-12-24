@@ -47,7 +47,8 @@ const BASE = `
      Nothing a message says reaches html's padding; its background still fills it. Half the reader's usual margin:
      enough for a message with none, little extra for one that pads itself. */
   html { padding: 6px 8px !important; }
-  body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
+  /* The text size chosen in Settings (setMailTextScale). What a message sizes itself, in px, stays as sent. */
+  body { font: calc(14px * var(--mail-text-scale, 1))/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Cantarell, Roboto, "Helvetica Neue", sans-serif;
     color: #1d1d1f; overflow-wrap: break-word; }
   img { max-width: 100%; height: auto; }
   /* A newsletter's "height: 100%" on the page would make it as tall as this frame, which is sized to fit the page:
@@ -72,6 +73,9 @@ export function srcdoc(html: string, opts: { readonly origin: string; readonly i
   const body = opts.images ? withRemoteImages(html) : html
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${BASE}</style></head><body>${body}</body></html>`
 }
+
+/** Gives a message's page [d] the text size chosen in Settings, in place: a page made again would lose its pictures. */
+export const setMailTextScale = (d: Document, scale: number): void => d.documentElement.style.setProperty('--mail-text-scale', String(scale))
 
 /**
  * Calls [then] once a frame's message is parsed: its page can be measured, though its pictures may not have arrived.
