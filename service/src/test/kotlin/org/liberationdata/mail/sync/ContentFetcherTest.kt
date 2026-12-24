@@ -439,6 +439,27 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `what is put off is forgotten once its message is deleted, and the rest still wait (#279)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            failingFiles += "m6"
+            failing["m5"] = 500
+            failing["m1"] = 500
+            fetcher(store, batch = 10).use { f ->
+                f.runOnce(acct)
+                val (m1, m5, m6) = listOf("m1", "m5", "m6").map { Ids.message(acct, it) }
+                assertEquals(setOf(m1, m5, "$m6:a:1"), f.putOff.ids)
+                store.deleteMessages(listOf(m5))
+                f.runOnce(acct)
+                assertEquals(setOf(m1, "$m6:a:1"), f.putOff.ids)
+                store.deleteMessages(listOf(m6))
+                f.runOnce(acct)
+                assertEquals(setOf(m1), f.putOff.ids)
+            }
+        }
+    }
+
+    @Test
     fun `a conversation opened with one message that fails has the others`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)
