@@ -123,6 +123,8 @@ describe('the place in a long message', () => {
     ['a finger', () => frame.contentDocument!, new Event('touchmove')],
     ['its scroll bar', () => pane, new Event('pointerdown')],
     ['a key', () => pane, new KeyboardEvent('keydown', { key: 'PageDown' })],
+    ['a key with Ctrl', () => pane, new KeyboardEvent('keydown', { key: 'Home', ctrlKey: true })],
+    ['a key with Command', () => pane, new KeyboardEvent('keydown', { key: 'ArrowUp', metaKey: true })],
   ])('scrolled with %s as the text is laid out: it is the person’s, however often frames change', (_, target, event) => {
     heedGestures(frame.contentDocument!, () => pane)
     scroll(40 * 20)
@@ -137,6 +139,46 @@ describe('the place in a long message', () => {
       keepPlace(pane)
       expect(pane.scrollTop).toBe(to)
     }
+  })
+
+  it('is the person’s from the key on, though the pane has yet to move', () => {
+    scroll(40 * 20)
+    rest()
+    line = 25
+    keepPlace(pane)
+    pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }))
+    line = 26
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 25)
+  })
+
+  it('is kept as pictures come one soon after another, each scroll told of between them', () => {
+    scroll(40 * 20)
+    rest()
+    for (line of [25, 26, 27]) {
+      keepPlace(pane)
+      expect(pane.scrollTop).toBe(40 * line)
+      pane.dispatchEvent(new Event('scroll'))
+    }
+    // Away, and back to just there: the person's, both times.
+    scroll(1200)
+    scroll(40 * 27)
+    line = 30
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 27)
+  })
+
+  it('is kept while one new size follows another', () => {
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    vi.advanceTimersByTime(LAYOUT_MS - 50)
+    settlePlace(pane)
+    vi.advanceTimersByTime(100)
+    scroll(40 * 20 + 8)
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 25)
   })
 
   it('scrolled some other way a while after a new size: the person’s, though frames went on changing', () => {

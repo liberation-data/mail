@@ -3,8 +3,8 @@
  * narrower window, or as a picture above comes (#525). The browser keeps the place in a page by itself, but it doesn't
  * see into a frame, and a message's HTML is in one: as the frame grew, the words being read moved down out of view.
  *
- * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when a frame in it
- * has another height ([keepPlace]). A pane at its very top stays there, and one being scrolled is left alone.
+ * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when a
+ * frame in it has another height ([keepPlace]). A pane at its very top stays there, and one being scrolled is left alone.
  */
 
 /** How long after the last scroll a pane counts as at rest. */
@@ -62,17 +62,17 @@ class Place {
     this.laying = setTimeout(this.laidOut, LAYOUT_MS)
   }
 
-  /** The person is scrolling: from here on it is theirs. */
+  /** The person is scrolling, though the pane may not have moved yet: from here on it is theirs. */
   gesture(): void {
-    if (this.laying === undefined) return
     clearTimeout(this.laying)
+    this.put = null
     this.laidOut()
   }
 
   private readonly laidOut = () => {
     this.laying = undefined
     // Not where it was left: scrolled meanwhile, or nothing in a frame changed and the browser kept the place.
-    if (this.put !== this.pane.scrollTop) this.scrolled()
+    this.scrolled()
   }
 
   restore(): void {
@@ -143,12 +143,13 @@ const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home
 
 /**
  * What scrolls [paneOf], done in [target]: the pane, or a frame's page, which keeps its events to itself. The pane as it
- * is then: a page is here before its frame is tall enough for the pane to scroll. With Ctrl or Command it is a zoom.
+ * is then: a page is here before its frame is tall enough for the pane to scroll. The wheel with Ctrl or Command is a
+ * zoom; a key with them scrolls all the same (Ctrl+Home).
  */
 export function heedGestures(target: EventTarget, paneOf: () => HTMLElement | null): void {
   const heed = (e: Event) => {
     const { ctrlKey, metaKey, key } = e as KeyboardEvent
-    if (ctrlKey || metaKey || (e.type === 'keydown' && !SCROLL_KEYS.has(key))) return
+    if (e.type === 'wheel' ? ctrlKey || metaKey : e.type === 'keydown' && !SCROLL_KEYS.has(key)) return
     const pane = paneOf()
     if (pane) places.get(pane)?.gesture()
   }
