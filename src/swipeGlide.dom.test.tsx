@@ -122,7 +122,7 @@ function firstMove(events: readonly Wheel[], id: string, from: number, opts: Par
 }
 
 /** One of the fuzzed glides: a swipe on any device, one to three stalls after; what it did besides Trash a. */
-function glideCase(seed: number) {
+function glideCase(seed: number, frame = 16) {
   const next = random(seed * 15485863)
   const device = seed % 3 === 0 ? NOTCHES : seed % 5 === 0 ? LAPTOP : MOUSETOUCH
   const k = device === LAPTOP ? 5 : 1
@@ -137,13 +137,13 @@ function glideCase(seed: number) {
     busy.push([at, ms])
     at += ms
   }
-  const ran = play(wheel([first], device, { seed, busy, skip: 0.5 * next(), jitter: 4 * next() }))
+  const ran = play(wheel([first], device, { seed, busy, skip: 0.5 * next(), jitter: 4 * next(), frame }))
   cleanup()
   return { seed, done: ran.done.filter(d => d !== 'Trash a'), b: ran.moved.b, c: ran.moved.c }
 }
 
 /** One of the fuzzed second swipes, 0.4 to 1.6 s after a first: whether it moved b, or null where it can't count. */
-function secondCase(seed: number) {
+function secondCase(seed: number, frame = 16) {
   const next = random(seed * 104729)
   const device = seed % 3 === 0 ? NOTCHES : seed % 5 === 0 ? LAPTOP : MOUSETOUCH
   const k = device === LAPTOP ? 5 : 1
@@ -154,7 +154,7 @@ function secondCase(seed: number) {
   const second: Touch = { at: Math.round(lift + 400 + 1200 * next()), speed: k * (0.8 + 2.5 * next()), hold: 60 + 400 * next(), ramp: 30 + 120 * next() }
   // Only where the first was sent away before the second began, and the page saw it begin (no stall over it).
   if (stall[0] + stall[1] > second.at - 50) return null
-  const events = wheel([first, second], device, { seed, busy: [stall] })
+  const events = wheel([first, second], device, { seed, busy: [stall], frame })
   const before = play(events.filter(e => e.t < second.at))
   cleanup()
   if (before.when[0] === undefined || before.when[0] > second.at) return null
@@ -326,6 +326,12 @@ describe('what is left of a swipe that sent its row away moves no other row (#22
     for (let seed = 1; seed <= 120; seed++) expect(glideCase(seed)).toEqual({ seed, done: [], b: 0, c: 0 })
   })
 
+  // At 30 Hz a frame skipped is 67 ms, plus the device's own frame: steps 70 ms apart and more, though nothing stalled
+  // (SMOOTH_GAP_MS). At 120 Hz the page gets a device step or two a frame.
+  it('...nor on a 30 Hz screen, nor at 120 Hz', SLOW, () => {
+    for (const frame of [100 / 3, 25 / 3]) for (let seed = 1; seed <= 120; seed++) expect({ frame, ...glideCase(seed, frame) }).toEqual({ frame, seed, done: [], b: 0, c: 0 })
+  })
+
   it('...nor in the glides that did at RISE 1.3, from a longer run of the same', () => {
     expect(glideCase(528)).toEqual({ seed: 528, done: [], b: 0, c: 0 })
   })
@@ -434,6 +440,20 @@ describe('a swipe meant soon after is a swipe', () => {
       expect(ran).toEqual({ seed, a: 'Trash a', b: true })
     }
     expect(tried).toBeGreaterThan(30)
+  })
+
+  // Every 30 Hz frame read as a stall (SMOOTH_GAP_MS under 34 ms), the floor is never measured and some stay dead.
+  it('...nor on a 30 Hz screen, nor at 120 Hz', SLOW, () => {
+    for (const frame of [100 / 3, 25 / 3]) {
+      let tried = 0
+      for (let seed = 1; seed <= 60; seed++) {
+        const ran = secondCase(seed, frame)
+        if (!ran) continue
+        tried++
+        expect({ frame, ...ran }).toEqual({ frame, seed, a: 'Trash a', b: true })
+      }
+      expect(tried).toBeGreaterThan(30)
+    }
   })
 
   it('...nor the ones that were at RISE 2, from a longer run of the same', () => {
