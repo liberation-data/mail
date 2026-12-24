@@ -275,7 +275,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         // bm25() is lower for better; the hits are given as positive scores, best first.
         val sql = """
             SELECT doc.mid, doc.tid, s
-            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $times WHERE body MATCH ? AND $WITHIN ORDER BY s LIMIT ?)
+            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $times WHERE body MATCH ? AND $WITHIN ORDER BY s, r LIMIT ?)
             JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
         return conn.prepareStatement(sql).use { st ->

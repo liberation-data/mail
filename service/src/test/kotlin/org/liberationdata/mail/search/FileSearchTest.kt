@@ -105,6 +105,10 @@ class FileSearchTest {
             }
         }
         SearchIndex(file).use { idx ->
+            // It has the index of times from its first opening (#421).
+            DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+                assertTrue(c.createStatement().use { it.executeQuery("SELECT 1 FROM sqlite_master WHERE name = 'doc_time'").next() })
+            }
             assertEquals(1, idx.count())
             assertFalse(idx.built())
             assertEquals(listOf("m1"), idx.search("kiwi", 10).map { it.messageId })
