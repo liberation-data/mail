@@ -722,7 +722,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     ).firstOrNull { it.account in accounts && it.file != null }
 
     /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
-    private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
+    internal fun threadsPassing(account: String, domain: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
             .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
     )
@@ -793,29 +793,29 @@ class MailStore(private val file: Path) : AutoCloseable {
     ).firstOrNull { it.account in accounts && it.file != null }
 
     /** The threads with [account]'s mail from [email] that passed DMARC: those that show their picture. */
-    private fun threadsProvenFrom(account: String, email: String): List<String> = pm.query(
+    internal fun threadsProvenFrom(account: String, email: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.threadId")
             .bind(mapOf("a" to account, "e" to email)).transform(String::class.java),
     )
 
-    /** Keeps [p] in place of what was kept for its sender, an open window told when the picture is another; gives the file it replaced, if any, to delete. */
-    fun saveWebPicture(p: WebPictureNode): String? = transaction {
+    /** Keeps [p] in place of what was kept for its sender, an open window told of the [threads] that show it when the picture is another; gives the file it replaced, if any, to delete. */
+    fun saveWebPicture(p: WebPictureNode, threads: (WebPictureNode) -> Collection<String> = { emptyList() }): String? = transaction {
         val before = pm.query(
             QuerySpecification.withStatement("MATCH (p:WebPicture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(WebPictureNode::class.java),
         ).firstOrNull()
         gom.save(p, nullPolicy = NullPolicy.CLEAR)
-        if (p.hash != before?.hash) changed(Changes.Kind.CONTENT, threadsProvenFrom(p.account, p.key))
+        if (p.hash != before?.hash) changed(Changes.Kind.CONTENT, threads(p))
         before?.file?.takeIf { it != p.file }
     }
 
-    /** Forgets every picture from [source], open windows told; gives their files, to delete. */
-    fun removeWebPictures(source: String): List<String> = transaction {
+    /** Forgets every picture from [source], open windows told of the [threads] that showed each; gives their files, to delete. */
+    fun removeWebPictures(source: String, threads: (WebPictureNode) -> Collection<String> = { emptyList() }): List<String> = transaction {
         val kept = pm.query(
             QuerySpecification.withStatement("MATCH (p:WebPicture {source: \$s}) RETURN properties(p)").bind(mapOf("s" to source)).transform(WebPictureNode::class.java),
         )
         exec("MATCH (p:WebPicture {source: \$s}) DETACH DELETE p", mapOf("s" to source))
         val shown = kept.filter { it.hash != null }
-        for (p in shown) changed(Changes.Kind.CONTENT, threadsProvenFrom(p.account, p.key))
+        for (p in shown) changed(Changes.Kind.CONTENT, threads(p))
         shown.mapNotNull { it.file }
     }
 

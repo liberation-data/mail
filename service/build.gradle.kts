@@ -64,6 +64,8 @@ dependencies {
     // Pictures javax.imageio doesn't read itself: WebP, and the CMYK JPEGs scanners make. Pure Java.
     implementation("com.twelvemonkeys.imageio:imageio-webp:3.15.3")
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
+    // Windows icons (.ico), as websites' are: DomainIcons.
+    implementation("com.twelvemonkeys.imageio:imageio-bmp:3.15.3")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
     // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).

@@ -13,11 +13,17 @@ interface PictureSource {
     /** Its name in the store ([WebPictureNode.source]): never changed, nor used again for another. */
     val name: String
 
-    /** What it knows [sender] by. */
-    fun keyOf(sender: MailStore.Sender): String
+    /** Whether it gives an icon of the sender's domain, not a picture of them: drawn small in a plain circle. */
+    val icon: Boolean get() = false
+
+    /** What it knows [sender] by: their address, or a domain. Null: it isn't to be asked about them. */
+    fun keyOf(sender: MailStore.Sender): String?
 
     /** Its picture for [key], as it gives it; [Fetched.Refused] when it has none. */
     fun fetch(key: String): Fetched
+
+    /** What it gave, drawn again by Mail. */
+    fun draw(bytes: ByteArray): Drawn<ByteArray> = Thumbnailer.small(bytes, WebPictures.SIZE)
 }
 
 /**
@@ -38,6 +44,8 @@ class WebPictures(
     private val enabled: () -> Boolean,
     /** The user's own addresses: not asked about. */
     private val own: () -> Set<String> = { emptySet() },
+    /** The source whose picture is shown rather than this one's: its senders with one aren't asked about. */
+    private val after: PictureSource? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     /** The most one round asks for: the rest wait for the next. */
     private val perRound: Int = 25,
@@ -48,6 +56,9 @@ class WebPictures(
 
     /** Those it didn't answer about, by key, and when: it may be them it can't answer about, so the rest go first for [KEY_FAILED_MILLIS]. */
     private val unanswered = ConcurrentHashMap<String, Long>()
+
+    /** Keys being asked about now: another account's round leaves those, and has the answer at its next. */
+    private val asking: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Whether what was kept while on is known to have gone. */
     @Volatile private var emptied = false
@@ -60,7 +71,7 @@ class WebPictures(
         val now = clock()
         if (!enabled()) {
             // Mail may have stopped between its being turned off and the pictures' going.
-            if (!emptied) forgetAll()
+            tidy()
             return 0
         }
         if (within(failedAt, now, FAILED_MILLIS)) return 0
@@ -68,11 +79,12 @@ class WebPictures(
         val logoless = store.pictures(account).filter { it.hash == null && it.failed != true }.mapTo(HashSet()) { it.domain }
         val mine = own()
         val fresh = store.webPictures(account, source.name).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.key }
+        val pictured = after?.let { store.webPictures(account, it.name) }.orEmpty().filter { it.hash != null }.mapTo(HashSet<String?>()) { it.key }
         // With nobody left, a round looks at the newest mail alone, and at all that is recent once in [SETTLED_MILLIS]:
         // a busy account's is tens of thousands of messages.
         val settled = within(settledAt[account], now, SETTLED_MILLIS)
         val todo = store.sendersProven(account, now - if (settled) NEWEST_MILLIS else RECENT_MILLIS).asSequence()
-            .filter { it.domain in logoless && it.email !in mine }.map(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
+            .filter { it.domain in logoless && it.email !in mine && after?.keyOf(it) !in pictured }.mapNotNull(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
         if (todo.isEmpty() && !settled) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
         var done = 0
         var found = 0
@@ -83,9 +95,10 @@ class WebPictures(
                 if (!enabled()) return done
                 fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first
             }
-            val node = copied ?: run {
+            if (copied == null && !asking.add(key)) continue
+            val node = copied ?: try {
                 val picture = when (val got = source.fetch(key)) {
-                    is Fetched.Got -> when (val small = Thumbnailer.small(got.bytes, SIZE)) {
+                    is Fetched.Got -> when (val small = source.draw(got.bytes)) {
                         is Drawn.Made -> small.value
                         Drawn.None -> null
                         // No room to draw it now: asked for again next round.
@@ -111,6 +124,8 @@ class WebPictures(
                         }
                     }
                 }
+            } finally {
+                asking -= key
             }
             if (node.hash != null) found++
             done++
@@ -119,10 +134,16 @@ class WebPictures(
         return done
     }
 
+    /** While it is off, removes what a stop of Mail left as it was turned off. */
+    @Synchronized
+    fun tidy() {
+        if (!emptied && !enabled()) forgetAll()
+    }
+
     /** Turned off: every picture kept is forgotten, files and all. */
     @Synchronized
     fun forgetAll() {
-        files.delete(store.removeWebPictures(source.name))
+        files.delete(store.removeWebPictures(source.name, ::threadsOf))
         settledAt.clear()
         emptied = true
     }
@@ -137,8 +158,13 @@ class WebPictures(
         if (store.account(node.account) == null) return@alone
         emptied = false
         picture?.let { files.saveWebPicture(node.id, it) }
-        store.saveWebPicture(node)?.let { files.delete(listOf(it)) }
+        store.saveWebPicture(node, ::threadsOf)?.let { files.delete(listOf(it)) }
     }
+
+    /** The threads that show [node]: those with proven mail from its key, an address, or from a domain it is the key of. */
+    private fun threadsOf(node: WebPictureNode): Collection<String> =
+        if ('@' in node.key) store.threadsProvenFrom(node.account, node.key)
+        else store.dmarcDomains(node.account).filter { source.keyOf(MailStore.Sender("", it)) == node.key }.flatMapTo(HashSet()) { store.threadsPassing(node.account, it) }
 
     /** What another account keeps for [key], copied for [account]. */
     private fun fromOtherAccount(account: String, key: String, now: Long): Pair<WebPictureNode, ByteArray?>? {

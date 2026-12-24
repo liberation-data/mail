@@ -63,6 +63,7 @@ object Thumbnailer {
     const val PAGE_SIZE = 1600
     const val PAGES = 20
     const val MAX_PIXELS = 50_000_000L
+    private const val MOST_SIZES = 50
     const val PDF_MEMORY = 64L * 1024 * 1024
     const val TIME_LIMIT_MS = 20_000L
     const val CONCURRENT = 2
@@ -89,6 +90,20 @@ object Thumbnailer {
     /** The picture in [bytes], whatever kind Java reads, as a JPEG [size] px at most on its longest side, under [draw]'s limits. */
     fun small(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
         ImageIO.createImageInputStream(bytes.inputStream())?.use { decoded(it, size) }?.let { oriented(it, orientationOf(bytes)) }?.let(::jpeg)
+    }
+
+    /**
+     * The website's icon in [bytes] (an .ico, or any picture Java reads), the largest it holds, as a JPEG on white [size]
+     * px at most on its longest side; none for one that couldn't be made out: under 16 px, or white on white.
+     */
+    fun icon(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        ImageIO.createImageInputStream(bytes.inputStream())?.use { decoded(it, size, largest = true) }?.takeIf { max(it.width, it.height) >= 16 && shows(it) }?.let(::jpeg)
+    }
+
+    /** Whether at least one dot in fifty of [image], on white, can be told from it. */
+    private fun shows(image: BufferedImage): Boolean {
+        val dots = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        return dots.count { minOf(it shr 16 and 0xff, it shr 8 and 0xff, it and 0xff) < 215 } * 50 >= dots.size
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */
@@ -160,13 +175,15 @@ object Thumbnailer {
         return oriented(image, orientation(path))
     }
 
-    /** The picture in [input], scaled to [size] ([fit]); null when Java can't read it, or it is over [MAX_PIXELS]. */
-    private fun decoded(input: ImageInputStream, size: Int): BufferedImage? {
+    /** The picture in [input], scaled to [size] ([fit]); null when Java can't read it, or it is over [MAX_PIXELS]; the [largest] in it, or its first. */
+    private fun decoded(input: ImageInputStream, size: Int, largest: Boolean = false): BufferedImage? {
         val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
         val image = try {
-            reader.setInput(input, true, true)
-            val w = reader.getWidth(0)
-            val h = reader.getHeight(0)
+            reader.setInput(input, !largest, true)
+            // A file of several pictures (an .ico) has one in many sizes.
+            val n = if (largest) (0 until min(reader.getNumImages(true), MOST_SIZES)).maxBy { reader.getWidth(it) } else 0
+            val w = reader.getWidth(n)
+            val h = reader.getHeight(n)
             if (w <= 0 || h <= 0 || w.toLong() * h > MAX_PIXELS) return null
             // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
             val step = max(1, max(w, h) / (size * 2))
@@ -174,7 +191,7 @@ object Thumbnailer {
             // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
             // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
             reader.addIIOReadProgressListener(StopWhenInterrupted)
-            reader.read(0, param).takeUnless { Thread.currentThread().isInterrupted }
+            reader.read(n, param).takeUnless { Thread.currentThread().isInterrupted }
                 ?: throw CancellationException("drawing stopped")
         } finally {
             reader.dispose()

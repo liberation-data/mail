@@ -49,6 +49,7 @@ class ApiAccountsTest {
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        pictureSources = listOf(org.liberationdata.mail.pictures.Gravatar(connect = { _, _ -> error("never asked") }), org.liberationdata.mail.pictures.DomainIcons(connect = { _, _ -> error("never asked") })),
         outboxFor = { _, _, _ ->
             object : Outbox {
                 override fun send(account: String, request: SendRequest): String { sent += account to request; return "sent1" }
@@ -473,7 +474,7 @@ class ApiAccountsTest {
     @Test
     fun `a picture from the web shows where there is no logo, is served as a JPEG, and only once the app has said so`() {
         fun gm(id: String, from: String, auth: String = "pass") = GmailMessage(id, "t$id", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to from, "to" to "ada@example.org", "subject" to "Hi"), authResults = "mx.google.com; dmarc=$auth header.from=${from.substringAfter('@')}")
-        store.saveFetched(ada, listOf(gm("w1", "cy@example.net"), gm("w2", "cy@example.net", "fail"), gm("w3", "news@example.com")).map { Mapping.parse(ada, it) })
+        store.saveFetched(ada, listOf(gm("w1", "cy@example.net"), gm("w2", "cy@example.net", "fail"), gm("w3", "news@example.com"), gm("w4", "jo@post.example.info")).map { Mapping.parse(ada, it) })
         val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
         val logo = org.liberationdata.mail.pictures.SenderPictures.hash(svg)
         store.savePicture(org.liberationdata.mail.store.PictureNode("$ada|example.com", ada, "example.com", logo, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
@@ -481,13 +482,19 @@ class ApiAccountsTest {
             val id = org.liberationdata.mail.store.WebPictureNode.idOf(ada, "gravatar", who)
             store.saveWebPicture(org.liberationdata.mail.store.WebPictureNode(id, ada, "gravatar", who, who.first().toString().repeat(64).replace('n', 'a'), files.saveWebPicture(id, byteArrayOf(1, 2, 3)), 1, Long.MAX_VALUE))
         }
+        // Their domain's icon, where there is no picture of them; not beside one, or a logo.
+        for (domain in listOf("example.info", "example.net", "example.com")) {
+            val id = org.liberationdata.mail.store.WebPictureNode.idOf(ada, "duckduckgo", domain)
+            store.saveWebPicture(org.liberationdata.mail.store.WebPictureNode(id, ada, "duckduckgo", domain, "d".repeat(64), files.saveWebPicture(id, byteArrayOf(4)), 1, Long.MAX_VALUE))
+        }
         val hash = "c".repeat(64)
 
-        fun pictureOf(message: String): Any? {
+        fun shown(message: String): Map<String, Any?> {
             @Suppress("UNCHECKED_CAST") val threads = call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>
             @Suppress("UNCHECKED_CAST") val messages = threads.flatMap { it["messages"] as List<Map<String, Any?>> }
-            return messages.single { it["id"] == Ids.message(ada, message) }["picture"]
+            return messages.single { it["id"] == Ids.message(ada, message) }
         }
+        fun pictureOf(message: String) = shown(message)["picture"]
         fun served() = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofByteArray())
 
         // Not set yet: not used, though some are here.
@@ -500,6 +507,8 @@ class ApiAccountsTest {
         assertEquals(400, call("PUT", "/api/preferences", """{"settingsSeen":false}""").first)
         assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"])
         assertEquals(hash, pictureOf("w1"))
+        assertTrue("icon" !in shown("w1"))
+        assertEquals("d".repeat(64) to true, shown("w4").let { it["picture"] to it["icon"] })
         assertNull(pictureOf("w2"))
         assertEquals(logo, pictureOf("w3"))
         val res = served()
@@ -510,6 +519,7 @@ class ApiAccountsTest {
         assertEquals(false, call("PUT", "/api/preferences", """{"pictureServices":false}""").second["pictureServices"])
         assertEquals(false, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"])
         assertNull(pictureOf("w1"))
+        assertNull(pictureOf("w4"))
         assertEquals(logo, pictureOf("w3"))
         assertEquals(404, served().statusCode())
     }

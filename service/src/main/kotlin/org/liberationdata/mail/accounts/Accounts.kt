@@ -518,7 +518,8 @@ class Accounts(
     private val pictureMarks: MarkFetcher? = null,
     private val pictureCrls: CrlFetcher? = null,
     /** Who on the web is asked for the pictures of senders without a logo, the first to have one shown; none in tests that don't give one. */
-    pictureSources: List<PictureSource> = emptyList(),
+    /** Where senders without a verified logo have a picture from, the first that has one. */
+    val pictureSources: List<PictureSource> = emptyList(),
     /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
     private val firstPages: FirstPages = FirstPages.opened(),
     /** The people in the accounts' address books, for Compose's suggestions; null: none read. */
@@ -555,8 +556,8 @@ class Accounts(
     } else null
 
     /** Senders' pictures from the web, a source each, after [pictures] in a round. */
-    private val webPictures: List<WebPictures> = pictureSources.map { source ->
-        WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, log = log)
+    private val webPictures: List<WebPictures> = pictureSources.mapIndexed { i, source ->
+        WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, after = pictureSources.getOrNull(i - 1), log = log)
     }
 
     /** Turns picture lookups on or off; off forgets every picture kept. */
@@ -583,7 +584,8 @@ class Accounts(
             before = it.pictureServices
             it.copy(pictureServices = to(before))
         }
-        if (next.pictureServices == false) webPictures.forEach(WebPictures::forgetAll) else if (before != true) for (run in runs.values) run.syncSoon()
+        // On again meanwhile, from another window: what came since stays.
+        if (next.pictureServices == false) webPictures.forEach { if (preferences.get().pictureServices == false) it.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
         return next
     }
 
@@ -597,7 +599,8 @@ class Accounts(
             afterSync("Sender pictures", id) {
                 pictures?.refresh(id, stop)
                 // Not before the person's other addresses are known: those aren't asked about.
-                if (ownAddressesKnown()) for (web in webPictures) web.refresh(id, stop)
+                val known = ownAddressesKnown()
+                for (web in webPictures) if (known) web.refresh(id, stop) else web.tidy()
             }
         }
     }
@@ -628,7 +631,8 @@ class Accounts(
                 list.update { now ->
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
-                if (id !in preferences.get().aliasesRead) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
+                // Not once it is signed out of: another sign-in to it reads them anew.
+                if (id !in preferences.get().aliasesRead && list.all().any { it.id == id } && runs[id]?.stopped != true) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
                 if (changed) tellAccount(id)()
             }
         }
@@ -1493,7 +1497,13 @@ class Accounts(
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
         dropPeople(id)
-        if (preferences.get().run { id in contactsOff || id in contactsOn || id in aliasesRead }) preferences.update { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id, aliasesRead = it.aliasesRead - id) }
+        forgetPreferences { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id) }
+    }
+
+    /** The settings [without] an account, if that changes anything. */
+    private fun forgetPreferences(without: (PreferenceValues) -> PreferenceValues) {
+        runCatching { if (preferences.get().let { without(it) != it }) preferences.update(without) }
+            .onFailure { log("What the settings say of an account couldn't be removed (${it.javaClass.simpleName})") }
     }
 
     private fun dropPeople(id: String) {
@@ -1695,6 +1705,8 @@ class Accounts(
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
         runs.remove(id)?.stop()
+        // Its work has ended, so it isn't noted again.
+        forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }
         // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
         // signed out, should forget fail, so it can be signed out of again, or in to.
         leaving += id

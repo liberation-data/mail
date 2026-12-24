@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -38,7 +39,6 @@ import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
-import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -233,6 +233,9 @@ data class MessageJson(
      * only on mail that passed DMARC for its From domain, when one is kept. Null: initials.
      */
     val picture: String? = null,
+    /** It is only the icon of their domain's website, which says nothing of who they are: drawn apart from the rest. Given only when so. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val icon: Boolean? = null,
     /**
      * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
      * offered for it, as the service would refuse. Only on threads fetched by id or alone (it costs a look at their
@@ -1448,7 +1451,8 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = pictures[m.id],
+                        picture = pictures[m.id]?.hash,
+                        icon = pictures[m.id]?.icon?.takeIf { it },
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1463,18 +1467,24 @@ class ApiServer(
      * The pictures of [messages]' senders, by message id to hash: only of mail that passed DMARC, its domain's logo or
      * else what the first of the sources on the web gave, as far as each is on.
      */
-    private fun picturesFor(messages: List<MessageNode>): Map<String, String> {
+    private fun picturesFor(messages: List<MessageNode>): Map<String, SenderPicture> {
         val proven = messages.filter { it.dmarcDomain != null }
         if (proven.isEmpty()) return emptyMap()
         val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
-        val found = HashMap<String, String>()
-        for (m in proven) logos[m.account to m.dmarcDomain!!]?.let { found[m.id] = it }
-        if (this.accounts?.preferences?.get()?.asksPictureServices() != true) return found
-        val asked = proven.filter { it.id !in found && it.fromEmail != null }.associate { it.id to WebPictureNode.idOf(it.account, Gravatar.NAME, it.fromEmail!!) }
-        val given = store.webPictureHashes(asked.values)
-        for ((message, id) in asked) given[id]?.let { found[message] = it }
+        val found = HashMap<String, SenderPicture>()
+        for (m in proven) logos[m.account to m.dmarcDomain!!]?.let { found[m.id] = SenderPicture(it) }
+        val accounts = this.accounts?.takeIf { it.preferences.get().asksPictureServices() } ?: return found
+        for (source in accounts.pictureSources) {
+            val asked = proven.filter { it.id !in found && it.fromEmail != null }
+                .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.dmarcDomain!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
+            val given = store.webPictureHashes(asked.map { it.second })
+            for ((message, id) in asked) given[id]?.let { found[message] = SenderPicture(it, source.icon) }
+        }
         return found
     }
+
+    /** A sender's picture, by [hash]; an [icon]: their domain's, not of them nor verified. */
+    private class SenderPicture(val hash: String, val icon: Boolean = false)
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
     private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {

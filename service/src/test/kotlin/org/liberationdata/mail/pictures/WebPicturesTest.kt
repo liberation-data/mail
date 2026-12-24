@@ -40,7 +40,7 @@ class WebPicturesTest {
         override fun keyOf(sender: MailStore.Sender) = sender.email
         override fun fetch(key: String): Fetched { asked += key; return give(key) }
     }
-    private fun pictures(perRound: Int = 25) = WebPictures(store, files, source, { on.get() }, { setOf("ada@example.org") }, { now.get() }, perRound, log = {})
+    private fun pictures(perRound: Int = 25) = WebPictures(store, files, source, { on.get() }, { setOf("ada@example.org") }, clock = { now.get() }, perRound = perRound, log = {})
     private val web = pictures()
 
     init {
@@ -220,6 +220,52 @@ class WebPicturesTest {
         assertEquals(0, pictures().refresh(ada))
         assertEquals(emptyList(), store.webPictures(ada))
         assertNull(files.file(file))
+    }
+
+    @Test
+    fun `a domain's icon is asked for once, only where the source before has no picture, and shows on all its mail`() {
+        for (d in listOf("news.example.net", "shop.example.net", "gmail.com")) lookedUp(d)
+        mail("m1", "cy@news.example.net")
+        mail("m2", "jo@shop.example.net")
+        mail("m3", "friend@gmail.com")
+        val icons = object : PictureSource {
+            override val name = "icons"
+            override fun keyOf(sender: MailStore.Sender) = DomainIcons().keyOf(sender)
+            override fun fetch(key: String): Fetched { asked += "icon $key"; return Fetched.Got(png(32, 32)) }
+        }
+        val after = WebPictures(store, files, icons, { on.get() }, after = source, clock = { now.get() }, log = {})
+        assertEquals(3, web.refresh(ada))
+        asked.clear()
+        assertEquals(0, after.refresh(ada), "each has a picture of their own")
+        web.forgetAll()
+        give = { if (it.startsWith("cy")) Fetched.Got(png(9, 9)) else Fetched.Refused }
+        web.refresh(ada)
+        asked.clear()
+        val told = mutableSetOf<String>()
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.CONTENT) told += ids }
+        now.addAndGet(WebPictures.SETTLED_MILLIS)
+        assertEquals(1, after.refresh(ada))
+        assertEquals(listOf("icon example.net"), asked)
+        assertEquals(setOf(Ids.thread(ada, "tm1"), Ids.thread(ada, "tm2")), told)
+        told.clear()
+        after.forgetAll()
+        assertEquals(setOf(Ids.thread(ada, "tm1"), Ids.thread(ada, "tm2")), told)
+        assertEquals(listOf("test"), store.webPictures(ada).map { it.source }.distinct())
+    }
+
+    @Test
+    fun `two accounts' rounds at once ask about a sender once`() {
+        for (a in listOf(ada, bob)) {
+            lookedUp("example.net", a)
+            mail("m1", "cy@example.net", a)
+        }
+        var other = -1
+        give = { if (other < 0) { other = 0; other = web.refresh(bob) }; Fetched.Got(png(9, 9)) }
+        assertEquals(1, web.refresh(ada))
+        assertEquals(0, other)
+        assertEquals(1, web.refresh(bob))
+        assertEquals(listOf("cy@example.net"), asked)
+        assertEquals(1, store.webPictures(bob).size)
     }
 
     @Test
