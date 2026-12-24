@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { TextField } from '@liberation-data/desk/react'
 import { addressesIn, addressText, isTyped, marked, suggestPeople, taking, typingAt } from './people'
 import type { Suggested } from './people'
+import { knownPeople } from './data'
+import { Avatar } from './ui'
 
 /*
  * A field of addresses (To, Cc) that suggests people from the mail as one is typed (#152): a combobox, as ARIA has it,
@@ -251,14 +253,18 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
               data-active={i === active || undefined}
               onClick={() => take(p)}
             >
-              {p.name && (
-                // Runs, and is cut, the way the name itself does: nothing around it that would hide which that is.
-                <bdi className="people-name">
-                  <Marked text={p.name} typed={found!.typed} />
-                  {p.foundBy && <span className="desk-help people-found"> (<bdi><Marked text={p.foundBy} typed={found!.typed} /></bdi>)</span>}
-                </bdi>
-              )}
-              <bdi dir="ltr" className={p.name ? 'desk-help people-address' : 'people-address'}><Marked text={p.email} typed={found!.typed} address /></bdi>
+              {/* Their photo in your contacts (#481), else their initials: the address book's own, not a message's claim. */}
+              <Avatar id={personAt(p.email)} size={28} name={p.name ?? p.email} photo={p.photo} />
+              <span className="people-text">
+                {p.name && (
+                  // Runs, and is cut, the way the name itself does: nothing around it that would hide which that is.
+                  <bdi className="people-name">
+                    <Marked text={p.name} typed={found!.typed} />
+                    {p.foundBy && <span className="desk-help people-found"> (<bdi><Marked text={p.foundBy} typed={found!.typed} /></bdi>)</span>}
+                  </bdi>
+                )}
+                <bdi dir="ltr" className={p.name ? 'desk-help people-address' : 'people-address'}><Marked text={p.email} typed={found!.typed} address /></bdi>
+              </span>
             </li>
           ))}
         </ul>,
@@ -268,6 +274,9 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     </>
   )
 }
+
+/** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
+const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email
 
 /** An address as typed whole: "ada@example.org", with a dot in its domain. */
 const WHOLE = /^[^\s@<>",;]+@[^\s@<>",;.]+(\.[^\s@<>",;.]+)+$/

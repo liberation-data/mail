@@ -6,6 +6,7 @@ import { Button, menuAction, PopUpButton, Sheet, Spinner, TextField, useCommand,
 import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
+import { contactPhoto, useSavedPeople } from './savedPeople'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, pictureOf, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
@@ -207,6 +208,7 @@ export function PersonPage() {
   const threads = useThreads()
   const showThread = useShowThread()
   const p = person(route || 'tess')
+  useSavedPeople(true)
   const theirs = threads
     .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
     .sort(newestFirst)
@@ -217,8 +219,9 @@ export function PersonPage() {
   return (
     <div className="person">
       <header className="person-head">
-        {/* Of all their mail, the Trash's too: one there may be what only claims to be from them. */}
-        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} />
+        {/* A logo: of all their mail, the Trash's too, as one there may be what only claims to be from them. Their photo:
+            the page stands for the person, so it is the one in your contacts, whatever their mail says (#481). */}
+        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} photo={contactPhoto(p.id)} />
         <div>
           <h1>{p.name}</h1>
           <p>{[p.role, p.org].filter(Boolean).join(' · ')}</p>
@@ -260,7 +263,7 @@ export function PersonPage() {
             {colleagues.map(c => (
               <li key={c.id}>
                 <button type="button" onClick={() => desk.open('person', { route: c.id })}>
-                  <Avatar id={c.id} size={24} />
+                  <Avatar id={c.id} size={24} photo={contactPhoto(c.id)} />
                   {c.name}
                 </button>
               </li>

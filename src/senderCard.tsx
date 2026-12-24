@@ -5,7 +5,7 @@ import { Button, Popover, useDesk } from '@liberation-data/desk/react'
 import { knownPeople, ME, peopleChanged, person, subscribePeople } from './data'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { savedAt, useSavedPeople } from './savedPeople'
+import { contactPhoto, savedAt, useSavedPeople } from './savedPeople'
 import { brandsOf, domainsOf, nameClaim, needsHistory, shownName, showsAddress } from './senderCheck'
 import type { Brands, Claim } from './senderCheck'
 import { earlierMail } from './source'
@@ -35,12 +35,17 @@ export interface CardActions {
 
 /**
  * A person's name as a button that opens their card. `name`: the name this message gives them, when it isn't their
- * usual one. `picture`: theirs, as this message (or the conversation, pictureOf) has it. `claim`: why their address is shown beside the name already (senderCheck.ts), said again in the card.
+ * usual one. `picture` and `photo`: theirs, as this message (or the conversation, picturesOf) has them: a photo from
+ * your contacts only where the message proves it is from them (#481). `ofPerson`: the name stands for the person, not
+ * for a message's sender (whom it went to), so the card shows their photo in your contacts as it is. `claim`: why their
+ * address is shown beside the name already (senderCheck.ts), said again in the card.
  */
-export function SenderName({ id, name, picture, actions, claim, className }: {
+export function SenderName({ id, name, picture, photo, ofPerson, actions, claim, className }: {
   readonly id: string
   readonly name?: string | undefined
   readonly picture?: string | undefined
+  readonly photo?: string | undefined
+  readonly ofPerson?: boolean
   readonly actions: CardActions
   readonly claim?: Claim | null
   readonly className?: string
@@ -134,17 +139,19 @@ export function SenderName({ id, name, picture, actions, claim, className }: {
       )}
     >
       <div ref={cardBox} className="sender-card" onPointerEnter={() => open && clearTimeout(timer.current)} onPointerLeave={hoverOut}>
-        <Card id={id} name={shown} picture={picture} actions={actions} claim={claim ?? null} close={() => change(false)} />
+        <Card id={id} name={shown} picture={picture} photo={photo} ofPerson={ofPerson ?? false} actions={actions} claim={claim ?? null} close={() => change(false)} />
       </div>
     </Popover>
   )
 }
 
 /** The card's words, buttons and a status line that says Copied aloud. */
-function Card({ id, name, picture, actions, claim, close }: {
+function Card({ id, name, picture, photo, ofPerson, actions, claim, close }: {
   readonly id: string
   readonly name: string
   readonly picture: string | undefined
+  readonly photo: string | undefined
+  readonly ofPerson: boolean
   readonly actions: CardActions
   readonly claim: Claim | null
   readonly close: () => void
@@ -176,7 +183,7 @@ function Card({ id, name, picture, actions, claim, close }: {
   return (
     <>
       <div className="sender-card-who">
-        <Avatar id={id} size={40} name={name} picture={picture} />
+        <Avatar id={id} size={40} name={name} picture={picture} photo={photo ?? (ofPerson ? contactPhoto(id) : undefined)} />
         <div>
           <p className="sender-card-name">{name}</p>
           <p className="sender-card-address" ref={addressText}>{shownName(address) || 'No address'}</p>

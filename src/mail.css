@@ -319,11 +319,19 @@ textarea {
 }
 
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--desk-space-1);
   padding: 2px var(--desk-space-2);
   border-radius: 999px;
   font-size: var(--desk-text-small);
   background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
   color: var(--desk-ink);
+}
+
+/* A photo in a chip sits at its start, the chip's own curve around it. */
+.chip:has(> .avatar) {
+  padding-inline-start: 2px;
 }
 
 .understood-foot {
@@ -1579,11 +1587,19 @@ img.quicklook-picture.photo {
   color: var(--desk-ink);
 }
 
+/* Their circle, then their name over their address. */
 .people-list .desk-popup-option {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--desk-space-2);
+  cursor: pointer;
+}
+
+.people-text {
+  display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 0;
-  cursor: pointer;
+  min-inline-size: 0;
 }
 
 .people-list .desk-popup-option:not([data-active]):hover {

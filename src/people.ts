@@ -11,6 +11,7 @@ import type { Thread } from './data'
 import { folded, startOf, wordsOf } from './folded'
 import { brandsOf, domainsOf, nameClaim, shownName } from './senderCheck'
 import type { Brands } from './senderCheck'
+import { pictureFrom } from './pictureUrls'
 import { SOURCE } from './source'
 import { allThreads } from './store'
 
@@ -22,6 +23,8 @@ export interface Suggested {
   readonly unshown?: string
   /** What of theirs was typed, where nothing else shown of them says why they are here: "Anna Berg", for Mum. */
   readonly foundBy?: string
+  /** Their photo in the address books (#481): where it is served, or the made-up one. */
+  readonly photo?: string
 }
 
 /** As many as are read at a glance: the service gives no more. */
@@ -166,9 +169,10 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
   try {
     const res = await fetcher(`/api/people?${new URLSearchParams({ q: typed, not: not.join(',') })}`, { signal })
     if (!res.ok) return []
-    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null; foundBySaved?: boolean }[] }
+    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null; foundBySaved?: boolean; photo?: string | null }[] }
     return people.map(p => {
-      const who = suggested(p.name, p.email, brands(), p.saved)
+      const photo = pictureFrom(p.photo)
+      const who = { ...suggested(p.name, p.email, brands(), p.saved), ...(photo ? { photo } : {}) }
       if (!p.foundBy) return who
       // Shown by the rules a name is: one their mail gave them may not pass for someone else's.
       const foundBy = suggested(p.foundBy, p.email, brands(), p.foundBySaved).name
@@ -224,5 +228,8 @@ export function peopleIn(threads: readonly Thread[], typed: string, not: readonl
     .sort(([, a], [, b]) => Number(b.written > 0) - Number(a.written > 0) || worth(b) - worth(a))
     .map(([id]) => id)
   const me = person(ME).email
-  return (found.length ? found.slice(0, MOST) : me && !not.includes(me.toLowerCase()) && holds(ME) ? [ME] : []).map(id => suggested(person(id).name, person(id).email))
+  return (found.length ? found.slice(0, MOST) : me && !not.includes(me.toLowerCase()) && holds(ME) ? [ME] : []).map(id => {
+    const { name, email, photo } = person(id)
+    return { ...suggested(name, email), ...(photo ? { photo } : {}) }
+  })
 }

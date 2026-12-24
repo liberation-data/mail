@@ -71,6 +71,13 @@ describe('who is in the address books (#499)', () => {
     }
   })
 
+  it('gives the photo someone has there, by any of their addresses, only as a picture the service serves (#481)', async () => {
+    const { contactPhoto } = await import('./savedPeople')
+    setSavedPeople([{ ...TESS, photo: 'd'.repeat(64) }, { name: 'Bo', also: [], addresses: ['bo@example.org'], photo: '../api/send' }, { name: 'Cy', also: [], addresses: ['cy@example.org'] }])
+    expect(contactPhoto('tess@home.example')).toBe(`/api/pictures/${'d'.repeat(64)}`)
+    expect([contactPhoto('bo@example.org'), contactPhoto('cy@example.org'), contactPhoto('no@example.org')]).toEqual([undefined, undefined, undefined])
+  })
+
   it('knows someone by any of their addresses, the first of several who share one', () => {
     setSavedPeople([TESS, { name: 'Dad', also: [], addresses: ['tess@home.example', 'dad@home.example'] }])
     expect(savedAt('Tess@Home.example')?.name).toBe('Mum')

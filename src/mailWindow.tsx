@@ -28,7 +28,7 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
-import { useSavedPeople } from './savedPeople'
+import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
@@ -36,7 +36,7 @@ import { useUnreadStays } from './unreadStays'
 import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
-import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
+import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { UpdateNotice } from './updatesView'
 import { KeyringNotice } from './keyringView'
 import { asksService, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
@@ -229,6 +229,9 @@ export function MailWindow({
   const people = useSavedPeople(asksFrom, query)
   const saved = asksFrom ? people : undefined
   const filters = useMemo(() => (query.trim() ? understand(query, saved) : null), [query, saved])
+  // One person "from" names, all of whose addresses have the one photo in your contacts.
+  const fromPhotos = new Set(filters?.from?.ids.map(contactPhoto))
+  const fromPhoto = fromPhotos.size === 1 ? [...fromPhotos][0] : undefined
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
   const searchFilters: Filters | null = useMemo(
     () => (filters && scope === 'media' ? { ...filters, has: filters.has ?? 'attachment' } : filters),
@@ -926,8 +929,12 @@ export function MailWindow({
           </div>
           <div className="list-title">
             <div className="chips">
-              {chips(filters).map(c => (
-                <span key={c} className="chip">{c}</span>
+              {chips(filters).map((c, i) => (
+                <span key={c} className="chip">
+                  {/* "From" one person in your contacts: their photo there (#481), as the address book has it. */}
+                  {i === 0 && filters.from && fromPhoto && <Avatar id={filters.from.ids[0]!} size={16} photo={fromPhoto} />}
+                  {c}
+                </span>
               ))}
             </div>
             {!opened && (

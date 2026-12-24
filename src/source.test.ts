@@ -2204,6 +2204,14 @@ describe('sender pictures', () => {
     const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
     expect(threads[0]!.messages.map(x => x.picture)).toEqual([`/api/pictures/${hash}`, undefined, undefined])
   })
+
+  it('and its photo from the address books (#481), the same way, beside its logo', () => {
+    const [photo, logo] = ['b'.repeat(64), 'c'.repeat(64)]
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, photo, picture: logo }, { ...m, id: 'x2', photo: 'javascript:alert(1)' }, { ...m, id: 'x3', photo: null }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => [x.photo, x.picture])).toEqual([[`/api/pictures/${photo}`, `/api/pictures/${logo}`], [undefined, undefined], [undefined, undefined]])
+  })
 })
 
 describe('Move to a new conversation through the service', () => {

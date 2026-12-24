@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { pictureFrom } from './pictureUrls'
 import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, conversationById, dropThreadsBefore, mergeThreads, messageHolding, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
@@ -65,6 +66,8 @@ interface MessageJson {
   readonly messageId?: string | null
   /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
   readonly picture?: string | null
+  /** Its sender's photo from the address books (#481), by hash, served as `picture` is: only on mail that passed DMARC. */
+  readonly photo?: string | null
   /** A draft in the account's Drafts made elsewhere (#43): only when true. */
   readonly draft?: boolean
   /** Such a draft's: the message it is a reply to, and its thread, when its account holds it. */
@@ -146,8 +149,7 @@ export function size(bytes: number | null | undefined): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** Where the service serves a sender's picture, by its hash (only ever drawn as an <img>). */
-export const senderPictureUrl = (hash: string) => `/api/pictures/${encodeURIComponent(hash)}`
+export { pictureFrom, senderPictureUrl } from './pictureUrls'
 
 /** Where the service serves a file. */
 export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
@@ -213,17 +215,17 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none (`toNobody`).
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null, answerTo?: readonly PersonJson[]): Message => {
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null, answerTo?: readonly PersonJson[], photo?: string | null): Message => {
         const cc = copied.map(idOf)
         const replyTo = answerTo?.length ? [...new Set(answerTo.map(idOf))] : undefined
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
         const header = { ...(from ? { from: named(from) } : {}), to: to.map(recipient), cc: copied.map(recipient) }
-        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
+        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(pictureFrom(picture) ? { picture: pictureFrom(picture)! } : {}), ...(pictureFrom(photo) ? { photo: pictureFrom(photo)! } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.replyTo), ...(m.from && !m.to.length && !m.cc?.length ? { toNobody: true as const } : {}), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.replyTo, m.photo), ...(m.from && !m.to.length && !m.cc?.length ? { toNobody: true as const } : {}), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({

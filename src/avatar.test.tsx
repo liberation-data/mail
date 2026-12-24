@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { addPeople } from './data'
 import type { Message, Thread } from './data'
-import { pictureOf } from './store'
-import { Avatar, setPictureLookups } from './ui'
+import { pictureOf, picturesOf } from './store'
+import { Avatar, picturesInOrder, setPictureLookups } from './ui'
 
 addPeople([
   { id: 'news@example.com', name: 'Example News', email: 'news@example.com', hue: 200 },
@@ -34,7 +34,41 @@ describe('the picture for an address', () => {
   })
 })
 
+describe('the pictures for an address, photos too (#481)', () => {
+  const said = (from: string, day: number, more: Partial<Message> = {}): Message => ({ id: `${from}${day}`, from, to: ['me'], at: `2026-12-0${day}T00:00:00.000Z`, body: '', ...more })
+  const thread = (...messages: Message[]): Thread => ({ id: messages[0]!.id, subject: 's', mailbox: 'inbox', unread: false, flagged: false, messages })
+
+  it('are the newest message’s, a photo only where it proved it is from them', () => {
+    expect(picturesOf([thread(said('a', 1, { photo: 'old' }), said('a', 2, { photo: 'p', picture: 'l' }))], 'a')).toEqual({ photo: 'p', picture: 'l' })
+    // The newest may only claim to be from there: not an older one's photo.
+    expect(picturesOf([thread(said('a', 1, { photo: 'p' }), said('a', 2))], 'a')).toEqual({})
+    expect(picturesOf([thread(said('me', 1, { photo: 'p' }))], 'me')).toEqual({})
+  })
+})
+
 describe('avatars', () => {
+  const photo = `/api/pictures/${'d'.repeat(64)}`
+  const logo = `/api/pictures/${'e'.repeat(64)}`
+
+  it('show a photo from your contacts before a logo, then the initials', () => {
+    expect(picturesInOrder({ photo, picture: logo }, true)).toEqual([photo, logo])
+    expect(picturesInOrder({ picture: logo }, true)).toEqual([logo])
+    expect(picturesInOrder({}, true)).toEqual([])
+    const html = renderToStaticMarkup(<Avatar id="news@example.com" photo={photo} picture={logo} />)
+    expect(html).toContain(`src="${photo}"`)
+    expect(html).not.toContain(logo)
+  })
+
+  it('keep the photo with sender pictures not looked up: it comes with your contacts, not from the web', () => {
+    setPictureLookups(false)
+    try {
+      expect(picturesInOrder({ photo, picture: logo }, false)).toEqual([photo])
+      expect(renderToStaticMarkup(<Avatar id="news@example.com" photo={photo} picture={logo} />)).toContain(`src="${photo}"`)
+    } finally {
+      setPictureLookups(true)
+    }
+  })
+
   it('show the initials, with the picture over them in the same circle, hidden until it has loaded', () => {
     const html = renderToStaticMarkup(<Avatar id="news@example.com" size={34} picture={`/api/pictures/${'a'.repeat(64)}`} />)
     expect(html).toContain('width:34px;height:34px')

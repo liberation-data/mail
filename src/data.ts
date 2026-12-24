@@ -27,6 +27,11 @@ export interface Person {
   readonly role?: string
   /** A hue for the initials. */
   readonly hue: number
+  /**
+   * Made-up mail only: their photo in your contacts (#481), drawn. Real mail's come from the service: on a message that
+   * proves it is from them (`Message.photo`), and from the address books themselves (savedPeople.ts, `contactPhoto`).
+   */
+  readonly photo?: string
 }
 
 export interface Attachment {
@@ -103,6 +108,11 @@ export interface Message {
    */
   readonly picture?: string
   /**
+   * Where the service serves its sender's photo from your contacts (#481): only when it passed DMARC for its From domain,
+   * as a logo, since anyone can write an address in From. Shown before the logo (ui.tsx, `picturesInOrder`).
+   */
+  readonly photo?: string
+  /**
    * Real mail: it starts its conversation in its account, as the service works it out (by what answers what, not by
    * dates), so it can't be moved to a new conversation. False: it can; absent: not known yet (made-up mail, or a
    * list page's thread before the reader loads the mark).
@@ -150,17 +160,34 @@ export interface Thread {
 
 export const ME = 'me'
 
+/**
+ * A made-up photo, as one in an address book would be once the service has made it safe: square, on a background of
+ * its own. Drawn, so no one real is shown: head and shoulders, in [skin], [hair] (short, long or curly) and [top].
+ */
+const portrait = (background: string, skin: string, hair: string, style: 'short' | 'long' | 'curly', top: string) => {
+  const hairs = {
+    short: `<path d="M20 26c0-10 5-15 12-15s12 5 12 15c-2-5-6-8-12-8s-10 3-12 8z" fill="${hair}"/>`,
+    long: `<path d="M19 29c-1-12 5-18 13-18s14 6 13 18v14c-3 2-6 1-7-2V24c-2-3-4-5-6-5s-4 2-6 5v17c-1 3-4 4-7 2z" fill="${hair}"/>`,
+    curly: `<g fill="${hair}"><circle cx="22" cy="21" r="6"/><circle cx="29" cy="15" r="6"/><circle cx="37" cy="15" r="6"/><circle cx="43" cy="21" r="6"/><circle cx="20" cy="28" r="4"/><circle cx="44" cy="28" r="4"/></g>`,
+  }
+  return `data:image/svg+xml,${encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${background}"/>` +
+      `<path d="M6 64c2-14 13-20 26-20s24 6 26 20z" fill="${top}"/><rect x="27" y="35" width="10" height="11" rx="3" fill="${skin}"/>` +
+      `<ellipse cx="32" cy="27" rx="11" ry="13" fill="${skin}"/>${hairs[style]}</svg>`,
+  )}`
+}
+
 export const PEOPLE: readonly Person[] = [
   { id: ME, name: 'Alex Morgan', email: 'alex@example.com', hue: 210 },
   { id: 'tess', name: 'Tess Calder', email: 'tess@harbourside.example', org: 'Harbourside Realty', role: 'Property manager', hue: 18 },
-  { id: 'noah', name: 'Noah Okafor', email: 'noah@northwind.example', org: 'Northwind Labs', role: 'Engineering lead', hue: 160 },
-  { id: 'priya', name: 'Priya Raman', email: 'priya@northwind.example', org: 'Northwind Labs', role: 'Product', hue: 280 },
-  { id: 'lena', name: 'Lena Vos', email: 'lena.vos@example.net', role: 'Friend', hue: 330 },
+  { id: 'noah', name: 'Noah Okafor', email: 'noah@northwind.example', org: 'Northwind Labs', role: 'Engineering lead', hue: 160, photo: portrait('#9cc3d5', '#6b4430', '#1d1410', 'short', '#2f4f6f') },
+  { id: 'priya', name: 'Priya Raman', email: 'priya@northwind.example', org: 'Northwind Labs', role: 'Product', hue: 280, photo: portrait('#e7c9a9', '#a8714f', '#23160f', 'long', '#7a3b69') },
+  { id: 'lena', name: 'Lena Vos', email: 'lena.vos@example.net', role: 'Friend', hue: 330, photo: portrait('#b9d7b0', '#f1c8a6', '#c99a4b', 'long', '#3d6b4e') },
   { id: 'marco', name: 'Marco Ferri', email: 'marco@ferricycles.example', org: 'Ferri Cycles', role: 'Workshop', hue: 40 },
-  { id: 'ada', name: 'Ada Lindqvist', email: 'ada@lindqvist.example', role: 'Accountant', hue: 120 },
+  { id: 'ada', name: 'Ada Lindqvist', email: 'ada@lindqvist.example', role: 'Accountant', hue: 120, photo: portrait('#d9d2ea', '#e8b894', '#5a3a2a', 'curly', '#4a4a7a') },
   { id: 'sam', name: 'Sam Whitlock', email: 'sam.whitlock@example.org', role: 'Brother-in-law', hue: 0 },
   { id: 'ruth', name: 'Ruth Moreno', email: 'ruth@example.com', role: 'Neighbour', hue: 250 },
-  { id: 'kai', name: 'Kai Nakamura', email: 'kai@trailclub.example', org: 'Ridgeline Trail Club', role: 'Ride captain', hue: 95 },
+  { id: 'kai', name: 'Kai Nakamura', email: 'kai@trailclub.example', org: 'Ridgeline Trail Club', role: 'Ride captain', hue: 95, photo: portrait('#f0d9a0', '#d9a77f', '#2a2a2a', 'short', '#c2562d') },
   { id: 'openrail', name: 'OpenRail Weekly', email: 'news@openrail.example', org: 'OpenRail', hue: 200 },
   { id: 'gitforge', name: 'GitForge', email: 'noreply@gitforge.example', org: 'GitForge', hue: 230 },
   { id: 'bank', name: 'Harbour Bank', email: 'alerts@harbourbank.example', org: 'Harbour Bank', hue: 140 },
@@ -256,7 +283,7 @@ const LOGOS = {
   airline: logo('#0b5394', '<path d="M10 36l44-16-8 10 8 8-14-2-6 12-4-12z" fill="#fff"/>'),
 } as const
 
-export const THREADS: readonly Thread[] = [
+const MADE_UP: readonly Thread[] = [
   {
     id: 't-banksia',
     subject: 'Your application for 14 Banksia Street',
@@ -865,3 +892,15 @@ export const THREADS: readonly Thread[] = [
     messages: [{ id: 'm-old-1', from: 'gear', to: [ME], at: ago(400), body: 'Your free trial of Summit+ ends tomorrow.' }],
   },
 ]
+
+/**
+ * The made-up mail as the service gives mail: a message from someone with a photo in your contacts has it (#481), as
+ * all of it is from whom it says. The lookalike bank is no one in them.
+ */
+export const THREADS: readonly Thread[] = MADE_UP.map(t => ({
+  ...t,
+  messages: t.messages.map(m => {
+    const photo = PEOPLE.find(p => p.id === m.from)?.photo
+    return photo ? { ...m, photo } : m
+  }),
+}))
