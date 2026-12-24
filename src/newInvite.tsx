@@ -257,6 +257,17 @@ export function NewInvitation() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (lost && close()), [lost])
 
+  // Closed, by any way there is, what was taken back is let go; Mail stopping, or its page dying, closes no window (#512).
+  useEffect(
+    () => () => {
+      if (!restored || (id && desk.getState().stack.includes(id))) return
+      takenBack.delete(restored.message.sendId)
+      outbox.letGo(restored.message.sendId)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
   // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
   const fromFixed = Boolean(restored?.maybe)
   const zone = change?.event.zone

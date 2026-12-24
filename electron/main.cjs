@@ -579,7 +579,7 @@ function createWindow(url) {
   win.webContents.on('render-process-gone', (_e, details) => {
     // Before it showed: said in the splash (handOver, below).
     if (!mainShown()) return logError('The page stopped:', JSON.stringify(details));
-    // What it held is gone with it: its Outbox (kept as drafts), a flush it was asked for, and a Mac's menus, which would
+    // What it held is gone with it: its Outbox (its messages are kept), a flush it was asked for, and a Mac's menus, which would
     // reach no one; the page loaded again publishes its own.
     const waited = outboxGuard.gone(); // { kept, notKept }
     draftFlush.gone();
@@ -588,7 +588,7 @@ function createWindow(url) {
       setMenu();
     }
     life.gone(details);
-    if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept as drafts`);
+    if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept`);
     if (waited.notKept) logError(`Its Outbox held ${waited.notKept} message(s) kept nowhere else, which may not have been sent`);
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
@@ -1023,7 +1023,7 @@ const quit = createQuit({
   stopService: () => {
     const { count: left, toSay } = outboxGuard.leftUnasked;
     if (left) {
-      log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept as drafts`);
+      log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept`);
       unsaid.set(toSay);
     }
     devServer?.kill('SIGTERM');

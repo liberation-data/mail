@@ -39,7 +39,7 @@ export function OutboxToasts() {
   useEffect(
     () =>
       outbox.watch(e => {
-        const { kind, item, already, draft, organised } = e
+        const { kind, item, already, draft, organised, restored } = e
         const id = toastId(item)
         // An answer, yes or maybe, gone (#289): its event to the calendar app, which asks; said only when it couldn't go.
         void handOverAnswer(e)?.then(why => why && toast.show({ message: handOverFailedWords(why), tone: 'bad' }))
@@ -50,8 +50,8 @@ export function OutboxToasts() {
             action: { label: 'Undo', onSelect: () => undo(item) },
             duration: UNDO_SECONDS * 1000,
           })
-        } else if (kind === 'taken') {
-          // Taken back from the Outbox's list: its Sending toast's Undo has nothing left to undo.
+        } else if (kind === 'taken' || kind === 'again') {
+          // Taken back, or tried again, from the Outbox's list: what its toast says and offers is over.
           toast.dismiss(id)
         } else if (kind === 'sent' && invitationSentWords(item, organised)) {
           // An invitation sent from Mail (#238): offered once, now, for the person's own calendar; never added unasked.
@@ -85,12 +85,13 @@ export function OutboxToasts() {
             id,
             message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again.
-            action: !editable(item)
+            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again. So is one back
+            // from before Mail stopped, with nothing wrong in it; the Outbox's list has Edit.
+            action: restored || !editable(item)
               ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
               : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
-            // One Mail can't be sure about stays until it is read.
-            duration: item.state.uncertain ? 0 : 10_000,
+            // One Mail can't be sure about stays until it is read; so does one from before, as nobody may have been there.
+            duration: restored || item.state.uncertain ? 0 : 10_000,
           })
         }
       }),
@@ -111,11 +112,11 @@ export function OutboxToasts() {
     let told = ''
     const tell = () => {
       const large = drafts.tooLargeIds.length
-      // Drafts tell of every change to any of them.
-      // Its draft turned down by the service for good, or the page's storage full.
+      // Unkept: its draft turned down by the service for good, or the page's storage full.
       const safe = outbox.items.filter(i => outbox.isSafe(i, id => Boolean(drafts.get(id))))
       const unkept = outbox.items.length - safe.length
       const noDraft = safe.filter(i => !i.message.draft).length
+      // Drafts tell of every change to any of them.
       const now = `${outbox.items.length} ${large} ${unkept} ${noDraft}`
       if (now === told) return
       told = now

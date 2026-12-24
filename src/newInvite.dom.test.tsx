@@ -199,6 +199,25 @@ describe('New Invitation, in its window', () => {
     for (const d of [...drafts.items]) await drafts.remove(d.id)
   })
 
+  it('taken back, then cancelled, is let go; not while its window is open (#512)', async () => {
+    const letGo = vi.spyOn(outbox, 'letGo')
+    try {
+      const form = open()
+      fill(form())
+      press(form(), 'Send')
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      const sendId = outbox.items[0]!.message.sendId
+      act(() => void reopen(sendId))
+      await waitFor(() => expect(field(form(), 'What').value).toBe('Planning'))
+      expect(letGo).not.toHaveBeenCalled()
+      press(form(), 'Cancel')
+      await waitFor(() => expect(letGo).toHaveBeenCalledWith(sendId))
+      expect(takenBack.has(sendId)).toBe(false)
+    } finally {
+      letGo.mockRestore()
+    }
+  })
+
   it('Undo brings it back as it was, with the same send id, so it still goes once', async () => {
     const form = open()
     fill(form())

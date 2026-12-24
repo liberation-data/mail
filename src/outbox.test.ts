@@ -323,7 +323,7 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
     start(disk).box.add(answer())
     vi.clearAllTimers()
     const { box, sent, events } = start(disk)
-    expect(events.map(e => e.kind)).toEqual(['failed'])
+    expect(events.map(e => [e.kind, e.restored])).toEqual([['failed', true]])
     expect(box.items[0]).toMatchObject({ ...answer(), tries: 0, state: { k: 'failed', uncertain: false, error: 'Mail stopped before it went. Send again to send it.' } })
     await vi.advanceTimersByTimeAsync(600_000)
     expect(sent).toEqual([])
@@ -353,6 +353,46 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(start(disk).box.items[0]!.state).toMatchObject({ k: 'failed', uncertain: false })
     }
+  })
+
+  it('leaves nothing behind when the storage fills up after it was kept, and isn’t called safe', async () => {
+    for (const end of ['sent', 'taken'] as const) {
+      const disk = storage()
+      let full = false
+      const { box } = start({ ...disk, key: disk.key, get length() { return disk.length }, setItem: (k: string, v: string) => { if (full) throw new Error('full'); disk.setItem(k, v) } } as Storage)
+      const heard: boolean[] = []
+      box.subscribe(() => box.items[0] && heard.push(box.isSafe(box.items[0], () => false)))
+      box.add(answer())
+      full = true
+      if (end === 'sent') await vi.advanceTimersByTimeAsync(10_000)
+      else box.takeBack(answer().message.sendId)
+      expect(heard).toEqual(end === 'sent' ? [true, false] : [true])
+      expect(disk.held.size).toBe(0)
+    }
+  })
+
+  it('an invitation taken back into its window is kept until that closes, or it is sent from there', async () => {
+    const { invite: _, ...plain } = answer().message
+    const invitation = { ...answer(), message: { ...plain, event: { summary: 'Planning' } as never }, route: 'invite' }
+    const { sendId } = plain
+    const disk = storage()
+    const { box } = start(disk)
+    box.add(invitation)
+    const taken = box.takeBack(sendId)!
+    expect(box.items).toEqual([])
+    // Mail stops while its window is open.
+    expect(start(disk).box.items[0]).toMatchObject({ route: 'invite', state: { k: 'failed', uncertain: false } })
+    // Sent again from the window, which then closes.
+    box.add(taken)
+    box.letGo(sendId)
+    expect(disk.held.size).toBe(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(disk.held.size).toBe(0)
+    // Closed without sending.
+    box.add(invitation)
+    box.takeBack(sendId)
+    box.letGo(sendId)
+    expect(disk.held.size).toBe(0)
   })
 
   it('is kept no more once it is taken back', () => {

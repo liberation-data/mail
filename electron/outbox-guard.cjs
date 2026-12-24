@@ -1,6 +1,6 @@
 /*
- * Messages still in the page's Outbox live only in the page: closing its window, or quitting, would drop
- * them unsent. So do the words of a draft too large to save (#454). While there are any, both ask first, with Cancel the
+ * Messages in the page's Outbox are sent only by the page: closing its window, or quitting, leaves them unsent, kept for
+ * the next start (as drafts, or by the page: outbox.ts). Kept nowhere are the words of a draft too large to save (#454). While there are any, both ask first, with Cancel the
  * default (the HIG: Return never does what can't be taken back). A quit from outside (a SIGTERM), with perhaps nobody there
  * to answer, asks only about what is kept nowhere else (#494).
  */
@@ -37,7 +37,7 @@ function outboxQuestion(count, leaving, drafts = 0) {
 }
 
 /**
- * How many messages a quit from outside left kept as drafts, unsaid: in a file, for the next start to say (takeLost). A
+ * How many drafts sent and not gone a quit from outside left, unsaid: in a file, for the next start to say (takeLost). A
  * number and nothing else of them.
  */
 function keptUnsaid(file, { fs = require('fs'), logError = () => {} } = {}) {
@@ -94,7 +94,8 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       if (isCount(count) && isCount(drafts) && isCount(nowhere) && isCount(noDraft)) {
         // One sent, or grown too large, since the person chose to leave the others wasn't part of that choice: asked about.
         if (count + drafts === 0 || count > unsent || drafts > unsaved) leaving = false;
-        if (count > 0) told = 0;
+        // One more, but for those that are no draft: back from before, they were never among the told.
+        if (count - noDraft > unsent - listed) told = 0;
         unsent = count;
         unsaved = drafts;
         unkept = nowhere;

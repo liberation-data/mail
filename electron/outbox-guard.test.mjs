@@ -294,6 +294,20 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(g.leftUnasked).toEqual({ count: 1, toSay: 0 })
   })
 
+  it('one back in the Outbox doesn’t take the word of those told and still open (#512)', () => {
+    const g = createOutboxGuard(() => 0, { before: 1 })
+    expect(g.takeLost()).toBe(1)
+    g.report(1, 0, 0, 1)
+    g.report(1, 1, 0, 1)
+    g.gone()
+    expect(g.takeLost()).toBe(1)
+    // One sent from the page does.
+    g.report(2, 0, 0, 1)
+    g.report(1, 0, 0, 1)
+    g.gone()
+    expect(g.takeLost()).toBe(0)
+  })
+
   it('leaves nothing to say after a quit that asked', () => {
     const g = createOutboxGuard(() => 1)
     g.report(2)

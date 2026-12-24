@@ -22,6 +22,7 @@ import type { Outgoing, SendResult } from './source'
 import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
 import type { Draft, Drafts } from './drafts'
 import type { ChangeStart } from './invites'
+import { quietStorage } from './storage'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -63,7 +64,8 @@ export interface Queued {
  * What happened to a message, for the window that shows the Outbox to tell: taken back is Undo Send or Edit. `already`,
  * with sent: an earlier try had sent it, and this one only found that out; `draft`: what was changed since is kept in it;
  * `organised`: an invitation sent from Mail, the event the service keeps for it (its calendar copy, #238); `answered`: an
- * invitation answered yes or maybe, the event to hand to the calendar app now that the answer has gone (#289).
+ * invitation answered yes or maybe, the event to hand to the calendar app now that the answer has gone (#289);
+ * `restored`, with failed: it is back from before Mail stopped (#512), rather than just tried.
  */
 export type OutboxEvent = {
   readonly kind: 'added' | 'again' | 'sent' | 'failed' | 'held' | 'taken'
@@ -72,6 +74,7 @@ export type OutboxEvent = {
   readonly draft?: Draft
   readonly organised?: string
   readonly answered?: string
+  readonly restored?: boolean
 }
 
 type Send = (message: Outgoing) => Promise<SendResult>
@@ -98,14 +101,7 @@ function isKept(v: unknown, sendId: string): v is Omit<Queued, 'state'> {
 
 /** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
 export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
-  const quietly = <T>(f: (s: Storage) => T, otherwise: T): T => {
-    try {
-      const s = storage()
-      return s ? f(s) : otherwise
-    } catch {
-      return otherwise
-    }
-  }
+  const quietly = quietStorage(storage)
   return {
     put: item => quietly(s => (s.setItem(KEPT_KEY + item.message.sendId, JSON.stringify(item)), true), false),
     remove: sendId => quietly(s => s.removeItem(KEPT_KEY + sendId), undefined),
@@ -134,7 +130,8 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     listeners.forEach(l => l())
   }
   const find = (sendId: string) => items.find(i => i.message.sendId === sendId)
-  const update = (sendId: string, change: (i: Queued) => Queued) => set(items.map(i => (i.message.sendId === sendId ? change(i) : i)))
+  const changed = (sendId: string, change: (i: Queued) => Queued) => items.map(i => (i.message.sendId === sendId ? change(i) : i))
+  const update = (sendId: string, change: (i: Queued) => Queued) => set(changed(sendId, change))
   /** Those kept as they are now ([KeptMessages]). */
   const safe = new Set<string>()
   /** Keeps a message that is no draft as it is; [going]: as one that may have gone, should nothing more be heard of it. */
@@ -143,12 +140,24 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (!kept || !item || item.message.draft) return
     const { state: _, ...rest } = item
     if (kept.put(going ? { ...rest, tries: rest.tries + 1, maybe: true } : rest)) safe.add(sendId)
-    else safe.delete(sendId)
+    else {
+      // What was kept before no longer says how it is (that it may have gone since): better none, and the app told so.
+      safe.delete(sendId)
+      kept.remove(sendId)
+    }
   }
-  const remove = (sendId: string) => {
+  /** As it is now, kept before anyone is told of it, so the app hears of it as kept, or not (outboxView.tsx). */
+  const settle = (sendId: string, item: Queued) => {
+    items = changed(sendId, () => item)
+    keep(sendId)
+    set(items)
+  }
+  /** [stays]: out of the Outbox only, still kept. */
+  const remove = (sendId: string, stays = false) => {
     clearTimeout(timers.get(sendId))
     timers.delete(sendId)
-    if (safe.delete(sendId)) kept?.remove(sendId)
+    safe.delete(sendId)
+    if (!stays && !find(sendId)?.message.draft) kept?.remove(sendId)
     set(items.filter(i => i.message.sendId !== sendId))
   }
 
@@ -177,8 +186,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (result.locked && !current.anyway) {
       // Nothing was tried: its tries stay as they were.
       const held: Queued = { ...current, toldAt: now(), state: { k: 'held', keyring: result.locked === 'locked' ? 'locked' : 'missing' } }
-      update(sendId, () => held)
-      keep(sendId)
+      settle(sendId, held)
       watchers.forEach(w => w({ kind: 'held', item: held }))
       return
     }
@@ -190,8 +198,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       toldAt: now(),
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }
-    update(sendId, () => failed)
-    keep(sendId)
+    settle(sendId, failed)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
 
@@ -205,10 +212,8 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     add(item: Omit<Queued, 'state' | 'tries'> & { readonly tries?: number }) {
       if (find(item.message.sendId)) return
       const queued: Queued = { ...item, tries: item.tries ?? 0, state: { k: 'waiting', until: now() + undoSeconds * 1000 } }
-      // Kept before anyone is told of it, so the app hears of it as kept (outboxView.tsx).
       items = [...items, queued]
-      keep(item.message.sendId)
-      set(items)
+      settle(item.message.sendId, queued)
       timers.set(item.message.sendId, setTimeout(() => void deliver(item.message.sendId), undoSeconds * 1000))
       watchers.forEach(w => w({ kind: 'added', item: queued }))
     },
@@ -225,7 +230,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         const error = uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.'
         const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
         set([...items, back])
-        watchers.forEach(w => w({ kind: 'failed', item: back }))
+        watchers.forEach(w => w({ kind: 'failed', item: back, restored: true }))
       }
     },
     /** Whether a message is kept should Mail stop now: a draft of [drafts], or kept as one that is none. */
@@ -233,14 +238,19 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     /**
      * Takes a message out to edit it again: one still waiting (Undo Send), or one that wasn't sent. Not one that is
      * going now. Gives it back, with its tries, so a message whose answer was lost keeps its sendId and is still sent
-     * once.
+     * once. One that is no draft and opens in a window is kept until that closes (letGo), as it was sent: should Mail stop
+     * first, it is back in the Outbox.
      */
     takeBack(sendId: string): Queued | undefined {
       const item = find(sendId)
       if (!item || item.state.k === 'sending') return undefined
-      remove(sendId)
+      remove(sendId, editable(item))
       watchers.forEach(w => w({ kind: 'taken', item }))
       return item
+    },
+    /** The window one was taken back into has closed: kept no more, unless it was sent again from there. */
+    letGo(sendId: string) {
+      if (!find(sendId)) kept?.remove(sendId)
     },
     /** A message that wasn't sent, tried again now; one that may have gone, only as its words say (`anyway`). */
     retry(sendId: string) {
