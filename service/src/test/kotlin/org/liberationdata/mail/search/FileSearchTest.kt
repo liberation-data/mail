@@ -58,6 +58,36 @@ class FileSearchTest {
     }
 
     @Test
+    fun `the best few of many, each with its own message and thread, best first and the first indexed of those alike (#421)`() = index().use { idx ->
+        idx.index((1..9).map { BodyNode("m$it", "t$it", "a", 1000L * it, "Hello", "Ada", "kiwi " + "plum ".repeat(if (it == 7) 1 else 20), true) })
+        // Rows no longer follow on from each other, and one is indexed anew.
+        idx.removeMessages(listOf("m1", "m4"))
+        idx.index(listOf(BodyNode("m2", "t2", "a", 9500, "Hello", "Ada", "kiwi " + "plum ".repeat(20), true)))
+        assertEquals(listOf("m7" to "t7", "m2" to "t2", "m3" to "t3"), idx.best("kiwi", 3).map { it.messageId to it.threadId })
+        assertEquals(listOf("m7", "m2", "m8", "m9"), idx.best("kiwi", 10, since = 7000).map { it.messageId })
+        assertEquals(listOf("m3", "m5"), idx.best("kiwi", 2, until = 7000).map { it.messageId })
+    }
+
+    @Test
+    fun `where the index of times can't be made, it is searched all the same (#421)`() {
+        val file = Files.createTempDirectory("held").resolve("search.db")
+        SearchIndex(file).use { idx -> idx.index((1..3).map { BodyNode("m$it", "t$it", "a", 1000L * it, "Hello", "Ada", "kiwi", true) }) }
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                st.execute("DROP INDEX doc_time")
+                // Held by another, so it can't be written.
+                st.execute("BEGIN IMMEDIATE")
+                SearchIndex(file).use { idx ->
+                    assertEquals(listOf("m3", "m2", "m1"), idx.ranking("kiwi", 5000).next(10)!!.map { it.messageId })
+                    assertEquals(listOf("m1", "m2"), idx.best("kiwi", 2).map { it.messageId })
+                }
+                st.execute("ROLLBACK")
+            }
+        }
+        SearchIndex(file).use { idx -> assertEquals(listOf("m2", "m3"), idx.best("kiwi", 5, since = 2000).map { it.messageId }) }
+    }
+
+    @Test
     fun `an index from before messages' times were kept is searched as it is until built again, its files kept`() {
         val file = Files.createTempDirectory("old").resolve("search.db")
         SearchIndex(file).use { idx ->
@@ -75,6 +105,10 @@ class FileSearchTest {
             }
         }
         SearchIndex(file).use { idx ->
+            // It has the index of times from its first opening (#421).
+            DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+                assertTrue(c.createStatement().use { it.executeQuery("SELECT 1 FROM sqlite_master WHERE name = 'doc_time'").next() })
+            }
             assertEquals(1, idx.count())
             assertFalse(idx.built())
             assertEquals(listOf("m1"), idx.search("kiwi", 10).map { it.messageId })

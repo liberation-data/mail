@@ -418,13 +418,26 @@ class OnceOutbox(
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
 
+        /**
+         * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though it can't be
+         * sent now from [account] (null: none is signed in to). One going now may go yet. A retry of which nothing is kept may have (signing out
+         * forgets); a first try surely hasn't, which is kept.
+         */
+        fun mayHaveGone(account: String?, request: SendRequest): Boolean = attempts.containsKey(request.sendId.orEmpty()) || try {
+            val known = known(account.orEmpty(), request.sendId.orEmpty())
+            if (known == null && !request.retry && account != null) notGone(account, request)
+            if (known == null) request.retry else known.state != SendNode.BEGUN
+        } catch (_: Exception) {
+            true
+        }
+
         /** When Send was first pressed on [request], epoch millis: no try of it was made before, and any since is kept. Null: not known. */
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
 
-        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null, wentFrom: String? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since, wentFrom)
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
                 store?.saveSend(node, message)
@@ -449,11 +462,12 @@ class OnceOutbox(
         fun leaving(account: String, request: SendRequest) {
             try {
                 val kept = known(account, request.sendId.orEmpty())
-                val before = kept?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                // Its own earlier try, or one kept in its name, or in another's since it was signed out of ([forget]).
+                val before = kept?.takeIf { (it.account == account || it.wentFrom == account) && it.state == SendNode.LEFT }
                 // Nothing kept of an earlier try, which may have gone too: looked for as far back as that one.
                 val first = if (kept == null && request.retry) pressed(request) ?: (clock() - KEEP.toMillis()) else clock()
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first)
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first, wentFrom = before?.wentFrom?.takeIf { it != account })
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
@@ -507,21 +521,27 @@ class OnceOutbox(
          * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
          * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops. One that
          * may have gone, and whose draft goes from another account now (From changed in Edit), is kept as that one's: its
-         * draft stays, and sent from there it is asked about still.
+         * draft stays, and sent from there it is asked about still. So it is in the name of any other account a try of it was
+         * only turned down from (an invitation has no draft): what is kept of that says it surely hasn't gone (#516).
          */
         fun forget(account: String) {
             val store = store ?: return
             for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
                 memory.putIfAbsent(s.id, s)
-                val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching
-                if (s.state != SendNode.BEGUN && store.sends(s.sendId).none { it.account == other && it.state != SendNode.BEGUN }) {
-                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT))
+                if (s.state == SendNode.BEGUN) return@runCatching
+                val kept = store.sends(s.sendId).associateBy { it.account }
+                for (other in kept.keys + setOfNotNull(s.draft?.let(store::draft)?.account) - account) {
+                    if ((kept[other]?.state ?: SendNode.BEGUN) != SendNode.BEGUN) continue
+                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT, wentFrom = s.wentFrom ?: account))
                 }
             }
         }
     }
 
     private val attempts = outcomes.attempts
+
+    /** [Outcomes.mayHaveGone]. */
+    fun mayHaveGone(account: String?, request: SendRequest): Boolean = outcomes.mayHaveGone(account, request)
 
     override fun filesLimit(account: String): Long? = inner.filesLimit(account)
     override fun addresses(account: String): Set<String> = inner.addresses(account)
@@ -559,7 +579,7 @@ class OnceOutbox(
         var why = "The connection was lost, or Mail stopped, as it was being sent"
         return try {
             val known = outcomes.known(account, sendId)
-            from = known?.account ?: account
+            from = known?.wentFrom ?: known?.account ?: account
             lost = known?.state == SendNode.LEFT
             if (lost || (known == null && request.retry)) {
                 look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))

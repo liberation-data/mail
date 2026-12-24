@@ -21,7 +21,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require('./app-protocol.cjs');
-const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
+const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle, zoomLevel } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
 const classArchive = require('./class-archive.cjs');
 const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar } = require('./start-up.cjs');
@@ -801,6 +801,10 @@ ipcMain.on('mail:window', (event, act) => {
   if (act === 'minimize') win.minimize();
   else if (act === 'zoom') win.isMaximized() ? win.unmaximize() : win.maximize();
   else if (act === 'close') win.close();
+});
+// View's Zoom in, Zoom out and Actual size, in the page's own menu on every platform.
+ipcMain.on('mail:zoom', (event, what) => {
+  if (fromPage(event)) event.sender.setZoomLevel(zoomLevel(event.sender.getZoomLevel(), what));
 });
 // Whether first run shows, which the window is small for. Asked with an answer awaited, so it is known before the page paints.
 ipcMain.on('mail:first-run', (event, first) => {

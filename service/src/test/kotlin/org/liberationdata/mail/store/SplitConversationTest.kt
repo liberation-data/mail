@@ -106,6 +106,22 @@ class SplitConversationTest {
     }
 
     @Test
+    fun `a reply with no headers that only shares the subject doesn't follow the split-off message (#473)`() {
+        branch()
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "b")))
+        // Gmail's thread stands.
+        save(home, "x", "g1", 5 * day, "Re: Plans for Friday")
+        assertEquals(conv(home, "a"), conv(home, "x"))
+        assertNotEquals(conv(home, "b"), conv(home, "x"))
+        // On IMAP nothing says which: a conversation of its own.
+        save(work, "p", "inbox.1.1", 1 * day)
+        save(work, "q", "inbox.1.2", 2 * day, "Re: Plans for Friday", listOf("p"))
+        assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(work, "q")))
+        save(work, "y", "inbox.1.3", 3 * day, "Re: Plans for Friday")
+        assertEquals(3, listOf("p", "q", "y").map { conv(work, it) ?: threadOf(work, it) }.toSet().size)
+    }
+
+    @Test
     fun `a new reply to the split-off message lands in its new conversation, wherever Gmail puts it`() {
         branch()
         assertIs<MailStore.SplitResult.Done>(store.splitOff(Ids.message(home, "b")))
