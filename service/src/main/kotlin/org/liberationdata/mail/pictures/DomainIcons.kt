@@ -27,8 +27,8 @@ class DomainIcons(
     private val orgDomains: OrgDomains = OrgDomains(),
 ) : PictureSource {
     private val get = PinnedGet(
-        accept = "image/x-icon, image/png, image/*", MAX_BYTES, Duration.ofSeconds(3), addresses, connect, tls,
-        redirect = { _, to -> Bimi.httpsUrl(to.toString())?.takeIf { it.host == HOST } },
+        accept = "image/x-icon, image/png, image/*", MAX_BYTES, Duration.ofSeconds(3), addresses, connect, tls, known = true,
+        redirect = { _, to -> itsOwn(to) },
     )
 
     override val name = NAME
@@ -52,6 +52,9 @@ class DomainIcons(
         private const val SIZE = 80
         private val DOMAIN = Regex("[a-z0-9-]+(\\.[a-z0-9-]+)+")
 
+        /** [to], if it is the same host: nobody else is told a domain. */
+        internal fun itsOwn(to: URI): URI? = Bimi.httpsUrl(to.toString())?.takeIf { it.host == HOST }
+
         internal fun url(key: String) = URI("https://$HOST/ip3/$key.ico")
 
         /** Whether anyone may have an address at [domain]. */
@@ -68,6 +71,8 @@ class DomainIcons(
             "mail.ru", "bk.ru", "inbox.ru", "list.ru", "internet.ru", "ya.ru", "rambler.ru", "ukr.net", "qq.com", "foxmail.com", "163.com", "126.com", "yeah.net", "sina.com", "sina.cn", "sohu.com", "139.com", "189.cn", "naver.com", "hanmail.net", "daum.net", "kakao.com", "nate.com",
             "comcast.net", "verizon.net", "att.net", "sbcglobal.net", "bellsouth.net", "cox.net", "charter.net", "earthlink.net", "juno.com", "shaw.ca", "rogers.com", "sympatico.ca", "telus.net",
             "btinternet.com", "talktalk.net", "sky.com", "virginmedia.com", "ntlworld.com", "blueyonder.co.uk", "bigpond.com", "bigpond.net.au", "optusnet.com.au", "iinet.net.au", "xtra.co.nz", "duck.com",
+            // Anyone's too, though not mailboxes: Microsoft 365's own names for its customers, groups, and Apple's hidden addresses.
+            "onmicrosoft.com", "googlegroups.com", "appleid.com",
         )
     }
 }

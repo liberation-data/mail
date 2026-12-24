@@ -113,6 +113,11 @@ class AccountsTest {
         accounts.preferences.update { it.copy(pictureServices = false, aliasesRead = emptySet()) }
         round()
         assertEquals(emptyList(), store.webPictures(ada))
+
+        // Signed in to again, its other addresses are to be read again first.
+        accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
+        accounts.remove(ada)
+        assertEquals(emptySet(), accounts.preferences.get().aliasesRead)
     }
 
     @Test

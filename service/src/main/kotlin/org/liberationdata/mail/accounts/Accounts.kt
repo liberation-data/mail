@@ -646,7 +646,7 @@ class Accounts(
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
                 // Not once it is signed out of: another sign-in to it reads them anew.
-                if (id !in preferences.get().aliasesRead && !stop()) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
+                if (id !in preferences.get().aliasesRead) preferences.update { if (stop()) it else it.copy(aliasesRead = it.aliasesRead + id) }
                 if (changed) tellAccount(id)()
             }
         }
@@ -1720,7 +1720,7 @@ class Accounts(
         forgetContacts(id)
         runs.remove(id)?.stop()
         sendersOpened.remove(id)
-        // Its work has ended, so it isn't noted again.
+        // Its work has been told to stop, so it isn't noted again ([learnAliases]).
         forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }
         // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
         // signed out, should forget fail, so it can be signed out of again, or in to.

@@ -165,7 +165,7 @@ class WebPictures(
         store.saveWebPicture(node, ::threadsOf)?.let { files.delete(listOf(it)) }
     }
 
-    /** The threads that show [nodes]: those with proven mail from a key, an address, or from a domain one is the key of. */
+    /** All threads that show [nodes] are among these: those with mail from a key, an address, or from a domain one is the key of. */
     private fun threadsOf(nodes: List<WebPictureNode>): Collection<String> = nodes.groupBy { it.account }.flatMapTo(HashSet()) { (account, its) ->
         val keys = its.mapTo(HashSet()) { it.key }
         if (source.icon) store.threadsPassing(account, store.dmarcDomains(account).filter { source.keyOf(MailStore.Sender("", it)) in keys })

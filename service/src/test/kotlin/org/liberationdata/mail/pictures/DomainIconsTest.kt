@@ -5,6 +5,8 @@ import org.liberationdata.mail.store.MailStore
 import java.awt.Color
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
+import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import javax.imageio.ImageIO
@@ -22,11 +24,22 @@ class DomainIconsTest {
         assertEquals("example.net", key("example.net"))
         assertEquals("example.net", key("news.mail.example.net"))
         assertEquals("example.co.uk", key("post.example.co.uk"))
-        for (d in listOf("gmail.com", "yahoo.co.uk", "yahoo.com", "outlook.com", "hotmail.fr", "icloud.com", "proton.me", "mail.gmx.de", "qq.com")) assertNull(key(d), d)
+        for (d in listOf("gmail.com", "yahoo.co.uk", "yahoo.com", "outlook.com", "hotmail.fr", "icloud.com", "proton.me", "mail.gmx.de", "qq.com", "shop.onmicrosoft.com")) assertNull(key(d), d)
         // Only a provider's own name: not one that starts like it.
         assertEquals("yahooish.example", key("yahooish.example"))
         for (d in listOf("", "localhost", "a b.example", "x/../y.example", "x?y.example", "é.example", "${"a".repeat(260)}.example")) assertNull(key(d), d)
         assertEquals("https://icons.duckduckgo.com/ip3/example.net.ico", DomainIcons.url("example.net").toString())
+    }
+
+    @Test
+    fun `nobody else is asked after it, and one blocked on the way hasn't answered`() {
+        assertEquals(URI("https://icons.duckduckgo.com/x"), DomainIcons.itsOwn(URI("https://icons.duckduckgo.com/x")))
+        for (other in listOf("http://icons.duckduckgo.com/x", "https://duckduckgo.com/x", "https://icons.duckduckgo.com.example.net/x", "https://example.net/x")) assertNull(DomainIcons.itsOwn(URI(other)), other)
+        for (blocked in listOf("0.0.0.0", "127.0.0.1", "10.0.0.1")) {
+            val at = { _: String -> listOf(InetAddress.getByName(blocked)) }
+            assertEquals(Fetched.Failed, DomainIcons(at, { _, _ -> error("never asked") }).fetch("example.net"), blocked)
+            assertEquals(Fetched.Failed, Gravatar(at, { _, _ -> error("never asked") }).fetch("cy@example.net"), blocked)
+        }
     }
 
     private fun image(size: Int, colour: Color?) = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB).also { i ->
@@ -104,9 +117,13 @@ class DomainIconsTest {
             chunk("IEND", ByteArray(0))
         }.toByteArray()
         val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
-        val before = threads.totalThreadAllocatedBytes
-        assertEquals(Drawn.None, DomainIcons().draw(ico(32 to huge)))
-        assertEquals(true, threads.totalThreadAllocatedBytes - before < 20_000_000)
+        // The least of a few: other threads' counts too.
+        val cost = (1..5).minOf {
+            val before = threads.totalThreadAllocatedBytes
+            assertEquals(Drawn.None, DomainIcons().draw(ico(32 to huge)))
+            threads.totalThreadAllocatedBytes - before
+        }
+        assertEquals(true, cost < 20_000_000, "$cost")
         val fine = dib(image(32, Color.RED))
         fun with(at: Int, value: Int) = ByteBuffer.wrap(fine.copyOf()).order(ByteOrder.LITTLE_ENDIAN).putInt(at, value).array()
         for ((what, bytes) in listOf("wide" to with(4, 100_000), "tall" to with(8, Int.MAX_VALUE), "upside down" to with(8, -64), "packed" to with(16, 1), "long header" to with(0, 1 shl 20), "cut" to fine.copyOf(600), "nothing" to ByteArray(0))) {

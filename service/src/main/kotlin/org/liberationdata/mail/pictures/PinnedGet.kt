@@ -34,6 +34,8 @@ internal class PinnedGet(
     private val addresses: (String) -> List<InetAddress>,
     private val connect: (InetSocketAddress, Int) -> Socket,
     private val tls: SSLSocketFactory,
+    /** The host is one Mail names, not a stranger: at a local address it is being blocked (by a DNS filter, say), which is no answer of its own. */
+    private val known: Boolean = false,
     private val redirect: (first: URI, to: URI) -> URI?,
 ) {
     /** What [first] gives: a URL [Bimi.httpsUrl] or [HttpCrlFetcher.httpUrl] took (its port is its scheme's own). */
@@ -43,7 +45,7 @@ internal class PinnedGet(
         repeat(MAX_REDIRECTS + 1) {
             val response = try {
                 val found = addresses(next.host)
-                if (found.isEmpty() || found.any(HttpsMarkFetcher::local)) return Fetched.Refused
+                if (found.isEmpty() || found.any(HttpsMarkFetcher::local)) return if (known) Fetched.Failed else Fetched.Refused
                 ask(found, next, deadline)
             } catch (_: IOException) {
                 return Fetched.Failed
