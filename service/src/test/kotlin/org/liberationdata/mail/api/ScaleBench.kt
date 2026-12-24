@@ -494,7 +494,7 @@ class ScaleBench {
             pages("files, photos", "", "&kind=photo")
             pages("'${words[2]}', with a PDF", words[2], "&kind=pdf")
             pages("a word no message has", "zzzzzzzzq")
-            for (kind in listOf("all", "photo", "document")) runCatching {
+            for (kind in listOf("all", "photo", "document", "file")) runCatching {
                 val (first, page) = get("/api/media?kind=$kind&limit=60")
                 val next = page["next"] as String?
                 val second = next?.let { get("/api/media?kind=$kind&limit=60&before=${enc(it)}").first }

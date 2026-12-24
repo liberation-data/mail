@@ -43,8 +43,9 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
 
     /**
      * The newest [limit] files of [accounts] of [kind] that hold every word of [query], after [after] when given. The
-     * listed files are read newest first a batch at a time until a page is found or none are left: those of threads
-     * outside Media (the Trash, Spam) and of messages in the Trash or Spam are passed, as the grid never shows them.
+     * listed files are read newest first, what names, dates and kinds each and no more ([MailStore.filesBySpan]), and looked
+     * at a batch at a time until a page is found or none are left: those of threads outside Media (the Trash, Spam) and
+     * of messages in the Trash or Spam are passed, as the grid never shows them.
      * At most [scan] files are read for one page, so a rare word doesn't read a whole mailbox in one request: the page
      * then holds fewer (perhaps none), and [Page.next] is where reading goes on.
      */
@@ -53,12 +54,8 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
         val found = mutableListOf<Found>()
         var cursor = after
         var read = 0
-        while (true) {
-            if (read >= scan) return Page(found, cursor)
-            val asked = minOf(batch, scan - read)
-            val files = store.listedFiles(accounts, cursor, asked)
+        for (files in store.filesBySpan(accounts, null, null, scan, before = after).chunked(batch)) {
             read += files.size
-            if (files.isEmpty()) return Page(found, null)
             val kinds = files.filter { kind == MediaKind.ALL || MediaKind.ofFile(it.mimeType, it.name) == kind }
             val ofKind = kinds.mapTo(HashSet()) { it.id }
             val messages = store.messages(kinds.map { it.messageId }.distinct()).associateBy { it.id }
@@ -77,10 +74,16 @@ class MediaSearch(private val store: MailStore, private val batch: Int = 500, pr
                     if (!words.all { it in text }) continue
                 }
                 found += Found(a, t)
-                if (found.size == limit) return Page(found, cursor)
+                if (found.size == limit) return page(found, cursor)
             }
-            if (files.size < asked) return Page(found, null)
         }
+        return page(found, if (read < scan) null else cursor)
+    }
+
+    /** [found], each file read whole: one gone since is left out. */
+    private fun page(found: List<Found>, next: PageCursor?): Page {
+        val whole = store.attachments(found.map { it.file.id }).associateBy { it.id }
+        return Page(found.mapNotNull { f -> whole[f.file.id]?.let { f.copy(file = it) } }, next)
     }
 
     companion object {

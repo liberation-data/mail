@@ -436,9 +436,8 @@ class MailSearchTest {
 
     @Test
     fun `with no words each read finds an account's nodes by index, never by a scan of every node of the label`() {
-        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10, "spans" to listOf(0L, 1L))
+        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "before" to "", "n" to 10, "spans" to listOf(0L, 1L))
         val reads = listOf(
-            MailStore.LISTED_FILES to "Attachmentaccount",
             MailStore.NEWEST_FILES to "Attachmentaccount",
             MailStore.newestMessageIdsCypher(false) to "Messageaccount",
             MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",

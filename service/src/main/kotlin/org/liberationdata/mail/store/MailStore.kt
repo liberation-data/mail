@@ -2413,15 +2413,21 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (!timeSpansKept) sequence { yieldAll(newestMessageIds(accounts, emptyList(), since, until, limit)) }
         else TimeSpans.newestFirst(since, until, now).flatMap { pairs(MESSAGES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
 
-    /** [accounts]' newest listed files, as [messageIdsBySpan]: what names and kinds each, and no more. */
-    fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis()): Sequence<AttachmentNode> =
-        if (!timeSpansKept) sequence { yieldAll(files(NEWEST_FILES, within(accounts, since, until) + ("n" to limit))) }
-        else TimeSpans.newestFirst(since, until, now).flatMap { files(FILES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
+    /**
+     * [accounts]' newest listed files, as [messageIdsBySpan]: what names, dates and kinds each, and no more. With [before],
+     * in place of [until], those that come after that one in the order: a page's last file, for the next page.
+     */
+    fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis(), before: PageCursor? = null): Sequence<AttachmentNode> {
+        val end = before?.at ?: until
+        val within = within(accounts, since, end) + ("before" to before?.id.orEmpty())
+        return if (!timeSpansKept) sequence { yieldAll(files(NEWEST_FILES, within + ("n" to limit))) }
+        else TimeSpans.newestFirst(since, end, now).flatMap { files(FILES_IN_SPANS, within + ("spans" to it)) }.take(limit)
+    }
 
     private fun files(cypher: String, params: Map<String, Any?>): List<AttachmentNode> =
         // Made here: thousands read as nodes by Drivine take several times as long.
         rows(cypher, params)
-            .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
+            .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, at = (it["at"] as Number?)?.toLong(), name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
 
     private fun within(accounts: Collection<String>, since: Long?, until: Long?): Map<String, Any?> =
         mapOf("accounts" to accounts.toList(), "since" to (since ?: Long.MIN_VALUE), "until" to (until ?: Long.MAX_VALUE))
@@ -2701,18 +2707,6 @@ class MailStore(private val file: Path) : AutoCloseable {
         ).groupBy { it.messageId }.mapValues { (_, v) -> v.sortedWith(compareBy(PART_ORDER) { it.partId ?: "" }) }
     }
 
-    /**
-     * [accounts]' listed files, newest first by their message's time and then by id, those after [after] (a time and
-     * an id, the last file of the batch before) when given: Media's files, a batch at a time ([org.liberationdata.mail.search.MediaSearch]).
-     */
-    fun listedFiles(accounts: Collection<String>, after: PageCursor?, limit: Int): List<AttachmentNode> {
-        if (accounts.isEmpty()) return emptyList()
-        return pm.query(
-            QuerySpecification.withStatement(LISTED_FILES).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
-                .transform(AttachmentNode::class.java),
-        )
-    }
-
     fun attachment(id: String): AttachmentNode? = pm.query(
         QuerySpecification.withStatement("MATCH (a:Attachment {id: \$id}) RETURN properties(a)")
             .bind(mapOf("id" to id)).transform(AttachmentNode::class.java),
@@ -2937,15 +2931,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         private const val THREADING_UNREAD = "(m.idsRead IS NULL OR (m.answersId IS NULL AND m.inReplyTo IS NOT NULL AND 'DRAFT' IN m.labelIds))"
 
         /**
-         * [listedFiles]. Each account is its own row (here and in the reads below): an equality goes by the index on account,
-         * which `IN` a list doesn't.
-         */
-        internal const val LISTED_FILES =
-            "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true " +
-                "AND (a.at < \$at OR (a.at = \$at AND a.id < \$id)) RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT \$n"
-
-        /**
-         * [newestMessageIds], [bySender] or anyone's. By sender, each account and sender is its own row, found by the index
+         * [newestMessageIds], [bySender] or anyone's. Each account is its own row (here and in the reads below): an equality
+         * goes by the index on account, which `IN` a list doesn't. By sender, each account and sender is its own row, found by the index
          * on both: an `IN` a list goes by none, and read every message of the account (#298).
          */
         internal fun newestMessageIdsCypher(bySender: Boolean) =
@@ -2971,8 +2958,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** [sentBetween], in a store whose spans aren't kept yet. */
         internal const val SENT_WITHIN = "UNWIND \$accounts AS account MATCH (m:Message {account: account}) $WHICH_SENT"
 
-        private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
-            "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"
+        private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND (a.at < \$until OR (a.at = \$until AND a.id < \$before)) " +
+            "RETURN {id: a.id, at: a.at, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"
 
         /** [filesBySpan], in a store whose spans aren't kept yet. */
         internal const val NEWEST_FILES = "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) $WHICH_FILES LIMIT \$n"

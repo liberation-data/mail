@@ -5,6 +5,8 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.search.HasFile
 import org.liberationdata.mail.search.MailSearch
+import org.liberationdata.mail.search.MediaKind
+import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import java.nio.file.Files
 import java.nio.file.Path
@@ -77,6 +79,19 @@ class TimeSpansTest {
             assertEquals(scanned.take(7), messageIdsBySpan(both, since, until, 7, now).toList())
             assertEquals(scannedFiles(since, until), filesBySpan(both, since, until, 10_000, now).map { it.id }.toList(), "$since..$until")
         }
+        // Those after each file, as a page of Media goes on from the last one's: equal times by id, each file once.
+        val files = filesBySpan(both, null, null, 10_000, now).toList()
+        for ((i, f) in files.withIndex()) {
+            assertEquals(files.drop(i + 1).map { it.id }, filesBySpan(both, null, null, 10_000, now, before = PageCursor(f.at!!, f.id)).map { it.id }.toList(), "after ${f.id}")
+        }
+        for (kind in MediaKind.entries) assertEquals(media(kind, 10_000), media(kind, 3), "$kind")
+    }
+
+    /** Media's files of [kind], a page of [limit] at a time, each read whole. */
+    private fun MailStore.media(kind: MediaKind, limit: Int): List<String> {
+        val search = MediaSearch(this, batch = 7, scan = 50)
+        val pages = generateSequence(search.find(both.toSet(), kind, "", limit)) { p -> p.next?.let { search.find(both.toSet(), kind, "", limit, it) } }
+        return pages.flatMap { it.files }.map { (file, _) -> file.id.also { assertEquals(attachment(it), file) } }.toList()
     }
 
     /** Every search with no words the window can ask, each in one page and a page at a time. */
