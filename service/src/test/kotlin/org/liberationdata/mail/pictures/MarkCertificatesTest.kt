@@ -111,6 +111,11 @@ class MarkCertificatesTest {
         refused(why, ca.pem(scts = listOf(sct.copy(changed = true))))
         // The real log's key isn't this CA's.
         refused(why, ca.pem(), with = MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }))
+        refused(why, ca.pem(scts = listOf(sct.copy(after = byteArrayOf(0)))))
+        // Refused for that, no CRL was asked for.
+        assertEquals(emptyList(), ca.crlsFetched)
+        // One with extensions, which the log signs too, as newer kinds of log give.
+        assertIs<MarkCertificates.Result.Verified>(marks.verify(ca.pem(scts = listOf(sct.copy(extensions = byteArrayOf(0, 0, 5, 1, 2, 3, 4, 5)))), "example.com"))
         // One good one is enough, whatever is beside it.
         val good = ca.pem(scts = listOf(sct.copy(log = TestMarks.keys()), sct.copy(changed = true), sct))
         assertIs<MarkCertificates.Result.Verified>(marks.verify(good, "example.com"))
@@ -120,7 +125,7 @@ class MarkCertificatesTest {
     fun `a list of SCTs cut short is none, never an error`() {
         val why = "Certificate Transparency"
         for (list in listOf(ByteArray(0), byteArrayOf(0), byteArrayOf(0, 0), byteArrayOf(0, 1), byteArrayOf(0, 1, 0))) refused(why, ca.pem(sctList = { list }))
-        // A good SCT, cut at every length, its lengths saying so.
+        // A good SCT, cut at every length but the last few (a signature's length varies by a byte or two), its lengths saying so.
         var whole = 0
         ca.pem(sctList = { l -> whole = l.size - 4; l })
         assertTrue(whole > 100)
@@ -131,15 +136,17 @@ class MarkCertificatesTest {
 
     @Test
     fun `a damaged list of SCTs is none, never an error`() {
-        val (leaf, inter) = MarkCertificates.parse(ca.pem())!!.map { it.encoded }
+        val leaf = MarkCertificates.parse(ca.pem())!!.first().encoded
+        var read = 0
         val at = leaf.indices.first { i -> i + 12 <= leaf.size && leaf.copyOfRange(i, i + 12).contentEquals(TestMarks.oid(CtLogs.SCT_LIST)) } + 12
         // Each byte of the extension after its name turned over: read as it is, whatever its signature says.
         for (i in at until at + 130) {
             val bad = leaf.copyOf().also { it[i] = (it[i].toInt() xor 0xff).toByte() }
             val cert = runCatching { java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(bad.inputStream()) as java.security.cert.X509Certificate }.getOrNull() ?: continue
+            read++
             assertFalse(ca.logs.has(cert, ca.intermediate, TestMarks.NOW), "byte ${i - at}")
         }
-        assertTrue(inter.isNotEmpty())
+        assertTrue(read > 100, "$read read")
     }
 
     @Test

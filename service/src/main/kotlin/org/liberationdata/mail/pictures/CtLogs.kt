@@ -79,8 +79,15 @@ class CtLogs(keys: Collection<PublicKey>) {
             key("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEbEiWluJDIqWi8JbeCSfR3V2k/a5s9XtZv+HU5u/gU9NSYnWGwEoEW6IK7n6LehfrJL3znCUAC0ayEaeiFQuibA==")
         }
 
-        /** The logs Mail takes a mark certificate's SCT from. */
-        val KNOWN: CtLogs by lazy { CtLogs(listOf(GORGON)) }
+        /** The logs Mail takes a mark certificate's SCT from; none (no logo then shows) on a Java that can't read their keys: said, never the service's end. */
+        val KNOWN: CtLogs by lazy {
+            try {
+                CtLogs(listOf(GORGON))
+            } catch (e: GeneralSecurityException) {
+                System.err.println("Sender pictures: no Certificate Transparency log's key, so no logos: ${e.message}")
+                CtLogs(emptyList())
+            }
+        }
 
         private fun key(base64: String): PublicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(base64)))
 

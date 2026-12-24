@@ -111,7 +111,7 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
     }
 
     /** A log's signature that it has a certificate; each part can be made wrong. */
-    data class Sct(val log: KeyPair? = null, val at: Long = NOW - 1000, val version: Int = 0, val algorithm: Int = 0x0403, val otherIssuer: Boolean = false, val changed: Boolean = false)
+    data class Sct(val log: KeyPair? = null, val at: Long = NOW - 1000, val version: Int = 0, val algorithm: Int = 0x0403, val otherIssuer: Boolean = false, val changed: Boolean = false, val extensions: ByteArray = ByteArray(0), val after: ByteArray = ByteArray(0))
 
     companion object {
         val NOT_BEFORE: Instant = Instant.parse("2026-01-01T00:00:00Z")
@@ -185,10 +185,10 @@ class TestMarks(rootName: String = "Test Verified Mark Root CA") {
         private fun sctList(scts: List<Sct>, entry: ByteArray, issuer: KeyPair): ByteArray {
             fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b)
             return block(scts.fold(ByteArray(0)) { all, s ->
-                val signed = CtLogs.signedPart(s.at, sha((if (s.otherIssuer) keys() else issuer).public.encoded), if (s.changed) entry + 0 else entry, ByteArray(0))
+                val signed = CtLogs.signedPart(s.at, sha((if (s.otherIssuer) keys() else issuer).public.encoded), if (s.changed) entry + 0 else entry, s.extensions)
                 val sig = Signature.getInstance("SHA256withECDSA").apply { initSign(s.log!!.private); update(signed) }.sign()
                 val time = java.nio.ByteBuffer.allocate(8).putLong(s.at).array()
-                all + block(byteArrayOf(s.version.toByte()) + sha(s.log!!.public.encoded) + time + block(ByteArray(0)) + byteArrayOf((s.algorithm shr 8).toByte(), s.algorithm.toByte()) + block(sig))
+                all + block(byteArrayOf(s.version.toByte()) + sha(s.log!!.public.encoded) + time + block(s.extensions) + byteArrayOf((s.algorithm shr 8).toByte(), s.algorithm.toByte()) + block(sig) + s.after)
             })
         }
 
