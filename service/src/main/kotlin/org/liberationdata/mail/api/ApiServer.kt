@@ -1223,9 +1223,9 @@ class ApiServer(
     /** Whether an earlier try of [request] may have gone, or did ([OnceOutbox.Outcomes.mayHaveGone]). */
     private fun mayHaveGone(account: String?, request: SendRequest): Boolean = accounts?.mayHaveGone(account, request) ?: (outbox as? OnceOutbox)?.mayHaveGone(account, request) ?: false
 
-    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516). */
+    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516). [from]: null, as the page names it. */
     private fun notSent(asked: SendRequest, from: String?, why: String?): Map<String, Any?> =
-        if (mayHaveGone(from, asked)) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
+        if (mayHaveGone(from ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull(), asked)) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
 
     /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
     private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {

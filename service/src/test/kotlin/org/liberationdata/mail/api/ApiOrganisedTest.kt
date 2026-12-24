@@ -959,10 +959,13 @@ class ApiOrganisedTest {
         assertEquals(more, change("lost-000000000-2", eventId, 0, "bo@example.net", moved, ""","retry":true"""))
         assertEquals(more, cancel("lost-000000000-3", eventId, 0, ""","retry":true"""))
         assertEquals(400 to mapOf("error" to "This event was cancelled, so nothing was sent."), change("lost-000000000-5", eventId, 0, "bo@example.net", moved))
-        // The event itself gone from Mail.
+        // The event itself gone from Mail: one that may have gone may have, and one never tried hasn't, however often it is asked.
         store.removeAccount(acct)
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
         assertEquals(400 to true, change("lost-000000000-2", eventId, 0, "bo@example.net", moved, ""","retry":true""").let { it.first to it.second["uncertain"] })
+        for (extra in listOf("", ""","retry":true""")) {
+            assertEquals(400 to mapOf<String, Any?>("error" to "This invitation is no longer in Mail, so nothing more was sent."), cancel("lost-000000000-6", eventId, 0, extra))
+        }
     }
 
     @Test
@@ -1043,6 +1046,8 @@ class ApiOrganisedTest {
             assertTrue(going.await(20, TimeUnit.SECONDS))
             assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
                 change("atonce-0000000-3", eventId, 0, "bo@example.net").let { it.first to it.second["error"] })
+            // Never tried, so surely not sent, however often it is asked (#516).
+            assertNull(change("atonce-0000000-3", eventId, 0, "bo@example.net", extra = ""","retry":true""").second["uncertain"])
         } finally {
             go.countDown()
         }

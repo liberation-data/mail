@@ -12,13 +12,16 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.MadeUpSent
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
+import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.RateLimiter
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
@@ -1464,6 +1467,38 @@ class SendOnceTest {
             store.saveDraftIfNewer(request.asDraft(draftId, "b").copy(sendId = sendId, rev = 2, html = "<p>Saturday works.</p>"))
             outcomes.forget("a")
             assertEquals(SendNode.FILED, store.sends(sendId).single { it.account == "b" }.state)
+        }
+    }
+
+    @Test
+    fun `an invitation refused from one account, then perhaps gone from another signed out of since, is asked about after a restart (#516)`() {
+        val home = home()
+        val request = SendRequest(to = "tess@example.com", subject = "Invitation: Lunch", text = "Friday.", html = "<p>Friday.</p>", sendId = sendId)
+        var handed = 0
+        fun once(outcomes: OnceOutbox.Outcomes, lost: Boolean) = OnceOutbox(object : Outbox {
+            override fun send(account: String, request: SendRequest): String {
+                outcomes.leaving(account, request)
+                handed++
+                if (lost) throw SendUncertainException("the connection was lost")
+                return "sent"
+            }
+        }, find = { _, _, _ -> Look() }, outcomes = outcomes)
+        MailStore(home.resolve("mail.db")).use { store ->
+            for (a in listOf("a", "b")) store.saveAccount(AccountNode(id = a, provider = "imap", email = "$a@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            assertFalse(outcomes.mayHaveGone("a", request))
+            assertTrue(runCatching { once(outcomes, lost = true).send("b", request) }.isFailure)
+            outcomes.forget("b")
+            store.removeAccount("b")
+        }
+        // Mail starts again, and B is signed in to again.
+        MailStore(home.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(id = "b", provider = "imap", email = "b@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val again = request.copy(retry = true)
+            assertTrue(outcomes.mayHaveGone("b", again))
+            assertTrue((runCatching { once(outcomes, lost = false).send("b", again) }.exceptionOrNull() as? SendUncertainException)?.looked == true)
+            assertEquals(1, handed)
         }
     }
 

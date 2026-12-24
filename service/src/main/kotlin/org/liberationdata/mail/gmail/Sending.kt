@@ -420,7 +420,7 @@ class OnceOutbox(
 
         /**
          * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though it can't be
-         * sent now from [account] (null: from none Mail knows). A retry of which nothing is kept may have (signing out
+         * sent now from [account] (null: none is signed in to). A retry of which nothing is kept may have (signing out
          * forgets); a first try surely hasn't, which is kept.
          */
         fun mayHaveGone(account: String?, request: SendRequest): Boolean = try {
@@ -520,14 +520,17 @@ class OnceOutbox(
          * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
          * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops. One that
          * may have gone, and whose draft goes from another account now (From changed in Edit), is kept as that one's: its
-         * draft stays, and sent from there it is asked about still.
+         * draft stays, and sent from there it is asked about still. So it is in the name of any other account a try of it was
+         * only turned down from (an invitation has no draft): what is kept of that says it surely hasn't gone (#516).
          */
         fun forget(account: String) {
             val store = store ?: return
             for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
                 memory.putIfAbsent(s.id, s)
-                val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching
-                if (s.state != SendNode.BEGUN && store.sends(s.sendId).none { it.account == other && it.state != SendNode.BEGUN }) {
+                if (s.state == SendNode.BEGUN) return@runCatching
+                val kept = store.sends(s.sendId).associateBy { it.account }
+                for (other in kept.keys + setOfNotNull(s.draft?.let(store::draft)?.account) - account) {
+                    if ((kept[other]?.state ?: SendNode.BEGUN) != SendNode.BEGUN) continue
                     store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT))
                 }
             }
