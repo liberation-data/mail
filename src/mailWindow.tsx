@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
@@ -33,7 +33,7 @@ import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
@@ -409,7 +409,26 @@ export function MailWindow({
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
-  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
+  const conversationOfRow = (id: string | null | undefined): Thread | undefined =>
+    showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === id), hits ? null : account)
+  const thread = conversationOfRow(selected)
+  // What the reader shows: the conversation chosen, drawn after the list shows it chosen, so a click on a row is seen at
+  // once though the message it opens takes a while to draw (#520). The one it leaves is `leaving` meanwhile: its frames
+  // are hidden once the click is drawn, or a newsletter still loading its pictures held the next one up. Only the choice
+  // waits, not the conversation: a change to the one shown (a flag, a read, a message arriving) is drawn at once, and a
+  // render for anything else (typing a search, a count) draws no second, deferred one. One no longer listed (just
+  // archived) stays as last drawn until the next is.
+  const shownId = useDeferredValue(selected)
+  const lastShown = useRef<Thread | undefined>(undefined)
+  const inReader = shownId === selected ? thread : shownId ? (conversationOfRow(shownId) ?? lastShown.current) : undefined
+  useLayoutEffect(() => {
+    lastShown.current = inReader
+  })
+  // Real mail: its bodies asked for as it is chosen, not once the reader draws it (which loads them too, as messages join).
+  const chosenShowing = thread ? threadsShowing(thread).join('\n') : ''
+  useEffect(() => {
+    if (chosenShowing && SOURCE === 'service') for (const id of chosenShowing.split('\n')) void loadBodies(id)
+  }, [chosenShowing])
   // Real mail: the place's count is the service's, until every thread of it is here. In an unread list, what is left to read.
   const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : unreadOnly ? listed.filter(t => t.unread).length : listed.length
   /** Real mail: the next page of a place, as its list nears the end. */
@@ -465,7 +484,8 @@ export function MailWindow({
     rowEvent({ kind: 'leave', row })
   }
 
-  // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
+  // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid; once it shows it,
+  // so rows arrowed past before the reader drew them stay unread (#520).
   // One that was unread is still opened as such until the selection moves (`kept`).
   const selectedRow = listed.find(t => t.id === selected)
   // Not the one Mail opened on: that is read when it is chosen (`open`).
@@ -478,15 +498,26 @@ export function MailWindow({
       markRead(selected)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
+  // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`), nor one whose read state
+  // the person set before the reader drew it (`markAs`).
+  const unreadAsCame = useRef<string | null>(null)
+  /** Mark as read or unread: chosen and not yet shown, it is not then read as the reader draws it, undoing this. */
+  const markAs = (t: Thread, unread: boolean) => {
+    if (t.id === selected) unreadAsCame.current = selected
+    announce(setUnread(rowThreads(t), unread))
+  }
   useEffect(() => {
     // Back from a search, what was selected before it: nor is that read until it is chosen.
     const returned = selectedRow && cameBack(anchor, listName)
     if (returned) setBack(new Set(rowThreads(selectedRow)))
-    if (returned || broughtBack) return
-    if (selected) setBack(NONE)
-    read()
+    unreadAsCame.current = returned || broughtBack ? selected : null
+    if (!returned && !broughtBack && selected) setBack(NONE)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, showGrid])
+  useEffect(() => {
+    if (shownId === selected && unreadAsCame.current !== selected) read()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, shownId, showGrid])
 
   // A place gone to with a message further down than its pages go (chosen in a search, then left): its rows down to it.
   useEffect(() => {
@@ -653,7 +684,7 @@ export function MailWindow({
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
   const rowMenu = (t: Thread, row: string): MenuItem[] => [
     ...(madeElsewhere(t) ? [menuAction('Open draft', () => openDraft(t)), menuSeparator()] : []),
-    menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
+    menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => markAs(t, !t.unread), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
     menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
@@ -689,7 +720,14 @@ export function MailWindow({
   const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
   useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
-  useCommand(Commands.toggleRead, () => thread && announce(setUnread(rowThreads(thread), !thread.unread)), { enabled: Boolean(thread) })
+  // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
+  // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
+  useCommand(Commands.toggleRead, () => {
+    if (!thread) return
+    const waiting = thread.id === selected && shownId !== selected && unreadAsCame.current !== selected
+    if (waiting) read()
+    markAs(thread, waiting || !thread.unread)
+  }, { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {
@@ -703,7 +741,8 @@ export function MailWindow({
   useCommand(Commands.compose, newMessage)
   // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
-  const answerWith = (mode: 'reply' | 'replyAll' | 'forward') => thread && onCompose(answerRoute(mode, thread.id, answering))
+  // The menu's answers the list's selection; the reader's buttons, what the reader shows (not yet that, just after a click: #520).
+  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering))
   // Move to a new conversation: the reader stays on the conversation it shows, which the message leaves; Undo is in the toast.
   const splitMessage = (id: string) =>
     void splitOff(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))
@@ -718,9 +757,9 @@ export function MailWindow({
       announce(done.label)
     })
   }
-  // A sender card's buttons: a new message to them from the account the mail came to, and their mail as a search.
+  // A sender card's buttons: a new message to them from the account the mail shown came to (as Reply), and their mail as a search.
   const cardActions: CardActions = {
-    onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? thread?.account ?? null, address)),
+    onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? inReader?.account ?? null, address)),
     onShowFrom: address => {
       setQuery(`from:${address}`)
       setScope('all')
@@ -1090,10 +1129,11 @@ export function MailWindow({
     />
   ) : (
     <Reader
-      thread={thread}
-      wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
+      thread={inReader}
+      leaving={inReader?.id !== thread?.id}
+      wasUnread={Boolean(inReader && (inReader.unread || rowKept(inReader, kept)))}
       onReply={answerWith}
-      draft={thread && madeElsewhere(thread) ? { opening: openingDraft === madeElsewhere(thread)!.id, onOpen: () => openDraft(thread) } : undefined}
+      draft={inReader && madeElsewhere(inReader) ? { opening: openingDraft === madeElsewhere(inReader)!.id, onOpen: () => openDraft(inReader) } : undefined}
       onSplit={splitMessage}
       onMoveBack={moveMessageBack}
       onQuietToInbox={t => toInbox(t)}
