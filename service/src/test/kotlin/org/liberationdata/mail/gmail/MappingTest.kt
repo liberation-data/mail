@@ -50,9 +50,11 @@ class MappingTest {
     @Test
     fun `mail is proven for its sender only when From can be read one way only`() {
         fun from(from: String) = Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "s", 1, 1, "text/plain", mapOf("from" to from), authResults = "mx.google.com; dmarc=pass header.from=example.net")).node
-        for (one in listOf("Jo <jo@example.net>", "=?utf-8?Q?cy=40example.net=2C?= <jo@example.net>", "\"cy@example.net,\" <jo@example.net>")) {
+        for (one in listOf("Jo <jo@example.net>", "=?utf-8?Q?cy=40example.net=2C?= <jo@example.net>", "\"cy@example.net\" <jo@example.net>")) {
             assertEquals("jo@example.net" to "example.net", from(one).let { it.fromEmail to it.dmarcDomain }, one)
         }
+        // Shown, though there could be another in it.
+        for (unsure in listOf("\"cy@example.net,\" <jo@example.net>", "()\") cy@example.net, \" <jo@example.net>")) assertEquals("jo@example.net" to null, from(unsure).let { it.fromEmail to it.dmarcDomain }, unsure)
         for (several in listOf("cy@example.net, jo@example.net", "cy@example.net, <jo@example.net>")) assertEquals("cy@example.net" to null, from(several).let { it.fromEmail to it.dmarcDomain }, several)
         // One reading, but not of the sender shown.
         assertNull(from("Jo <=?utf-8?Q?jo?=@example.net>").dmarcDomain)
