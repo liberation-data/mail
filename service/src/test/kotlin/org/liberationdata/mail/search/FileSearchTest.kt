@@ -69,6 +69,25 @@ class FileSearchTest {
     }
 
     @Test
+    fun `where the index of times can't be made, it is searched all the same (#421)`() {
+        val file = Files.createTempDirectory("held").resolve("search.db")
+        SearchIndex(file).use { idx -> idx.index((1..3).map { BodyNode("m$it", "t$it", "a", 1000L * it, "Hello", "Ada", "kiwi", true) }) }
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                st.execute("DROP INDEX doc_time")
+                // Held by another, so it can't be written.
+                st.execute("BEGIN IMMEDIATE")
+                SearchIndex(file).use { idx ->
+                    assertEquals(listOf("m3", "m2", "m1"), idx.ranking("kiwi", 5000).next(10)!!.map { it.messageId })
+                    assertEquals(listOf("m1", "m2"), idx.best("kiwi", 2).map { it.messageId })
+                }
+                st.execute("ROLLBACK")
+            }
+        }
+        SearchIndex(file).use { idx -> assertEquals(listOf("m2", "m3"), idx.best("kiwi", 5, since = 2000).map { it.messageId }) }
+    }
+
+    @Test
     fun `an index from before messages' times were kept is searched as it is until built again, its files kept`() {
         val file = Files.createTempDirectory("old").resolve("search.db")
         SearchIndex(file).use { idx ->
