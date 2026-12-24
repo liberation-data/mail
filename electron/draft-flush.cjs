@@ -92,8 +92,8 @@ function composeWindows({ log }) {
     },
     /**
      * Mail's window closed, its page and Compose windows with it. Their drafts saved as it closed (`answered`): none left
-     * for a later quit to say had no answer. Not answered then: left as they were, what quitting can't have saved (Linux
-     * quits as the last window closes, with no page left to ask).
+     * for a later quit to say had no answer. Not answered then: left as they were, what a later quit, on a
+     * Mac, can't have saved, with no page left to ask.
      */
     closed(answered) {
       if (answered) this.told(0);

@@ -19,28 +19,48 @@ const GONE_MS = 10_000;
 const FULL_SCREEN_MS = 2000;
 
 /**
- * mayLeave()     false to stay: messages wait in the Outbox, or a draft is too large to save, and the person cancelled
- *                (outbox-guard.cjs)
+ * Leaving is one object from the first question until Mail has gone, and all that is known of it is in it: called off, it
+ * is let go, and nothing is left to put back (#201).
+ *
+ *   phase     'readying' (an update, with Mail still in use), 'asked' (the Outbox's question), 'leaving', 'stopped'
+ *             (nothing is left but to go: no way back); 'closing' for a Mac's window, going alone
+ *   how       'close': asked for by closing the window, for the question's words; else 'quit'
+ *   outside   asked for from outside, with perhaps nobody there to answer
+ *   agreedTo  what the person chose to leave behind (outbox-guard.cjs mayLeave); 0 for nothing
+ *   saved     the drafts are saved, and nothing is left to ask: its window closes unasked
+ *   install   what to do last, in place of going
+ *   after     what waits to be asked, should it be called off (onceStayed)
+ *
+ * mayLeave(leaving) false to stay: messages wait in the Outbox, or a draft is too large to save, and the person cancelled
  * leaving()      quitting has begun
- * stayed()       it was called off, with everything still running
+ * stayed(was)    it was called off, with everything still running
  * saveDrafts()   a promise: the page's drafts are saved, or a few seconds have passed
  * hide()         nothing more is asked: no window left to press Send or write in while the service stops
- * stopService()  a promise: what the app started has exited
+ * stopService(leaving) a promise: what the app started has exited
  * stopped()      nothing is left but to go
  * quit()         app.quit(), which comes back to beforeQuit
  * exit()         app.exit(): something held up quit(), with everything stopped
  * notInstalled() the installer didn't take over: Mail has stopped, so it must go, or start again
  */
-function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, exit = () => {}, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS, goneMs = GONE_MS }) {
-  let state = 'running'; // 'leaving', then 'stopped'
-  let install = null;
-  let stays = 0;
+function createQuit({ mayLeave, leaving: begun = () => {}, stayed = () => {}, saveDrafts, hide = () => {}, stopService, stopped = () => {}, quit, exit = () => {}, notInstalled = () => {}, logError = () => {}, timers = { setTimeout }, installMs = INSTALL_MS, goneMs = GONE_MS }) {
+  /** Mail leaving; null while it isn't. */
+  let mail = null;
+  /** A Mac's window closing, with Mail going on; until it has closed. */
+  let closing = null;
 
-  const stay = () => {
-    state = 'running';
-    install = null;
-    stays += 1;
-    stayed();
+  const leave = phase => ({ phase, how: 'quit', outside: false, agreedTo: 0, saved: false, install: null, after: null });
+  const underway = () => mail?.phase === 'leaving' || mail?.phase === 'stopped';
+
+  /** mayLeave. What was agreed to for Mail or its window holds for the other, while both are leaving. */
+  const may = leaving => {
+    leaving.agreedTo = Math.max(leaving.agreedTo, mail?.agreedTo ?? 0, closing?.agreedTo ?? 0);
+    return mayLeave(leaving);
+  };
+
+  const stay = leaving => {
+    mail = null;
+    stayed(leaving);
+    leaving.after?.();
   };
   const tried = async (what, step) => {
     try {
@@ -49,85 +69,137 @@ function createQuit({ mayLeave, leaving = () => {}, stayed = () => {}, saveDraft
       logError(`Quitting, ${what}:`, error);
     }
   };
-
-  async function leave() {
+  async function go(leaving) {
     await tried('saving the drafts', saveDrafts);
     // One sent, or found too large to save, while they were being saved: asked about, with the service still there to send it.
-    if (!mayLeave()) return stay();
+    if (!may(leaving)) return stay(leaving);
+    // Not before the answer: a close while the question is open would go through.
+    leaving.saved = true;
     await tried('hiding the window', hide);
-    await tried('stopping the service', () => Promise.race([stopService(), new Promise((_, reject) => timers.setTimeout(() => reject(new Error('It has not exited')), goneMs))]));
-    state = 'stopped';
+    await tried('stopping the service', () => Promise.race([stopService(leaving), new Promise((_, reject) => timers.setTimeout(() => reject(new Error('It has not exited')), goneMs))]));
+    leaving.phase = 'stopped';
     stopped();
-    if (!install) {
+    if (!leaving.install) {
       timers.setTimeout(exit, goneMs);
       return quit();
     }
     timers.setTimeout(notInstalled, installMs);
     try {
-      install();
+      leaving.install();
     } catch (error) {
       logError('The update could not be installed:', error);
       notInstalled();
     }
   }
 
+  async function closes(window, { saveDrafts, close }) {
+    await tried('saving the drafts', saveDrafts);
+    if (closing !== window) return; // It closed meanwhile.
+    // Mail is quitting since, or as this was asked: the window goes with it, and is asked about there.
+    if (underway() || !may(window) || underway()) return void (closing = null);
+    window.saved = true;
+    close();
+  }
+
   return {
     /** app.on('before-quit'). */
     beforeQuit(event) {
-      if (state === 'stopped') return;
+      if (mail?.phase === 'stopped') return;
       event.preventDefault();
-      if (state === 'leaving') return;
+      if (mail?.phase === 'leaving') return;
+      const mine = (mail ??= leave('asked'));
+      mine.phase = 'asked';
       // Asked before anything stops, so Cancel leaves Mail as it was.
-      if (!mayLeave()) return stay();
-      state = 'leaving';
-      leaving();
-      void leave();
+      const yes = may(mine);
+      if (mail !== mine || underway()) {
+        // Settled by another quit, asked for while the question was open. Cancel still installs nothing.
+        if (!yes) mine.install = null;
+        return;
+      }
+      if (!yes) return stay(mine);
+      mine.phase = 'leaving';
+      begun();
+      void go(mine);
     },
-    /** Quits as any quit does, and once Mail has stopped runs `last` in place of going. Cancelled, it is forgotten. */
-    quitThen(last) {
-      if (state !== 'running') return;
-      install = last;
+    /**
+     * Mail's window's 'close'. `last`: Mail goes with it (off a Mac), so it is a quit. Else the window alone: the same
+     * question, `saveDrafts()`, then `close()`, which comes back here.
+     */
+    beforeClose(event, { last, saveDrafts, close }) {
+      if (mail?.saved || closing?.saved) return;
+      event.preventDefault();
+      // It goes with Mail, once its drafts are saved; or it is closing already.
+      if (underway() || closing) return;
+      if (last) {
+        mail ??= leave('asked');
+        mail.how = 'close';
+        return quit();
+      }
+      const window = { ...leave('closing'), how: 'close' };
+      if (!may(window) || closing || underway()) return; // Or settled by another, asked for while the question was open.
+      closing = window;
+      void closes(window, { saveDrafts, close });
+    },
+    /** Mail's window has closed: the next one is asked about anew. */
+    closed() {
+      closing = null;
+    },
+    /** Quits as any quit does, asked from outside: of one already begun too, as nobody may be there to answer what it still asks. False: one was. */
+    fromOutside() {
+      mail ??= leave('asked');
+      mail.outside = true;
+      if (underway()) return false;
       quit();
+      return true;
     },
-    /** How often quitting was called off: a restart asked for before that is too (restartToUpdate). */
-    get stays() {
-      return stays;
+    /**
+     * Restart to update. Asked of the Outbox first; then the update is made ready while Mail still runs (`stage`), so one
+     * that can't be installed leaves Mail as it was; then Mail quits, and `install` runs last. A quit cancelled while it
+     * is made ready (minutes, on a Mac) calls off the restart too. Gives 'stayed', 'failed' or 'leaving'.
+     */
+    async restartToUpdate({ stage, install }) {
+      if (mail) return 'stayed';
+      const mine = leave('readying');
+      // Or Mail quits since, for another reason, asked for while the question was open.
+      if (!may(mine) || mail) return 'stayed';
+      mail = mine;
+      try {
+        await stage();
+      } catch (error) {
+        logError('The update could not be made ready:', error);
+        // Not one that quits by now, for another reason: what was agreed to for that holds.
+        if (mail === mine && mine.phase === 'readying') mail = null;
+        return 'failed';
+      }
+      // Called off, or quitting anyway.
+      if (mail !== mine || mine.phase !== 'readying') return 'stayed';
+      mine.install = install;
+      quit();
+      return mail === mine ? 'leaving' : 'stayed';
+    },
+    /** While Mail quits: `fn` runs should that be called off, in place of one given before. False: it isn't quitting. */
+    onceStayed(fn) {
+      if (!underway()) return false;
+      mail.after = fn;
+      return true;
     },
     /** Quitting has begun, and hasn't been called off: from leaving() until stayed(), or Mail goes. */
     get underway() {
-      return state !== 'running';
+      return underway();
+    },
+    /** Quitting, or its window closes with its drafts saved: its page going is no fault. */
+    get windowGoing() {
+      return underway() || !!closing?.saved;
     },
     /** Quitting for an update. */
     get installing() {
-      return install !== null;
+      return !!mail?.install;
     },
-    /** The service has stopped, and there is no way back: the window closes without asking. */
+    /** The service has stopped, and there is no way back. */
     get stopped() {
-      return state === 'stopped';
+      return mail?.phase === 'stopped';
     },
   };
-}
-
-/**
- * Restart to update. Asked of the Outbox first; then the update is made ready while Mail still runs (`stage`), so one
- * that can't be installed leaves Mail as it was; then Mail quits, and `install` runs last. A quit cancelled while it is
- * made ready (minutes, on a Mac) calls off the restart too. Gives 'stayed', 'failed' or 'leaving'.
- */
-async function restartToUpdate({ mayLeave, stay, stage, quitting, install, logError = () => {} }) {
-  if (!mayLeave()) return 'stayed';
-  const { stays } = quitting;
-  try {
-    await stage();
-  } catch (error) {
-    logError('The update could not be made ready:', error);
-    // The person agreed to lose messages for a restart that isn't coming: asked again at the next quit.
-    // Not while Mail quits anyway, for another reason: what was decided for that holds.
-    if (!quitting.underway) stay();
-    return 'failed';
-  }
-  if (quitting.stays !== stays) return 'stayed';
-  quitting.quitThen(install);
-  return quitting.installing ? 'leaving' : 'stayed';
 }
 
 /**
@@ -163,22 +235,19 @@ function printsToNobody(streams = [process.stdout, process.stderr]) {
  * own handler (Chromium's) quits on the first one too, but then puts back the system's default, so a second kills Mail
  * at once, in the middle of saving drafts or stopping the service, its JVM left on the database. Registered once the app
  * is ready (`on`: process.on), so after Electron's own, which they replace. A signal while Mail quits is logged and
- * nothing more: it doesn't quit again (quitThen's install would go at once, as before-quit no longer stops anything
+ * nothing more: it doesn't quit again (an update's install would go at once, as before-quit no longer stops anything
  * then), nor go at once, which would lose what quitting is there to keep. Quitting is bounded (the page's answer, then
  * GONE_MS); whoever can't wait has SIGKILL. Messages waiting in the Outbox are kept, there again at the next start, so it
- * asks only about what would be lost (outbox-guard.cjs fromOutside, #494). A quit called off (Cancel at that question) is
+ * asks only about what would be lost (outbox-guard.cjs mayLeave, #494). A quit called off (Cancel at that question) is
  * quit again by the next.
  */
-function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), underway, outside = () => {}, quit, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
+function quitOnSignals({ on = (signal, fn) => process.on(signal, fn), quitting, log = () => {}, signals = ['SIGTERM', 'SIGINT'] }) {
   for (const signal of signals) {
     on(signal, () => {
-      // Of a quit already begun too: what it still asks, nobody may be there to answer.
-      outside();
-      if (underway()) return log(`${signal}: already quitting`);
-      log(`${signal}: quitting`);
-      quit();
+      log(quitting.underway ? `${signal}: already quitting` : `${signal}: quitting`);
+      quitting.fromOutside();
     });
   }
 }
 
-module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, printsToNobody, quitOnSignals, restartToUpdate };
+module.exports = { GONE_MS, INSTALL_MS, createQuit, outOfFullScreen, printsToNobody, quitOnSignals };

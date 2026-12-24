@@ -9,7 +9,6 @@ const path = require('path');
 const { app, ipcMain, session } = require('electron');
 const { createChoices, createUpdates, installedAs } = require('./updates.cjs');
 const { NAME, platformInstaller } = require('./updater.cjs');
-const { restartToUpdate } = require('./quit.cjs');
 
 /**
  * The request for what is the latest: a session of its own, so no cookies, and a user agent that says Mail and no more
@@ -41,10 +40,9 @@ function parts(log) {
 }
 
 /**
- * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `guard`: the
- * Outbox's (outbox-guard.cjs). `quitting`: quit.cjs's. `updating()` while Mail stops for an install.
+ * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `quitting`: quit.cjs's. `updating()` while Mail stops for an install.
  */
-function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
+function connectUpdates({ fromPage, send, quitting, log }) {
   const own = parts(log);
   if (!own) {
     ipcMain.on('mail:updates', event => (event.returnValue = null));
@@ -57,16 +55,12 @@ function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
   async function restart() {
     if (!updates.ready) return;
     updates.restarting();
-    const went = await restartToUpdate({
-      mayLeave: () => guard.mayLeave('quit'),
-      stay: () => guard.stay(),
+    const went = await quitting.restartToUpdate({
       stage: () => own.installer.stage(),
-      quitting,
       install: () => {
         log('Installing the new version');
         own.installer.install();
       },
-      logError,
     });
     if (went !== 'leaving') updates.restarting(went === 'failed' ? 'stuck' : 'ready');
   }

@@ -100,13 +100,14 @@ export async function restartsToUpdate() {
 
     const words = async js => mail.page(`{ const p = [...document.querySelectorAll('form.compose')].at(-1).querySelector('[contenteditable] p'); p.textContent = ${js} }`)
     const asked = await mail.main('leaving.length')
+    const stayed = mail.said('Not quitting after all')
     await words(`'words '.repeat(1_900_000)`)
     const at = Date.now()
     await mail.main(`void require('electron').app.quit()`)
     await until(() => mail.main(`leaving.length === ${asked + 1}`), 'the question about the draft too large to save')
     const took = Date.now() - at
     assert.equal(await mail.main('leaving.at(-1)'), 'A draft is too large to save.')
-    await until(() => mail.said('Not quitting after all') === 1, 'Mail still there')
+    await until(() => mail.said('Not quitting after all') === stayed + 1, 'Mail still there')
     await mail.text('This draft is too large to save')
     await words(`'The first words,'`)
     await until(async () => !(await mail.page(`document.body.textContent.includes('This draft is too large to save')`)), 'saved again once it fits')

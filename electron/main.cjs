@@ -69,7 +69,7 @@ if (!app.requestSingleInstanceLock()) {
 // A window is there from the first moment, the splash while the service starts (start-up.cjs); on a Mac, with Mail's
 // window closed, a second launch reopens it as the dock does (reopen).
 // Not while Mail quits: its window, hidden, has no service behind it, and an installer may be what opens Mail.
-app.on('second-instance', () => !quitting && bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
+app.on('second-instance', () => !quit.underway && bringForward({ page: mainWindow, shown: mainShown(), splash: splash?.win }, reopen, recoverPage));
 
 // Spellcheck's dictionaries are the app's own, put where Chromium looks before it first does: it never downloads one
 // (spellcheck.cjs).
@@ -92,7 +92,6 @@ const service = { url: null, child: null, pid: null, owned: false, sync: false }
 let signIn = { state: 'unknown', reason: null, refused: [] };
 let devServer = null;
 let page = `${ORIGIN}/`;
-let quitting = false;
 let mainWindow = null;
 /** Mail's window has shown (handOver): its own, as isVisible() is false again once it is minimized or hidden. */
 let mainHandOver = null;
@@ -114,8 +113,6 @@ let starting = null;
 let started = false;
 /** The service stopped while the window was closed (a Mac): asked about when it reopens (reopen). */
 let stoppedUnseen = null;
-/** The service stopped as Mail was quitting: { code, signal }. */
-let goneQuitting = null;
 /**
  * When the splash first showed, when the service answered and when Mail's window first showed, in ms from launch:
  * logged, and for e2e.mjs (#51, #57).
@@ -177,14 +174,14 @@ let told = new Set();
 function tellSignIn() {
   // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
   // it has shown, minimized or hidden too: the dialog is there when it comes back.
-  if (!mainShown() || E2E || quitting) return;
+  if (!mainShown() || E2E || quit.underway) return;
   const untold = signIn.refused.filter(a => !told.has(a.email));
   // One signed in to again since is told again if that sign-in ends too.
   told = new Set(signIn.refused.map(a => a.email));
   if (!untold.length) return;
   const win = mainWindow;
   void dialog.showMessageBox(win, svc.signInQuestion(untold)).then(({ response }) => {
-    if (response !== 0 || win.isDestroyed() || quitting) return;
+    if (response !== 0 || win.isDestroyed() || quit.underway) return;
     // Minimized or behind others when the dialog came: Settings is in it, once its page is there.
     bringForward({ page: win, shown: true }, () => {}, recoverPage);
     pageLife.whenUp(() => !win.isDestroyed() && win.webContents.send('mail:open-accounts'));
@@ -254,7 +251,7 @@ async function startService() {
   for (let attempt = 1; attempt <= (fixed ? 1 : 2); attempt++) {
     const port = fixed ?? (await svc.freePort());
     // Quit while it started (the window closed), the port's wait included: no other JVM.
-    if (quitting) throw new Error('Mail quit while its service started');
+    if (quit.underway) throw new Error('Mail quit while its service started');
     const { command, args, env, makeArchive } = svc.serviceCommand({ roots: roots(), port, parentPid: process.pid, sync, secret: SECRET, packaged: app.isPackaged, crashDir: crashDir(), archiveDir: path.join(app.getPath('userData'), 'service-classes'), logError });
     log('Starting the Mail service:', command, args.join(' '));
     const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -271,7 +268,7 @@ async function startService() {
     child.on('exit', (code, signal) => {
       ended = { code, signal };
       setTimeout(() => (drained = true), 1000).unref(); // In case its output never closes.
-      (quitting ? log : logError)('The Mail service exited:', signal ?? `code ${code}`);
+      (quit.underway ? log : logError)('The Mail service exited:', signal ?? `code ${code}`);
       if (service.child === child) serviceGone(code, signal);
     });
     child.on('close', () => (drained = true));
@@ -286,7 +283,7 @@ async function startService() {
       return;
     } catch (error) {
       lastError = error;
-      (quitting ? log : logError)(error.message);
+      (quit.underway ? log : logError)(error.message);
       await svc.stopChild(child);
     } finally {
       if (starting === child) starting = null;
@@ -302,7 +299,7 @@ let archiving = null;
 function makeArchiveLater(make, child) {
   setTimeout(async () => {
     await archiving?.done; // One for a service that stopped meanwhile writes the same files.
-    if (!quitting && service.child === child) archiving = classArchive.makeArchive(make, { log, logError });
+    if (!quit.underway && service.child === child) archiving = classArchive.makeArchive(make, { log, logError });
   }, classArchive.MAKE_AFTER_MS).unref();
 }
 
@@ -312,11 +309,9 @@ function makeArchiveLater(make, child) {
  */
 async function serviceGone(code, signal, error = null) {
   Object.assign(service, { url: null, child: null, pid: null });
-  if (quitting) {
-    // Asked about if quitting is then called off (quit.cjs).
-    goneQuitting = { code, signal };
-    return;
-  }
+  // Asked about if quitting is then called off (quit.cjs).
+  const askOnceStayed = () => quit.onceStayed(() => void serviceGone(code, signal));
+  if (askOnceStayed()) return;
   // Mail's window closed (a Mac, where the app runs on): asked when it reopens, on the splash (reopen). Still hidden,
   // painting on a service now gone: dropped, and asked on the splash, which Mail's window follows as at launch.
   const where = askGoneOn({ page: mainWindow, shown: mainShown(), splash: splash?.win });
@@ -332,11 +327,9 @@ async function serviceGone(code, signal, error = null) {
   const { response } = await (where.parent ? dialog.showMessageBox(where.parent, options) : dialog.showMessageBox(options));
   if (response !== 0) {
     app.quit();
-    // Quit stopped by the Outbox's own question (Cancel): the service is still gone, so ask again.
-    if (!quitting) return serviceGone(code, signal, error);
-    // Or called off later, by a message sent as the drafts were saved (quit.cjs).
-    goneQuitting = { code, signal };
-    return;
+    // Quit stopped by the Outbox's own question (Cancel): the service is still gone, so ask again. Or called off later, by
+    // a message sent as the drafts were saved.
+    return askOnceStayed() ? undefined : serviceGone(code, signal, error);
   }
   // On the splash: Mail's window follows it, or the failure is said in it, as at launch.
   if (where.onSplash) return void starts.again(openAgain, TRY_AGAIN_MS);
@@ -349,11 +342,7 @@ async function serviceGone(code, signal, error = null) {
     if (!pageLife?.recover('the service started again') && !outboxGuard.waiting()) mainWindow?.webContents.reload();
   } catch (failure) {
     // Quit meanwhile (the window closed, off a Mac): no failure, but asked about again if that is called off (quit.cjs).
-    if (quitting) {
-      goneQuitting = { code, signal };
-      return;
-    }
-    return serviceGone(code, signal, failure);
+    return askOnceStayed() ? undefined : serviceGone(code, signal, failure);
   }
 }
 
@@ -444,7 +433,7 @@ function createSplash(url = splashUrl(null, { edge: splashEdge(process.platform)
   const life = createPageLife({
     load: () => win.loadURL(splashUrl(failureShown, { edge: splashEdge(process.platform) })),
     giveUp: () => failureShown && failed(new Error(failureShown.error)),
-    leaving: () => quitting || win.isDestroyed() || watched.handedOver,
+    leaving: () => quit.underway || win.isDestroyed() || watched.handedOver,
     log: (...args) => log('Splash:', ...args),
     logError: (...args) => logError('Splash:', ...args),
   });
@@ -519,38 +508,31 @@ function createWindow(url) {
   const life = createPageLife({
     load: () => win.loadURL(page),
     giveUp: signal => void askAboutPage(win, life, signal).catch(error => logError('Could not ask about the page:', error)),
-    leaving: () => quitting || win.isDestroyed() || draftsSaved,
+    leaving: () => quit.windowGoing || win.isDestroyed(),
     log,
     logError,
   });
   pageLife = life;
   // Its Outbox lives in its page: closing it with messages waiting, or a draft too large to save, asks first. Then its drafts are saved (a few
-  // seconds at most) before the page goes.
-  let draftsSaved = false;
+  // seconds at most) before the page goes. Off a Mac Mail goes with its window, so that is a quit (quit.cjs).
   // Whether the page answered as the window closed: if not, its Compose windows stay counted as not answered (#489).
   let closeAnswered = true;
-  win.on('close', event => {
-    // Once the service has stopped there is nothing to stay for: no question, on a window that may be hidden (quit.cjs).
-    if (!quit.stopped && !outboxGuard.mayLeave(quitting ? 'quit' : 'close')) {
-      // One sent, or found too large, as the drafts were saved, and the window stays: what is written from now on is saved at the next close.
-      draftsSaved = false;
-      return event.preventDefault();
-    }
-    if (draftsSaved || quitSaved) return;
-    event.preventDefault();
-    void draftFlush.flush(life.isUp ? win.webContents : null).then(flushed => {
+  win.on('close', event => quit.beforeClose(event, {
+    last: process.platform !== 'darwin',
+    saveDrafts: async () => {
+      const flushed = await draftFlush.flush(life.isUp ? win.webContents : null);
       logFlush('Closing', flushed);
       closeAnswered = flushed.answered;
-      draftsSaved = true;
-      if (!win.isDestroyed()) win.close();
-    });
-  });
+    },
+    close: () => win.isDestroyed() || win.close(),
+  }));
   // The window's state, for the controls the page draws: told on each change.
   const tell = () => !win.isDestroyed() && !win.webContents.isCrashed() && win.webContents.send('mail:window-state', windowState(win));
   for (const change of ['focus', 'blur', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) win.on(change, tell);
   win.on('closed', () => {
     if (mainWindow !== win) return;
     mainWindow = null;
+    quit.closed();
     // Its Outbox went with it, as agreed: nothing to ask about at a later quit (a Mac). Its Compose windows too, their
     // drafts saved as it closed; unless its page didn't answer then, so a later quit says so (draft-flush.cjs).
     outboxGuard.reset();
@@ -588,7 +570,7 @@ function createWindow(url) {
       setMenu();
     }
     life.gone(details);
-    if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept`);
+    if (waited.kept && !quit.underway) log(`Its Outbox held ${waited.kept} message(s), kept`);
     if (waited.notKept) logError(`Its Outbox held ${waited.notKept} message(s) kept nowhere else, which may not have been sent`);
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
@@ -615,7 +597,7 @@ function createWindow(url) {
     late: () => logError("Mail's page had not painted; showing its window anyway"),
     // Mail's page stopped before it showed: said in the splash, as a failed start is; with none, a dialog.
     stopped: details => {
-      if (quitting) return;
+      if (quit.underway) return;
       const error = new Error(`Mail's page stopped before it showed (${details?.reason ?? 'unknown'}).`);
       void showFailure(error).catch(() => false).then(said => said || failed(error));
     },
@@ -636,7 +618,7 @@ async function askAboutPage(win, life, signal) {
   for (;;) {
     const options = { ...pageQuestion({ unsent: outboxGuard.lost, log: logPath }), signal };
     const { response } = await (win.isVisible() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options));
-    if (signal.aborted || quitting || win.isDestroyed()) return;
+    if (signal.aborted || quit.underway || win.isDestroyed()) return;
     if (response === 0) return void life.recover('Try again');
     if (response !== 1) return app.quit();
     shell.showItemInFolder(logPath);
@@ -702,7 +684,7 @@ function settled(win) {
  * service has stopped since it answered (the splash asks, serviceGone). Then, for e2e.mjs, what it shows.
  */
 async function showPage() {
-  if (quitting) return;
+  if (quit.underway) return;
   const step = pageStep({ page: mainWindow, shown: mainShown(), answering: !!service.url });
   // The service stopped since it answered: the splash asks (serviceGone); with none to ask on, Mail's window asks.
   if (!step) return void (stoppedUnseen && reopen());
@@ -754,8 +736,6 @@ const logFlush = (when, { answered, unsaved }) => {
 /** New versions (updates-app.cjs), once the app is ready. */
 let updates = null;
 const tellUpdates = state => mainWindow && !mainWindow.webContents.isCrashed() && mainWindow.webContents.send('mail:updates', state);
-/** Quitting has had the page save its drafts: its window closes without asking again. */
-let quitSaved = false;
 
 // Messages still in the page's Outbox, or drafts too large to save: closing the window or quitting asks first
 // (outbox-guard.cjs).
@@ -842,7 +822,7 @@ ipcMain.on('mail:show-log', event => {
 });
 // The splash's Try again (#56): only while it says a failure, so a second press does nothing.
 ipcMain.on('mail:try-again', event => {
-  if (fromSplash(event) && failureShown && !quitting) void starts.again(openAgain, TRY_AGAIN_MS);
+  if (fromSplash(event) && failureShown && !quit.underway) void starts.again(openAgain, TRY_AGAIN_MS);
 });
 // Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
 const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log });
@@ -934,7 +914,7 @@ async function start() {
   started = true;
 }
 
-const starts = oneStart((openSplash, minMs = 0) => startUp({ openSplash, start, showPage, showFailure, failed, logError, quitting: () => quitting, minMs }));
+const starts = oneStart((openSplash, minMs = 0) => startUp({ openSplash, start, showPage, showFailure, failed, logError, quitting: () => quit.underway, minMs }));
 
 app.whenReady().then(async () => {
   // First, before any window: the download URL is the bundled folder, never Google's.
@@ -944,9 +924,9 @@ app.whenReady().then(async () => {
   protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
-  updates = connectUpdates({ fromPage, send: tellUpdates, guard: outboxGuard, quitting: quit, log, logError });
+  updates = connectUpdates({ fromPage, send: tellUpdates, quitting: quit, log });
   // Once ready, so after Electron's own handlers, which these replace (quit.cjs).
-  quitOnSignals({ underway: () => quit.underway, outside: () => outboxGuard.fromOutside(), quit: () => app.quit(), log });
+  quitOnSignals({ quitting: quit, log });
   // The splash at once (#51, #57), until Mail's window has shown. With no UI built (development before its first
   // build) nothing shows until Mail's window, and a failure is a dialog.
   await starts.begin(() => {
@@ -972,7 +952,7 @@ app.on('window-all-closed', () => {
  * (serviceGone); Mail's window follows it, as at launch. (Closing the splash itself quits: watchSplash.)
  */
 function reopen() {
-  if (quitting || !app.isReady()) return;
+  if (quit.underway || !app.isReady()) return;
   // The dock, with Mail's window there and its page dead (page-life.cjs).
   recoverPage();
   const hasSplash = fs.existsSync(path.join(__dirname, 'ui', SPLASH_PAGE));
@@ -996,19 +976,11 @@ app.on('activate', reopen);
  * left as it was. Restart to update goes the same way, and installs once all of it has stopped.
  */
 const quit = createQuit({
-  mayLeave: () => outboxGuard.mayLeave('quit'),
-  leaving: () => {
-    quitting = true;
-    goneQuitting = null;
-    log('Quitting');
-  },
-  stayed: () => {
-    if (quitting) log('Not quitting after all');
-    quitting = false;
-    quitSaved = false;
+  mayLeave: leaving => outboxGuard.mayLeave(leaving),
+  leaving: () => log('Quitting'),
+  stayed: was => {
+    if (was.phase === 'leaving') log('Not quitting after all');
     updates?.stayed();
-    if (goneQuitting) void serviceGone(goneQuitting.code, goneQuitting.signal);
-    goneQuitting = null;
   },
   // The page's drafts saved first, while the service is still there to keep them. Only a page that has shown has any
   // (shownPage): quitting doesn't wait up to FLUSH_TIMEOUT_MS on one still hidden, painting.
@@ -1018,14 +990,13 @@ const quit = createQuit({
     await outOfFullScreen(mainWindow);
     const flushing = pageLife?.isUp ? shownPage(mainWindow, mainHandOver?.shown) : null;
     const flushed = await draftFlush.flush(flushing?.webContents);
-    quitSaved = true;
     // Counts only, so a restart from outside can tell from the log that no draft was lost (#489).
     log(quitLine(flushed, composing.open));
     if (flushing) logFlush('Quitting', flushed);
   },
   hide: () => mainWindow?.hide(),
-  stopService: () => {
-    const { count: left, toSay } = outboxGuard.leftUnasked;
+  stopService: leaving => {
+    const { count: left, toSay } = outboxGuard.leftUnasked(leaving);
     if (left) {
       log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept`);
       unsaid.set(toSay);
