@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, setTextScale, steppedTextScale, TEXT_SCALES, textScale, watchTextSizeKeys, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
 import type { WindowLimits } from '@liberation-data/desk'
 import { EditorCommands } from '@liberation-data/desk/editor'
@@ -22,6 +22,7 @@ import {
   useDocumentTitle,
   useLook,
   useShortcuts,
+  useTextScale,
   windowMenuItems,
 } from '@liberation-data/desk/react'
 import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
@@ -265,6 +266,23 @@ const quitItems = (): MenuItem[] => {
   return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
 }
 
+/**
+ * View's text size: what ⌘= ⌘- ⌘0 (Ctrl off a Mac) do, Desk's own keys for it (HIG §5), and the same choice as Settings ›
+ * Appearance. In the desktop app the page's zoom follows, with no keys: it goes further, and makes everything larger.
+ */
+const sizeItems = (scale: number): MenuItem[] => {
+  // From the size as it is when chosen: a key may have changed it while the menu was open.
+  const step = (by: 1 | -1) => () => setTextScale(steppedTextScale(textScale(), by))
+  const zoom = (globalThis as { mailNative?: { zoom?: (what: 'in' | 'out' | 'actual') => void } }).mailNative?.zoom
+  return [
+    menuSeparator(),
+    menuAction('Make text bigger', step(1), { shortcut: 'mod+=', disabled: scale >= TEXT_SCALES.at(-1)! }),
+    menuAction('Make text smaller', step(-1), { shortcut: 'mod+-', disabled: scale <= TEXT_SCALES[0] }),
+    menuAction('Default text size', () => setTextScale(1), { shortcut: 'mod+0', disabled: scale === 1 }),
+    ...(zoom ? [menuSeparator(), menuAction('Zoom in', () => zoom('in')), menuAction('Zoom out', () => zoom('out')), menuAction('Actual size', () => zoom('actual'))] : []),
+  ]
+}
+
 /** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
@@ -332,6 +350,7 @@ function MailMenuBar() {
   useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
   const state = useDeskState()
   const look = useLook()
+  const textSize = useTextScale()
   const app = useDeskApp()
   const canUndo = useCanUndo()
   // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does. So does the desktop app,
@@ -390,6 +409,7 @@ function MailMenuBar() {
         menuSeparator(),
         menuCommand('Expand all messages', Commands.expandAll, { shortcut: 'mod+alt+arrowright' }),
         menuCommand('Collapse all messages', Commands.collapseAll, { shortcut: 'mod+alt+arrowleft' }),
+        ...sizeItems(textSize),
       ],
     },
     {
@@ -621,6 +641,13 @@ const APP: DeskApp = {
     ],
   },
 }
+
+/*
+ * Desk's own watcher for the text size's keys, started before the menu binds View's: the first to hear a key takes it.
+ * The menu goes by the key's place too, and on a Swedish, Danish, Norwegian or Finnish keyboard + is where a US one has -,
+ * so there Ctrl and + made the text smaller.
+ */
+watchTextSizeKeys()
 
 desk.open('mail')
 if (SOURCE === 'service') sizeWindow()

@@ -92,9 +92,6 @@ const ROLES = {
   delete: { label: 'Delete' },
   selectAll: { label: 'Select All', accelerator: 'CmdOrCtrl+A' },
   toggleDevTools: { label: 'Toggle Developer Tools', accelerator: 'Alt+CmdOrCtrl+I' },
-  resetZoom: { label: 'Actual Size', accelerator: 'CmdOrCtrl+0' },
-  zoomIn: { label: 'Zoom In', accelerator: 'CmdOrCtrl+Plus' },
-  zoomOut: { label: 'Zoom Out', accelerator: 'CmdOrCtrl+-' },
   togglefullscreen: { label: 'Toggle Full Screen', accelerator: 'Ctrl+CmdOrCtrl+F' },
   hide: { label: 'Hide', accelerator: 'CmdOrCtrl+H' },
   hideOthers: { label: 'Hide Others', accelerator: 'Alt+CmdOrCtrl+H' },
@@ -141,20 +138,6 @@ function typingKey(acc) {
   // ⇧ with an editing key extends the selection; ⇧⌘Z is Redo, while ⇧⌘V is no field's.
   return !others.length && (EDITING_KEYS.has(key) || key === 'Z' || (!shift && ['A', 'X', 'C', 'V'].includes(key)));
 }
-
-/*
- * Zoom Out on a Mac, in the role's place: half a level a step as the role's, but no further than LEAST_ZOOM (58%). The
- * window's own controls keep their size while the page's top row, left clear for them, shrinks with it, and below about 51% the
- * sidebar's first buttons would be under them (#449).
- */
-const LEAST_ZOOM = -3;
-const ZOOM_OUT = {
-  ...ROLES.zoomOut,
-  click: (_item, win) => {
-    const contents = win?.webContents;
-    contents?.setZoomLevel(Math.max(LEAST_ZOOM, contents.getZoomLevel() - 0.5));
-  },
-};
 
 /** The bar as it stands while a text field has focus (above): the same items, some without their keys. */
 function leaveFieldKeys(bar) {
@@ -251,7 +234,8 @@ function uniqueKeys(bar) {
  * way to the system's (#33): one Minimize, ⌘M, and one Zoom, for the app's window; the page's other Window items
  * (Arrange, its windows) follow, then Bring All to Front and the system's window list.
  * Only a Mac has it: off a Mac (any other platform) it is null, and the page draws Desk's menu bar, the only one, as
- * Drivine Studio does. View has no Reload: ⌘R and ⇧⌘R are the page's Reply and Reply all. inTextField: focus is in a
+ * Drivine Studio does. View has no Reload: ⌘R and ⇧⌘R are the page's Reply and Reply all. Nor zoom roles: their keys are
+ * Desk's text size, and the page's View has the zoom, without keys (zoomLevel). inTextField: focus is in a
  * text field (preload.cjs), whose keys the bar then leaves to it (leaveFieldKeys).
  */
 function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inTextField = false }) {
@@ -281,7 +265,7 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inText
     },
     {
       label: 'View',
-      submenu: merge(roles(['toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen']), viewMenu ? items(viewMenu.items) : [], { pageFirst: true, inTextField }),
+      submenu: merge(roles(['toggleDevTools', '|', 'togglefullscreen']), viewMenu ? items(viewMenu.items) : [], { pageFirst: true, inTextField }),
     },
     ...others.map(menu => ({ label: plain(menu.label), submenu: items(menu.items) })),
     {
@@ -291,7 +275,7 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inText
         ...roles(['|', 'front', '|', 'window']),
       ],
     },
-  ]).map(menu => ({ ...menu, submenu: menu.submenu.map(item => (item.role === 'zoomOut' ? ZOOM_OUT : item)) }));
+  ]);
   return inTextField ? leaveFieldKeys(bar) : bar;
 }
 
@@ -304,23 +288,23 @@ const rebuildsBar = (drawn, next) => next.win !== drawn.win || next.bar !== draw
 
 /*
  * Which key a press was, as the native bar's accelerators read it on any layout (drivine-studio#188): its name where it has one
- * (F11, or Process and Dead, which are none of these keys); the character it types where that is a Latin letter, a
- * digit, =, + or -, so a remapped Latin layout keeps its own letters (AZERTY's Ctrl+A is not Ctrl+Q); else, where the
- * layout types no such character there (Russian's й, Greek's ;), the letter or digit printed on that key on a US
- * keyboard. Only a letter or digit key falls back: AZERTY types ) where US has -, and that is not Ctrl+-.
+ * (F11, or Process and Dead, which are none of these keys); the character it types where that is a Latin letter, so a
+ * remapped Latin layout keeps its own letters (AZERTY's Ctrl+A is not Ctrl+Q); else, where the layout types no such
+ * letter there (Russian's й, Greek's ;), the letter printed on that key on a US keyboard.
  */
 function keyOf(input) {
   const typed = String(input.key ?? '').toLowerCase();
-  if (/^[a-z0-9=+-]$/.test(typed) || typed.length > 1) return typed;
-  const at = /^(?:Key([A-Z])|Digit([0-9]))$/.exec(String(input.code ?? ''));
-  return at ? (at[1] ?? at[2]).toLowerCase() : typed;
+  if (/^[a-z]$/.test(typed) || typed.length > 1) return typed;
+  const at = /^Key([A-Z])$/.exec(String(input.code ?? ''));
+  return at ? at[1].toLowerCase() : typed;
 }
 
 /*
  * Off a Mac the app has no menu bar of its own: the page draws Desk's, whose items bind their own shortcuts (Settings…
  * Ctrl+, among them). What the native bar's roles did by key, the page can't: offMacKey says which a key press was, for
  * main.cjs to do, and null for any other, which the page gets. Copy, paste, undo and select all are the page's own, in
- * a text field, with no menu. No reload: Ctrl+R and Ctrl+Shift+R are Mail's Reply and Reply all.
+ * a text field, with no menu. No reload: Ctrl+R and Ctrl+Shift+R are Mail's Reply and Reply all. No zoom: Ctrl+=, Ctrl+-
+ * and Ctrl+0 are Desk's text size (#522).
  */
 function offMacKey(input) {
   if (!input || input.type !== 'keyDown' || input.meta) return null;
@@ -329,9 +313,6 @@ function offMacKey(input) {
   if (!input.control || input.alt) return null;
   if (key === 'q') return input.shift ? null : 'quit';
   if (key === 'i') return input.shift ? 'toggleDevTools' : null;
-  if (key === '0') return input.shift ? null : 'resetZoom';
-  if (key === '=' || key === '+') return 'zoomIn';
-  if (key === '-') return input.shift ? null : 'zoomOut';
   return null;
 }
 
@@ -340,11 +321,29 @@ function runKey(win, action, quit) {
   const contents = win.webContents;
   if (action === 'quit') quit();
   else if (action === 'toggleDevTools') contents.toggleDevTools();
-  // As Electron's zoom roles do: half a level a step.
-  else if (action === 'resetZoom') contents.setZoomLevel(0);
-  else if (action === 'zoomIn') contents.setZoomLevel(contents.getZoomLevel() + 0.5);
-  else if (action === 'zoomOut') contents.setZoomLevel(contents.getZoomLevel() - 0.5);
   else if (action === 'togglefullscreen') win.setFullScreen(!win.isFullScreen());
+}
+
+/*
+ * The furthest a Mac's page zooms out (58%). The window's own controls keep their size while the page's top row, left
+ * clear for them, shrinks with it, and below about 51% the sidebar's first buttons would be under them (#449).
+ */
+const LEAST_ZOOM = -3;
+/*
+ * The furthest the page zooms in (207%): past it View itself, with the way back, may be off the edge of the smallest
+ * window with the largest text, and no key undoes a zoom.
+ */
+const MOST_ZOOM = 4;
+
+/**
+ * The page's zoom level after View › Zoom in, Zoom out or Actual size ('in', 'out', 'actual'), half a level a step as
+ * Electron's own zoom roles; [level] as it was for anything else.
+ */
+function zoomLevel(level, what, platform = process.platform) {
+  if (what === 'actual') return 0;
+  if (what === 'in') return Math.min(MOST_ZOOM, level + 0.5);
+  if (what === 'out') return platform === 'darwin' ? Math.max(LEAST_ZOOM, level - 0.5) : level - 0.5;
+  return level;
 }
 
 /**
@@ -358,4 +357,4 @@ function windowTitle(pageTitle, app, separator = ' — ') {
   return title.endsWith(suffix) && title.length > suffix.length ? title.slice(0, -suffix.length) : title || app;
 }
 
-module.exports = { windowTitle, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, opensChooser, accelerator, ROLES };
+module.exports = { windowTitle, zoomLevel, menuTemplate, offMacKey, runKey, rebuildsBar, showsSublabels, pageItems, opensChooser, accelerator, ROLES };
