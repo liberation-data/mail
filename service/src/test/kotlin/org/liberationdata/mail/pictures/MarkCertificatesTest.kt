@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 /** Mark certificates from a test CA made in the test, and three real ones as published, with the bundled roots: no network. */
 class MarkCertificatesTest {
     private val ca = TestMarks()
-    private val marks = MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW })
+    private val marks = MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOW })
 
     /** Refused, for the [why] expected: so each test fails its own check, not an earlier one. */
     private fun refused(why: String, pem: ByteArray, domain: String = "example.com", with: MarkCertificates = marks) {
@@ -50,7 +50,7 @@ class MarkCertificatesTest {
     fun `expired or not yet valid - refused`() {
         refused("not valid now", ca.pem(notAfter = Instant.ofEpochMilli(TestMarks.NOW - 1000)))
         refused("not valid now", ca.pem(notBefore = Instant.ofEpochMilli(TestMarks.NOW + 1000)))
-        val later = MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOT_AFTER.toEpochMilli() + 1 })
+        val later = MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOT_AFTER.toEpochMilli() + 1 })
         refused("not valid now", ca.pem(), with = later)
     }
 
@@ -78,7 +78,7 @@ class MarkCertificatesTest {
         // Every name as the real CA's, every check but the keys passed: a DMARC-enforcing lookalike can make this.
         val fake = TestMarks()
         val pem = fake.pem(names = listOf("examp1e.com"), withRoot = true)
-        MarkCertificates(fake.anchors, fake.crls(), clock = { TestMarks.NOW }).verify(pem, "examp1e.com").let { assertIs<MarkCertificates.Result.Verified>(it, "$it") }
+        MarkCertificates(fake.anchors, fake.crls(), fake.logs, clock = { TestMarks.NOW }).verify(pem, "examp1e.com").let { assertIs<MarkCertificates.Result.Verified>(it, "$it") }
         refused("no chain", pem, domain = "examp1e.com")
     }
 
@@ -94,6 +94,52 @@ class MarkCertificatesTest {
         // Zipped small, unzipped over the limit.
         val huge = ("<svg xmlns=\"http://www.w3.org/2000/svg\">" + " ".repeat(SvgSafety.MAX_BYTES) + "</svg>").toByteArray()
         refused("no SVG logo", ca.pem(logotype = TestMarks.logotype(TestMarks.dataUrl(huge))))
+    }
+
+    @Test
+    fun `in no Certificate Transparency log Mail knows - refused`() {
+        val why = "Certificate Transparency"
+        val sct = TestMarks.Sct()
+        refused(why, ca.pem(scts = null))
+        refused(why, ca.pem(scts = emptyList()))
+        refused(why, ca.pem(scts = listOf(sct.copy(log = TestMarks.keys()))))
+        refused(why, ca.pem(scts = listOf(sct.copy(at = TestMarks.NOW + 1000))))
+        refused(why, ca.pem(scts = listOf(sct.copy(version = 1))))
+        refused(why, ca.pem(scts = listOf(sct.copy(algorithm = 0x0401))))
+        // Signed for the same certificate from another issuer, and for another certificate.
+        refused(why, ca.pem(scts = listOf(sct.copy(otherIssuer = true))))
+        refused(why, ca.pem(scts = listOf(sct.copy(changed = true))))
+        // The real log's key isn't this CA's.
+        refused(why, ca.pem(), with = MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }))
+        // One good one is enough, whatever is beside it.
+        val good = ca.pem(scts = listOf(sct.copy(log = TestMarks.keys()), sct.copy(changed = true), sct))
+        assertIs<MarkCertificates.Result.Verified>(marks.verify(good, "example.com"))
+    }
+
+    @Test
+    fun `a list of SCTs cut short is none, never an error`() {
+        val why = "Certificate Transparency"
+        for (list in listOf(ByteArray(0), byteArrayOf(0), byteArrayOf(0, 0), byteArrayOf(0, 1), byteArrayOf(0, 1, 0))) refused(why, ca.pem(sctList = { list }))
+        // A good SCT, cut at every length, its lengths saying so.
+        var whole = 0
+        ca.pem(sctList = { l -> whole = l.size - 4; l })
+        assertTrue(whole > 100)
+        for (n in 0 until whole - 8) refused(why, ca.pem(sctList = { l -> TestMarks.block(TestMarks.block(l.copyOfRange(4, 4 + n))) }))
+        // One like that beside a good one doesn't spoil it.
+        assertIs<MarkCertificates.Result.Verified>(marks.verify(ca.pem(sctList = { l -> TestMarks.block(TestMarks.block(byteArrayOf(0)) + l.copyOfRange(2, l.size)) }), "example.com"))
+    }
+
+    @Test
+    fun `a damaged list of SCTs is none, never an error`() {
+        val (leaf, inter) = MarkCertificates.parse(ca.pem())!!.map { it.encoded }
+        val at = leaf.indices.first { i -> i + 12 <= leaf.size && leaf.copyOfRange(i, i + 12).contentEquals(TestMarks.oid(CtLogs.SCT_LIST)) } + 12
+        // Each byte of the extension after its name turned over: read as it is, whatever its signature says.
+        for (i in at until at + 130) {
+            val bad = leaf.copyOf().also { it[i] = (it[i].toInt() xor 0xff).toByte() }
+            val cert = runCatching { java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(bad.inputStream()) as java.security.cert.X509Certificate }.getOrNull() ?: continue
+            assertFalse(ca.logs.has(cert, ca.intermediate, TestMarks.NOW), "byte ${i - at}")
+        }
+        assertTrue(inter.isNotEmpty())
     }
 
     @Test
@@ -121,9 +167,9 @@ class MarkCertificatesTest {
         assertIs<MarkCertificates.Result.Verified>(marks.verify(pem, "example.com"))
         ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate, revoked = listOf(leaf), thisUpdate = TestMarks.NOT_BEFORE.plusSeconds(1)))
         // A fresh checker: the one above kept the CRL it had until its nextUpdate.
-        refused("revoked", pem, with = MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }))
+        refused("revoked", pem, with = MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOW }))
         // Another certificate of the same CA isn't.
-        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
+        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
     }
 
     @Test
@@ -160,10 +206,10 @@ class MarkCertificatesTest {
         ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate, idp = listOf(TestMarks.INTER_CRL), onlyCaCerts = true))
         unchecked("doesn't cover")
         ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate, idp = listOf("http://crl.example.org/other.crl", TestMarks.INTER_CRL)))
-        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
+        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
         // The root's list for CAs only covers the intermediate.
         ca.served[URI(TestMarks.ROOT_CRL)] = Fetched.Got(ca.crl(ca.root, idp = listOf(TestMarks.ROOT_CRL), onlyCaCerts = true))
-        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
+        assertIs<MarkCertificates.Result.Verified>(MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { TestMarks.NOW }).verify(ca.pem(), "example.com"))
     }
 
     @Test
@@ -178,7 +224,7 @@ class MarkCertificatesTest {
     fun `a good CRL is kept until its nextUpdate, then fetched again`() {
         val now = java.util.concurrent.atomic.AtomicLong(TestMarks.NOW)
         val crls = ca.crls()
-        val checker = MarkCertificates(ca.anchors, crls, clock = { now.get() })
+        val checker = MarkCertificates(ca.anchors, crls, ca.logs, clock = { now.get() })
         val soon = java.time.Instant.ofEpochMilli(TestMarks.NOW + 3600_000)
         ca.served[URI(TestMarks.INTER_CRL)] = Fetched.Got(ca.crl(ca.intermediate, nextUpdate = soon))
         assertIs<MarkCertificates.Result.Verified>(checker.verify(ca.pem(), "example.com"))
@@ -255,7 +301,7 @@ class MarkCertificatesTest {
             asked.map { it.toString() }.toSet(),
         )
         // An empty trust set trusts nothing.
-        assertIs<MarkCertificates.Result.Refused>(MarkCertificates(emptySet<TrustAnchor>(), ca.crls()).verify(ca.pem(), "example.com"))
+        assertIs<MarkCertificates.Result.Refused>(MarkCertificates(emptySet<TrustAnchor>(), ca.crls(), ca.logs).verify(ca.pem(), "example.com"))
     }
 
     @Test

@@ -57,7 +57,7 @@ class SenderPicturesTest {
     private val dns = TxtResolver { name -> asked += name; records[name] ?: TxtAnswer.None }
     private var serve: (URI) -> Fetched = { Fetched.Got(mark("example.com")) }
     private val marks = MarkFetcher { url -> fetched += url; serve(url) }
-    private val certificates = MarkCertificates(ca.anchors, ca.crls(), clock = { now.get() })
+    private val certificates = MarkCertificates(ca.anchors, ca.crls(), ca.logs, clock = { now.get() })
     private val pictures = SenderPictures(store, files, enabled = { on.get() }, dns = dns, marks = marks, clock = { now.get() }, certificates = certificates, log = {})
 
     init {

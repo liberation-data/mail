@@ -24,3 +24,18 @@ To add or replace one: download it from the CA's own site, check its fingerprint
 add the file and its SHA-256 to `MarkCertificates.BUNDLED` and to this table, and note the date.
 
 Check: `openssl x509 -in <file> -noout -subject -fingerprint -sha256`.
+
+## The Certificate Transparency log
+
+A mark certificate must also carry the signature of a log it was made public in (`CtLogs`). The BIMI Group's Minimum
+Security Requirements for Issuance of Mark Certificates (11 June 2026, https://bimigroup.org/resources/VMC_Requirements_latest.pdf)
+name one, in Appendix F, read 2026-12-25: DigiCert's Gorgon, https://gorgon.ct.digicert.com/. Its public key wasn't found
+published anywhere, so it was worked out, and proved, from what it signs:
+
+- A log's id is the SHA-256 of its public key. The mark certificates that eight well-known domains publish, issued by
+  DigiCert, GlobalSign and SSL.com, all name one log: `555953ae309600806cd2eb5208a6c99e931828ac1056b4421c5536154c5f75ac`.
+- An ECDSA signature leaves two possible keys. Of the two for the log's own signed tree head
+  (`/log/ct/v1/get-sth`), one has that id. No other key can.
+
+A unit test checks real certificates from three CAs with it. When the group names another log, its key goes in `CtLogs`:
+until then a certificate only in that one shows no logo.
