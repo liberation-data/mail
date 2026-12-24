@@ -22,7 +22,7 @@ const listeners = new Set<() => void>()
 
 export const downloadChoice = (): DownloadChoice => choice
 
-/** The choice as the service last said it: told by Settings as it is changed, and once at start. */
+/** The choice as the service last said it: told as it is changed (app.tsx), and once at start. */
 export function setDownloadChoice(next: DownloadChoice): void {
   if (next === choice) return
   choice = next

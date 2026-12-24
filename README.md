@@ -136,6 +136,8 @@ Releases are built by CI from a version tag, into a draft GitHub Release a perso
 
 With no account signed in, the window shows Sign in with Google, and a way to add a Zoho Mail, iCloud Mail or other IMAP account, instead of the mail; when an account's sign-in stops working (Gmail stops taking it, or a server turns the password down), a dialog says so and points to Settings › Accounts.
 
+Once the first account is signed in, one screen shows what Mail does by default, each with its switch: people suggested from this computer's contacts, pictures from the web, sender pictures, the daily look for new versions, and sounds (#496, `src/firstLook.tsx`). Nothing there has to be answered: Continue goes on to the mail, and it isn't shown again. The switches are the ones in Settings, which stays their home. People who had accounts before Mail had this screen see it once too (`FOR_THOSE_BEFORE`).
+
 ## What to try
 
 - **Swipe** a row in the list with two fingers on a trackpad (touch works too). A short swipe opens a button (on a mouse that scrolls in notches, such as a Magic Mouse on Linux, from three notches across, so a stray flick opens nothing); a long one, past about 70% of the row, commits when you let go, after a felt detent just past the button. Left is Trash, right is Flag. A click on an open button acts too (Trash's once the whole button shows). Every action has Undo: the toast, Edit > Undo, or Ctrl/⌘Z.

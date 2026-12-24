@@ -2,8 +2,9 @@
  * The accounts Mail is signed in to, as the service lists them (GET /api/accounts), and the changes the window can
  * make: signing in (in the browser, through the desktop app), naming an account, and signing out.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
+import { serviceSetting } from './serviceSetting'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
 import { setChangePlace, setKeyringOpens } from './store'
 import { forgetWhereLeft } from './whereLeft'
@@ -321,28 +322,30 @@ export interface ComputerContacts {
 export const COMPUTER_CONTACTS_HELP =
   'Mail reads names, organisations and email addresses from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. It never changes them, and holds them only while it runs. Turning it off forgets them.'
 
+/** A setting as the service keeps it; null from one from before it. Throws when the service is away or starting (the app answers 502 or 503 for it). */
+async function askSetting<T>(path: string): Promise<T | null> {
+  const res = await fetch(path)
+  if (res.ok) return (await res.json()) as T
+  if (res.status === 404) return null
+  throw new Error(`HTTP ${res.status}`)
+}
+
+const computerContacts = serviceSetting<ComputerContacts>(
+  async () => {
+    const contacts = await askSetting<ComputerContacts>('/api/contacts/computer')
+    return contacts?.available ? contacts : null
+  },
+  async ({ on }) => {
+    const res = await write(fetch, 'PUT', '/api/contacts/computer', { on })
+    if (typeof res === 'string') return res
+    const contacts = (await res.json().catch(() => 'Mail couldn’t reach its service.')) as ComputerContacts | string
+    return typeof contacts === 'string' || contacts.available ? contacts : null
+  },
+)
+
 /** This computer's contacts, or null where there are none to read or while the service is asked; and the switch, giving an error in words. */
-export function useComputerContacts(fetcher: typeof fetch = fetch): readonly [ComputerContacts | null, (on: boolean) => Promise<string | null>] {
-  const [contacts, setContacts] = useState<ComputerContacts | null>(null)
-  useEffect(() => {
-    let live = true
-    fetcher('/api/contacts/computer')
-      .then(r => (r.ok ? (r.json() as Promise<ComputerContacts>) : null))
-      .then(c => live && setContacts(c?.available ? c : null))
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [fetcher])
-  const turn = async (on: boolean): Promise<string | null> => {
-    const before = contacts
-    if (contacts) setContacts({ ...contacts, on, failing: false })
-    const res = await write(fetcher, 'PUT', '/api/contacts/computer', { on })
-    if (typeof res !== 'string') return null
-    setContacts(before)
-    return res
-  }
-  return [contacts, turn] as const
+export function useComputerContacts(): readonly [ComputerContacts | null, (on: boolean) => Promise<string | null>] {
+  return [computerContacts.use(), on => computerContacts.save({ on, failing: false })] as const
 }
 
 /** The accounts in GNOME's Settings that Mail can have; none on another desktop, or while GNOME doesn't say. */
@@ -461,32 +464,18 @@ export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null 
   return a.provider === 'imap' || a.provider === 'microsoft' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
+const preferences = serviceSetting<Preferences>(
+  () => askSetting<Preferences>('/api/preferences'),
+  change => savePreferences(change),
+)
+
 /** The service's settings, or null while it is asked (or has none); and a setter that saves, giving an error in words. */
-export function usePreferences(fetcher: typeof fetch = fetch): readonly [Preferences | null, (p: Partial<Preferences>) => Promise<string | null>] {
-  const [prefs, setPrefs] = useState<Preferences | null>(null)
-  useEffect(() => {
-    let live = true
-    fetcher('/api/preferences')
-      .then(r => (r.ok ? (r.json() as Promise<Preferences>) : null))
-      .then(p => live && setPrefs(p))
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [fetcher])
-  const save = async (change: Partial<Preferences>): Promise<string | null> => {
-    const before = prefs
-    if (prefs) setPrefs({ ...prefs, ...change })
-    const saved = await savePreferences(change, fetcher)
-    if (typeof saved === 'string') {
-      setPrefs(before)
-      return saved
-    }
-    setPrefs(saved)
-    return null
-  }
-  return [prefs, save] as const
+export function usePreferences(): readonly [Preferences | null, (p: Partial<Preferences>) => Promise<string | null>] {
+  return [preferences.use(), preferences.save] as const
 }
+
+/** Tells [told] the service's settings as they are to be shown, each time they may have changed: a change refused after its switch has gone too. */
+export const watchPreferences = preferences.watch
 
 /** Changes the service's settings (PUT /api/preferences): all of them as they now are, or an error in words. */
 export async function savePreferences(change: Partial<Preferences>, fetcher: typeof fetch = fetch): Promise<Preferences | string> {

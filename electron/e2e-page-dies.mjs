@@ -121,6 +121,11 @@ export async function launch(dir, more = {}) {
   }
   /** In the page; null while there is none. */
   it.page = code => it.main(`win.webContents.isCrashed() ? null : Promise.race([win.webContents.executeJavaScript(${JSON.stringify(code)}, true), new Promise(r => setTimeout(r, 2000, null))])`)
+  // The first look at what Mail does by default (src/firstLook.tsx), once in each profile: Continue goes on to the mail.
+  await until(() => it.page(`{ const go = [...document.querySelectorAll('.first-look button')].find(b => b.textContent === 'Continue'); go?.click(); Boolean(go || document.querySelector('.mail-side')) }`), 'the first look, or the mail').catch(error => {
+    it.kill()
+    throw new Error(`${error.message}\n${it.output}`, { cause: error })
+  })
   it.lists = () => until(() => it.page(`document.body.textContent.includes('The walk on Saturday')`), 'Mail’s list')
   /** The messages open in Compose, by subject. */
   it.composing = () => it.page(`[...document.querySelectorAll('form.compose')].map(f => [...f.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent.includes('Subject'))?.value).sort()`)

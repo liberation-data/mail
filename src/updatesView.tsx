@@ -144,11 +144,27 @@ function Status({ state }: { readonly state: UpdatesState }) {
   )
 }
 
+/** Settings › Updates › Check for new versions every day; nothing where the app can't look for any. */
+export function AutomaticUpdates() {
+  const state = useUpdates()
+  if (!state) return null
+  const restarts = platform() === 'darwin' || platform() === 'win32'
+  return (
+    <Toggle
+      checked={state.automatic}
+      onChange={on => nativeUpdates()?.setAutomatic(on)}
+      label="Check for new versions every day"
+      description={`Mail asks GitHub for the latest version, and sends nothing about you or your mail. ${
+        restarts ? 'A new version is downloaded, then installed when you choose Restart to update.' : 'Nothing is downloaded or installed: Mail tells you how to update.'
+      }`}
+    />
+  )
+}
+
 /** Settings › Updates. */
 export function UpdatesSettings() {
   const state = useUpdates()
   if (!state) return null
-  const restarts = platform() === 'darwin' || platform() === 'win32'
   return (
     <div className="settings-rows">
       <Status state={state} />
@@ -158,14 +174,7 @@ export function UpdatesSettings() {
         </Button>
         {state.checking && <Spinner label="Checking" />}
       </div>
-      <Toggle
-        checked={state.automatic}
-        onChange={on => nativeUpdates()?.setAutomatic(on)}
-        label="Check for new versions every day"
-        description={`Mail asks GitHub for the latest version, and sends nothing about you or your mail. ${
-          restarts ? 'A new version is downloaded, then installed when you choose Restart to update.' : 'Nothing is downloaded or installed: Mail tells you how to update.'
-        }`}
-      />
+      <AutomaticUpdates />
     </div>
   )
 }

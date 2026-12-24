@@ -2141,6 +2141,16 @@ button.attached-open:focus-visible {
 .welcome h1 { margin: 0; font-size: var(--desk-text-display); }
 .welcome p { margin: 0; max-width: var(--desk-measure); }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
+/* First run's one look at the defaults: a column of settings that scrolls, and Continue always in sight under it. */
+/* On a Mac it starts below the window's own controls: with large text the column is as wide as the window, and would scroll under them. */
+.first-look { box-sizing: border-box; display: flex; flex-direction: column; height: 100%; padding-block-start: var(--desk-host-bar-height); }
+.first-look-scroll { flex: 1; min-block-size: 0; overflow-y: auto; }
+.first-look-column, .first-look-foot { box-sizing: border-box; inline-size: 100%; max-inline-size: calc(36rem * var(--desk-text-scale)); margin-inline: auto; padding-inline: var(--desk-space-5); }
+.first-look-column { display: flex; flex-direction: column; gap: var(--desk-space-5); padding-block: var(--desk-space-7) var(--desk-space-5); }
+.first-look h1, .first-look p { margin: 0; }
+.first-look-column > p { max-inline-size: var(--desk-measure); }
+.first-look h1 { font-size: var(--desk-text-display); margin-block-end: calc(-1 * var(--desk-space-3)); }
+.first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }

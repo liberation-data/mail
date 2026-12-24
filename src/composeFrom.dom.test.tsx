@@ -18,6 +18,7 @@ describe('From, with aliases', () => {
     vi.resetModules()
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
+    localStorage.setItem('mail.firstLook', 'seen')
     to = [{ email: 'bo@example.net', name: null }, { email: 'Shop@Example.net', name: null }]
     accounts = [{ id: `gmail:${ADA}`, email: ADA, name: 'Ada', state: 'signed-in', provider: 'gmail', aliases: ['ada.l@example.net', SHOP], sendsAs: [BOSS] }]
     kept = []
