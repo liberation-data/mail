@@ -1,17 +1,18 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { canPerform, createDesk } from '@liberation-data/desk'
+import { canPerform, createDesk, perform } from '@liberation-data/desk'
 import { DeskShell } from '@liberation-data/desk/react'
 import { useLayoutEffect } from 'react'
 import type { ComponentProps } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
 import { Commands } from './ui'
+import { newMessageRoute } from './compose'
 import { THREADS } from './data'
 import type { Thread } from './data'
 import type * as ReaderModule from './reader'
 import { Reader } from './reader'
-import { replaceThreads } from './store'
+import { replaceThreads, setFlagged } from './store'
 
 /*
  * Issue #520: a click on a row is drawn in the list first, and the reader changes after, so the row shows chosen at once
@@ -24,6 +25,10 @@ import { replaceThreads } from './store'
 const shownFrames = () => [...document.querySelectorAll<HTMLElement>('.reader iframe')].filter(f => f.style.display !== 'none').length
 /** Each time the reader is drawn on the page: the conversation it shows, the row the list shows chosen then, and its frames on show. */
 const commits: [string | undefined, string | undefined, number][] = []
+/** Each time the reader is drawn: whether the conversation it shows is flagged. */
+const flags: (boolean | undefined)[] = []
+/** Each time the reader is drawn: the conversation it shows, and its sender cards' buttons then. */
+const cards: [string | undefined, ComponentProps<typeof ReaderModule.Reader>['actions']][] = []
 vi.mock('./reader', async original => {
   const reader = await original<typeof ReaderModule>()
   return {
@@ -31,6 +36,8 @@ vi.mock('./reader', async original => {
     Reader: (props: ComponentProps<typeof ReaderModule.Reader>) => {
       useLayoutEffect(() => {
         commits.push([props.thread?.id, document.querySelector('[role=option][aria-selected=true]')?.id, shownFrames()])
+        flags.push(props.thread?.flagged)
+        cards.push([props.thread?.id, props.actions])
       })
       return <reader.Reader {...props} />
     },
@@ -72,6 +79,44 @@ describe('choosing a row', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Subject t1')
     expect(document.querySelectorAll('.reader iframe')).toHaveLength(1)
     expect(shownFrames()).toBe(1)
+  })
+
+  it('draws a change to the conversation it shows at once, in one render, not a deferred one after', () => {
+    replaceThreads(['t0', 't1'].map(thread))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t1')!)
+    flags.length = 0
+    act(() => void setFlagged(['t1'], true))
+    // Only the choice of conversation waits for the list; the same one flagged is drawn flagged the first time, and once.
+    expect(flags).toEqual([true])
+  })
+
+  it('keeps the conversation it showed, archived, until the next is drawn: never empty between', () => {
+    replaceThreads(['t0', 't1', 't2'].map(thread))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t1')!)
+    commits.length = 0
+    act(() => void perform(desk, Commands.archive))
+    // The list moves on to the next row first, the reader still on the one archived; then the reader on the next.
+    expect(commits[0]?.slice(0, 2)).toEqual(['t1', 'row-t2'])
+    expect(commits.map(([t]) => t)).not.toContain(undefined)
+    expect(commits.at(-1)?.slice(0, 2)).toEqual(['t2', 'row-t2'])
+  })
+
+  it("writes a sender card's new message from the account of the mail the reader shows, as Reply answers it", () => {
+    replaceThreads([{ ...thread('t0', 0), account: 'a@one.test' }, { ...thread('t1', 1), account: 'b@two.test' }])
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t0')!)
+    cards.length = 0
+    fireEvent.click(document.getElementById('row-t1')!)
+    // Drawn on t0 still, with t1 chosen in the list: its card writes from t0's account, not the list's choice.
+    const [shown, actions] = cards[0]!
+    expect(shown).toBe('t0')
+    act(() => actions?.onNewMessage('z@three.test'))
+    expect(Object.values(desk.getState().routes ?? {})).toContain(newMessageRoute('a@one.test', 'z@three.test'))
   })
 
   it('hides the frame of the conversation it leaves once the click is drawn, until the next is shown', () => {

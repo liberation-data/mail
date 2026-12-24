@@ -409,11 +409,21 @@ export function MailWindow({
   const showOutbox = inOutbox && !filters
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
-  const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
+  const conversationOfRow = (id: string | null | undefined): Thread | undefined =>
+    showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === id), hits ? null : account)
+  const thread = conversationOfRow(selected)
   // What the reader shows: the conversation chosen, drawn after the list shows it chosen, so a click on a row is seen at
   // once though the message it opens takes a while to draw (#520). The one it leaves is `leaving` meanwhile: its frames
-  // are hidden once the click is drawn, or a newsletter still loading its pictures held the next one up.
-  const inReader = useDeferredValue(thread)
+  // are hidden once the click is drawn, or a newsletter still loading its pictures held the next one up. Only the choice
+  // waits, not the conversation: a change to the one shown (a flag, a read, a message arriving) is drawn at once, and a
+  // render for anything else (typing a search, a count) draws no second, deferred one. One no longer listed (just
+  // archived) stays as last drawn until the next is.
+  const shownId = useDeferredValue(selected)
+  const lastShown = useRef<Thread | undefined>(undefined)
+  const inReader = shownId === selected ? thread : shownId ? (conversationOfRow(shownId) ?? lastShown.current) : undefined
+  useLayoutEffect(() => {
+    lastShown.current = inReader
+  })
   // Real mail: its bodies asked for as it is chosen, not once the reader draws it (which loads them too, as messages join).
   const chosenShowing = thread ? threadsShowing(thread).join('\n') : ''
   useEffect(() => {
@@ -728,9 +738,9 @@ export function MailWindow({
       announce(done.label)
     })
   }
-  // A sender card's buttons: a new message to them from the account the mail came to, and their mail as a search.
+  // A sender card's buttons: a new message to them from the account the mail shown came to (as Reply), and their mail as a search.
   const cardActions: CardActions = {
-    onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? thread?.account ?? null, address)),
+    onNewMessage: (address, from) => onCompose(newMessageRoute(from ?? inReader?.account ?? null, address)),
     onShowFrom: address => {
       setQuery(`from:${address}`)
       setScope('all')
