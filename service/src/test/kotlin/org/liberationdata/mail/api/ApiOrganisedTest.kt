@@ -940,7 +940,32 @@ class ApiOrganisedTest {
         assertEquals(200, change("stale-00000000-2", eventId, 0, "sushila.rao@example.com, bo@example.net", meeting.replace("Room 4", "Room 5")).first)
         val (status, body) = invite(sendId, extra = ""","retry":true""")
         assertEquals(400 to "This invitation has been changed since, so nothing more was sent. Open the newest one in Sent and change it there.", status to body["error"])
+        // It went, so it isn't told as not sent (#516).
+        assertEquals(true, body["uncertain"])
         assertEquals(2, sent.size)
+    }
+
+    @Test
+    fun `a change and a cancellation refused after a try that may have gone - not told as nothing sent (#516)`() {
+        assertEquals(200, invite("lost-000000000-1").first)
+        val eventId = OrganisedEventNode.idOf(acct, "lost-000000000-1@example.org")
+        val moved = meeting.replace("Room 4", "Room 5")
+        lose = { true }
+        assertEquals(502, change("lost-000000000-2", eventId, 0, "bo@example.net", moved).first)
+        assertEquals(502, cancel("lost-000000000-3", eventId, 0).first)
+        lose = { false }
+        assertEquals(200, cancel("lost-000000000-4", eventId, 0).first)
+        val more = 400 to mapOf("error" to "This event was cancelled, so nothing more was sent.", "uncertain" to true)
+        assertEquals(more, change("lost-000000000-2", eventId, 0, "bo@example.net", moved, ""","retry":true"""))
+        assertEquals(more, cancel("lost-000000000-3", eventId, 0, ""","retry":true"""))
+        assertEquals(400 to mapOf("error" to "This event was cancelled, so nothing was sent."), change("lost-000000000-5", eventId, 0, "bo@example.net", moved))
+        // The event itself gone from Mail: one that may have gone may have, and one never tried hasn't, however often it is asked.
+        store.removeAccount(acct)
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada.lovelace@example.org"))
+        assertEquals(400 to true, change("lost-000000000-2", eventId, 0, "bo@example.net", moved, ""","retry":true""").let { it.first to it.second["uncertain"] })
+        for (extra in listOf("", ""","retry":true""")) {
+            assertEquals(400 to mapOf<String, Any?>("error" to "This invitation is no longer in Mail, so nothing more was sent."), cancel("lost-000000000-6", eventId, 0, extra))
+        }
     }
 
     @Test
@@ -1015,12 +1040,19 @@ class ApiOrganisedTest {
         val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
         val going = CountDownLatch(1)
         val go = CountDownLatch(1)
+        lose = { true }
+        assertEquals(502, change("atonce-0000000-4", eventId, 0, "bo@example.net").first)
+        lose = { false }
         refuse = { if (it.calendarMethod == "CANCEL") { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
         val cancelled = aside { cancel("atonce-0000000-2", eventId, 0) }
         try {
             assertTrue(going.await(20, TimeUnit.SECONDS))
-            assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
+            assertEquals(400 to "Another change of this invitation is being sent. Try again in a moment.",
                 change("atonce-0000000-3", eventId, 0, "bo@example.net").let { it.first to it.second["error"] })
+            // One that may have gone before still may have.
+            assertEquals(true, change("atonce-0000000-4", eventId, 0, "bo@example.net", extra = ""","retry":true""").second["uncertain"])
+            // Never tried, so surely not sent, however often it is asked (#516).
+            assertNull(change("atonce-0000000-3", eventId, 0, "bo@example.net", extra = ""","retry":true""").second["uncertain"])
         } finally {
             go.countDown()
         }
@@ -1070,7 +1102,7 @@ class ApiOrganisedTest {
         val port = ServerSocket(0).use { it.localPort }
         val other = ApiServer(store, null, port, files = files, outbox = slow, secret = secret)
         fun cancelling(id: String) = post("""{"to":"","subject":"","text":"","html":"","sendId":"$id","cancel":{"event":"$eventId","sequence":0}}""", port)
-        val held = "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."
+        val held = "Another change of this invitation is being sent. Try again in a moment."
         try {
             other.start()
             val both = turns.take(2).map { (going, _) -> aside { cancelling("twotries-000000-2") }.also { assertTrue(going.await(20, TimeUnit.SECONDS)) } }

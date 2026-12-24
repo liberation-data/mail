@@ -788,6 +788,8 @@ data class SendNode(
     val files: List<String>? = null,
     /** For [LEFT]: when it was first handed over, epoch millis, however often since: an earlier try is looked for back to then. Null before Mail kept this. */
     val since: Long? = null,
+    /** The account it went, or may have gone, from, when that isn't [account]: signed out of since ([org.liberationdata.mail.gmail.OnceOutbox.Outcomes.forget]). */
+    val wentFrom: String? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED
