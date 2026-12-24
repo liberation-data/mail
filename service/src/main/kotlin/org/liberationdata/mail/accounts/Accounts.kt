@@ -78,6 +78,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.LinkedBlockingQueue
@@ -200,7 +201,7 @@ class AccountRun(
     /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
     private val names: NamesAgain? = null,
     /** A Gmail account's older mail, its sender checked again, on threads of its own: while the sync rests, and as it is opened. */
-    internal val senders: SendersAgain? = null,
+    private val senders: SendersAgain? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -209,7 +210,7 @@ class AccountRun(
     /** Sync rounds begun and ended, a first sync's looks for new mail counted too: how [checked] knows the round asked for. Only the sync's thread writes them. */
     @Volatile private var begun = 0
     @Volatile private var ended = 0
-    /** Whether the sync waits for its next round, the last having worked, with nobody asking for one yet: what [names] goes by. */
+    /** Whether the sync waits for its next round, the last having worked, with nobody asking for one yet: what [names] and [senders] go by. */
     @Volatile private var resting = false
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
@@ -420,7 +421,7 @@ class AccountRun(
         /** How long [stop] waits for the connection to close, and then for the threads to end: nothing depends on either. */
         const val ENDING = 2_000L
 
-        /** How often [names] looks whether the sync rests, in milliseconds. */
+        /** How often [names] and [senders] look whether the sync rests, in milliseconds. */
         const val REST_LOOK = 250L
 
         /** A running round's phases before its server has answered: Gmail's ([SyncEngine]), an IMAP server's ([ImapSync]). */
@@ -545,6 +546,15 @@ class Accounts(
     val computerContacts: ComputerContacts? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
+
+    /** By account, messages opened whose sender is to be read again: kept from before its work starts until that has read them. */
+    private val sendersOpened = ConcurrentHashMap<String, BlockingQueue<String>>()
+    private fun sendersOpened(id: String): BlockingQueue<String> = sendersOpened.computeIfAbsent(id) { LinkedBlockingQueue() }
+
+    /** [messages] of [id]'s are shown, their sender to be read again ([SendersAgain.whenOpened]): soon, or once its work has started. */
+    fun openedToRead(id: String, messages: Collection<String>) {
+        if (sync && messages.isNotEmpty()) sendersOpened(id) += messages
+    }
     private val json = jacksonObjectMapper()
 
     /** Senders' pictures (BIMI logos), looked up after each sync round while Settings › Privacy allows: see [SenderPictures]. */
@@ -800,7 +810,7 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, log))
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
 
@@ -1658,6 +1668,7 @@ class Accounts(
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
         runs.remove(id)?.stop()
+        sendersOpened.remove(id)
         // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
         // signed out, should forget fail, so it can be signed out of again, or in to.
         leaving += id

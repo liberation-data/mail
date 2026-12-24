@@ -721,7 +721,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
     ).firstOrNull { it.account in accounts && it.file != null }
 
-    /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
+    /** The threads with mail of [account] that passed DMARC for [domain]: all that show its logo are among them. */
     private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
             .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
@@ -1326,7 +1326,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** The From of each message of [domains] (node ids) was read again: it passed for that domain, or for none. */
     fun saveSenders(domains: Map<String, String?>) = transaction {
         setOnMessages(domains.mapValues { (_, d) -> mapOf("dmarcDomain" to d, "senderRead" to d?.let { MessageNode.SENDER_STRICTLY }) })
-        refreshThreads(threadsOfMessages(domains.keys), Changes.Kind.CONTENT)
+        keepReadsOf(threadsOfMessages(domains.keys))
+        // The rest look as they did.
+        changed(Changes.Kind.CONTENT, threadsOfMessages(domains.filterValues { it != null }.keys))
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------

@@ -10,6 +10,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -31,7 +32,8 @@ class SendersAgainTest {
     private val asked = Collections.synchronizedList(mutableListOf<String>())
     private val logged = Collections.synchronizedList(mutableListOf<String>())
     private var headers: (String) -> GmailMessage? = { id -> froms[id]?.let { message(id, it, 0) } }
-    private val senders = SendersAgain(store, acct, { asked += it; headers(it) }, { logged += it }, { now }, retryMillis = 1)
+    private val opened = LinkedBlockingQueue<String>()
+    private val senders = SendersAgain(store, acct, { asked += it; headers(it) }, opened, { logged += it }, { now }, retryMillis = 1)
 
     init {
         store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "ada@example.org"))
@@ -78,7 +80,7 @@ class SendersAgainTest {
         for (none in listOf("two", "gone")) assertEquals(null to null, stored(none), none)
         assertEquals("example.net", proven("new"))
         for (later in listOf("old", "older")) assertNull(proven(later), later)
-        assertEquals(listOf("new", "two", "gone").map { Ids.thread(acct, "t$it") }.toSet(), told.toSet())
+        assertEquals(setOf(Ids.thread(acct, "tnew")), told.toSet(), "the rest look as they did")
         // What the store keeps of its domains goes with it.
         assertEquals(store.dmarcDomainsScanned(acct).toSet(), store.dmarcDomains(acct).toSet())
         senders.run({ false }) {}
@@ -86,40 +88,46 @@ class SendersAgainTest {
     }
 
     @Test
-    fun `mail is read as it is opened, however old, once, and those that fail once more later`() {
-        for (id in listOf("a", "b")) old(id, 100)
-        old("two", 100, "jo@example.net, cy@example.net")
+    fun `mail is read as it is opened, however old, before the account's work is up too, and what fails until it is read`() {
+        for ((i, id) in listOf("a", "b", "c", "d").withIndex()) old(id, 100 + i)
+        old("two", 200, "jo@example.net, cy@example.net")
         old("new", 1)
-        senders.opened(listOf(Ids.message(acct, "a")))
-        var stopped = false
-        val worker = thread { try { senders.whenOpened { stopped } } catch (_: InterruptedException) {} }
-        fun open(vararg ids: String) = senders.opened(ids.map { Ids.message(acct, it) })
+        fun open(vararg ids: String) = opened.addAll(ids.map { Ids.message(acct, it) })
         fun until(what: String, done: () -> Boolean) {
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
             while (!done()) { assertTrue(System.nanoTime() < end, what); Thread.sleep(10) }
         }
-        until("it is up") { worker.state == Thread.State.WAITING }
+        var stopped = false
+        fun start() = thread { try { senders.whenOpened { stopped } } catch (_: InterruptedException) {} catch (_: SyncStoppedException) {} }
+        fun stop(worker: Thread) { stopped = true; worker.interrupt(); worker.join(5_000); assertTrue(!worker.isAlive); stopped = false }
+
+        open("two", "new", "new")
+        var worker = start()
+        until("those from before it was up") { proven("new") != null }
+        assertEquals(null to null, stored("two"))
+        assertEquals(listOf("new", "two"), asked)
+        // One refused holds up no others.
         val works = headers
         headers = { if (it == "a") throw GmailException(503, "busy") else works(it) }
-        open("a", "two", "new")
-        until("all but one read") { proven("new") != null }
-        assertEquals(null to null, stored("two"))
-        assertNull(proven("a"))
-        until("given up for now") { logged.size >= 2 }
-        assertEquals("example.net" to null, stored("a"))
-        headers = { throw java.io.IOException("no network") }
         open("a", "b")
-        until("tried twice, one request each time") { logged.size >= 4 }
+        until("the other") { proven("b") != null }
+        until("and again") { asked.count { it == "a" } >= 3 }
+        // No network: not each of them asked about.
+        headers = { throw java.io.IOException("no network") }
+        asked.clear()
+        logged.clear()
+        open("c", "d")
+        until("failing") { logged.size >= 3 }
+        assertEquals(asked.size, logged.size)
+        assertTrue("d" !in asked, "$asked")
+        stop(worker)
+        assertNull(proven("c"))
         headers = works
-        open("a", "b", "two", "new")
-        until("the rest") { proven("a") != null && proven("b") != null }
-        assertEquals(1, asked.count { it == "two" })
-        assertEquals(1, asked.count { it == "new" })
+        worker = start()
+        until("by the next run") { listOf("a", "c", "d").all { proven(it) != null } }
         assertEquals(listOf("example.net"), store.dmarcDomains(acct))
-        stopped = true
-        worker.interrupt()
-        worker.join(5_000)
-        assertTrue(!worker.isAlive)
+        stop(worker)
+        assertTrue(opened.isEmpty())
     }
 
     @Test
@@ -135,7 +143,7 @@ class SendersAgainTest {
         val works = headers
         headers = { if (it == "b") throw GmailException(503, "busy") else if (it == "c") throw GmailException(400, "bad id") else works(it) }
         senders.run({ false }) {}
-        assertEquals(listOf("a", "b", "b", "c"), asked)
+        assertEquals(listOf("a", "b", "c", "b"), asked)
         assertEquals(2, logged.size)
         assertEquals("example.net" to null, stored("b"))
         assertEquals(null to null, stored("c"), "refused for good")
@@ -151,7 +159,7 @@ class SendersAgainTest {
         store.arriving = { if (failing-- > 0) throw IllegalStateException("the disk is full") }
         senders.run({ false }) {}
         assertEquals("example.net", proven("a"))
-        assertEquals(1, asked.size)
+        assertEquals(1, logged.size)
     }
 
     @Test

@@ -6,7 +6,7 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
-import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
@@ -20,55 +20,57 @@ class SendersAgain(
     private val account: String,
     /** A message's From and Authentication-Results by its provider id, behind the sync's own requests; null when it is gone. */
     private val headers: (providerId: String) -> GmailMessage?,
+    /** Messages (node ids) whose conversation was opened: [whenOpened] takes them. Not this run's own, as mail is opened before it is up. */
+    private val opened: BlockingQueue<String>,
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val retryMillis: Long = 120_000,
 ) {
-    private val waiting = LinkedBlockingQueue<Collection<String>>()
-
-    @Volatile private var awaited = false
-
     /** Recent mail, newest first. [stop] and [rest] as [NamesAgain.run]'s; one that fails twice is passed over until the next start. */
     fun run(stop: () -> Boolean, rest: () -> Unit) {
         val since = clock() - RECENT_MILLIS
         val passed = HashSet<String>()
-        fun tried(work: () -> Unit) = triedTwice(stop, rest, retryMillis, { e, again -> failed(e, if (again) "trying again later" else "passed over until Mail next starts") }, work)
         while (true) {
             rest()
-            val left = store.sendersToRead(account, since, SLICE + passed.size).filter { it.id !in passed }
+            val left = store.sendersToRead(account, since, SLICE + passed.size).map { it.id }.filter { it !in passed }
             if (left.isEmpty()) return
             // Some at once: each time some are stored, open windows are told.
             for (some in left.chunked(AT_ONCE)) {
-                val read = HashMap<String, String?>()
-                for (m in some) {
-                    if (!tried { read[m.id] = read(m) }) passed += m.id
-                }
-                if (!tried { save(read, stop) }) passed += read.keys
+                val failed = readNow(some, stop, rest, "trying again later")
+                if (failed.isEmpty()) continue
+                Thread.sleep(retryMillis)
+                passed += readNow(failed, stop, rest, "passed over until Mail next starts")
             }
         }
     }
 
-    /** Messages (node ids) are shown: read soon, on the thread [whenOpened] has. */
-    fun opened(ids: Collection<String>) {
-        if (awaited && ids.isNotEmpty()) waiting += ids
-    }
-
-    /** Reads what is [opened], until [stop]; what fails once more, when nothing has been opened for [retryMillis]. */
+    /**
+     * Reads what is [opened], until [stop]: at once, and what fails again and again, ever longer after, when nothing has
+     * been opened meanwhile. What is left then goes back to [opened], for the account's next run.
+     */
     fun whenOpened(stop: () -> Boolean) {
-        awaited = true
-        var again: List<String> = emptyList()
-        while (!stop()) {
-            val next = if (again.isEmpty()) waiting.take() else waiting.poll(retryMillis, TimeUnit.MILLISECONDS)
-            if (next != null) again = again + readNow(next, stop, "trying again later")
-            else readNow(again, stop, "tried when its conversation is next loaded").also { again = emptyList() }
+        val left = LinkedHashSet<String>()
+        var wait = retryMillis
+        try {
+            while (!stop()) {
+                val next = if (left.isEmpty()) opened.take() else opened.poll(wait, TimeUnit.MILLISECONDS)
+                val ids = if (next == null) left.toList() else mutableListOf(next).also { opened.drainTo(it) }.distinct()
+                left += ids
+                val failed = readNow(ids, stop, {}, "trying again later").toSet()
+                left.removeAll { it in ids && it !in failed }
+                wait = if (next == null) minOf(wait * 2, MOST_WAIT) else retryMillis
+            }
+        } finally {
+            opened += left
         }
     }
 
-    /** Reads [ids], and gives those that failed: all that are left once there is no answer at all. */
-    private fun readNow(ids: Collection<String>, stop: () -> Boolean, then: String): List<String> = try {
-        val asked = store.messages(ids).filter { it.account == account && it.senderToRead() }
+    /** Reads those of [ids] that wait for it, newest first, and stores them; gives those that failed: all that are left, once there is no answer at all. */
+    private fun readNow(ids: Collection<String>, stop: () -> Boolean, rest: () -> Unit, then: String): List<String> = try {
+        val asked = store.messages(ids).filter { it.account == account && it.senderToRead() }.sortedByDescending { it.at }
         val read = HashMap<String, String?>()
         for (m in asked) {
+            rest()
             try {
                 read[m.id] = read(m)
             } catch (e: InterruptedException) {
@@ -119,5 +121,8 @@ class SendersAgain(
 
         /** How many are read before they are stored. */
         private const val AT_ONCE = 25
+
+        /** The longest [whenOpened] waits before it tries again. */
+        private const val MOST_WAIT = 3600_000L
     }
 }

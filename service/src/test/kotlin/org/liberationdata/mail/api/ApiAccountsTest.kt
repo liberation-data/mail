@@ -180,6 +180,54 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `older mail opened before its account's work is up has its sender's picture once Gmail is asked for its From again (#551)`() {
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex ->
+                val path = ex.requestURI.path
+                val wanted = ex.requestURI.query.orEmpty().split('&').filter { it.startsWith("metadataHeaders=") }.map { it.substringAfter('=').lowercase() }
+                val headers = mapOf("From" to "News <news@example.com>", "Authentication-Results" to "mx.google.com; dmarc=pass header.from=example.com").filterKeys { it.lowercase() in wanted }
+                val (status, body) = when {
+                    path == "/token" -> 200 to mapOf("access_token" to "at", "expires_in" to 3600)
+                    path.endsWith("/messages/m9") -> 200 to mapOf("id" to "m9", "threadId" to "t9", "payload" to mapOf("headers" to headers.map { (n, v) -> mapOf("name" to n, "value" to v) }))
+                    else -> 404 to mapOf("error" to mapOf("code" to 404))
+                }
+                if (path.endsWith("/messages/m9")) asked += path
+                val bytes = json.writeValueAsBytes(body)
+                ex.sendResponseHeaders(status, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val base = "http://127.0.0.1:${google.address.port}"
+        val email = "cleo@example.org"
+        val cleo = Ids.account(email)
+        val list = AccountList(dir.resolve("syncing.json")).apply { save(listOf(AccountEntry(email))) }
+        val syncing = Accounts(store, MemorySecrets(), list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = base) }, signIn = null, everyMillis = 600_000, log = {})
+        val itsPort = ServerSocket(0).use { it.localPort }
+        val its = ApiServer(store, null, itsPort, files = files, secret = secret, accounts = syncing).apply { start() }
+        fun get(path: String) = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$itsPort$path")).build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue<Map<String, Any?>>(it.body()) }
+        try {
+            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("INBOX"), "hi", 3000L, 100, "text/plain", mapOf("from" to "News <news@example.com>", "to" to email), authResults = "mx.google.com; dmarc=pass header.from=example.com"))))
+            store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(cleo, "m9")))
+            fun proven() = store.messages(listOf(Ids.message(cleo, "m9"))).single().provenDomain()
+            assertEquals(200, get("/api/threads/${enc(Ids.thread(cleo, "t9"))}/bodies").first)
+            assertNull(proven())
+            asked.clear()
+            syncing.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("client_id", "c").put("token_uri", "$base/token")))
+            val end = System.nanoTime() + 30_000_000_000
+            while (proven() == null) {
+                assertTrue(System.nanoTime() < end, "not read again: $asked")
+                Thread.sleep(20)
+            }
+        } finally {
+            its.stop()
+            syncing.runs().forEach { it.stop() }
+            google.stop(0)
+        }
+    }
+
+    @Test
     fun `an account's aliases are the person's own, in the lists and among guests, but no other account's (#275)`() {
         AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net")) else it } }
         assertEquals(listOf("ada@example.org", "bob@example.org", "ada.l@example.net"), call("GET", "/api/threads?place=inbox").second["mine"])
