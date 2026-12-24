@@ -102,14 +102,21 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
         listedGone = 0;
       }
     },
-    /** True to go ahead with `leaving` (quit.cjs: how, outside, agreedTo): nothing would be lost, or the person chose to leave it. */
-    mayLeave(leaving) {
+    /** True to go ahead with `leaving` (quit.cjs: how, outside, agreedTo): nothing would be lost, or the person chose to leave it. `meanwhile()`: notes what else was agreed to while the question was open; true if another quit settled it. */
+    mayLeave(leaving, meanwhile = () => false) {
       if (unsent + unsaved === 0 || leaving.agreedTo === asking) return true;
       // From outside (a SIGTERM): nothing asked while all of them are kept, there again at the next start (#494).
-      if (leaving.outside && unsaved + unkept === 0) return true;
+      if (leaving.outside && this.keepsAll) return true;
+      const about = asking;
       if (ask(outboxQuestion(unsent, leaving.how, unsaved)) !== 1) return false;
-      leaving.agreedTo = asking;
-      return true;
+      // Not over a later yes, to a question asked while this one was open.
+      leaving.agreedTo = Math.max(leaving.agreedTo ?? 0, about);
+      // One sent, or grown too large, while the question was open wasn't in it: asked about too (#539).
+      return meanwhile() || this.mayLeave(leaving, meanwhile);
+    },
+    /** What waits is all kept, there again at the next start. */
+    get keepsAll() {
+      return unsaved + unkept === 0;
     },
     /**
      * How many messages `leaving`, a quit from outside, leaves without having asked, to log: those of a page that died too, not told

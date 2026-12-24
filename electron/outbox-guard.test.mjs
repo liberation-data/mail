@@ -48,6 +48,20 @@ describe('leaving with messages in the Outbox', () => {
     expect(ask).toHaveBeenCalledTimes(2)
   })
 
+  it('asks about one sent while the question was open, and not of one that went (#539)', () => {
+    let meanwhile = () => g.report(2)
+    const ask = vi.fn(() => (meanwhile?.(), (meanwhile = null), 1))
+    const g = createOutboxGuard(ask)
+    const leaving = { how: 'quit' }
+    g.report(1)
+    expect(g.mayLeave(leaving)).toBe(true)
+    expect(ask.mock.calls).toEqual([[outboxQuestion(1, 'quit')], [outboxQuestion(2, 'quit')]])
+    meanwhile = () => g.report(0)
+    g.report(3)
+    expect(g.mayLeave(leaving)).toBe(true)
+    expect(ask).toHaveBeenCalledTimes(3)
+  })
+
   it('asks again once the Outbox has emptied and filled since', () => {
     const ask = vi.fn(() => 1)
     const g = createOutboxGuard(ask)

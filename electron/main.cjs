@@ -524,7 +524,7 @@ function createWindow(url) {
       logFlush('Closing', flushed);
       closeAnswered = flushed.answered;
     },
-    close: () => win.isDestroyed() || win.close(),
+    close: () => (win.isDestroyed() ? quit.closed() : win.close()),
   }));
   // The window's state, for the controls the page draws: told on each change.
   const tell = () => !win.isDestroyed() && !win.webContents.isCrashed() && win.webContents.send('mail:window-state', windowState(win));
@@ -976,7 +976,8 @@ app.on('activate', reopen);
  * left as it was. Restart to update goes the same way, and installs once all of it has stopped.
  */
 const quit = createQuit({
-  mayLeave: leaving => outboxGuard.mayLeave(leaving),
+  mayLeave: (leaving, meanwhile) => outboxGuard.mayLeave(leaving, meanwhile),
+  keepsAll: () => outboxGuard.keepsAll,
   leaving: () => log('Quitting'),
   stayed: was => {
     if (was.phase === 'leaving') log('Not quitting after all');
