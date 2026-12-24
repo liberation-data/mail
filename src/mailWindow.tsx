@@ -498,8 +498,14 @@ export function MailWindow({
       markRead(selected)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
-  // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`).
+  // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`), nor one whose read state
+  // the person set before the reader drew it (`markAs`).
   const unreadAsCame = useRef<string | null>(null)
+  /** Mark as read or unread: chosen and not yet shown, it is not then read as the reader draws it, undoing this. */
+  const markAs = (t: Thread, unread: boolean) => {
+    if (t.id === selected) unreadAsCame.current = selected
+    announce(setUnread(rowThreads(t), unread))
+  }
   useEffect(() => {
     // Back from a search, what was selected before it: nor is that read until it is chosen.
     const returned = selectedRow && cameBack(anchor, listName)
@@ -678,7 +684,7 @@ export function MailWindow({
   // A row's right-click menu: its actions, on that row, as the Message menu names them.
   const rowMenu = (t: Thread, row: string): MenuItem[] => [
     ...(madeElsewhere(t) ? [menuAction('Open draft', () => openDraft(t)), menuSeparator()] : []),
-    menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => announce(setUnread(rowThreads(t), !t.unread)), { shortcut: 'mod+shift+m' }),
+    menuAction(t.unread ? 'Mark as read' : 'Mark as unread', () => markAs(t, !t.unread), { shortcut: 'mod+shift+m' }),
     menuAction(t.flagged ? 'Unflag' : 'Flag', () => flag(t, row), { shortcut: 'mod+shift+l' }),
     menuSeparator(),
     menuAction('Reply', () => onCompose(answerRoute('reply', t.id, answering))),
@@ -714,7 +720,7 @@ export function MailWindow({
   const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
   useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
-  useCommand(Commands.toggleRead, () => thread && announce(setUnread(rowThreads(thread), !thread.unread)), { enabled: Boolean(thread) })
+  useCommand(Commands.toggleRead, () => thread && markAs(thread, !thread.unread), { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {

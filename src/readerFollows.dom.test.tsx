@@ -232,4 +232,25 @@ describe('arrowing quickly down a mailbox', () => {
     expect(threadById('t1')?.unread).toBe(true)
     expect(threadById('t2')?.unread).toBe(false)
   })
+
+  it('leaves unread a row marked unread before the reader drew it: the read waiting for the reader does not undo it', async () => {
+    replaceThreads(['t0', 't1'].map(thread))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t0')!)
+    commits.length = 0
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    try {
+      screen.getByRole('listbox').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+      // The list shows t1 chosen, the reader still t0: Mark as unread, from the Message menu, for the row chosen.
+      expect(commits.at(-1)?.slice(0, 2)).toEqual(['t0', 'row-t1'])
+      perform(desk, Commands.toggleRead)
+      await new Promise(r => setTimeout(r, 50))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(commits.at(-1)?.slice(0, 2)).toEqual(['t1', 'row-t1'])
+    expect(threadById('t1')?.unread).toBe(true)
+  })
 })
