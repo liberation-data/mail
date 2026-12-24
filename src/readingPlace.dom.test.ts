@@ -95,6 +95,67 @@ describe('the place in a long message', () => {
     expect(observed).toEqual([])
   })
 
+  it('is kept by the browser while the person scrolls', () => {
+    scroll(40 * 20)
+    rest()
+    scroll(41 * 20)
+    expect(pane.style.overflowAnchor).toBe('')
+    rest()
+    expect(pane.style.overflowAnchor).toBe('none')
+    pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(pane.style.overflowAnchor).toBe('')
+  })
+
+  it('is no other for a last scroll told of late, once the text is about to change', () => {
+    scroll(40 * 20)
+    rest()
+    scroll(60 * 20)
+    settlePlace(pane)
+    pane.dispatchEvent(new Event('scroll'))
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(60 * 25)
+  })
+
+  it('is put back when the pane is too short for it for a moment, as what is above it folds', () => {
+    let tall = 4000
+    let above = 1000
+    Object.defineProperty(pane, 'scrollHeight', { get: () => tall })
+    Object.defineProperty(pane, 'clientHeight', { get: () => 600 })
+    frame.getBoundingClientRect = () => box(EDGE + above - pane.scrollTop, lines.length * line)
+    scroll(1000 + 100 * 20)
+    rest()
+    tall = 3000
+    above = 0
+    // The browser's, to the new end; [sizes] is told after.
+    scroll(2400)
+    expect(pane.scrollTop).toBe(100 * 20)
+    resized()
+    expect(pane.scrollTop).toBe(100 * 20)
+    // To the end, no shorter than it was: the person's.
+    scroll(2400)
+    resized()
+    expect(pane.scrollTop).toBe(2400)
+  })
+
+  it('is watched for in what comes into the pane later', async () => {
+    scroll(40 * 20)
+    rest()
+    pane.prepend(document.createElement('p'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(observed).toEqual([...pane.children])
+    expect(observed).toHaveLength(2)
+  })
+
+  it('is the browser’s to keep once its message is folded', () => {
+    scroll(40 * 20)
+    rest()
+    frame.remove()
+    resized()
+    expect(pane.style.overflowAnchor).toBe('')
+    expect(pane.scrollTop).toBe(40 * 20)
+  })
+
   it('is where the person had only just scrolled to', () => {
     scroll(40 * 20)
     rest()

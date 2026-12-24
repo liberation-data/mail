@@ -4,8 +4,9 @@
  * see into a frame, and a message's HTML is in one: as the frame grew, the words being read moved down out of view.
  *
  * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when
- * something in it has another height ([keepPlace]). The browser's own keeping is off meanwhile, so whatever else scrolls
- * the pane is the person's doing, and is left alone. At its very top, or where no frame is, the browser keeps the place.
+ * something in it has another height ([keepPlace]). The browser's own keeping is off while they are held, so another
+ * scroll is the person's doing, and is left alone. As the person scrolls, at the very top, or where no frame is, the
+ * browser keeps the place.
  */
 
 /** How long after the last scroll a pane counts as at rest. */
@@ -28,22 +29,32 @@ class Place {
   private moving: ReturnType<typeof setTimeout> | undefined
   /** Where [restore] left it: a scroll event there isn't the person's. */
   private put: number | null = null
+  /** The pane's whole height when last looked at. */
+  private tall = 0
   /** Told as anything in the pane has another height, before that is drawn: what isn't in a frame, too, as the browser would be. */
   private readonly sizes = new ResizeObserver(() => this.restore())
 
   constructor(private readonly pane: HTMLElement) {
     pane.addEventListener('scroll', this.scrolled, { passive: true })
     heedGestures(pane, () => pane)
+    // Something new in it, as a bar above the message.
+    new MutationObserver(this.watch).observe(pane, { childList: true })
     this.look()
   }
 
   private readonly scrolled = () => {
-    if (this.put !== this.pane.scrollTop) this.moved()
+    const { scrollTop, scrollHeight, clientHeight } = this.pane
+    if (this.put === scrollTop) return
+    // Shorter now, and at its end: the browser had to move it, before [sizes] is told.
+    const cut = scrollHeight < this.tall && scrollTop >= scrollHeight - clientHeight - 1
+    if (cut && this.mark && this.moving === undefined) this.restore()
+    else this.moved()
   }
 
   /** The person is scrolling, though the pane may not have moved yet: moved now, it would end somewhere else. */
   readonly moved = () => {
     this.put = null
+    this.pane.style.overflowAnchor = ''
     clearTimeout(this.moving)
     this.moving = setTimeout(this.look, REST_MS)
   }
@@ -55,6 +66,13 @@ class Place {
     this.mark = this.pane.scrollTop > 0 ? markIn(this.pane) : null
     // By the browser too, its scrolling couldn't be told from the person's.
     this.pane.style.overflowAnchor = this.mark ? 'none' : ''
+    // The last of the person's scrolling may be told of only after this.
+    this.put = this.pane.scrollTop
+    this.tall = this.pane.scrollHeight
+    this.watch()
+  }
+
+  private readonly watch = () => {
     this.sizes.disconnect()
     if (this.mark) for (const e of this.pane.children) this.sizes.observe(e)
   }
@@ -66,11 +84,13 @@ class Place {
 
   restore(): void {
     if (!this.mark || this.moving !== undefined) return
+    if (isGone(this.mark)) return this.look()
     const top = topOf(this.mark)
     if (top === null) return
     const by = top - edgeOf(this.pane) - this.mark.below
     if (Math.abs(by) >= 1) this.pane.scrollTop += by
     this.put = this.pane.scrollTop
+    this.tall = this.pane.scrollHeight
   }
 }
 
@@ -119,9 +139,14 @@ function topIn(at: Range | Element): number | null {
   return box.height > 0 ? box.top : null
 }
 
-function topOf({ frame, at }: Mark): number | null {
+/** Its message was folded or closed, or its frame has another page. */
+function isGone({ frame, at }: Mark): boolean {
   const node = at instanceof Element || 'tagName' in at ? (at as Element) : at.startContainer
-  if (!frame.isConnected || node.ownerDocument !== frame.contentDocument || !node.isConnected) return null
+  return !frame.isConnected || node.ownerDocument !== frame.contentDocument || !node.isConnected
+}
+
+/** Its top in the window; null when it isn't drawn just now. */
+function topOf({ frame, at }: Mark): number | null {
   const top = topIn(at)
   return top === null || frame.offsetHeight === 0 ? null : frame.getBoundingClientRect().top + top
 }
