@@ -36,12 +36,19 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance', 'Date'] })
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
 })
-afterEach(() => {
+/**
+ * A turn of the event loop, between one play and the next: what a play leaves (some 16 MB for capture-24) is only let
+ * go then, as weak references hold all they were asked for until the turn ends, and many plays in one ran out of the
+ * heap (#535). Not faked by the timers above.
+ */
+const turn = () => new Promise<void>(done => setImmediate(done))
+afterEach(async () => {
   rowsBack()
   logSwipesTo(null)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+  await turn()
 })
 
 const labelled = new Map<string, Labelled>()
@@ -172,9 +179,12 @@ describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many
   const table: Record<string, Record<string, Cell>> = {}
   for (const name of Object.keys(RECORDINGS).filter(n => !only || only.includes(n)))
     for (const kind of kinds)
-      it(`${name} / ${kind}`, { timeout: 24 * 3600_000 }, () => {
+      it(`${name} / ${kind}`, { timeout: 24 * 3600_000 }, async () => {
         const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, failing: [] })
-        for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) tally(cell, seed, rec(name).intended.size, run(name, kind, seed))
+        for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) {
+          tally(cell, seed, rec(name).intended.size, run(name, kind, seed))
+          await turn()
+        }
         if (process.env.MAIL_SWIPE_STRESS_OUT) writeFileSync(process.env.MAIL_SWIPE_STRESS_OUT, JSON.stringify(table, null, 1))
         expect(cell.carryOvers).toBe(0)
       })
