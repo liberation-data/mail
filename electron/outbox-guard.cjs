@@ -9,8 +9,8 @@
  * The question asked before closing or quitting with `count` messages unsent and `drafts` too large to save, in one:
  * dialog.showMessageBox options.
  */
-function outboxQuestion(count, leaving, drafts = 0) {
-  const verb = leaving === 'quit' ? 'Quit' : 'Close';
+function outboxQuestion(count, how, drafts = 0) {
+  const verb = how === 'quit' ? 'Quit' : 'Close';
   const messages = count === 1 ? 'A message is still in the Outbox' : `${count} messages are still in the Outbox`;
   const large = drafts === 1 ? 'a draft is too large to save' : `${drafts} drafts are too large to save`;
   const lost = `what wasn't saved of ${drafts === 1 ? 'it' : 'them'} will be lost`;
@@ -65,8 +65,8 @@ const isCount = n => Number.isInteger(n) && n >= 0 && n < 10_000;
 
 /**
  * Keeps the page's Outbox count, and its drafts too large to save, and asks before leaving it. `ask(options)` shows the question and gives the chosen
- * button's index. Once someone has chosen to leave them, it doesn't ask again on the way out, unless more are sent. `before`:
- * how many a quit from outside left at the last start's end (keptUnsaid).
+ * button's index. What someone chose to leave is noted in the leaving it was asked for (quit.cjs), and isn't asked again of
+ * that one, unless more are sent. `before`: how many a quit from outside left at the last start's end (keptUnsaid).
  */
 function createOutboxGuard(ask, { before = 0 } = {}) {
   let unsent = 0;
@@ -78,9 +78,8 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   let listed = 0;
   /** The same, of a page that died, until the next one reports them again. */
   let listedGone = 0;
-  let leaving = false;
-  /** Quitting was asked from outside, with perhaps nobody there to answer. */
-  let outside = false;
+  /** Moves on as there is more to ask about than there was, or nothing any more: what was agreed to before is then no answer. */
+  let asking = 1;
   /** Messages that waited in an Outbox gone with its page, or with Mail (before), until the page loaded next asks (takeLost). */
   let lost = before;
   /**
@@ -93,7 +92,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     report(count, drafts = 0, nowhere = 0, noDraft = 0) {
       if (isCount(count) && isCount(drafts) && isCount(nowhere) && isCount(noDraft)) {
         // One sent, or grown too large, since the person chose to leave the others wasn't part of that choice: asked about.
-        if (count + drafts === 0 || count > unsent || drafts > unsaved) leaving = false;
+        if (count + drafts === 0 || count > unsent || drafts > unsaved) asking++;
         // One more, but for those that are no draft: back from before, they were never among the told.
         if (count - noDraft > unsent - listed) told = 0;
         unsent = count;
@@ -103,31 +102,22 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
         listedGone = 0;
       }
     },
-    /** True to go ahead with closing or quitting: nothing would be lost, or the person chose to leave it. */
-    mayLeave(how) {
-      if (unsent + unsaved === 0 || leaving) return true;
-      // From outside: nothing asked while all of them are kept, there again at the next start (#494).
-      if (outside && unsaved + unkept === 0) return true;
-      leaving = ask(outboxQuestion(unsent, how, unsaved)) === 1;
-      if (!leaving) outside = false;
-      return leaving;
-    },
-    /** A quit from outside begins (a SIGTERM): it asks only about what would be lost. */
-    fromOutside() {
-      outside = true;
+    /** True to go ahead with `leaving` (quit.cjs: how, outside, agreedTo): nothing would be lost, or the person chose to leave it. */
+    mayLeave(leaving) {
+      if (unsent + unsaved === 0 || leaving.agreedTo === asking) return true;
+      // From outside (a SIGTERM): nothing asked while all of them are kept, there again at the next start (#494).
+      if (leaving.outside && unsaved + unkept === 0) return true;
+      if (ask(outboxQuestion(unsent, leaving.how, unsaved)) !== 1) return false;
+      leaving.agreedTo = asking;
+      return true;
     },
     /**
-     * How many messages a quit from outside leaves without having asked, to log: those of a page that died too, not told
+     * How many messages `leaving`, a quit from outside, leaves without having asked, to log: those of a page that died too, not told
      * yet, as what stops Mail may stop its page first. `toSay`: how many of them the next start says are open again.
      */
-    get leftUnasked() {
-      if (!outside || leaving) return { count: 0, toSay: 0 };
+    leftUnasked(leaving) {
+      if (!leaving.outside || leaving.agreedTo === asking) return { count: 0, toSay: 0 };
       return { count: unsent + lost + listedGone, toSay: unsent - listed + lost };
-    },
-    /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
-    stay() {
-      leaving = false;
-      outside = false;
     },
     /** True while messages wait: the page mustn't be reloaded under them. */
     // Nor under a draft too large to save, kept nowhere but in it.
@@ -150,7 +140,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       unsaved = 0;
       unkept = 0;
       listed = 0;
-      leaving = false;
+      asking++;
       return { kept, notKept };
     },
     /** How many messages waited in the pages that died, not told yet, or told to a page that died too: to say so. */
@@ -173,7 +163,7 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
       unsaved = 0;
       unkept = 0;
       listed = 0;
-      leaving = false;
+      asking++;
       told = 0;
     },
   };
