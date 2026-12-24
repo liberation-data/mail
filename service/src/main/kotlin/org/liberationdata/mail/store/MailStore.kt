@@ -2435,7 +2435,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Gives every message and file the span its time is in ([TimeSpans]), where it has none or another: at each start, in
      * the background, [batch] at a time, each in its own transaction. The first time, for a store from before them; until
-     * it has finished, a search with no words reads all of an account's, as before. After that, for what a Mail from
+     * it has finished, a search with no words, and Media, read all of an account's, as before. After that, for what a Mail from
      * before them stored meanwhile. Gives how many it changed; ends between batches once [stop] says so, the rest left for the next start.
      */
     fun keepTimeSpans(batch: Int = 500, stop: () -> Boolean = { false }): Int {

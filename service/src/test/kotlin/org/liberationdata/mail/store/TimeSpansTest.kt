@@ -51,7 +51,7 @@ class TimeSpansTest {
         saveFetched(account, listOf(Mapping.parse(account, GmailMessage(id, thread, labels, "", at, 100, "text/plain", mapOf("from" to "p${r.nextInt(4)}@example.org", "to" to "me@example.com", "subject" to "About $thread")))))
         val m = Ids.message(account, id)
         val files = (0 until r.nextInt(3)).map { i ->
-            val (name, type) = listOf("a.pdf" to "application/pdf", "b.jpg" to "image/jpeg", "c.txt" to "text/plain")[r.nextInt(3)]
+            val (name, type) = listOf("a.pdf" to "application/pdf", "b.jpg" to "image/jpeg", "c.txt" to "text/plain", "d.zip" to "application/zip")[r.nextInt(4)]
             AttachmentNode("$m:a:$i", m, account, Ids.thread(account, thread), at, "$i", null, name, type, 3, inline = false, listed = r.nextInt(6) > 0)
         }
         saveContent(listOf(MailStore.Content(m, Ids.thread(account, thread), BodyNode(m, Ids.thread(account, thread), account, at, "About $thread", "p", "words", true), files)))
@@ -65,9 +65,11 @@ class TimeSpansTest {
 
     private val times = listOf(null to null, now - 365 * day to null, null to now - 900 * day, now - 800 * day to now - 300 * day, now to now + 1, now + day to now, null to 0L, now + 1 to null)
 
-    private fun MailStore.scannedFiles(since: Long?, until: Long?) = both.flatMap { listedFilesForTest(it) }
+    private fun MailStore.scannedFiles(since: Long?, until: Long?) = scanned(since, until).map { it.id }
+
+    private fun MailStore.scanned(since: Long?, until: Long?): List<AttachmentNode> = both.flatMap { listedFilesForTest(it) }
         .filter { it.listed == true && (since == null || it.at!! >= since) && (until == null || it.at!! < until) }
-        .sortedWith(compareByDescending<AttachmentNode> { it.at }.thenByDescending { it.id }).map { it.id }
+        .sortedWith(compareByDescending<AttachmentNode> { it.at }.thenByDescending { it.id })
 
     private fun MailStore.listedFilesForTest(account: String): List<AttachmentNode> =
         attachmentsOf(newestMessageIds(listOf(account), emptyList(), null, null, 10_000).map { it.first }).values.flatten()
@@ -84,7 +86,14 @@ class TimeSpansTest {
         for ((i, f) in files.withIndex()) {
             assertEquals(files.drop(i + 1).map { it.id }, filesBySpan(both, null, null, 10_000, now, before = PageCursor(f.at!!, f.id)).map { it.id }.toList(), "after ${f.id}")
         }
-        for (kind in MediaKind.entries) assertEquals(media(kind, 10_000), media(kind, 3), "$kind")
+        val shown = scanned(null, null).filter { f ->
+            messages(listOf(f.messageId)).single().labelIds.orEmpty().none { it == Gmail.TRASH } && threadsById(listOf(f.threadId!!)).single().mailbox !in setOf(null, "trash", "spam")
+        }
+        for (kind in MediaKind.entries) {
+            val ofKind = shown.filter { kind == MediaKind.ALL || MediaKind.ofFile(it.mimeType, it.name) == kind }.map { it.id }
+            assertTrue(ofKind.isNotEmpty(), "$kind")
+            for (limit in listOf(3, 10_000)) assertEquals(ofKind, media(kind, limit), "$kind by $limit")
+        }
     }
 
     /** Media's files of [kind], a page of [limit] at a time. */
