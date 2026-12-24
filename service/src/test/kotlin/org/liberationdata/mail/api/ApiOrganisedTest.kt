@@ -1040,12 +1040,17 @@ class ApiOrganisedTest {
         val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
         val going = CountDownLatch(1)
         val go = CountDownLatch(1)
+        lose = { true }
+        assertEquals(502, change("atonce-0000000-4", eventId, 0, "bo@example.net").first)
+        lose = { false }
         refuse = { if (it.calendarMethod == "CANCEL") { going.countDown(); go.await(20, TimeUnit.SECONDS) }; false }
         val cancelled = aside { cancel("atonce-0000000-2", eventId, 0) }
         try {
             assertTrue(going.await(20, TimeUnit.SECONDS))
-            assertEquals(400 to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment.",
+            assertEquals(400 to "Another change of this invitation is being sent. Try again in a moment.",
                 change("atonce-0000000-3", eventId, 0, "bo@example.net").let { it.first to it.second["error"] })
+            // One that may have gone before still may have.
+            assertEquals(true, change("atonce-0000000-4", eventId, 0, "bo@example.net", extra = ""","retry":true""").second["uncertain"])
             // Never tried, so surely not sent, however often it is asked (#516).
             assertNull(change("atonce-0000000-3", eventId, 0, "bo@example.net", extra = ""","retry":true""").second["uncertain"])
         } finally {
@@ -1097,7 +1102,7 @@ class ApiOrganisedTest {
         val port = ServerSocket(0).use { it.localPort }
         val other = ApiServer(store, null, port, files = files, outbox = slow, secret = secret)
         fun cancelling(id: String) = post("""{"to":"","subject":"","text":"","html":"","sendId":"$id","cancel":{"event":"$eventId","sequence":0}}""", port)
-        val held = "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."
+        val held = "Another change of this invitation is being sent. Try again in a moment."
         try {
             other.start()
             val both = turns.take(2).map { (going, _) -> aside { cancelling("twotries-000000-2") }.also { assertTrue(going.await(20, TimeUnit.SECONDS)) } }

@@ -1206,7 +1206,7 @@ class ApiServer(
         val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
         // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
         val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
-        if (going?.sendId != asked.sendId) return send(ex, 400, notSent(asked, null, "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        if (going?.sendId != asked.sendId) return send(ex, 400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {

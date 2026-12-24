@@ -531,7 +531,7 @@ class OnceOutbox(
                 val kept = store.sends(s.sendId).associateBy { it.account }
                 for (other in kept.keys + setOfNotNull(s.draft?.let(store::draft)?.account) - account) {
                     if ((kept[other]?.state ?: SendNode.BEGUN) != SendNode.BEGUN) continue
-                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT))
+                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT, wentFrom = s.wentFrom ?: account))
                 }
             }
         }
@@ -578,7 +578,7 @@ class OnceOutbox(
         var why = "The connection was lost, or Mail stopped, as it was being sent"
         return try {
             val known = outcomes.known(account, sendId)
-            from = known?.account ?: account
+            from = known?.wentFrom ?: known?.account ?: account
             lost = known?.state == SendNode.LEFT
             if (lost || (known == null && request.retry)) {
                 look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))

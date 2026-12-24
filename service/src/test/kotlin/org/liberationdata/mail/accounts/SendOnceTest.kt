@@ -1466,7 +1466,7 @@ class SendOnceTest {
             diskFull(home, false)
             store.saveDraftIfNewer(request.asDraft(draftId, "b").copy(sendId = sendId, rev = 2, html = "<p>Saturday works.</p>"))
             outcomes.forget("a")
-            assertEquals(SendNode.FILED, store.sends(sendId).single { it.account == "b" }.state)
+            assertEquals(SendNode.FILED to "a", store.sends(sendId).single { it.account == "b" }.let { it.state to it.wentFrom })
         }
     }
 
@@ -1497,7 +1497,10 @@ class SendOnceTest {
             val outcomes = OnceOutbox.Outcomes(store)
             val again = request.copy(retry = true)
             assertTrue(outcomes.mayHaveGone("b", again))
-            assertTrue((runCatching { once(outcomes, lost = false).send("b", again) }.exceptionOrNull() as? SendUncertainException)?.looked == true)
+            val from = { account: String -> (runCatching { once(outcomes, lost = false).send(account, again) }.exceptionOrNull() as SendUncertainException).also { assertTrue(it.looked) }.message!! }
+            // It may have gone from B, and only from there, whichever account it is asked from.
+            assertContains(from("b"), "Mail didn't find it in Sent")
+            assertContains(from("a"), "It may have gone from ${Ids.emailOf("b")}: look in that account's Sent")
             assertEquals(1, handed)
         }
     }
