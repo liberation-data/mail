@@ -28,6 +28,7 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
+import { useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
@@ -223,7 +224,11 @@ export function MailWindow({
   const [headFolded, sideHead] = useFold(2)
   const headFold = (['', 'words', 'icons'] as const)[headFolded] || undefined
 
-  const filters = useMemo(() => (query.trim() ? understand(query) : null), [query])
+  // Who is in the address books matters only to a "from": another search isn't run again as they come.
+  const asksFrom = /\bfrom\b/i.test(query)
+  const people = useSavedPeople(asksFrom, query)
+  const saved = asksFrom ? people : undefined
+  const filters = useMemo(() => (query.trim() ? understand(query, saved) : null), [query, saved])
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
   const searchFilters: Filters | null = useMemo(
     () => (filters && scope === 'media' ? { ...filters, has: filters.has ?? 'attachment' } : filters),

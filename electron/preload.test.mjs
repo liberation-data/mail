@@ -18,7 +18,7 @@ function load({ argv = [] } = {}) {
   const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: () => null, on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: (channel, ...args) => (args.length && sent.push([channel, ...args]), null), on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
@@ -62,6 +62,15 @@ describe('preload: the menus and whether focus is in a text field', () => {
     const { menus, focus } = load()
     focus(true)
     expect(menus()).toEqual([])
+  })
+})
+
+describe('preload: first run', () => {
+  it('tells the app whether it shows, waiting for it to know (#507)', () => {
+    const { native, sent } = load()
+    native.firstRun(true)
+    native.firstRun('no')
+    expect(sent).toEqual([['mail:first-run', true], ['mail:first-run', false]])
   })
 })
 
@@ -111,8 +120,8 @@ describe('preload: the sign-in dialog’s Open Settings', () => {
 describe('preload: what leaving would lose', () => {
   it('tells the app how many messages wait, and how many drafts are too large to save', () => {
     const { native, sent } = load()
-    native.outbox(2, 1)
-    expect(sent).toEqual([['mail:outbox', 2, 1]])
+    native.outbox(2, 1, 1)
+    expect(sent).toEqual([['mail:outbox', 2, 1, 1]])
   })
 })
 

@@ -15,11 +15,11 @@ import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
 
-/** After Mail's window died with messages in the Outbox: they are open in Compose again (outbox.ts, tellCameBack). */
+/** After Mail's window died with messages in the Outbox, or Mail was quit from outside (#494): they are open in Compose again (outbox.ts, tellCameBack). */
 export const cameBackWords = (messages: number): string =>
   messages === 1
-    ? 'Mail’s window stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
-    : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
+    ? 'Mail stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
+    : `Mail stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
 
 /**
  * What is said once an invitation sent from Mail has gone, with Add to calendar beside it (#238); null for any other
@@ -103,16 +103,18 @@ export function OutboxToasts() {
   // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
   // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, notDrafts: number) => void } }).mailNative
     if (!native?.outbox) return
     let told = ''
     const tell = () => {
       const large = drafts.tooLargeIds.length
       // Drafts tell of every change to any of them.
-      const now = `${outbox.items.length} ${large}`
+      // None ever, or one the service turned down for good, so kept no more.
+      const notDrafts = outbox.items.filter(i => !i.message.draft || !drafts.get(i.message.draft)).length
+      const now = `${outbox.items.length} ${large} ${notDrafts}`
       if (now === told) return
       told = now
-      native.outbox?.(outbox.items.length, large)
+      native.outbox?.(outbox.items.length, large, notDrafts)
     }
     tell()
     const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]

@@ -1,6 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import guard from './outbox-guard.cjs'
-const { createOutboxGuard, outboxQuestion } = guard
+const { createOutboxGuard, keptUnsaid, outboxQuestion } = guard
 
 describe('leaving with messages in the Outbox', () => {
   it('goes ahead when nothing waits, without asking', () => {
@@ -146,7 +149,7 @@ describe('leaving with messages in the Outbox', () => {
     const ask = vi.fn(() => 0)
     const g = createOutboxGuard(ask)
     g.report(2)
-    expect(g.gone()).toBe(2)
+    expect(g.gone()).toEqual({ kept: 2, notKept: 0 })
     expect(g.mayLeave('quit')).toBe(true)
     expect(g.mayLeave('close')).toBe(true)
     expect(ask).not.toHaveBeenCalled()
@@ -164,7 +167,7 @@ describe('leaving with messages in the Outbox', () => {
     g.gone()
     expect(g.takeLost()).toBe(1)
     g.report(0)
-    expect(g.gone()).toBe(0)
+    expect(g.gone()).toEqual({ kept: 0, notKept: 0 })
     expect(g.lost).toBe(1)
     expect(g.takeLost()).toBe(1)
     // Sent again since: what waits now is all that is said.
@@ -219,5 +222,97 @@ describe('leaving with messages in the Outbox', () => {
     g.report(1)
     g.mayLeave('quit')
     expect(ask).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('quitting from outside, with messages in the Outbox (#494)', () => {
+  const outside = (answer, ...report) => {
+    const ask = vi.fn(() => answer)
+    const g = createOutboxGuard(ask)
+    g.report(...report)
+    g.fromOutside()
+    return { ask, g }
+  }
+
+  it('asks nothing while each is a draft, and tells how many it leaves', () => {
+    const { ask, g } = outside(0, 2)
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(g.mayLeave('close')).toBe(true)
+    expect(ask).not.toHaveBeenCalled()
+    expect(g.leftUnasked).toBe(2)
+  })
+
+  it('asks about a draft too large to save, and about a message that is no draft', () => {
+    for (const report of [[0, 1], [2, 1], [2, 0, 1]]) {
+      const { ask, g } = outside(1, ...report)
+      expect(g.mayLeave('quit')).toBe(true)
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(g.leftUnasked).toBe(0)
+    }
+  })
+
+  it('called off, the next quit is the person’s, and asks', () => {
+    const { ask, g } = outside(0, 1, 1)
+    expect(g.mayLeave('quit')).toBe(false)
+    g.report(1)
+    expect(g.mayLeave('quit')).toBe(false)
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(g.leftUnasked).toBe(0)
+  })
+
+  it('counts those of a page that died first, and those left before that no page has said yet', () => {
+    const g = createOutboxGuard(() => 0)
+    g.report(1)
+    g.gone()
+    g.fromOutside()
+    expect(g.mayLeave('quit')).toBe(true)
+    expect(g.leftUnasked).toBe(1)
+    // Not one that was no draft: it went with the page.
+    const mixed = createOutboxGuard(() => 0)
+    mixed.report(2, 0, 1)
+    expect(mixed.gone()).toEqual({ kept: 1, notKept: 1 })
+    mixed.fromOutside()
+    expect(mixed.leftUnasked).toBe(1)
+    const again = createOutboxGuard(() => 0, { before: 2 })
+    again.report(1)
+    again.fromOutside()
+    expect(again.leftUnasked).toBe(3)
+  })
+
+  it('leaves nothing to say after a quit that asked', () => {
+    const g = createOutboxGuard(() => 1)
+    g.report(2)
+    g.mayLeave('quit')
+    expect(g.leftUnasked).toBe(0)
+  })
+
+  it('says at the next start how many were left, once', () => {
+    const g = createOutboxGuard(() => 0, { before: 2 })
+    expect(g.takeLost()).toBe(2)
+    expect(g.takeLost()).toBe(0)
+  })
+
+  it('keeps the number in a file between, and nothing once it is said', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kept-'))
+    try {
+      const file = join(dir, 'kept-messages')
+      const unsaid = keptUnsaid(file)
+      expect(unsaid.get()).toBe(0)
+      unsaid.set(3)
+      expect(readFileSync(file, 'utf8')).toBe('3')
+      expect(keptUnsaid(file).get()).toBe(3)
+      unsaid.set(0)
+      expect(unsaid.get()).toBe(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('takes a file it can’t read or write for none, and says that it couldn’t', () => {
+    const logError = vi.fn()
+    const unsaid = keptUnsaid('/x', { fs: { readFileSync: () => 'two', writeFileSync: () => { throw new Error('full') } }, logError })
+    expect(unsaid.get()).toBe(0)
+    unsaid.set(1)
+    expect(logError).toHaveBeenCalledTimes(1)
   })
 })

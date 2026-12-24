@@ -13,7 +13,7 @@ import type { RowAction } from './swipe'
 import { archiveKey, Avatar, snippet, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { listRows, rowStep, shownRow } from './rows'
-import { useListMotion } from './listMotion'
+import { LEAVING, useListMotion } from './listMotion'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -307,6 +307,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       ) : (
         drawnRows
       )}
+      <div className={LEAVING} aria-hidden="true" />
       {context.menu}
     </div>
   )

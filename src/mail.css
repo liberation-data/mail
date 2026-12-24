@@ -386,6 +386,8 @@ textarea {
    text (past the unread gutter) and set apart by space, not a rule; the second section's heading has more space above. */
 .list-section-heading {
   margin: 0;
+  /* It slides with the rows: as theirs (.row). */
+  transform: translateY(0);
   padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1) calc(var(--desk-space-1) + 14px + var(--desk-space-2));
 }
 
@@ -410,7 +412,22 @@ textarea {
   /* Rows out of sight are skipped in layout and paint: a long list scrolls as smoothly as a short one. */
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
+  /* Moves nothing: a row given its first transform, or losing its last, has Chromium lay out the whole list again, so
+     one that slides (listMotion.ts) starts and ends with this. */
+  transform: translateY(0);
   border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
+}
+
+/* The rows that left, as they fade: under the others, and laid out by itself, never with every row (listMotion.ts). */
+.list-leaving {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: -1;
+  block-size: 0;
+  contain: layout size style;
+  pointer-events: none;
+  overflow-anchor: none;
 }
 
 /* Coming in, from behind the row above; or gone, under those that slide over its place (listMotion.ts). */
@@ -984,6 +1001,11 @@ textarea {
   font-size: var(--desk-text-small);
   overflow-wrap: anywhere;
   user-select: text;
+}
+
+.sender-card-saved {
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
 }
 
 .sender-card-why {
@@ -2125,31 +2147,58 @@ button.attached-open:focus-visible {
 .outbox-status.bad { color: var(--desk-bad); }
 .outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; margin-left: auto; }
 
-/* First run: no account yet. One thing to do (HIG §8). */
+/*
+ * First run's picture: the splash's (.splash-art), with the title in its sky as there, in the same ink. It goes across the
+ * small window first run shows in; in a larger one (a browser's, or signed out later) it is no wider, with its own corners.
+ */
+.first-run-picture { position: relative; flex: none; box-sizing: border-box; inline-size: 100%; max-inline-size: 760px; block-size: 200px; margin-inline: auto; overflow: hidden; user-select: none; }
+.first-run-picture img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; object-position: center 40%; }
+.first-run-picture h1 { position: absolute; inset: var(--desk-space-6) auto auto var(--desk-space-6); max-inline-size: 60%; margin: 0; color: #231a3f; font-size: var(--desk-text-hero); font-weight: 600; letter-spacing: -0.01em; line-height: 1.15; text-align: start; }
+
+/* First run: no account yet. One thing to do (HIG §8), under the picture. */
 .welcome {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  /* On a Mac, below the window's own controls, as .first-look; scrolled too. */
+  height: calc(100% - var(--desk-host-bar-height));
+  margin-block-start: var(--desk-host-bar-height);
+  overflow-y: auto;
+  color: var(--desk-ink);
+}
+.welcome .first-run-picture { block-size: min(380px, 45vh); }
+/* The ranges and the sun, with the eagle over them; in a short window, where that would put its wing over the title, the eagle. */
+@media (min-height: 720px) {
+  /* All of it in the window first run opens in: what there is to do fills the rest, with no empty band. */
+  .welcome .first-run-picture { block-size: min(475px, 56vh); }
+  .welcome .first-run-picture img { object-position: center 85%; }
+}
+.welcome-body {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--desk-space-4);
-  height: 100%;
   padding: var(--desk-space-6);
   text-align: center;
-  color: var(--desk-ink);
 }
-.welcome > svg { color: var(--desk-accent-mark); }
-.welcome h1 { margin: 0; font-size: var(--desk-text-display); }
-.welcome p { margin: 0; max-width: var(--desk-measure); }
+@media (min-width: 800px) {
+  .first-run-picture { border-radius: var(--desk-radius); }
+  .welcome { justify-content: safe center; }
+  .welcome-body { flex: none; }
+  .first-look-scroll { padding-block-start: var(--desk-space-6); }
+}
+.welcome p { margin: 0; max-width: var(--desk-measure); text-wrap: balance; }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
 /* First run's one look at the defaults: a column of settings that scrolls, and Continue always in sight under it. */
 /* On a Mac it starts below the window's own controls: with large text the column is as wide as the window, and would scroll under them. */
 .first-look { box-sizing: border-box; display: flex; flex-direction: column; height: 100%; padding-block-start: var(--desk-host-bar-height); }
 .first-look-scroll { flex: 1; min-block-size: 0; overflow-y: auto; }
-.first-look-column, .first-look-foot { box-sizing: border-box; inline-size: 100%; max-inline-size: calc(36rem * var(--desk-text-scale)); margin-inline: auto; padding-inline: var(--desk-space-5); }
-.first-look-column { display: flex; flex-direction: column; gap: var(--desk-space-5); padding-block: var(--desk-space-7) var(--desk-space-5); }
-.first-look h1, .first-look p { margin: 0; }
+.first-look-column, .first-look-foot { box-sizing: border-box; inline-size: 100%; max-inline-size: 760px; margin-inline: auto; padding-inline: var(--desk-space-6); }
+.first-look-column { display: flex; flex-direction: column; gap: var(--desk-space-4); padding-block: var(--desk-space-5); }
+.first-look p { margin: 0; }
 .first-look-column > p { max-inline-size: var(--desk-measure); }
-.first-look h1 { font-size: var(--desk-text-display); margin-block-end: calc(-1 * var(--desk-space-3)); }
 .first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
@@ -2389,7 +2438,7 @@ button.attached-open:focus-visible {
 
 @media (forced-colors: active) {
   .splash-own-edge { outline: 1px solid CanvasText; outline-offset: -1px; }
-  .splash-title { color: CanvasText; background: Canvas; padding: 4px 8px; }
+  .splash-title, .first-run-picture h1 { color: CanvasText; background: Canvas; padding: 4px 8px; }
   .splash-footer, .splash-failed { background: Canvas; color: CanvasText; border-top: 1px solid CanvasText; }
   .splash-progress::before { background: Highlight; }
 }
