@@ -24,7 +24,7 @@ const { ORIGIN, PRIVILEGES, SCHEME, appHandler, guardWindow, ownPage } = require
 const { menuTemplate, offMacKey, opensChooser, pageItems, rebuildsBar, runKey, showsSublabels, windowTitle } = require('./native-menus.cjs');
 const svc = require('./service.cjs');
 const classArchive = require('./class-archive.cjs');
-const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar } = require('./start-up.cjs');
+const { SPLASH_FADE_MS, SPLASH_PAGE, TRY_AGAIN_MS, askGoneOn, bringForward, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage, splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar } = require('./start-up.cjs');
 const spellcheck = require('./spellcheck.cjs');
 
 const isDev = process.env.ELECTRON_DEV === '1';
@@ -96,6 +96,8 @@ let quitting = false;
 let mainWindow = null;
 /** Mail's window has shown (handOver): its own, as isVisible() is false again once it is minimized or hidden. */
 let mainHandOver = null;
+/** How first run sizes it (start-up.cjs firstRunWindow). */
+let mainFirstRun = null;
 /** Mail's window has shown, minimized or hidden since too (start-up.cjs shownPage): not while hidden, painting. */
 const mainShown = () => !!shownPage(mainWindow, mainHandOver?.shown);
 /** Mail's page: whether it is there, or died and is loaded again (page-life.cjs); made with its window. */
@@ -482,9 +484,12 @@ async function fadeSplash(win) {
   }
 }
 
+/** Mail's window when it doesn't fill the screen. */
+const USUAL_SIZE = { width: 1280, height: 820 };
+
 /**
- * Mail's window, on url: made hidden, with the page loading in it, shown once it has painted, maximized; then the
- * splash, if there is one, fades out and closes (handOver). Never an empty frame first.
+ * Mail's window, on url: made hidden, with the page loading in it, shown once it has painted, maximized (at first run,
+ * small: firstRunWindow); then the splash, if there is one, fades out and closes (handOver). Never an empty frame first.
  */
 function createWindow(url) {
   const win = new BrowserWindow({
@@ -493,8 +498,7 @@ function createWindow(url) {
     // The page names the window for what it shows (Desk's useDocumentTitle); until it has, the app's name.
     title: 'Liberation Mail',
     icon: ICON,
-    width: 1280,
-    height: 820,
+    ...USUAL_SIZE,
     minWidth: 760,
     minHeight: 480,
     ...windowBar(process.platform),
@@ -510,6 +514,7 @@ function createWindow(url) {
   });
   mainWindow = win;
   mainHandOver = null;
+  mainFirstRun = firstRunWindow(win, { area: () => screen.getDisplayMatching(win.getBounds()).workArea, usual: USUAL_SIZE, shown: mainShown, background });
   outboxGuard.reset();
   const life = createPageLife({
     load: () => win.loadURL(page),
@@ -599,6 +604,7 @@ function createWindow(url) {
 
   mainHandOver = handOver(win, {
     background,
+    maximize: () => !mainFirstRun.small,
     closeSplash: () => splash?.close(),
     shown: () => {
       timings.windowShown ??= Math.round(performance.now());
@@ -788,6 +794,11 @@ ipcMain.on('mail:window', (event, act) => {
   if (act === 'minimize') win.minimize();
   else if (act === 'zoom') win.isMaximized() ? win.unmaximize() : win.maximize();
   else if (act === 'close') win.close();
+});
+// Whether first run shows, which the window is small for. Asked with an answer awaited, so it is known before the page paints.
+ipcMain.on('mail:first-run', (event, first) => {
+  event.returnValue = null;
+  if (fromPage(event) && BrowserWindow.fromWebContents(event.sender) === mainWindow) mainFirstRun?.told(first === true);
 });
 ipcMain.on('mail:window-state', event => {
   const win = BrowserWindow.fromWebContents(event.sender);

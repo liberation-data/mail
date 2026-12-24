@@ -52,6 +52,31 @@ describe('the first look at what Mail does by default', () => {
   const mail = () => screen.findByRole('navigation', { name: 'Mailboxes' })
   const on = (el: HTMLElement) => el.getAttribute('aria-checked') ?? String((el as HTMLInputElement).checked)
 
+  it('has the app’s window small from before the page is drawn until Continue, and never once it was seen (#507)', async () => {
+    const told: boolean[] = []
+    Object.assign(globalThis, { mailNative: { firstRun: (first: boolean) => void told.push(first) } })
+    await import('./app')
+    expect(told).toEqual([true])
+    await start()
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    expect(told.at(-1)).toBe(false)
+    cleanup()
+    vi.resetModules()
+    told.length = 0
+    await start()
+    await mail()
+    expect(told).toEqual([false])
+  })
+
+  it('has it small while no one has signed in yet, too', async () => {
+    const told: boolean[] = []
+    Object.assign(globalThis, { mailNative: { firstRun: (first: boolean) => void told.push(first) } })
+    accounts = []
+    await start()
+    await screen.findByRole('heading', { name: 'Welcome to Liberation Mail' })
+    expect(told).not.toContain(false)
+  })
+
   it('is shown once to someone who had accounts before it, each line as it is set; Continue goes on to the mail, for good', async () => {
     await start()
     await screen.findByRole('heading', { name: TITLE })

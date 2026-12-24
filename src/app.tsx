@@ -52,7 +52,7 @@ import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
-import { FirstLook, firstLookToCome, useFirstLook } from './firstLook'
+import { FirstLook, firstLookToCome, sizeWindow, useFirstLook } from './firstLook'
 import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, ServicePictureLookups } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
@@ -623,6 +623,7 @@ const APP: DeskApp = {
 }
 
 desk.open('mail')
+if (SOURCE === 'service') sizeWindow()
 
 export function App() {
   const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])
