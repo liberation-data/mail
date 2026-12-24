@@ -350,24 +350,38 @@ describe('a swipe meant soon after is a swipe', () => {
     expect(firstMove(events, 'b', second.at)).toBeLessThanOrEqual(second.at + RAMP)
   })
 
-  it('a second swipe begun while the row sent away is still leaving (a fast one, on a Mac trackpad too) sends the next away', () => {
-    // A Mac trackpad's momentum slows at the rate mousetouch's does. Before, the new swipe took the leaving row, and
-    // all of it was lost (#220).
-    for (let gap = 70; gap <= 200; gap += 10) {
+  // The first's glide is let go, and its row sent away, about 40 ms after the lift (LIFT), so a second begun 190 ms after
+  // the lift begins 150 ms after the commit (swipe.tsx, REACT_MS): as soon as a person can see the row go.
+  it('a second swipe begun as soon as the row sent away can be seen to go (a fast one, on a Mac trackpad too) sends the next away', () => {
+    // A Mac trackpad's momentum slows at the rate mousetouch's does. Before, a new swipe recognised while the row was
+    // still leaving took the leaving row, and all of it was lost (#220).
+    for (let gap = 190; gap <= 300; gap += 10) {
       const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
       expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: ['Trash a', 'Trash b'] })
       cleanup()
     }
   })
 
-  it('a second swipe begun just after the first sent its row away, the row still there (a Trash that failed, a Flag), swipes it again', () => {
-    // The glide that sent it was let go a step before: what was left of it must not swallow the new swipe.
-    for (let gap = 70; gap <= 200; gap += 10) {
+  it('...but one begun before (the same push, the fingers lifted and back at once) moves no other row (#497)', () => {
+    // As recorded on a busy machine (capture 55, swipeReplay.dom.test.tsx): the row barely moved, so the fingers swiped
+    // again at once, and the commit came as they did.
+    for (let gap = 70; gap <= 180; gap += 10) {
       const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
-      expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 }), { stays: true }).done }).toEqual({ gap, done: ['Trash a', 'Trash a'] })
+      const ran = play(wheel([FULL, second], MOUSETOUCH, { skip: 0 }))
+      expect({ gap, done: ran.done, b: ran.moved.b }).toEqual({ gap, done: ['Trash a'], b: 0 })
+      cleanup()
+    }
+  })
+
+  it('a second swipe begun once the first’s row could be seen to stay (a Trash that failed, a Flag) swipes it again; one begun before doesn’t', () => {
+    // The glide that sent it was let go a step before: what was left of it must not swallow the new swipe.
+    for (let gap = 70; gap <= 300; gap += 10) {
+      const second: Touch = { at: LIFT + gap, speed: 2, hold: 400 }
+      const twice = gap >= 190
+      expect({ gap, done: play(wheel([FULL, second], MOUSETOUCH, { skip: 0 }), { stays: true }).done }).toEqual({ gap, done: twice ? ['Trash a', 'Trash a'] : ['Trash a'] })
       cleanup()
       const flags = [{ ...FULL, speed: -2 }, { ...second, speed: -2 }]
-      expect({ gap, done: play(wheel(flags, MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: ['Flag a', 'Flag a'] })
+      expect({ gap, done: play(wheel(flags, MOUSETOUCH, { skip: 0 })).done }).toEqual({ gap, done: twice ? ['Flag a', 'Flag a'] : ['Flag a'] })
       cleanup()
     }
   })
