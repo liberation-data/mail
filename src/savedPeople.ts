@@ -17,7 +17,6 @@ export interface SavedPerson {
 const FRESH_MS = 60_000
 
 let people: readonly SavedPerson[] = []
-let byAddress = new Map<string, SavedPerson>()
 /** The answer `people` was made from: the same again changes nothing. */
 let answer = ''
 let askedAt = -Infinity
@@ -32,14 +31,23 @@ const subscribe = (l: () => void) => {
 /** Everyone in the address books, as last read; the same list until that changes. */
 export const savedPeople = (): readonly SavedPerson[] => people
 
-/** Who has [address] in the address books. Where several do (a family), the first, as when it is suggested (ContactBook.kt). */
-export const savedAt = (address: string): SavedPerson | undefined => byAddress.get(address.toLowerCase())
+const held = new WeakMap<readonly SavedPerson[], ReadonlyMap<string, SavedPerson>>()
+/** Who of [people] has each address, made once for a list. Where several do (a family), the first, as when it is suggested (ContactBook.kt). */
+export function holdersOf(people: readonly SavedPerson[]): ReadonlyMap<string, SavedPerson> {
+  let holders = held.get(people) as Map<string, SavedPerson> | undefined
+  if (!holders) {
+    held.set(people, (holders = new Map()))
+    for (const p of people) for (const a of p.addresses) if (!holders.has(a)) holders.set(a, p)
+  }
+  return holders
+}
+
+/** Who has [address] in the address books. */
+export const savedAt = (address: string): SavedPerson | undefined => holdersOf(people).get(address.toLowerCase())
 
 /** Puts [next] in place of what is held; for tests too. */
 export function setSavedPeople(next: readonly SavedPerson[]) {
   people = next
-  byAddress = new Map()
-  for (const p of next) for (const a of p.addresses) if (!byAddress.has(a)) byAddress.set(a, p)
   listeners.forEach(l => l())
 }
 
@@ -69,11 +77,11 @@ export async function readSavedPeople(fetcher: typeof fetch = fetch, now = Date.
   }
 }
 
-/** The people in the address books, asked for while they are [needed], and shown again as they come. */
-export function useSavedPeople(needed: boolean): readonly SavedPerson[] {
+/** The people in the address books, asked for while they are [needed], and again with each new [use] of them, and shown again as they come. */
+export function useSavedPeople(needed: boolean, use = ''): readonly SavedPerson[] {
   const times = useSyncExternalStore(subscribe, () => forgotten, () => forgotten)
   useEffect(() => {
     if (needed) void readSavedPeople()
-  }, [needed, times])
+  }, [needed, times, use])
   return useSyncExternalStore(subscribe, savedPeople, savedPeople)
 }

@@ -96,12 +96,20 @@ describe('understand', () => {
       expect(understand('from dad', family).from).toEqual({ label: 'Dad', ids: ['tess', 'dad@work.example'] })
     })
 
-    it('puts the address book’s first, as a search takes only so many', () => {
-      expect(understand('from northwind', [{ name: 'Northwind Bakery', also: [], addresses: ['bread@example.org'] }]).from?.ids).toEqual(['bread@example.org', 'noah', 'priya'])
+    it('puts those not met in the mail last, as a search takes only so many', () => {
+      expect(understand('from northwind', [{ name: 'Northwind Bakery', also: [], addresses: ['bread@example.org', 'kai@trailclub.example'] }]).from?.ids).toEqual(['kai', 'noah', 'priya', 'bread@example.org'])
+    })
+
+    it('takes a small word after a name for the rest of the search, not a surname', () => {
+      for (const [q, other] of [['from zelda in may', 'Zelda Ingram'], ['from zelda with photos', 'Zelda Withers'], ['from zelda on holiday', 'Zelda Onslow'], ['from zelda new photos', 'Zelda Newton']] as const) expect([q, only(q, ['Zelda Kay'], [other]).from?.ids]).toEqual([q, ['p0@example.org', 'p1@example.org']])
+      expect(only('from zelda in may', ['Zelda Kay']).since?.label).toBe('May')
+      expect(only('from will', ['Will Berg'], ['Willow']).from?.label).toBe('Will Berg')
     })
 
     it('writes the words typed with capitals, accents or not', () => {
       expect(only('from müller', ['Ann Müller'], ['Bo Müller']).from?.label).toBe('Müller')
+      expect(only("from o'neil", ['Ann O’Neil'], ['Bo O’Neil']).from?.label).toBe("O'Neil")
+      expect(only("from mary's", ['St. Mary’s Clinic'], ['Mary’s Bakery']).from?.label).toBe("Mary's")
     })
 
     it('says several by the word typed', () => {

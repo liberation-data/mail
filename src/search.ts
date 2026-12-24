@@ -2,6 +2,7 @@ import { currentTime, knownPeople, ME, ownAddresses } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { folded, startOf, wordsOf } from './folded'
 import { plainPreview } from './plainPreview'
+import { holdersOf } from './savedPeople'
 import type { SavedPerson } from './savedPeople'
 import { latest, newestFirst } from './store'
 
@@ -71,9 +72,12 @@ const plain = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : folde
 /** Words after "from" that say when, or nothing of who: never the start of a name in an address book ("from last week", LastPass). */
 const NOT_NAMES = new Set(['this', 'last', 'past', 'today', 'yesterday', 'the', 'a', 'an', 'my'])
 
-/** Whether each of [words] starts a word of [name], both plain; a month's name only as a whole word: "from march" isn't Marchetti. */
+/** Words that may as well be the rest of the search: "from march", "from zelda in may", "from zelda new photos". */
+const isSmall = (word: string) => MONTHS.includes(word) || STOP.has(word) || word === 'new'
+
+/** Whether each of [words] starts a word of [name], both plain; a small word ([isSmall]) only as a whole one: "from march" isn't Marchetti. */
 const named = (name: string, words: readonly string[]) =>
-  words.every(w => (MONTHS.includes(w) ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : startOf(name, w) >= 0))
+  words.every(w => (isSmall(w) ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : startOf(name, w) >= 0))
 
 /**
  * Who "from <typed>" names: everyone [saved], in the person's address books, by what they are called there, and everyone the
@@ -87,16 +91,18 @@ function sendersNamed(typed: string, saved: readonly SavedPerson[]): Filters['fr
   const heard = knownPeople().filter(p => [p.name, p.org ?? '', p.role ?? '', p.email].some(s => plain(s).includes(w)))
   // Named by the mail alone: their other addresses too, but where several share one (a family), the first's only, as savedAt.
   const covered = new Set(cards.flatMap(p => p.addresses))
+  const holders = holdersOf(saved)
   for (const { email } of heard) {
-    const card = covered.has(email.toLowerCase()) ? undefined : saved.find(p => p.addresses.includes(email.toLowerCase()))
+    const card = covered.has(email.toLowerCase()) ? undefined : holders.get(email.toLowerCase())
     if (!card) continue
     cards.push(card)
     for (const a of card.addresses) covered.add(a)
   }
   const theirs = [...covered].filter(a => !ownAddresses().has(a))
-  // Real mail's people are their addresses; the made-up ones have an id. The address book's first: a search takes only so many.
+  // Real mail's people are their addresses; the made-up ones have an id. Those not met in the mail last: a search takes only so many.
   const known = new Map(theirs.length ? knownPeople().map(p => [p.email.toLowerCase(), p.id]) : [])
-  const ids = [...new Set([...theirs.map(a => known.get(a) ?? a), ...heard.map(p => p.id)])]
+  const met = theirs.flatMap(a => known.get(a) ?? [])
+  const ids = [...new Set([...met, ...heard.map(p => p.id), ...theirs.filter(a => !known.has(a))])]
   if (!ids.length) return null
   // One person is said by their name, the one in the address book if they are there; several by what was typed.
   const names = [...new Set(cards.map(p => p.name)), ...heard.filter(p => !covered.has(p.email.toLowerCase())).map(p => p.name)]
@@ -184,7 +190,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 /** Whether a time is in a since filter's span. */
 export const inSpan = (t: Date, since: NonNullable<Filters['since']>) => t >= since.at && (!since.until || t < since.until)
 
-const titleCase = (s: string) => s.replace(/(?<![\p{L}\p{M}\p{N}'])\p{L}/gu, c => c.toUpperCase())
+/** Each word with a capital, and O'Neil's second, but not Mary's s. */
+const titleCase = (s: string) => s.replace(/(?<![\p{L}\p{M}\p{N}])\p{L}(?!(?<='.)(?!\p{L}))/gu, c => c.toUpperCase())
 
 /**
  * A rough singular: bikes → bike, holidays → holiday, retries → retry. Keys into NEAR. Short words keep their
