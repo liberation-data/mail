@@ -127,6 +127,25 @@ describe('a field in Settings goes with the focus in it', () => {
     }
   })
 
+  it('Your name, opened again while it is being saved, then refused: shows the name kept, and saves nothing as it is left', async () => {
+    one = 'Grace'
+    await open()
+    refuse = true
+    let answer = () => {}
+    slow = new Promise(done => (answer = done))
+    type('Your name', 'Ada')
+    await close()
+    await gone()
+    await waitFor(() => expect(puts).toHaveLength(1))
+    act(() => openAccounts())
+    const field = await screen.findByLabelText<HTMLInputElement>('Your name')
+    expect(field.value).toBe('Ada')
+    await act(async () => answer())
+    await waitFor(() => expect(field.value).toBe('Grace'))
+    fireEvent.blur(field)
+    expect(puts).toHaveLength(1)
+  })
+
   it('as it was, or left first: nothing more is saved', async () => {
     await open()
     type('Your name', 'Ada')
@@ -255,8 +274,9 @@ describe('a field in Settings goes with the focus in it', () => {
     type(label, before)
     await close()
     await gone()
-    expect(puts.map(p => p.body)).toEqual([expect.anything(), body])
+    // At once, or, for one of the service's settings, once the save going is answered (serviceSetting.ts).
     await answer()
+    await waitFor(() => expect(puts.map(p => p.body)).toEqual([expect.anything(), body]))
   })
 
   it('a save another has since replaced says nothing of how it went', async () => {

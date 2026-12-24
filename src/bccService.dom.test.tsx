@@ -67,6 +67,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   beforeEach(() => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
+    localStorage.setItem('mail.firstLook', 'seen')
     bcc = { people: [{ email: 'boss@example.com', name: 'Boss' }] }
     opened = { same: true, changed: false, latest: null }
     sent = { sent: false, message: null }

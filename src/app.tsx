@@ -11,7 +11,6 @@ import {
   DeskShell,
   MenuBar,
   RadioGroup,
-  SoundsToggle,
   menuAction,
   menuCommand,
   menuSeparator,
@@ -33,17 +32,17 @@ import { Compose, PersonPage } from './others'
 import { setChangeOpener } from './invites'
 import { changedBy, changeRoute, INVITE_ROUTE, inviteRoute, NewInvitation } from './newInvite'
 import { QuickLook, quickLookTitle } from './quickLook'
-import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
+import { DOWNLOAD_CHOICES, setDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups, TO_INBOX_KEY } from './ui'
+import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
-import { signedIn, useAccounts, usePreferences } from './accounts'
+import { signedIn, useAccounts, usePreferences, watchPreferences } from './accounts'
 import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
@@ -51,8 +50,10 @@ import { saveFields } from './keptField'
 import { ServiceModelsSettings } from './modelsView'
 import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
-import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
-import { playSound, sounds } from './sounds'
+import { setNewestFirst, useNewestFirst } from './readingPrefs'
+import { playSound } from './sounds'
+import { FirstLook, firstLookToCome, useFirstLook } from './firstLook'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, ServicePictureLookups } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
@@ -195,10 +196,17 @@ function title(id: string): string {
   }
 }
 
-/** The mail; or, with real mail and no account signed in, the first-run sign-in. */
+/** The mail; or, with real mail, the first-run sign-in while no account is signed in, then once what Mail does by default. */
 function MailOrWelcome() {
   const accounts = useAccounts()
-  if (accounts && !signedIn(accounts)) return <Welcome />
+  const look = useFirstLook()
+  const nobody = Boolean(accounts && !signedIn(accounts))
+  useEffect(() => {
+    if (nobody) firstLookToCome()
+  }, [nobody])
+  if (nobody) return <Welcome />
+  // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
+  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
   return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 
@@ -492,79 +500,28 @@ function Downloads({ value, onChange, error }: { readonly value: DownloadChoice;
   )
 }
 
+// The pictures in the lists follow the choice at once, and go back with it when it is refused, Settings open or not.
+watchPreferences(({ downloadAttachments }) => {
+  if (downloadAttachments) setDownloadChoice(downloadAttachments)
+})
+
 /** The real choice, kept by the Mail service, which fetches the files. */
 function ServiceDownloads() {
   const [prefs, save] = usePreferences()
-  const shown = useDownloadChoice()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.downloadAttachments
-  useEffect(() => {
-    if (kept) setDownloadChoice(kept)
-  }, [kept])
   // A service from before the setting has none to change.
   if (!prefs || !kept) return null
-  return (
-    <Downloads
-      value={shown}
-      error={error}
-      onChange={v => {
-        setDownloadChoice(v)
-        void save({ downloadAttachments: v }).then(e => {
-          setError(e)
-          if (e) setDownloadChoice(kept)
-        })
-      }}
-    />
-  )
+  return <Downloads value={kept} error={error} onChange={v => void save({ downloadAttachments: v }).then(setError)} />
 }
-
-/** What Look up sender pictures does, said under the switch. */
-const PICTURE_LOOKUPS_HELP =
-  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved logos.'
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
-  const loadImages = useLoadImages()
   return (
     <div className="settings-rows">
-      <Toggle
-        checked={loadImages}
-        onChange={setLoadImages}
-        label="Load pictures from the web"
-        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
-      />
+      <LoadPictures />
       {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
     </div>
-  )
-}
-
-/** The real switch, kept by the Mail service, which does the lookups. */
-function ServicePictureLookups() {
-  const [prefs, save] = usePreferences()
-  const [error, setError] = useState<string | null>(null)
-  const kept = prefs?.pictureLookups
-  useEffect(() => {
-    if (kept !== undefined) setPictureLookups(kept)
-  }, [kept])
-  // A service from before the setting has none to change.
-  if (!prefs || kept === undefined) return null
-  return (
-    <>
-      <Toggle
-        checked={kept}
-        onChange={(on: boolean) => {
-          // Turned off, the avatars stop drawing pictures at once: none is asked for, even of the service, from then on.
-          setPictureLookups(on)
-          void save({ pictureLookups: on }).then(e => {
-            setError(e)
-            if (e) setPictureLookups(kept)
-          })
-        }}
-        label="Look up sender pictures"
-        description={PICTURE_LOOKUPS_HELP}
-      />
-      {error && <p className="signin-status bad" role="alert">{error}</p>}
-    </>
   )
 }
 
@@ -585,11 +542,7 @@ function QuietSettings() {
 function SoundsSettings() {
   return (
     <div className="settings-rows">
-      <SoundsToggle
-        fx={sounds}
-        label="Play sounds for new and sent mail"
-        description="One when new mail reaches the Inbox, another when a message you sent has gone. Mail in Quiet makes no sound."
-      />
+      <MailSounds />
     </div>
   )
 }

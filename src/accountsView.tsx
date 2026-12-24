@@ -666,7 +666,9 @@ function OneNameSetting({ preferences: [prefs, save] }: { readonly preferences: 
 }
 
 function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly save: PreferencesState[1] }) {
-  const [name, setName] = useState(prefs.name ?? '')
+  // Until something is typed it is the name kept, which may yet change: the last save refused, or an answer still to come.
+  const [own, setOwn] = useState<string | null>(null)
+  const name = own ?? prefs.name ?? ''
   const { error, field, typed } = useKeptField(again => {
     const change = nameChange(prefs.name, name, again)
     return change === null ? null : save({ name: change || null })
@@ -680,7 +682,7 @@ function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly s
         error={error ?? undefined}
         onChange={e => {
           typed()
-          setName(e.target.value)
+          setOwn(e.target.value)
         }}
         {...field}
       />
@@ -689,7 +691,7 @@ function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly s
 }
 
 /** People from this computer's own address books, suggested for every account; nothing where it has none. */
-function ComputerContactsSetting() {
+export function ComputerContactsSetting() {
   const [contacts, turn] = useComputerContacts()
   const [error, setError] = useState<string | null>(null)
   if (!contacts) return null
