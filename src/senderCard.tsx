@@ -5,6 +5,7 @@ import { Button, Popover, useDesk } from '@liberation-data/desk/react'
 import { knownPeople, ME, peopleChanged, person, subscribePeople } from './data'
 import type { Message } from './data'
 import { Icon } from './icons'
+import { savedAt, useSavedPeople } from './savedPeople'
 import { brandsOf, domainsOf, nameClaim, needsHistory, shownName, showsAddress } from './senderCheck'
 import type { Brands, Claim } from './senderCheck'
 import { earlierMail } from './source'
@@ -150,6 +151,8 @@ function Card({ id, name, picture, actions, claim, close }: {
 }) {
   const p = person(id)
   const address = p.email
+  useSavedPeople(true)
+  const own = savedName(name, address)
   const desk = useDesk()
   const addressText = useRef<HTMLParagraphElement>(null)
   const [copied, setCopied] = useState<'idle' | 'copied' | 'select'>('idle')
@@ -177,6 +180,7 @@ function Card({ id, name, picture, actions, claim, close }: {
         <div>
           <p className="sender-card-name">{name}</p>
           <p className="sender-card-address" ref={addressText}>{shownName(address) || 'No address'}</p>
+          {own && <p className="sender-card-saved">In your contacts as {own}</p>}
         </div>
       </div>
       {claim && <p className="sender-card-why">{why(claim, shownName(address))}</p>}
@@ -193,6 +197,12 @@ function Card({ id, name, picture, actions, claim, close }: {
       </span>
     </>
   )
+}
+
+/** What the person calls whoever has [address] in their address book (#499), when it isn't the [name] shown already; null: that, or no one. */
+export function savedName(name: string, address: string): string | null {
+  const saved = shownName(savedAt(address)?.name ?? '').trim()
+  return saved && saved.toLowerCase() !== name.trim().toLowerCase() ? saved : null
 }
 
 /** Why the address shows beside the name, in a sentence for the card. */

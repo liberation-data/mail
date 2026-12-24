@@ -40,6 +40,9 @@ data class Contact(
  */
 data class Suggestion(val name: String?, val email: String, val saved: Boolean = false, val foundBy: String? = null)
 
+/** Someone in the person's address book, as they are called there, with [also] what else they are found by, and all of their addresses. */
+data class SavedPerson(val name: String, val also: List<String>, val addresses: List<String>)
+
 /** [sources], as one: where two know an address, the first's names come first and what they know of it adds up. */
 class ContactBook(private val sources: List<ContactSource>) {
     /** An address, with [of], all that the sources know of it. */
@@ -116,6 +119,11 @@ class ContactBook(private val sources: List<ContactSource>) {
             .take(limit).map { it.who }.toList()
         return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[it] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
     }
+
+    /** Everyone in an address book of [accounts] who has a name and an address there, each card once however many books hold it (#499). */
+    fun saved(accounts: Set<String>): List<SavedPerson> =
+        sources.flatMap { it.people(accounts) }.filter { it.saved && it.names.isNotEmpty() && it.addresses.isNotEmpty() }
+            .map { SavedPerson(it.names.first(), (it.names.drop(1) + it.aliases).distinct(), it.addresses) }.distinct()
 
     companion object {
         /** As many as are read at a glance. */

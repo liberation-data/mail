@@ -1003,6 +1003,11 @@ textarea {
   user-select: text;
 }
 
+.sender-card-saved {
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
+}
+
 .sender-card-why {
   margin: 0;
   padding: var(--desk-space-2) var(--desk-space-3);

@@ -1,6 +1,7 @@
-import { currentTime, knownPeople, ME, ownAddresses, person } from './data'
+import { currentTime, knownPeople, ME, ownAddresses } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { plainPreview } from './plainPreview'
+import type { SavedPerson } from './savedPeople'
 import { latest, newestFirst } from './store'
 
 /*
@@ -63,8 +64,37 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
 
-/** Plain words → filters. Whatever no rule takes is left as topic words. Stands in for Qwen3 4B (the address rule stays). */
-export function understand(query: string): Filters {
+/** [s] with no case or accents, as names are compared: "from zoe" finds Zoë. */
+const plain = (s: string) => s.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
+
+/** Whether [words] start a word of [name], both plain: "lin" and "ada lin" of "ada lindqvist", not "vist". */
+const startsWord = (name: string, words: string) => ` ${name.replace(/[^\p{L}\p{N}'&.-]+/gu, ' ')}`.includes(` ${words}`)
+
+/**
+ * Who "from <words>" names: everyone the mail is from whose name, work or address holds them, and everyone [saved], in the
+ * person's address books, by what they are called there. Whoever is in the address books is all of their addresses, so
+ * mail from any of them is found (#499). Null: no one.
+ */
+function sendersNamed(words: string, saved: readonly SavedPerson[]): Filters['from'] | null {
+  const w = plain(words)
+  const heard = knownPeople().filter(p => [p.name, p.org ?? '', p.role ?? '', p.email].some(s => plain(s).includes(w)))
+  const emails = new Set(heard.map(p => p.email.toLowerCase()))
+  const cards = saved.filter(p => [p.name, ...p.also].some(s => startsWord(plain(s), w)) || p.addresses.some(a => emails.has(a)))
+  const theirs = new Set(cards.flatMap(p => p.addresses).filter(a => !ownAddresses().has(a)))
+  // Real mail's people are their addresses; the made-up ones have an id.
+  const known = new Map(cards.length ? knownPeople().map(p => [p.email.toLowerCase(), p.id]) : [])
+  const ids = [...new Set([...heard.map(p => p.id), ...[...theirs].map(a => known.get(a) ?? a)])]
+  if (!ids.length) return null
+  // One person is said by their name, the one in the address book if they are there; several by what was typed.
+  const names = [...new Set(cards.map(p => p.name)), ...heard.filter(p => !theirs.has(p.email.toLowerCase())).map(p => p.name)]
+  return { label: names.length === 1 ? names[0]! : titleCase(words), ids }
+}
+
+/**
+ * Plain words → filters. Whatever no rule takes is left as topic words. Stands in for Qwen3 4B (the address rule stays).
+ * [saved]: who is in the person's address books.
+ */
+export function understand(query: string, saved: readonly SavedPerson[] = []): Filters {
   let from: Filters['from']
   // "from:ada@example.org" (as Show mail from this sender writes it) or "from ada@example.org": that address
   // exactly, taken before the full stops in it are read as punctuation.
@@ -85,17 +115,16 @@ export function understand(query: string): Filters {
   // "from me": the mail you sent, not a name with "me" in it (James).
   if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
-  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([a-z&'.-]+(?: [a-z&'.-]+)?)/)
+  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'.-]+(?: [\p{L}\p{M}&'.-]+)?)/u)
   if (f) {
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").
     for (const w of [words.join(' '), words[0]!]) {
-      const ids = knownPeople().filter(p => [p.name, p.org ?? '', p.role ?? '', p.email].some(s => s.toLowerCase().includes(w))).map(p => p.id)
-      if (ids.length) {
+      const named = sendersNamed(w, saved)
+      if (named) {
         // Only the sender's words go; a second word stays where it was, so "from tess this week" still reads "this week".
         q = q.replace(f[0], ` ${w === words.join(' ') ? '' : words.slice(1).join(' ')}`)
-        const only = ids.length === 1 ? person(ids[0]!) : undefined
-        from = { label: only ? only.name : titleCase(w), ids }
+        from = named
         break
       }
     }

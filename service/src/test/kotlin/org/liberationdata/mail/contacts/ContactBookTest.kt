@@ -162,4 +162,15 @@ class ContactBookTest {
         val read = org.liberationdata.mail.gmail.Addresses.parse("""Dr. Ada O'Brien-Lee <a@example.org>, "Lindqvist, Ada \"Ace\"" <b@example.org>, "Zoë" <z@example.org>, c@example.org, "Ada, \"x\" <L>; (=:" <d@example.org>, """)
         assertEquals(listOf("Dr. Ada O'Brien-Lee" to "a@example.org", "Lindqvist, Ada \"Ace\"" to "b@example.org", "Zoë" to "z@example.org", null to "c@example.org", "Ada, \"x\" <L>, (=:" to "d@example.org"), read.map { it.name to it.email })
     }
+
+    @Test
+    fun `everyone in an address book, by their name there and all their addresses, once - not who is only in the mail`() {
+        val grace = Contact(listOf("Grace Hopper", "Amazing Grace"), listOf("grace@example.net", "grace@navy.example"), aliases = listOf("Gran", "Navy"), saved = true)
+        val book = ContactBook(listOf(
+            source(grace, Contact(emptyList(), listOf("no.name@example.org"), saved = true), Contact(listOf("No Address"), emptyList(), saved = true)),
+            source(grace),
+            source(who("Grace H", "grace@example.net"), who("Ann", "ann@example.org")),
+        ))
+        assertEquals(listOf(SavedPerson("Grace Hopper", listOf("Amazing Grace", "Gran", "Navy"), listOf("grace@example.net", "grace@navy.example"))), book.saved(all))
+    }
 }

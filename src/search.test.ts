@@ -57,6 +57,34 @@ describe('understand', () => {
     expect(search(THREADS, understand('from:tess@harbourside.example')).map(h => h.thread.id)).toContain('t-banksia')
   })
 
+  describe('with who is in the person’s address books (#499)', () => {
+    const saved = [
+      { name: 'Teresa Calder', also: ['Mum'], addresses: ['tess@harbourside.example', 'tess@home.example'] },
+      { name: 'Zoë Ångström', also: ['Fjord Tools'], addresses: ['zoe@example.org'] },
+      { name: 'Zoltan Berg', also: ['Fjord Tools'], addresses: ['zoltan@example.org'] },
+    ]
+    const from = (q: string) => understand(q, saved).from
+
+    it('finds all of someone’s addresses, by their name in the mail or in the address book, or what else they are called', () => {
+      for (const q of ['from tess', 'from teresa', 'from teresa calder', 'from mum', 'from my mum']) expect(from(q)).toEqual({ label: 'Teresa Calder', ids: ['tess', 'tess@home.example'] })
+      expect(understand('from mum about rent', saved).topic).toEqual(['rent'])
+      expect(search(THREADS, understand('from mum', saved)).map(h => h.thread.id)).toContain('t-banksia')
+    })
+
+    it('finds a name with or without its accents, by the start of a word of it', () => {
+      for (const q of ['from zoë', 'from zoe', 'from ZOË Ångström', 'from angstrom', 'from zo\u0065\u0308']) expect(from(q)).toEqual({ label: 'Zoë Ångström', ids: ['zoe@example.org'] })
+      expect(from('from strom')).toBeUndefined()
+    })
+
+    it('says several by the word typed', () => {
+      expect(from('from fjord tools')).toEqual({ label: 'Fjord Tools', ids: ['zoe@example.org', 'zoltan@example.org'] })
+    })
+
+    it('keeps to the one address when that is what is asked for', () => {
+      expect(from('from:tess@harbourside.example')?.ids).toEqual(['tess'])
+    })
+  })
+
   it('puts back an unknown sender as topic words', () => {
     expect(understand('from zebra').from).toBeUndefined()
     expect(understand('from zebra').topic).toEqual(['zebra'])
