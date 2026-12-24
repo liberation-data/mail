@@ -108,6 +108,16 @@ const SPENT_MAX_MS = 2500 // ...or once this long has gone by since: no glide la
  * pause (REST_MS); a later stroke, after the fingers lift and the glide slows again, starts afresh.
  */
 const REACT_MS = 150
+/**
+ * And none at all within FLOOR_MS of the commit itself, on the wheel's clock, whatever the stroke's start says: a lost or
+ * merged step can read as the slowest yet and restart the stroke (`from`) mid-push, past REACT_MS (#506, capture 55 in
+ * the real window). In every recording the soonest stroke after a commit began 657 ms after it (capture 2; 525 ms at
+ * the stress run's fastest hand, 1.25 times), and the soonest that meant a commit 695 ms. In the real window, capture
+ * 55's push restarted so rose 245 ms after the commit. Not caught: with steps lost, the slowest yet reads low, and a
+ * stall's batch or the glide after it rises past that 424-759 ms after the commit (10 of capture 55's stress plays),
+ * when a meant swipe can begin too.
+ */
+const FLOOR_MS = 400
 const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
 /**
  * A step more than GAP_MS after the last, and more than GAP_RATIO times as long as the shortest of the three steps
@@ -154,6 +164,18 @@ const NOTCHED_STEPS = 3
  * run, at 160, 7, at 100, 13 (plays of each are in the fast suite, swipeStress.dom.test.tsx).
  */
 const REST_MS = 250
+/**
+ * ...but a step after the gap that carries BATCH px/ms or more over all of it is no pause: the page was held up, and
+ * what the wheel sent meanwhile came as one (#506). Fingers that rest send nothing, and start again from rest: in every
+ * recording the first step after a pause carried 0.32 px/ms over it at most (96 px after 302 ms); a stall's batches
+ * 3.9 to 8.3 (1152 px after 298 ms, 3897 after 470: capture 55, a busy machine). Read as a pause, capture 55's second
+ * push (begun as the row went, so REACT_MS) became a stroke of its own at the batch, rose and took the next row: 33
+ * carry-overs in its stress run (MAIL_SWIPE_STRESS=12), 16 of them commits; 14 and 6 with BATCH (10 and 4 with FLOOR_MS too), the rest where a stall
+ * lost steps instead (the slowest yet, after it, starts the stroke afresh). The step's size alone can't say it: fingers
+ * at speed send 433-481 px in one step. Merged, steps lose their notch shape too, so MOVE_NOTCHES and "fingers again"
+ * can't read them; nothing here guesses a batch's shape.
+ */
+const BATCH = 1
 /**
  * A gesture begun in notches (each step a whole notch so far, or soon after a notched gesture) decides it is a swipe
  * only once its steps across add up to MOVE_NOTCHES notches, give or take NOTCH_SLACK; the row then chases all of
@@ -308,6 +330,8 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
     return said(true, raw * s.dir < 0 ? 'other way' : 'timed out')
   }
   if (!raw) return said(false, 'no step across')
+  // A pause (REST_MS), not a stall's batch (BATCH).
+  const rested = dt > REST_MS && Math.abs(raw) < BATCH * dt
   if (dt < MIN_DT) {
     s.carry = { dx: s.carry.dx + dx, ax: s.carry.ax + Math.abs(dx), ay: s.carry.ay + Math.abs(dy), n: s.carry.n + 1 }
     return said(false, 'part of the last step')
@@ -317,7 +341,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   if (g.notched) {
     const notch = isNotch(raw)
     const smooth = g.smooth
-    if (dt > REST_MS && !s.fresh) {
+    if (rested && !s.fresh) {
       // Sure (rested), the next step goes with it whatever its shape: the page can lose the fingers' other notches, or
       // add them up with their glide.
       s.fresh = notch ? { steps: 1, notches: 1, sure: isNotch(g.lastD), at: now } : null
@@ -327,7 +351,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
       if (notch) s.fresh.notches++
       if (s.fresh.notches >= RISE_STEPS || s.fresh.sure) {
         // Begun before the person could see the row go: the same push (REACT_MS).
-        if (smooth && s.fresh.at - s.made >= REACT_MS) return said(true, 'fingers again')
+        if (smooth && s.fresh.at - s.made >= REACT_MS && now - s.made >= FLOOR_MS) return said(true, 'fingers again')
         s.fresh = null
       } else if (s.fresh.steps - s.fresh.notches >= RISE_STEPS) s.fresh = null
     }
@@ -341,7 +365,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   const rose = speed >= RISE * s.floor || pastGlide
   let why = 'not rising'
   // After a pause, what comes is a stroke of its own, from here (REACT_MS).
-  if (dt > REST_MS) s.from = now
+  if (rested) s.from = now
   if (pace < s.floor) {
     s.floor = pace
     s.rising = 0
@@ -350,7 +374,7 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
     why = 'slowest yet'
   } else if (!rose || (g.notched && g.smooth && !isNotch(raw))) s.rising = 0
   else if (++s.rising >= RISE_STEPS) {
-    if (s.from - s.made >= REACT_MS) return said(true, 'rose', speed, slowest, s.rising, pace)
+    if (s.from - s.made >= REACT_MS && now - s.made >= FLOOR_MS) return said(true, 'rose', speed, slowest, s.rising, pace)
     // A stroke begun before the person could see the row go: it rises, but it is the push that sent the row away.
     s.rising = 0
     why = 'too soon'
@@ -569,7 +593,29 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   const gliding = useRef(false)
   const touch = useRef<{ x: number; y: number; raw: number; id: number; decided: boolean } | null>(null)
 
-  const width = () => row.current?.getBoundingClientRect().width ?? 400
+  /**
+   * The row's width, px: read as the row starts to move (`measure`) and kept, and kept up to date on a resize. Read each
+   * frame, after that frame's writes, it had the browser work out the page's styles and layout in the middle of the
+   * script: 32 to 34 ms a stroke of capture 1 played into the app with the CPU slowed 4 times, the most of any one call
+   * (#506). A resize (the window, the list's pane) says the new width after layout (ResizeObserver), at no cost.
+   */
+  const measured = useRef(0)
+  const sized = useRef<ResizeObserver | null>(null)
+  const measure = () => {
+    const el = row.current
+    if (!el) return
+    measured.current = el.getBoundingClientRect().width
+    if (sized.current || typeof ResizeObserver !== 'function') return
+    sized.current = new ResizeObserver(entries => {
+      const e = entries.at(-1)
+      if (e) measured.current = e.borderBoxSize?.[0]?.inlineSize ?? e.contentRect.width
+    })
+    sized.current.observe(el)
+  }
+  const width = () => {
+    if (!measured.current) measure()
+    return measured.current || 400
+  }
 
   /**
    * Draws the row at x, and tells React only what changed. While swiping, `latchAt` is where the row would be
@@ -882,6 +928,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       // Deciding: the travel across so far counts, not just this step.
       const dx = before === 'x' ? wheelStep(e.deltaX, unit) : gesture.dx
       if (!swiping) {
+        measure()
         live.current.raw = live.current.target = live.current.reach = unresist(live.current.x)
         live.current.reachAt = e.timeStamp
         steps.current = []
@@ -927,6 +974,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       stop()
       window.clearTimeout(wheel.current)
       cancelAnimationFrame(wheelEnd.current)
+      sized.current?.disconnect()
+      sized.current = null
     },
     [],
   )
@@ -948,6 +997,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         return
       }
       t.decided = true
+      measure()
       row.current?.setPointerCapture(e.pointerId)
     }
     setPhase('moving')
