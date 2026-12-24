@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Thread } from './data'
 import { passKeys, setMailTextScale, srcdoc } from './mailHtml'
 import { Reader } from './reader'
+import { heedGestures, keepPlace, settlePlace } from './readingPlace'
 
 /* The text size, its keys and View's items (#522), over the made-up mail; and the page's zoom, the desktop app's only. */
 
@@ -19,6 +20,8 @@ vi.mock('./mailHtml', async real => ({
     return () => {}
   },
 }))
+
+vi.mock('./readingPlace', () => ({ heedGestures: vi.fn(), keepPlace: vi.fn(), settlePlace: vi.fn() }))
 
 const native = globalThis as { mailNative?: unknown }
 afterEach(() => {
@@ -114,6 +117,36 @@ describe('a message’s own text', () => {
     act(() => setTextScale(1.5))
     expect(scaleOf(page)).toBe('1.5')
     expect(document.querySelector('iframe.mail-html')).toBe(frame)
+  })
+
+  it('keeps the place in it (#525): before a new size or width, and once its frame has another height; not as it first comes', () => {
+    // The pane scrolls, as nothing is laid out here.
+    const styles = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation(e => ({ overflowY: (e as HTMLElement).className === 'reader' ? 'auto' : 'visible' }) as CSSStyleDeclaration)
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(0)
+    for (const f of [heedGestures, keepPlace, settlePlace]) vi.mocked(f).mockClear()
+    render(<DeskShell desk={createDesk()}><Reader thread={thread} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>)
+    const pane = document.querySelector('.reader')
+    expect(heedGestures).toHaveBeenCalledOnce()
+    const [at, paneOf] = vi.mocked(heedGestures).mock.lastCall!
+    expect(at).toBe(page)
+    // The pane scrolls once the frame has its height: found then.
+    expect(paneOf()).toBeNull()
+    tall.mockReturnValue(500)
+    expect(paneOf()).toBe(pane)
+    expect(settlePlace).not.toHaveBeenCalled()
+    fireEvent.load(document.querySelector('iframe.mail-html')!)
+    expect(settlePlace).not.toHaveBeenCalled()
+    vi.mocked(settlePlace).mockImplementationOnce(() => expect(scaleOf(page)).toBe('1'))
+    act(() => setTextScale(1.5))
+    expect(settlePlace).toHaveBeenCalledExactlyOnceWith(pane)
+    fireEvent(window, new Event('resize'))
+    expect(settlePlace).toHaveBeenCalledTimes(2)
+    vi.mocked(keepPlace).mockClear()
+    tall.mockReturnValue(900)
+    fireEvent.load(document.querySelector('iframe.mail-html')!)
+    expect(keepPlace).toHaveBeenCalledExactlyOnceWith(pane)
+    styles.mockRestore()
+    tall.mockRestore()
   })
 
   it('is what the page’s styles size its text by, and nothing it sizes itself', () => {
