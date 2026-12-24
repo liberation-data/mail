@@ -262,6 +262,33 @@ describe('the row’s width (#506)', () => {
     const at250 = play([...steady, { t: 16 * 29 + 2000, dx: 0 }], { on: e => (e.t === 16 * 14 ? (resized(250), undefined) : undefined) })
     expect(at250.done).toEqual(['Trash a'])
   })
+
+  it('is watched only on a row that has moved, and no longer once that row is gone', () => {
+    const watched = new Set<Element>()
+    let made = 0
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        el?: Element
+        constructor() {
+          made++
+        }
+        observe(el: Element) {
+          watched.add((this.el = el))
+        }
+        unobserve() {}
+        disconnect() {
+          if (this.el) watched.delete(this.el)
+        }
+      },
+    )
+    expect(play(SWIPE).done).toEqual(['Trash a'])
+    // Of the rows drawn, only the one swiped.
+    expect(document.querySelectorAll('.swipe').length).toBeGreaterThan(1)
+    expect(made).toBe(1)
+    cleanup()
+    expect(watched.size).toBe(0)
+  })
 })
 
 describe('replay: a recorded swipe log played through real rows', () => {
