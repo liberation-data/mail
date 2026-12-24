@@ -119,10 +119,12 @@ describe('the place in a long message', () => {
 
   it.each([
     ['the wheel', () => pane, new Event('wheel')],
+    ['the wheel with Command', () => pane, Object.assign(new Event('wheel'), { metaKey: true })],
     ['the wheel over a message', () => frame.contentDocument!, new Event('wheel')],
     ['a finger', () => frame.contentDocument!, new Event('touchmove')],
     ['its scroll bar', () => pane, new Event('pointerdown')],
     ['a key', () => pane, new KeyboardEvent('keydown', { key: 'PageDown' })],
+    ['Tab, to a link', () => frame.contentDocument!, new KeyboardEvent('keydown', { key: 'Tab' })],
     ['a key with Ctrl', () => pane, new KeyboardEvent('keydown', { key: 'Home', ctrlKey: true })],
     ['a key with Command', () => pane, new KeyboardEvent('keydown', { key: 'ArrowUp', metaKey: true })],
   ])('scrolled with %s as the text is laid out: it is the person’s, however often frames change', (_, target, event) => {
@@ -181,6 +183,20 @@ describe('the place in a long message', () => {
     expect(pane.scrollTop).toBe(40 * 25)
   })
 
+  it('is kept in a new size though the one before was scrolled in', () => {
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    vi.advanceTimersByTime(LAYOUT_MS - 50)
+    pane.dispatchEvent(new Event('pointerdown'))
+    settlePlace(pane)
+    vi.advanceTimersByTime(100)
+    scroll(40 * 20 + 8)
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 25)
+  })
+
   it('scrolled some other way a while after a new size: the person’s, though frames went on changing', () => {
     scroll(40 * 20)
     rest()
@@ -207,11 +223,11 @@ describe('the place in a long message', () => {
     expect(pane.scrollTop).toBe(60 * 25)
   })
 
-  it('a zoom, or a key that types, is no scrolling', () => {
+  it('a zoom, or a key held for one, is no scrolling', () => {
     scroll(40 * 20)
     rest()
     settlePlace(pane)
-    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), Object.assign(new Event('wheel'), { metaKey: true }), new KeyboardEvent('keydown', { key: 'r' })]) pane.dispatchEvent(e)
+    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), new KeyboardEvent('keydown', { key: '-', metaKey: true }), new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }), new KeyboardEvent('keydown', { key: 'Meta', metaKey: true })]) pane.dispatchEvent(e)
     scroll(40 * 20 + 8)
     line = 25
     keepPlace(pane)

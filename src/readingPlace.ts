@@ -139,17 +139,20 @@ function topOf({ frame, at }: Mark): number | null {
 
 const places = new WeakMap<HTMLElement, Place>()
 
+const MODIFIERS = new Set(['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'])
+/** Those that scroll with Ctrl or Command too (Ctrl+Home); others are shortcuts then, as Ctrl+= for larger text. */
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 /**
  * What scrolls [paneOf], done in [target]: the pane, or a frame's page, which keeps its events to itself. The pane as it
- * is then: a page is here before its frame is tall enough for the pane to scroll. The wheel with Ctrl or Command is a
- * zoom; a key with them scrolls all the same (Ctrl+Home).
+ * is then: a page is here before its frame is tall enough for the pane to scroll. The wheel with Ctrl is a zoom.
+ * Any key alone counts: more of them scroll than the arrows (Tab, to a link far below), and one that doesn't costs little.
  */
 export function heedGestures(target: EventTarget, paneOf: () => HTMLElement | null): void {
   const heed = (e: Event) => {
     const { ctrlKey, metaKey, key } = e as KeyboardEvent
-    if (e.type === 'wheel' ? ctrlKey || metaKey : e.type === 'keydown' && !SCROLL_KEYS.has(key)) return
+    if (e.type === 'wheel' && ctrlKey) return
+    if (e.type === 'keydown' && (MODIFIERS.has(key) || ((ctrlKey || metaKey) && !SCROLL_KEYS.has(key)))) return
     const pane = paneOf()
     if (pane) places.get(pane)?.gesture()
   }
