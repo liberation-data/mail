@@ -180,6 +180,20 @@ class ThreadChangesTest {
     }
 
     @Test
+    fun `a message listed and not fetched yet, in a Gmail thread split here, is left alone until it is on its side (#473)`() {
+        store.splitOff(Ids.message(acct, "gm2"))
+        gmail["gm3"] = mutableSetOf("INBOX", "UNREAD")
+        store.saveStubs(acct, listOf(org.liberationdata.mail.store.MessageNode(id = Ids.message(acct, "gm3"), account = acct, providerId = "gm3", threadId = thread)))
+        for (change in listOf(ThreadChange(unread = false, flagged = true), ThreadChange(mailbox = "archive"), ThreadChange(mailbox = "spam"), ThreadChange(mailbox = "inbox"), ThreadChange(mailbox = "trash"))) {
+            val did = mutableListOf<Did>()
+            changes().apply(thread, change, null) { did += it }
+            assertEquals(setOf("INBOX", "UNREAD"), gmail.getValue("gm3"), "$change")
+            assertTrue(did.none { it.providerId == "gm3" }, "$change")
+        }
+        assertTrue(requests.none { it.startsWith("POST /threads/") }, "$requests")
+    }
+
+    @Test
     fun `archive, trash and back to the Inbox`() {
         changes().apply(thread, ThreadChange(mailbox = "archive"))
         assertTrue(gmail.values.none { "INBOX" in it })
