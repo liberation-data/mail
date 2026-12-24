@@ -50,7 +50,7 @@ data class GmailMessage(
      * (any lower down came with it). See [org.liberationdata.mail.pictures.AuthResults].
      */
     val authResults: String? = null,
-    /** Whether it has one From header, as every message should: several are in [headers] as one list, which may read as one sender. */
+    /** Whether it has exactly one From header, as every message should: several are in [headers] as one list. */
     val oneFrom: Boolean = true,
 )
 

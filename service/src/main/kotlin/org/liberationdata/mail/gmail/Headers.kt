@@ -67,6 +67,8 @@ object Headers {
      */
     fun soleAddress(value: String?): String? {
         if (value == null || value.length > MAX_SOLE) return null
+        // A list of two has a comma between them and an `@` in each, however its quotes and comments are read.
+        if (',' in value && value.count { it == '@' } > 1) return null
         val (named, twice, bracketed, alone) = (oneSender.matchEntire(value) ?: return null).destructured
         // An address for a name is one more address, unless it is the same.
         if (named.isNotEmpty() && !named.equals(twice, ignoreCase = true)) return null

@@ -85,7 +85,7 @@ class HeadersTest {
     @Test
     fun `a sender that can be read one way only, or none`() {
         for (from in listOf(
-            "j@example.org", "<J@Example.org>", " Jo\r\n <j@example.org> ", "\"cy@example.net, Jo\" <j@example.org>", "j@example.org (Jo)", "Jo (Work) <j@example.org>", "O'Neil & Co. <j@example.org>",
+            "j@example.org", "<J@Example.org>", " Jo\r\n <j@example.org> ", "\"Smith, Jo\" <j@example.org>", "\"cy@example.net\" <j@example.org>", "j@example.org (Jo)", "Jo (Work) <j@example.org>", "O'Neil & Co. <j@example.org>",
             "Jürgen <j@example.org>", "J@example.org <j@Example.org>", "\"j@example.org\" <j@example.org>", "=?utf-8?Q?cy=40example.net=2C?= <j@example.org>",
         )) assertEquals("j@example.org", Headers.soleAddress(from), from)
         assertEquals("o'neil+x@example.org", Headers.soleAddress("O'Neil+x@example.org"))
@@ -94,6 +94,7 @@ class HeadersTest {
             // Several, or what could be.
             "cy@example.net, j@example.org", "cy@example.net, <j@example.org>", "cy@example.net; j@example.org", "cy@example.net j@example.org", "cy@example.net <j@example.org>", "<cy@example.net> j@example.org",
             "<cy@example.net> <j@example.org>", "Team: j@example.org;", "Smith, Jo <j@example.org>", "=?utf-8?Q?<cy@example.net>,?= <j@example.org>", "<cy@example.net@example.org>",
+            "\"cy@example.net, Jo\" <j@example.org>", "()\") cy@example.net, \" <j@example.org>", "()\") cy@example.net (\"\"), \" <j@example.org>", "Jo cy@example.net <j@example.org>",
             "\" <cy@example.net>, \" <j@example.org>", "\": cy@example.net;, \" <j@example.org>", "\"<cy@example.net>\" <j@example.org>", "\"a;b\" <j@example.org>", "Jo; Smith <j@example.org>", "Jo: x <j@example.org>",
             "\"Jo\\\" <j@example.org>", "(\") <j@example.org>", "(a\\) <j@example.org>", "(<a) <j@example.org>", "(cy@example.net) <j@example.org>",
             // Quotes and comments: one not ended, or with a quoted pair, or one in the other.
