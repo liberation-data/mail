@@ -47,11 +47,12 @@ object Mapping {
     /**
      * The From domain [m] passed DMARC for, by Gmail's own Authentication-Results ([AuthResults]); null for mail the
      * user sent or drafted (Gmail adds none to those, so the topmost would be one that came with the message) and for
-     * IMAP accounts, whose providers' authserv-ids Mail doesn't know yet.
+     * IMAP accounts, whose providers' authserv-ids Mail doesn't know yet. Null too unless its one From header can be read
+     * one way only ([Headers.soleAddress]), as [from], the sender shown.
      */
     internal fun dmarcDomain(account: String, m: GmailMessage, from: Address?): String? {
-        if (Ids.providerOf(account) != "gmail" || m.labelIds.any { it == "SENT" || it == "DRAFT" }) return null
-        return AuthResults.dmarcPass(m.authResults, AuthResults.GMAIL, from?.email)
+        if (Ids.providerOf(account) != "gmail" || !m.oneFrom || m.labelIds.any { it == "SENT" || it == "DRAFT" }) return null
+        return AuthResults.dmarcPass(m.authResults, AuthResults.GMAIL, Headers.soleAddress(m.headers["from"])?.takeIf { it == from?.email })
     }
 
     fun parse(account: String, m: GmailMessage): ParsedMessage {

@@ -14,7 +14,8 @@ data class Address(val email: String, val name: String?)
  * Header values as Gmail gives them. Gmail usually decodes RFC 2047 encoded words already; what it leaves is decoded
  * here. Address lists follow RFC 5322 closely enough for real mail: quoted names may hold commas and angle brackets,
  * comments in parentheses are dropped (or kept as the name for `ada@example.com (Ada)`), groups (`Team: a@x, b@y;`)
- * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped.
+ * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped. An encoded word is never
+ * part of an address (RFC 2047, section 5), so a list is split, and its addresses read, before any is decoded.
  */
 object Headers {
 
@@ -34,12 +35,54 @@ object Headers {
     /** The addresses of a From, To or Cc header, in order, each address once, lowercased. */
     fun addresses(value: String?): List<Address> {
         if (value.isNullOrBlank()) return emptyList()
-        val seen = LinkedHashMap<String, Address>()
-        for (part in splitList(decodeWords(value))) {
-            val a = mailbox(part) ?: continue
-            seen.putIfAbsent(a.email, a)
+        // Each encoded word is set aside while the list is read, whatever is in it, and read back in the name it is of.
+        val words = mutableListOf<String>()
+        val bare = encodedWord.replace(value.replace(ASIDE, "\uFFFD").replace(ASIDE_END, "\uFFFD")) { "$ASIDE${words.size}$ASIDE_END".also { _ -> words += it.value } }
+        val found = mutableListOf<Address>()
+        val guessed = mutableListOf<Address>()
+        for (entry in splitList(bare)) {
+            val a = mailbox(entry)
+            if (a != null && ASIDE !in a.email) found += a.copy(name = a.name?.let { nameOf(it, words) }?.takeUnless { it.equals(a.email, ignoreCase = true) })
+            // Some programs encode the address too, though it can't be read then without a guess: better than leaving
+            // someone out, but after those that can.
+            else if (ASIDE in entry) guessed += splitList(decodeWords(putBack(entry, words))).mapNotNull(::mailbox)
         }
-        return seen.values.toList()
+        return (found + guessed).distinctBy { it.email }
+    }
+
+    /** A name as [mailbox] gives it, its encoded [words] put back and read. */
+    private fun nameOf(name: String, words: List<String>): String? = if (ASIDE in name) plainName(decodeWords(putBack(name, words))) else name
+
+    private fun putBack(text: String, words: List<String>): String = asideWord.replace(text) { words[it.groupValues[1].toInt()] }
+
+    /** Around the number of an encoded word set aside: characters of no script (Unicode's private use). */
+    private const val ASIDE = "\uE000"
+    private const val ASIDE_END = "\uE001"
+    private val asideWord = Regex("$ASIDE([0-9]+)$ASIDE_END")
+
+    /**
+     * The address of a From header that can be read one way only: a name, or none, and one address after it in angle
+     * brackets; or an address alone, or with a comment after it. Null for every other, though it may well be right: this
+     * is for what is said of the address itself, as that it is proven. [addresses] is for showing, and takes what comes.
+     */
+    fun soleAddress(value: String?): String? {
+        if (value == null || value.length > MAX_SOLE) return null
+        // A list of two has a comma between them and an `@` in each, however its quotes and comments are read.
+        if (',' in value && value.count { it == '@' } > 1) return null
+        val (named, twice, bracketed, alone) = (oneSender.matchEntire(value) ?: return null).destructured
+        // An address for a name is one more address, unless it is the same.
+        if (named.isNotEmpty() && !named.equals(twice, ignoreCase = true)) return null
+        return (bracketed + twice + alone).lowercase(Locale.ROOT)
+    }
+
+    /** Far longer than a name and an address are. */
+    private const val MAX_SOLE = 2000
+
+    private val oneSender = run {
+        val address = """[A-Za-z0-9!#$%&*+/=?^_`{|}~.-][A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]*@[A-Za-z0-9.-]+"""
+        val comment = """\([^()"\\<>@]*+\)"""
+        val name = """(?:[^"\\<>(),;:@]++|"[^"\\<>;]*+"|$comment)*+"""
+        Regex("""\s*(?:($address)\s*<($address)>|$name<($address)>|($address)\s*(?:$comment)?)\s*""")
     }
 
     /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
@@ -49,11 +92,12 @@ object Headers {
         var quoted = false
         var angle = 0
         var comment = 0
+        var at = false
         var i = 0
         while (i < value.length) {
             val c = value[i]
             when {
-                quoted && c == '\\' && i + 1 < value.length -> { cur.append(c).append(value[i + 1]); i++ }
+                quoted && c == '\\' && i + 1 < value.length -> { cur.append(c).append(value[i + 1]); at = at || value[i + 1] == '@'; i++ }
                 c == '"' && comment == 0 -> { quoted = !quoted; cur.append(c) }
                 quoted -> cur.append(c)
                 c == '(' -> { comment++; cur.append(c) }
@@ -63,10 +107,11 @@ object Headers {
                 c == '>' && angle > 0 -> { angle--; cur.append(c) }
                 angle > 0 -> cur.append(c)
                 // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
-                c == ':' && !cur.contains('@') -> cur.clear()
-                c == ',' || c == ';' -> { out += cur.toString(); cur.clear() }
+                c == ':' && !at -> cur.clear()
+                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false }
                 else -> cur.append(c)
             }
+            at = at || c == '@'
             i++
         }
         out += cur.toString()
@@ -80,14 +125,25 @@ object Headers {
             val gt = text.indexOf('>', lt)
             text.substring(0, lt) to text.substring(lt + 1, if (gt > lt) gt else text.length)
         } else {
-            val comment = Regex("""\(([^)]*)\)""").find(text)?.groupValues?.get(1)
-            (comment ?: "") to text.replace(Regex("""\([^)]*\)"""), "")
+            val comment = comments.find(text.substring(0, commentsEnd(text)))?.value?.drop(1)?.dropLast(1)
+            (comment ?: "") to replaceComments(text, "")
         }
         val email = rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
         if (!email.contains('@') || email.startsWith('@') || email.endsWith('@') || email.any { it.isWhitespace() }) return null
         val name = cleanName(rawName)
         return Address(email, name?.takeUnless { it.equals(email, ignoreCase = true) })
     }
+
+    /** Where to stop looking for comments in [text]: past its last `)`, each `(` would be followed to the end. */
+    private fun commentsEnd(text: String): Int = text.lastIndexOf(')') + 1
+
+    /** Each `(…)` of [text] as [by]. */
+    private fun replaceComments(text: String, by: String): String {
+        val end = commentsEnd(text)
+        return text.substring(0, end).replace(comments, by) + text.substring(end)
+    }
+
+    private val comments = Regex("""\([^)]*\)""")
 
     private fun lastOutsideQuotes(text: String, ch: Char): Int {
         var quoted = false
@@ -99,8 +155,11 @@ object Headers {
         return found
     }
 
-    private fun cleanName(raw: String): String? {
-        var s = raw.replace(Regex("""\([^)]*\)"""), " ").trim()
+    private fun cleanName(raw: String): String? = plainName(replaceComments(raw, " "))
+
+    /** [text] without the quotes around it, and its spaces tidied. */
+    private fun plainName(text: String): String? {
+        var s = text.trim()
         if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.substring(1, s.length - 1)
         s = s.replace("\\\"", "\"").replace("\\\\", "\\").replace(Regex("""\s+"""), " ").trim().trim('\'').trim()
         return s.ifEmpty { null }
@@ -144,7 +203,7 @@ object Headers {
     fun date(value: String?): Long? {
         if (value.isNullOrBlank()) return null
         // Drop a trailing comment ("(UTC)") and a day name, which RFC 1123's parser is strict about.
-        var s = value.replace(Regex("""\([^)]*\)"""), "").trim().replace(Regex("""\s+"""), " ")
+        var s = replaceComments(value, "").trim().replace(Regex("""\s+"""), " ")
         s = s.replace(Regex("""^[A-Za-z]{3},\s*"""), "")
         // Two-digit years and named zones are obsolete but seen; RFC 1123 wants a four-digit year and a numeric zone.
         s = s.replace(Regex("""\b(UT|GMT|UTC|Z)$"""), "+0000")

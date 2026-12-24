@@ -50,6 +50,8 @@ data class GmailMessage(
      * (any lower down came with it). See [org.liberationdata.mail.pictures.AuthResults].
      */
     val authResults: String? = null,
+    /** Whether it has exactly one From header, as every message should: several are in [headers] as one list. */
+    val oneFrom: Boolean = true,
 )
 
 /** Gmail said the history id is too old to list from: a full sync is needed. */
@@ -803,6 +805,7 @@ class GmailClient(
         fun parseMessage(n: JsonNode): GmailMessage {
             val headers = LinkedHashMap<String, String>()
             var authResults: String? = null
+            var froms = 0
             for (h in n.path("payload").path("headers")) {
                 val name = h.path("name").asText().lowercase()
                 // Gmail gives headers in the message's order, so the first is the topmost: Gmail's own.
@@ -810,6 +813,7 @@ class GmailClient(
                     if (authResults == null) authResults = h.path("value").asText()
                     continue
                 }
+                if (name == "from") froms++
                 // A repeated header (two To lines) is one list.
                 headers.merge(name, h.path("value").asText()) { a, b -> "$a, $b" }
             }
@@ -823,6 +827,7 @@ class GmailClient(
                 mimeType = n.path("payload").path("mimeType").asText(null),
                 headers = headers,
                 authResults = authResults,
+                oneFrom = froms == 1,
             )
         }
 
