@@ -471,6 +471,7 @@ describe('making an app password', () => {
     const { appPasswordPage } = await import('./accounts')
     expect(appPasswordPage('zoho', 'com')).toBe('https://accounts.zoho.com/home#security/app_password')
     expect(appPasswordPage('zoho', 'com.au')).toBe('https://accounts.zoho.com.au/home#security/app_password')
+    expect(appPasswordPage('zoho', 'ca')).toBe('https://accounts.zohocloud.ca/home#security/app_password')
     expect(appPasswordPage('zoho', 'evil.example/' as never)).toBe('https://accounts.zoho.com/home#security/app_password')
     expect(appPasswordPage('icloud', 'com')).toBe('https://account.apple.com/')
     expect(appPasswordPage('other', 'com')).toBeNull()

@@ -246,12 +246,17 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
               id={`${id}-${i}`}
               role="option"
               aria-selected={i === active}
-              aria-label={p.name ? `${p.name}, ${p.email}` : p.email}
+              aria-label={[p.name, p.foundBy, p.email].filter(Boolean).join(', ')}
               className="desk-popup-option"
               data-active={i === active || undefined}
               onClick={() => take(p)}
             >
-              {p.name && <bdi className="people-name"><Marked text={p.name} typed={found!.typed} /></bdi>}
+              {p.name && (
+                <span className="people-name">
+                  <bdi><Marked text={p.name} typed={found!.typed} /></bdi>
+                  {p.foundBy && <span className="desk-help people-found"> (<bdi><Marked text={p.foundBy} typed={found!.typed} /></bdi>)</span>}
+                </span>
+              )}
               <bdi dir="ltr" className={p.name ? 'desk-help people-address' : 'people-address'}><Marked text={p.email} typed={found!.typed} address /></bdi>
             </li>
           ))}

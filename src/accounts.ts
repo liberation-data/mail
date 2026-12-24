@@ -521,12 +521,16 @@ export function accountLabels(emails: readonly string[]): ReadonlyMap<string, st
 /** The IMAP accounts Mail can add: Zoho Mail and iCloud Mail with their servers filled in, or any other by its names. */
 export type ImapService = 'zoho' | 'icloud' | 'other'
 
-/** Zoho's data centres, by the ending of their server names (the account's own: zoho.eu for an account made in Europe). */
+/** Zoho's data centres, each by its domain (the account's own: zoho.eu for an account made in Europe), as the service has them (ImapSettings.kt). */
 export const ZOHO_REGIONS = [
   { value: 'com', label: 'zoho.com', description: 'United States and most countries' },
   { value: 'eu', label: 'zoho.eu', description: 'Europe' },
   { value: 'in', label: 'zoho.in', description: 'India' },
   { value: 'com.au', label: 'zoho.com.au', description: 'Australia' },
+  { value: 'jp', label: 'zoho.jp', description: 'Japan' },
+  { value: 'ca', label: 'zohocloud.ca', description: 'Canada' },
+  { value: 'sa', label: 'zoho.sa', description: 'Saudi Arabia' },
+  { value: 'com.cn', label: 'zoho.com.cn', description: 'China' },
 ] as const
 export type ZohoRegion = (typeof ZOHO_REGIONS)[number]['value']
 
@@ -614,7 +618,7 @@ export const IMAP_SERVICES: Record<
  * help (https://support.apple.com/102654) gives no address for Sign-In and Security › App-Specific Passwords.
  */
 export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
-  if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
+  if (service === 'zoho') return `https://accounts.${(ZOHO_REGIONS.find(r => r.value === region) ?? ZOHO_REGIONS[0]).label}/home#security/app_password`
   if (service === 'icloud') return 'https://account.apple.com/'
   return null
 }

@@ -29,17 +29,15 @@ class CardDavPlace internal constructor(val name: String, val starts: List<URI>,
     companion object {
         /** contacts.icloud.com, the account's own (p42-contacts.icloud.com), and the same in China. */
         private val ICLOUD = Regex("""^(p\d{1,4}-)?contacts\.icloud\.com(\.cn)?$""")
-        /** Those Zoho's help lists, one for each of its data centres. */
-        private val ZOHO = setOf(
-            "contacts.zoho.com", "contacts.zoho.eu", "contacts.zoho.in", "contacts.zoho.com.au", "contacts.zoho.jp", "contacts.zoho.com.cn", "contacts.zohocloud.ca",
-        )
+        /** One for each of Zoho's data centres. */
+        private val ZOHO = Presets.ZOHO_REGIONS.mapValues { (_, domain) -> "contacts.$domain" }
 
         /** Null: an account whose address books Mail doesn't know how to find (Gmail's, another IMAP server's). */
         fun of(settings: ImapSettings?): CardDavPlace? = when (settings?.service) {
             // The root first: iCloud answers at the well-known address, but not with where to go on.
             Presets.ICLOUD -> CardDavPlace("iCloud", listOf("https://contacts.icloud.com/", "https://contacts.icloud.com/.well-known/carddav").map(URI::create), ICLOUD::matches)
-            Presets.ZOHO -> "contacts.zoho.${settings.region ?: "com"}".takeIf { it in ZOHO }?.let { host ->
-                CardDavPlace("Zoho", listOf("https://$host/carddav", "https://$host/.well-known/carddav").map(URI::create), ZOHO::contains)
+            Presets.ZOHO -> ZOHO[settings.region ?: "com"]?.let { host ->
+                CardDavPlace("Zoho", listOf("https://$host/carddav", "https://$host/.well-known/carddav").map(URI::create), ZOHO::containsValue)
             }
             else -> null
         }

@@ -1603,7 +1603,7 @@ img.quicklook-picture.photo {
 }
 
 /* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
-.people-list .desk-popup-option:is([data-active], :hover) .people-address {
+.people-list .desk-popup-option:is([data-active], :hover) :is(.people-address, .people-found) {
   color: inherit;
 }
 

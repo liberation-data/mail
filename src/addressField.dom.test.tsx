@@ -69,6 +69,17 @@ describe('people suggested as an address is typed', () => {
     expect(screen.getByRole('status').textContent).toBe('')
   })
 
+  it('says what someone was found by, when their name isn’t it, and takes them by their name', async () => {
+    suggest.mockResolvedValueOnce([{ name: 'Mum', email: 'mum@example.org', unshown: 'Anna Berg', foundBy: 'Anna Berg' }])
+    render(<Form />)
+    await type('anna')
+    expect(options()[0]!.textContent).toBe('Mum (Anna Berg)mum@example.org')
+    expect(options()[0]!.getAttribute('aria-label')).toBe('Mum, Anna Berg, mum@example.org')
+    expect([...options()[0]!.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Anna'])
+    key('Enter')
+    expect(field().value).toBe('Mum <mum@example.org>, ')
+  })
+
   it('↓ and ↑ go through them, and through none; Return takes the chosen one, and goes on to the next', async () => {
     render(<Form start="bo@example.net, " />)
     await type('bo@example.net, ad')

@@ -20,6 +20,8 @@ export interface Suggested {
   readonly email: string
   /** What else they are found by: a name that may not be shown or written ([suggested]), or another of someone's in an address book. */
   readonly unshown?: string
+  /** What of theirs was typed, where nothing else shown of them says why they are here: "Anna Berg", for Mum. */
+  readonly foundBy?: string
 }
 
 /** As many as are read at a glance: the service gives no more. */
@@ -167,7 +169,10 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
     const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null }[] }
     return people.map(p => {
       const who = suggested(p.name, p.email, brands(), p.saved)
-      return p.foundBy ? { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim() } : who
+      if (!p.foundBy) return who
+      // Shown by the rules their name is.
+      const foundBy = suggested(p.foundBy, p.email, brands(), p.saved).name
+      return { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim(), ...(who.name && foundBy ? { foundBy } : {}) }
     })
   } catch {
     // No service, or another letter typed meanwhile.

@@ -298,7 +298,7 @@ iCloud's and Zoho's go over CardDAV, read only (#163): `CardDav` reads, `VCards`
 
 | | iCloud | Zoho |
 |---|---|---|
-| Asked first | `https://contacts.icloud.com/` (the host Apple's own SRV record `_carddavs._tcp.icloud.com` names), then `/.well-known/carddav` | `https://contacts.zoho.<data centre>/carddav`, then `/.well-known/carddav` ([Zoho's help](https://help.zoho.com/portal/en/kb/zoho-contacts/articles/carddav) lists both for each data centre) |
+| Asked first | `https://contacts.icloud.com/` (the host Apple's own SRV record `_carddavs._tcp.icloud.com` names), then `/.well-known/carddav` | `https://contacts.<Zoho's domain there>/carddav`, then `/.well-known/carddav` ([Zoho's help](https://help.zoho.com/portal/en/kb/zoho-contacts/articles/carddav) lists both for each data centre but Saudi Arabia's) |
 | Then | the account's own host, `p<number>-contacts.icloud.com`. The well-known address answers without saying where ([Mozilla bug 1854779](https://bugzilla.mozilla.org/show_bug.cgi?id=1854779)), so the root goes first | the same host |
 | Password | an app-specific password reads contacts too ([Apple](https://support.apple.com/en-us/102654)) | an app-specific password with two-factor sign-in, else the account's (the same help page) |
 | User name | not in Apple's documentation; others' clients use the account's whole address ([DAVx⁵](https://davx5.com/tested-with/icloud)), as Mail does, though its IMAP name may be the part before the @ | the whole address (the same help page) |
