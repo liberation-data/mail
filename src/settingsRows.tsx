@@ -41,22 +41,22 @@ export function PictureServices({ checked, onChange, lookups }: { readonly check
   return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar for pictures" description={PICTURE_SERVICES_HELP} />
 }
 
-/** Kept in the page's storage on this computer once the switch has been pressed, whatever came of it. */
-const PRESSED = 'mail.pictureServices'
-let pressed = false
+/** Kept in the page's storage on this computer once the switch is never to be turned on by itself: it was pressed, whatever came of it, or never shown on first run. */
+const LEFT_OFF = 'mail.pictureServices'
+let left = false
 
-function wasPressed(): boolean {
+function leftOff(): boolean {
   try {
-    return pressed || localStorage.getItem(PRESSED) !== null
+    return left || localStorage.getItem(LEFT_OFF) !== null
   } catch {
-    return pressed
+    return left
   }
 }
 
-function press(): void {
-  pressed = true
+function leaveOff(): void {
+  left = true
   try {
-    localStorage.setItem(PRESSED, 'pressed')
+    localStorage.setItem(LEFT_OFF, 'left')
   } catch {
     // Storage refused: known until the page closes.
   }
@@ -65,18 +65,22 @@ function press(): void {
 /**
  * On unless turned off, but only once there has been the chance to: the service asks Gravatar nothing before it is told
  * here that first run's look at the settings is behind ([seen]). Never after the switch was pressed: a press to turn it
- * off that wasn't saved must not end in its being on.
+ * off that wasn't saved must not end in its being on. Gives what to call at that look's Continue: pressed before the
+ * service's settings came, there was no switch to see, so it stays off until it is turned on in Settings.
  */
-export function usePictureServicesOnceSeen(seen: boolean): void {
+export function usePictureServicesOnceSeen(seen: boolean): () => void {
   const [prefs, save] = usePreferences()
   const told = useRef(false)
   const unset = prefs?.pictureServices === null
   useEffect(() => {
-    if (!seen || !unset || told.current || wasPressed()) return
+    if (!seen || !unset || told.current || leftOff()) return
     // Once a start: refused, it stays unset, so nothing is asked, and it is tried at the next.
     told.current = true
     void save({ settingsSeen: true })
   }, [seen, unset, save])
+  return () => {
+    if (!prefs) leaveOff()
+  }
 }
 
 /** The real switches, kept by the Mail service, which does the lookups. */
@@ -96,9 +100,10 @@ export function ServicePictureLookups() {
       />
       {prefs.pictureServices !== undefined && (
         <PictureServices
-          checked={prefs.pictureServices !== false}
+          // Never set, it is as good as off where it won't be turned on by itself.
+          checked={prefs.pictureServices ?? !leftOff()}
           onChange={on => {
-            press()
+            leaveOff()
             void save({ pictureServices: on }).then(setError)
           }}
           lookups={kept}

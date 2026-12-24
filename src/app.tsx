@@ -205,10 +205,10 @@ function MailOrWelcome() {
   useEffect(() => {
     if (nobody) firstLookToCome()
   }, [nobody])
-  usePictureServicesOnceSeen(SOURCE === 'service' && accounts !== null && !nobody && !look.due)
+  const continued = usePictureServicesOnceSeen(SOURCE === 'service' && accounts !== null && !nobody && !look.due)
   if (nobody) return <Welcome />
   // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
-  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
+  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={() => { continued(); look.done() }} />
   return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 

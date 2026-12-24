@@ -60,8 +60,9 @@ class AccountsTest {
             }
         }
         val files = ContentFiles(dir)
+        val list = AccountList(dir.resolve("accounts.json"))
         val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), files, null, gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, sync = false, log = {},
+            store, secrets, list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, sync = false, log = {},
             pictureDns = { org.liberationdata.mail.pictures.TxtAnswer.None }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") }, pictureSources = listOf(source),
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -74,6 +75,9 @@ class AccountsTest {
         round()
         assertEquals(emptyList(), asked, "nobody has had the chance to turn it off")
         accounts.settingsSeen()
+        round()
+        assertEquals(emptyList(), asked, "the person's other addresses couldn't be read yet, so one could be asked about")
+        list.update { now -> now.map { it.copy(aliases = listOf("ada.b@example.net")) } }
         round()
         assertEquals(listOf("cy@example.net"), asked)
         val file = kept().single()

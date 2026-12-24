@@ -43,8 +43,8 @@ class WebPictures(
     private val perRound: Int = 25,
     private val log: (String) -> Unit = ::println,
 ) {
-    /** The source didn't answer: not asked again before this. */
-    @Volatile private var quietUntil = 0L
+    /** When the source didn't answer, or its answer couldn't be kept: not asked again for [FAILED_MILLIS]. */
+    @Volatile private var failedAt: Long? = null
 
     /** When all of an account's recent mail was last looked through with nobody left to ask about. */
     private val settledAt = ConcurrentHashMap<String, Long>()
@@ -52,7 +52,7 @@ class WebPictures(
     /** Asks for the pictures [account]'s recent senders lack; how many senders were looked up. */
     fun refresh(account: String, stop: () -> Boolean = { false }): Int {
         val now = clock()
-        if (!enabled() || now < quietUntil) return 0
+        if (!enabled() || failedAt?.let { now - it in 0 until FAILED_MILLIS } == true) return 0
         // A domain not looked up yet, or that didn't answer, may have a logo: its senders wait for that.
         val logoless = store.pictures(account).filter { it.hash == null && it.failed != true }.mapTo(HashSet()) { it.domain }
         val mine = own()
@@ -83,14 +83,22 @@ class WebPictures(
                     Fetched.Refused -> null
                     Fetched.Failed -> {
                         // Cut off by signing out, it says nothing of the source.
-                        if (!stop()) quietUntil = clock() + FAILED_MILLIS
+                        if (!stop()) failedAt = clock()
                         break
                     }
                 }
                 synchronized(this) {
                     if (!enabled()) return done
                     val at = clock()
-                    node(account, key, picture, at, at + KEPT_MILLIS).also { save(it, picture) }
+                    node(account, key, picture, at, at + KEPT_MILLIS).also {
+                        try {
+                            save(it, picture)
+                        } catch (e: Exception) {
+                            // A full disk, say: the same sender asked about every round would tell the source of each.
+                            failedAt = at
+                            throw e
+                        }
+                    }
                 }
             }
             if (node.hash != null) found++
@@ -104,6 +112,12 @@ class WebPictures(
     @Synchronized
     fun forgetAll() {
         files.delete(store.removeWebPictures(source.name))
+        settledAt.clear()
+    }
+
+    /** [account] was signed in to (again): all its recent mail is looked through at its next round. */
+    fun startsOver(account: String) {
+        settledAt.remove(account)
     }
 
     /** Keeps [node], its [picture] put in its place with it; nothing once the account is signed out of. */

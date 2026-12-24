@@ -142,6 +142,45 @@ class WebPicturesTest {
     }
 
     @Test
+    fun `turned off and on, or signed in to again, all recent mail is looked through at once`() {
+        lookedUp("example.net")
+        mail("m1", "old@example.net", at = now.get() - 10 * 24 * 3600_000L)
+        assertEquals(listOf(1, 0), List(2) { web.refresh(ada) })
+        web.forgetAll()
+        assertEquals(listOf(1, 0), List(2) { web.refresh(ada) })
+        mail("m2", "older@example.net", at = now.get() - 11 * 24 * 3600_000L)
+        assertEquals(0, web.refresh(ada))
+        web.startsOver(ada)
+        assertEquals(1, web.refresh(ada))
+    }
+
+    @Test
+    fun `an answer that can't be kept leaves the source alone for an hour, too`() {
+        lookedUp("example.net")
+        mail("m1", "cy@example.net")
+        // Nothing can be put in a folder that is a file.
+        Files.write(dir.resolve("pictures"), byteArrayOf(1))
+        assertTrue(runCatching { web.refresh(ada) }.isFailure)
+        assertEquals(0, web.refresh(ada))
+        assertEquals(1, asked.size)
+        Files.delete(dir.resolve("pictures"))
+        now.addAndGet(WebPictures.FAILED_MILLIS)
+        assertEquals(1, web.refresh(ada))
+    }
+
+    @Test
+    fun `the clock set back doesn't keep the source quiet for longer`() {
+        lookedUp("example.net")
+        mail("m1", "cy@example.net", at = now.get() - 3 * 24 * 3600_000L)
+        give = { Fetched.Failed }
+        assertEquals(0, web.refresh(ada))
+        give = { Fetched.Got(png(9, 9)) }
+        assertEquals(0, web.refresh(ada))
+        now.addAndGet(-24 * 3600_000L)
+        assertEquals(1, web.refresh(ada))
+    }
+
+    @Test
     fun `what isn't a picture is none`() {
         lookedUp("example.net")
         mail("m1", "cy@example.net")

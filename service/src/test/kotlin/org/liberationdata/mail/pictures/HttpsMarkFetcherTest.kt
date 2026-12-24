@@ -162,6 +162,16 @@ class HttpsMarkFetcherTest {
     }
 
     @Test
+    fun `asked too often is failed, so tried again sooner, and not taken for having none`() {
+        for (status in listOf("429 Too Many Requests", "408 Request Timeout", "503 Service Unavailable")) {
+            reply(status)
+            assertEquals(Fetched.Failed, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")), status)
+        }
+        reply("404 Not Found")
+        assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
+    }
+
+    @Test
     fun `an interim answer is passed over, and an address that doesn't connect for the next`() {
         replies.put("HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\npem".toByteArray())
         val second = InetAddress.getByName("203.0.113.8")

@@ -559,6 +559,9 @@ class Accounts(
         WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, log = log)
     }
 
+    /** The accounts whose other addresses were read since the service started ([learnAliases]). */
+    private val aliasesRead: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     /** Turns picture lookups on or off; off forgets every picture kept. */
     fun setPictureLookups(on: Boolean): PreferenceValues {
         val next = preferences.update { it.copy(pictureLookups = on) }
@@ -591,10 +594,15 @@ class Accounts(
      * The account's pictures looked up after a sync round, on the sync's own thread. Whatever a lookup throws (an Error
      * from a library included) is logged and the sync carries on; only the JVM's own failing (out of memory) goes on up.
      */
-    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop ->
-        afterSync("Sender pictures", id) {
-            pictures?.refresh(id, stop)
-            for (web in webPictures) web.refresh(id, stop)
+    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit {
+        webPictures.forEach { it.startsOver(id) }
+        aliasesRead -= id
+        return { stop ->
+            afterSync("Sender pictures", id) {
+                pictures?.refresh(id, stop)
+                // Not before the person's other addresses are known: those aren't asked about.
+                if (id in aliasesRead || aliasesOf(id).isNotEmpty()) for (web in webPictures) web.refresh(id, stop)
+            }
         }
     }
 
@@ -620,6 +628,7 @@ class Accounts(
             asked = System.nanoTime()
             afterSync("The account's other addresses", id) {
                 val found = read()
+                aliasesRead += id
                 var changed = false
                 list.update { now ->
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }

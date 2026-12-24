@@ -315,6 +315,31 @@ describe('the first look at what Mail does by default', () => {
       await mail()
       await act(async () => {})
       expect(puts.map(p => p.body)).toEqual([{ pictureServices: false }])
+      // And Settings says so.
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      expect(on(await gravatar())).toBe('false')
+    })
+
+    it('Continue pressed before the switch could be shown: never turned on by itself, and shown off', async () => {
+      pictureServices = null
+      const well = globalThis.fetch
+      let settings!: () => void
+      const late = new Promise<void>(done => (settings = done))
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/preferences' && !init?.method) await late
+        return well(url, init)
+      }))
+      await start()
+      const go = await screen.findByRole('button', { name: 'Continue' })
+      expect(screen.queryByRole('switch', { name: /^Ask Gravatar/ })).toBeNull()
+      fireEvent.click(go)
+      await mail()
+      await act(async () => settings())
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      expect(on(await gravatar())).toBe('false')
+      expect(puts).toEqual([])
     })
 
     it('has nothing to change while no sender pictures are looked up', async () => {
