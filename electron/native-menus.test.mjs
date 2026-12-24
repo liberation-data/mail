@@ -197,8 +197,8 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
         const win = { webContents: { getZoomLevel: () => level, setZoomLevel: to => { level = to } } }
         const seen = Array.from({ length: 8 }, () => (zoomOut.click({}, win), level))
         expect(seen).toEqual([-0.5, -1, -1.5, -2, -2.5, -3, -3, -3])
-        // The buttons start 53 px down the page (50 at the smallest text), the controls end 27 px down the window.
-        expect(1.2 ** level * 50).toBeGreaterThan(27)
+        // The buttons start 53 px down the page, the controls end 27 px down the window.
+        expect(1.2 ** level * 53).toBeGreaterThan(27)
         // With no window in front, nothing.
         zoomOut.click({}, undefined)
       })

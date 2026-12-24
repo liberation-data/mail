@@ -145,7 +145,7 @@ function typingKey(acc) {
 /*
  * Zoom Out on a Mac, in the role's place: half a level a step as the role's, but no further than LEAST_ZOOM (58%). The
  * window's own controls keep their size while the page's top row, left clear for them, shrinks with it, and below about 51% the
- * sidebar's first buttons would be under them (#449); 54% at the smallest text.
+ * sidebar's first buttons would be under them (#449).
  */
 const LEAST_ZOOM = -3;
 const ZOOM_OUT = {
