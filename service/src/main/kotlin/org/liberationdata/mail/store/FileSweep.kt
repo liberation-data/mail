@@ -126,7 +126,7 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
         private val NAMES = mapOf(
             ContentFiles.BODIES to Regex("[0-9a-f]{64}\\.html\\.gz"),
             ContentFiles.FILES to Regex("[0-9a-f]{64}(\\.thumb\\.jpg)?"),
-            ContentFiles.PICTURES to Regex("[0-9a-f]{64}\\.svg"),
+            ContentFiles.PICTURES to Regex("[0-9a-f]{64}\\.(svg|jpg)"),
         )
     }
 }

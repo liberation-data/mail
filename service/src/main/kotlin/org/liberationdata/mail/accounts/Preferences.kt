@@ -35,6 +35,12 @@ data class PreferenceValues(
      */
     val pictureLookups: Boolean = true,
     /**
+     * Settings › Privacy › Ask Gravatar for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
+     * [pictureLookups] is on. Null: never set, so nothing is asked. It is on by default, but only once the app says that
+     * first run's look at the settings is done ([Accounts.settingsSeen]), and the app doesn't when it was turned off there.
+     */
+    val pictureServices: Boolean? = null,
+    /**
      * Settings › Accounts › Suggest people from this account's contacts, where it is off: the accounts' ids
      * ([org.liberationdata.mail.contacts.AddressBooks]). Here and not in accounts.json, which an older Mail couldn't read then.
      */
@@ -43,12 +49,17 @@ data class PreferenceValues(
     val contactsOn: Set<String> = emptySet(),
     /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
     val computerContacts: Boolean? = null,
+    /** The accounts whose other addresses their provider has given once, none or some ([Accounts.learnAliases]). Not in accounts.json, for the reason above. */
+    val aliasesRead: Set<String> = emptySet(),
 ) {
+    /** Whether sources of pictures on the web are asked. */
+    fun asksPictureServices(): Boolean = pictureLookups && pictureServices == true
+
     /** The same, with its default. */
     fun wantsComputerContacts(): Boolean = computerContacts ?: COMPUTER_CONTACTS
 
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups)
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to pictureServices)
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT

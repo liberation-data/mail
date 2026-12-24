@@ -39,6 +39,7 @@ import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.Domains
+import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -57,6 +58,7 @@ import org.liberationdata.mail.store.OutgoingFileNode
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
@@ -161,14 +163,15 @@ import java.util.concurrent.TimeUnit
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
- *   GET /api/pictures/<hash>            a sender's picture: a BIMI logo, made safe (SvgSafety), as image/svg+xml, under a
- *                                       CSP that allows no script and no fetch; or a photo from the address books (#481,
- *                                       made safe: Thumbnailer.photo) as image/jpeg. A message names its own by `picture`
- *                                       and `photo`; a person suggested or in the address books by `photo`
+ *   GET /api/pictures/<hash>            a sender's picture: a BIMI logo, made safe (SvgSafety), as image/svg+xml; or one
+ *                                       from the web, drawn again by Mail, as image/jpeg; both under a CSP that allows no
+ *                                       script and no fetch; or a photo from the address books (#481, made safe:
+ *                                       Thumbnailer.photo) as image/jpeg. A message names its own by `picture` and `photo`;
+ *                                       a person suggested or in the address books by `photo`
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups}); PUT changes them
+ *                                       pictureLookups, pictureServices: null until it is set, or the app has said {settingsSeen: true}}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
@@ -230,13 +233,14 @@ data class MessageJson(
     /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
     val messageId: String? = null,
     /**
-     * Its sender's picture (a BIMI logo), by hash, for GET /api/pictures/<hash>: only on mail that passed DMARC for
-     * its From domain, when that domain has one kept. Null: initials.
+     * Its sender's picture (its domain's BIMI logo, or else theirs from the web), by hash, for GET /api/pictures/<hash>:
+     * only on mail that passed DMARC for its From domain, when one is kept. Null: initials.
      */
     val picture: String? = null,
     /**
      * Its sender's photo from the address books (#481), by hash, for GET /api/pictures/<hash>: only on mail that passed
-     * DMARC for its From domain, as a logo, since anyone can write an address in From. Shown before the logo. Null: none.
+     * DMARC for its From domain with From read strictly ([MessageNode.provenDomain]), as [picture], since anyone can
+     * write an address in From. Shown before [picture]. Null: none.
      */
     @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     val photo: String? = null,
@@ -827,8 +831,14 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
         val pictures = body.path("pictureLookups")
         if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
+        val services = body.path("pictureServices")
+        if (!services.isMissingNode && !services.isBoolean) return send(ex, 400, mapOf("error" to "pictureServices is true or false."))
+        val seen = body.path("settingsSeen")
+        if (!seen.isMissingNode && !(seen.isBoolean && seen.asBoolean())) return send(ex, 400, mapOf("error" to "settingsSeen is true."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
+        if (services.isBoolean) accounts.setPictureServices(services.asBoolean())
+        if (!seen.isMissingNode) accounts.settingsSeen()
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
@@ -1420,8 +1430,7 @@ class ApiServer(
             val newest = all.takeLast(perThread)
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
-        val pictures = pictureHashes(threads.map { it.account }.toSet())
-        val photos = contacts.photos(shown())
+        val pictures = picturesFor(shown.values.flatten())
         // Only messages that have files are looked up: most have none. Also while one's body is to be fetched again.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.hasAttachments == true }.map { it.id })
         val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
@@ -1450,8 +1459,8 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = m.provenDomain()?.let { pictures[m.account to it] },
-                        photo = provenPhoto(m, photos),
+                        picture = pictures[m.id]?.picture,
+                        photo = pictures[m.id]?.photo,
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1463,16 +1472,30 @@ class ApiServer(
     }
 
     /**
-     * The photo in the address books for [m]'s From address, when [m] proves it is from there: it passed DMARC for that
-     * address's own domain, by its provider's own Authentication-Results, with From read strictly, as a logo's must
-     * ([MessageNode.provenDomain], the one place both are decided by). A From anyone could have written gets none: the
-     * photo would vouch for a message it never came with.
+     * The pictures of [messages]' senders, by message id: only of mail proven for them ([MessageNode.provenDomain]), in
+     * the one order they are shown in: the photo in the address books for the From address (only when its own domain is
+     * the one proven: a From anyone could have written gets none, as the photo would vouch for a message it never came
+     * with), then its domain's logo, then what the first of the sources on the web gave, as far as each is on. The
+     * photo is given apart ([MessagePictures.photo]), as it follows the contacts' switches rather than Look up sender
+     * pictures, so the app can drop either at once; the app draws the first it has ([picturesInOrder] in ui.tsx).
      */
-    private fun provenPhoto(m: MessageNode, photos: Map<String, String>): String? {
-        val from = m.fromEmail?.lowercase() ?: return null
-        val proven = m.provenDomain() ?: return null
-        if (Domains.of(from) != proven) return null
-        return photos[from]
+    private fun picturesFor(messages: List<MessageNode>): Map<String, MessagePictures> {
+        val proven = messages.filter { it.provenDomain() != null }
+        if (proven.isEmpty()) return emptyMap()
+        val photos = contacts.photos(shown())
+        val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
+        val found = HashMap<String, MessagePictures>()
+        for (m in proven) {
+            val from = m.fromEmail?.lowercase()
+            val photo = from?.takeIf { Domains.of(it) == m.provenDomain() }?.let(photos::get)
+            val logo = logos[m.account to m.provenDomain()!!]
+            if (photo != null || logo != null) found[m.id] = MessagePictures(photo, logo)
+        }
+        if (this.accounts?.preferences?.get()?.asksPictureServices() != true) return found
+        val asked = proven.filter { found[it.id]?.picture == null && it.fromEmail != null }.associate { it.id to WebPictureNode.idOf(it.account, Gravatar.NAME, it.fromEmail!!) }
+        val given = store.webPictureHashes(asked.values)
+        for ((message, id) in asked) given[id]?.let { found[message] = MessagePictures(found[message]?.photo, it) }
+        return found
     }
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
@@ -1484,20 +1507,23 @@ class ApiServer(
     /**
      * A sender's picture, served so it can do nothing but be drawn: a logo made safe again as it is read ([SvgSafety]), as
      * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
-     * `<img>`, which runs no script in an SVG anyway. Or a photo from the address books ([ContactBook.photo]), a JPEG
-     * made by Mail, served as a thumbnail is. Named by its hash, so it never changes: cached a week. Logos only while
-     * picture lookups are on; photos while the contacts they are of are kept.
+     * `<img>`, which runs no script in an SVG anyway. One from the web ([WebPictureNode]) is the JPEG Mail drew of it. Or
+     * a photo from the address books ([ContactBook.photo]), a JPEG made by Mail, served as a thumbnail is. Named by its
+     * hash, so it never changes: cached a week. Logos while picture lookups are on, those from the web while their
+     * sources are asked too; photos while the contacts they are of are kept, whatever those switches say.
      */
     private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
         if (!Regex("^[0-9a-f]{64}$").matches(hash)) return send(ex, 404, mapOf("error" to "no such picture"))
-        val p = store.pictureByHash(hash, shown)?.takeIf { this.accounts?.preferences?.get()?.pictureLookups != false }
-        if (p == null) {
+        val prefs = this.accounts?.preferences?.get()
+        fun kept(file: String?) = file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }
+        val logo = store.pictureByHash(hash, shown)?.takeIf { prefs?.pictureLookups != false }
+        val bytes = if (logo != null) kept(logo.file)?.let(SvgSafety::sanitise)
+        else store.webPictureByHash(hash, shown)?.takeIf { prefs?.asksPictureServices() == true }?.let { kept(it.file) }
+        if (bytes == null) {
             val photo = contacts.photo(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
             return sendJpeg(ex, photo, "private, max-age=604800, immutable")
         }
-        val bytes = p.file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }?.let(SvgSafety::sanitise)
-            ?: return send(ex, 404, mapOf("error" to "no such picture"))
-        ex.responseHeaders.set("Content-Type", "image/svg+xml")
+        ex.responseHeaders.set("Content-Type", if (logo != null) "image/svg+xml" else "image/jpeg")
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
         ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
         ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
@@ -1806,3 +1832,6 @@ class ApiServer(
         ex.responseBody.use { it.write(bytes) }
     }
 }
+
+/** A message's sender pictures ([ApiServer]'s picturesFor): the photo in the address books, then a logo or one from the web. */
+private data class MessagePictures(val photo: String?, val picture: String?)

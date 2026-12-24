@@ -29,6 +29,7 @@ import javax.imageio.ImageIO
 import javax.imageio.ImageReader
 import javax.imageio.ImageWriteParam
 import javax.imageio.event.IIOReadProgressListener
+import javax.imageio.stream.ImageInputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -87,6 +88,11 @@ object Thumbnailer {
         !drawable(mimeType, name) -> Drawn.None
         FileKind.of(mimeType, name) == FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
         else -> draw { picture(path, SIZE)?.let(::jpeg) }
+    }
+
+    /** The picture in [bytes], whatever kind Java reads, as a JPEG [size] px at most on its longest side, under [draw]'s limits. */
+    fun small(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        read({ ImageIO.createImageInputStream(bytes.inputStream()) }, size, cover = false)?.let { oriented(fit(it, size), orientationOf(bytes)) }?.let(::jpeg)
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */
@@ -180,7 +186,7 @@ object Thumbnailer {
      * The picture in what [open] gives, read no bigger than needed for [size] on its longest side, or its shortest when
      * it is to [cover] that size (then its middle square alone); null when it can't be or is too big.
      */
-    internal fun read(open: () -> javax.imageio.stream.ImageInputStream?, size: Int, cover: Boolean): BufferedImage? =
+    internal fun read(open: () -> ImageInputStream?, size: Int, cover: Boolean): BufferedImage? =
         open()?.use { input ->
             val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
             try {

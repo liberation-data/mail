@@ -48,6 +48,66 @@ class AccountsTest {
     }
 
     @Test
+    fun `a source of pictures on the web is asked only once that is set, and turned off either way its pictures go`() {
+        val asked = mutableListOf<String>()
+        val source = object : org.liberationdata.mail.pictures.PictureSource {
+            override val name = "test"
+            override fun keyOf(sender: MailStore.Sender) = sender.email
+            override fun fetch(key: String): org.liberationdata.mail.pictures.Fetched {
+                asked += key
+                val png = java.io.ByteArrayOutputStream().also { javax.imageio.ImageIO.write(java.awt.image.BufferedImage(8, 8, java.awt.image.BufferedImage.TYPE_INT_RGB), "png", it) }
+                return org.liberationdata.mail.pictures.Fetched.Got(png.toByteArray())
+            }
+        }
+        val files = ContentFiles(dir)
+        val list = AccountList(dir.resolve("accounts.json"))
+        val accounts = Accounts(
+            store, secrets, list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, sync = false, log = {},
+            pictureDns = { org.liberationdata.mail.pictures.TxtAnswer.None }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") }, pictureSources = listOf(source),
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.add(SignedIn("ada@example.org", token("ada@example.org").put("token_uri", "http://127.0.0.1:1/none")))
+        val ada = Ids.account("ada@example.org")
+        store.saveFetched(ada, listOf(org.liberationdata.mail.gmail.Mapping.parse(ada, org.liberationdata.mail.gmail.GmailMessage("m1", "t1", listOf("INBOX"), "s", System.currentTimeMillis(), 1, "text/plain", mapOf("from" to "cy@example.net"), authResults = "mx.google.com; dmarc=pass header.from=example.net"))))
+        fun round() = accounts.run(ada)!!.afterSync!!.invoke { false }
+        fun kept() = store.webPictures(ada).mapNotNull { it.file }.filter { files.file(it) != null }
+
+        round()
+        assertEquals(emptyList(), asked, "nobody has had the chance to turn it off")
+        accounts.settingsSeen()
+        round()
+        assertEquals(emptyList(), asked, "the person's other addresses couldn't be read yet, so one could be asked about")
+        accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
+        accounts.add(SignedIn("bea@example.org", token("bea@example.org").put("token_uri", "http://127.0.0.1:1/none")))
+        round()
+        assertEquals(emptyList(), asked, "nor another account's")
+        val bea = Ids.account("bea@example.org")
+        list.update { now -> now.map { if (it.id == bea) it.copy(aliases = listOf("bea.b@example.net")) else it } }
+        round()
+        assertEquals(listOf("cy@example.net"), asked)
+        val file = kept().single()
+
+        accounts.setPictureServices(false)
+        assertEquals(emptyList(), store.webPictures(ada))
+        assertNull(files.file(file))
+        // Off, it stays so, whatever is seen again.
+        accounts.settingsSeen()
+        assertEquals(false, accounts.preferences.get().pictureServices)
+        round()
+        assertEquals(1, asked.size)
+
+        accounts.setPictureServices(true)
+        round()
+        assertEquals(2, asked.size)
+        assertEquals(1, kept().size)
+        accounts.setPictureLookups(false)
+        assertEquals(emptyList(), store.webPictures(ada))
+        assertNull(files.file(file))
+        round()
+        assertEquals(2, asked.size)
+    }
+
+    @Test
     fun `a sender-picture lookup that throws, an Error included, is logged and never ends the sync round`() {
         val accounts = Accounts(
             store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
