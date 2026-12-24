@@ -55,7 +55,7 @@ describe('an account’s contacts', () => {
   it('has one switch, on the account that has some, saying what is read and where it stays', async () => {
     const toggle = await open()
     expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('true')
-    expect(document.body.textContent).toContain('Mail reads names, organisations and email addresses from iCloud and keeps them on this computer. It never changes them in iCloud. Turning it off deletes the copy here.')
+    expect(document.body.textContent).toContain('Mail reads names, organisations and email addresses from iCloud and keeps them on this computer, for search and sender cards too. It never changes them in iCloud. Turning it off deletes the copy here.')
     fireEvent.click(toggle)
     await waitFor(() => expect(puts).toEqual([{ url: '/api/accounts/imap%3Aada%40example.org', body: { contacts: false } }]))
     await waitFor(() => expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('false'))
@@ -66,7 +66,7 @@ describe('an account’s contacts', () => {
     expect(document.body.textContent).toContain('Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.')
     fireEvent.click(screen.getByRole('button', { name: 'Add account…' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'iCloud Mail' }))
-    await screen.findByText('Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to.')
+    await screen.findByText('Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to, find people in search and show your names for them.')
     expect(document.body.textContent).not.toMatch(/next update|for now|come later/)
   })
 
@@ -125,7 +125,7 @@ describe('an account’s contacts', () => {
       await open()
       const toggle = await find()
       expect(checked(toggle)).toBe('true')
-      expect(document.body.textContent).toContain('It never changes them, and holds them only while it runs. Turning it off forgets them.')
+      expect(document.body.textContent).toContain('They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.')
       expect(document.body.textContent).not.toContain('Mail can’t read all of this computer’s contacts')
       fireEvent.click(toggle)
       await waitFor(() => expect(puts).toEqual([{ url: '/api/contacts/computer', body: { on: false } }]))

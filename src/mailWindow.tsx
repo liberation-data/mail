@@ -224,7 +224,10 @@ export function MailWindow({
   const [headFolded, sideHead] = useFold(2)
   const headFold = (['', 'words', 'icons'] as const)[headFolded] || undefined
 
-  const saved = useSavedPeople(query.trim() !== '')
+  // Who is in the address books matters only to a "from": another search isn't run again as they come.
+  const asksFrom = /\bfrom\b/i.test(query)
+  const people = useSavedPeople(asksFrom)
+  const saved = asksFrom ? people : undefined
   const filters = useMemo(() => (query.trim() ? understand(query, saved) : null), [query, saved])
   // Memoised: a new object each render would re-run the search, and the effect below, on every render.
   const searchFilters: Filters | null = useMemo(

@@ -1,5 +1,6 @@
 import { currentTime, knownPeople, ME, ownAddresses } from './data'
 import type { Attachment, Message, Thread } from './data'
+import { folded, startOf, wordsOf } from './folded'
 import { plainPreview } from './plainPreview'
 import type { SavedPerson } from './savedPeople'
 import { latest, newestFirst } from './store'
@@ -64,30 +65,42 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
 
-/** [s] with no case or accents, as names are compared: "from zoe" finds Zoë. */
-const plain = (s: string) => s.normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
+/** [s] with no case or accents, and one kind of apostrophe: most names are plain letters already. */
+const plain = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : folded(s.replace(/’/g, "'")).text)
 
-/** Whether [words] start a word of [name], both plain: "lin" and "ada lin" of "ada lindqvist", not "vist". */
-const startsWord = (name: string, words: string) => ` ${name.replace(/[^\p{L}\p{N}'&.-]+/gu, ' ')}`.includes(` ${words}`)
+/** Words after "from" that say when, or nothing of who: never the start of a name in an address book ("from last week", LastPass). */
+const NOT_NAMES = new Set(['this', 'last', 'past', 'today', 'yesterday', 'the', 'a', 'an', 'my'])
+
+/** Whether each of [words] starts a word of [name], both plain; a month's name only as a whole word: "from march" isn't Marchetti. */
+const named = (name: string, words: readonly string[]) =>
+  words.every(w => (MONTHS.includes(w) ? name.split(/[^\p{L}\p{N}]+/u).includes(w) : startOf(name, w) >= 0))
 
 /**
- * Who "from <words>" names: everyone the mail is from whose name, work or address holds them, and everyone [saved], in the
- * person's address books, by what they are called there. Whoever is in the address books is all of their addresses, so
- * mail from any of them is found (#499). Null: no one.
+ * Who "from <typed>" names: everyone [saved], in the person's address books, by what they are called there, and everyone the
+ * mail is from whose name, work or address holds it. Whoever is in the address books is all of their addresses, so mail
+ * from any of them is found (#499). Null: no one.
  */
-function sendersNamed(words: string, saved: readonly SavedPerson[]): Filters['from'] | null {
-  const w = plain(words)
+function sendersNamed(typed: string, saved: readonly SavedPerson[]): Filters['from'] | null {
+  const w = plain(typed)
+  const words = wordsOf(w)
+  const cards = words.length && !words.some(x => NOT_NAMES.has(x)) ? saved.filter(p => [p.name, ...p.also].some(s => named(plain(s), words))) : []
   const heard = knownPeople().filter(p => [p.name, p.org ?? '', p.role ?? '', p.email].some(s => plain(s).includes(w)))
-  const emails = new Set(heard.map(p => p.email.toLowerCase()))
-  const cards = saved.filter(p => [p.name, ...p.also].some(s => startsWord(plain(s), w)) || p.addresses.some(a => emails.has(a)))
-  const theirs = new Set(cards.flatMap(p => p.addresses).filter(a => !ownAddresses().has(a)))
-  // Real mail's people are their addresses; the made-up ones have an id.
-  const known = new Map(cards.length ? knownPeople().map(p => [p.email.toLowerCase(), p.id]) : [])
-  const ids = [...new Set([...heard.map(p => p.id), ...[...theirs].map(a => known.get(a) ?? a)])]
+  // Named by the mail alone: their other addresses too, but where several share one (a family), the first's only, as savedAt.
+  const covered = new Set(cards.flatMap(p => p.addresses))
+  for (const { email } of heard) {
+    const card = covered.has(email.toLowerCase()) ? undefined : saved.find(p => p.addresses.includes(email.toLowerCase()))
+    if (!card) continue
+    cards.push(card)
+    for (const a of card.addresses) covered.add(a)
+  }
+  const theirs = [...covered].filter(a => !ownAddresses().has(a))
+  // Real mail's people are their addresses; the made-up ones have an id. The address book's first: a search takes only so many.
+  const known = new Map(theirs.length ? knownPeople().map(p => [p.email.toLowerCase(), p.id]) : [])
+  const ids = [...new Set([...theirs.map(a => known.get(a) ?? a), ...heard.map(p => p.id)])]
   if (!ids.length) return null
   // One person is said by their name, the one in the address book if they are there; several by what was typed.
-  const names = [...new Set(cards.map(p => p.name)), ...heard.filter(p => !theirs.has(p.email.toLowerCase())).map(p => p.name)]
-  return { label: names.length === 1 ? names[0]! : titleCase(words), ids }
+  const names = [...new Set(cards.map(p => p.name)), ...heard.filter(p => !covered.has(p.email.toLowerCase())).map(p => p.name)]
+  return { label: names.length === 1 ? names[0]! : titleCase(typed), ids }
 }
 
 /**
@@ -106,7 +119,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
-  let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ')} `
+  let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `.replace(/’/g, "'")
   const take = (re: RegExp): RegExpMatchArray | null => {
     const m = q.match(re)
     if (m) q = q.replace(m[0], ' ')
@@ -120,11 +133,11 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").
     for (const w of [words.join(' '), words[0]!]) {
-      const named = sendersNamed(w, saved)
-      if (named) {
+      const sender = sendersNamed(w, saved)
+      if (sender) {
         // Only the sender's words go; a second word stays where it was, so "from tess this week" still reads "this week".
         q = q.replace(f[0], ` ${w === words.join(' ') ? '' : words.slice(1).join(' ')}`)
-        from = named
+        from = sender
         break
       }
     }
@@ -171,7 +184,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 /** Whether a time is in a since filter's span. */
 export const inSpan = (t: Date, since: NonNullable<Filters['since']>) => t >= since.at && (!since.until || t < since.until)
 
-const titleCase = (s: string) => s.replace(/\b\w/g, c => c.toUpperCase())
+const titleCase = (s: string) => s.replace(/(?<![\p{L}\p{M}\p{N}'])\p{L}/gu, c => c.toUpperCase())
 
 /**
  * A rough singular: bikes → bike, holidays → holiday, retries → retry. Keys into NEAR. Short words keep their

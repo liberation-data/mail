@@ -6,7 +6,8 @@ import type { SavedPerson } from './savedPeople'
 
 vi.mock('./source', async original => ({ ...(await original<typeof import('./source')>()), SOURCE: 'service' }))
 
-const { readSavedPeople, savedAt, savedPeople, setSavedPeople } = await import('./savedPeople')
+const { forgetSavedPeople, readSavedPeople, savedAt, savedPeople, setSavedPeople } = await import('./savedPeople')
+const { signOut, suggestContacts, useComputerContacts } = await import('./accounts')
 const { savedName, SenderName } = await import('./senderCard')
 const { DeskShell } = await import('@liberation-data/desk/react')
 
@@ -21,7 +22,7 @@ let clock = Date.now()
 describe('who is in the address books (#499)', () => {
   beforeEach(() => {
     clock += 3_600_000
-    setSavedPeople([])
+    forgetSavedPeople()
   })
   afterEach(() => {
     cleanup()
@@ -49,6 +50,25 @@ describe('who is in the address books (#499)', () => {
     expect(savedPeople()).toEqual([TESS])
     await readSavedPeople(ask, clock + 60_001)
     expect(savedPeople()).toEqual([])
+  })
+
+  it('is let go of at once as contacts are turned off or an account signed out, an answer on its way too', async () => {
+    let answered = (_: Response) => {}
+    const slow = vi.fn(() => new Promise<Response>(resolve => (answered = resolve)))
+    const service = vi.fn(async (path: RequestInfo | URL) => new Response(JSON.stringify(String(path) === '/api/accounts' ? { accounts: [], canSignIn: true, signIn: null } : { available: true, on: false, failing: false })))
+    vi.stubGlobal('fetch', service)
+    let turn: ReturnType<typeof useComputerContacts>[1] | undefined
+    const Setting = () => ((turn = useComputerContacts()[1]), null)
+    render(<Setting />)
+    for (const off of [() => suggestContacts('imap:ada@example.net', false), () => signOut('imap:ada@example.net'), () => turn!(false)]) {
+      setSavedPeople([TESS])
+      const asking = readSavedPeople(slow, (clock += 120_000))
+      await off()
+      expect(savedPeople()).toEqual([])
+      answered(new Response(JSON.stringify({ people: [TESS] })))
+      await asking
+      expect(savedPeople()).toEqual([])
+    }
   })
 
   it('knows someone by any of their addresses, the first of several who share one', () => {
