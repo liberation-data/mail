@@ -110,8 +110,9 @@ class ContactBookTest {
         val mum = Suggestion("Mum", "anna@example.org", saved = true)
         assertEquals(listOf(mum), found("mum"))
         assertEquals(listOf(mum), found("anna@"))
+        // Their mail's own name for them is said to be that: the page trusts it less.
         assertEquals(listOf(mum.copy(foundBy = "Anna Berg")), found("anna ber"))
-        assertEquals(listOf(mum.copy(foundBy = "Harbour Choir")), found("choir"))
+        assertEquals(listOf(mum.copy(foundBy = "Harbour Choir", foundBySaved = true)), found("choir"))
         assertEquals(emptyList(), found("mum choir"))
         // An address kept with no name there goes by the one it signs its mail with, as anyone's does.
         assertEquals(listOf(Suggestion("Bo Berg", "bo@example.org")), book.suggest("bo", all, me, now = now))
@@ -128,7 +129,7 @@ class ContactBookTest {
         val bo = ada.copy(name = "Bo Berg")
         assertEquals(listOf(ada), found("ada"))
         assertEquals(listOf(bo), found("bo"))
-        assertEquals(listOf(bo.copy(foundBy = "Bosse")), found("bosse"))
+        assertEquals(listOf(bo.copy(foundBy = "Bosse", foundBySaved = true)), found("bosse"))
         assertEquals(listOf(ada.copy(foundBy = "The Bergs")), found("bergs"))
         assertEquals(listOf(ada), found("family@"))
     }

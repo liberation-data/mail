@@ -20,6 +20,8 @@ export interface Suggested {
   readonly email: string
   /** What else they are found by: a name that may not be shown or written ([suggested]), or another of someone's in an address book. */
   readonly unshown?: string
+  /** What of theirs was typed, where nothing else shown of them says why they are here: "Anna Berg", for Mum. */
+  readonly foundBy?: string
 }
 
 /** As many as are read at a glance: the service gives no more. */
@@ -164,10 +166,13 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
   try {
     const res = await fetcher(`/api/people?${new URLSearchParams({ q: typed, not: not.join(',') })}`, { signal })
     if (!res.ok) return []
-    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null }[] }
+    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null; foundBySaved?: boolean }[] }
     return people.map(p => {
       const who = suggested(p.name, p.email, brands(), p.saved)
-      return p.foundBy ? { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim() } : who
+      if (!p.foundBy) return who
+      // Shown by the rules a name is: one their mail gave them may not pass for someone else's.
+      const foundBy = suggested(p.foundBy, p.email, brands(), p.foundBySaved).name
+      return { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim(), ...(who.name && foundBy ? { foundBy } : {}) }
     })
   } catch {
     // No service, or another letter typed meanwhile.

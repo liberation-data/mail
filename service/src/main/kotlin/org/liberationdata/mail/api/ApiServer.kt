@@ -122,9 +122,10 @@ import java.util.concurrent.TimeUnit
  *                                       among its thread's messages, however far back.
  *   GET /api/people?q=<typed>&not=<address>,…
  *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email,
- *                                       saved, foundBy}]}, the best six first; `not`: those in the field already; `saved`:
+ *                                       saved, foundBy, foundBySaved}]}, the best six first; `not`: those in the field already; `saved`:
  *                                       the name is from the person's address book; `foundBy`: what was typed starts this
- *                                       other name, nickname or organisation of theirs, not the name shown
+ *                                       other name, nickname or organisation of theirs, not the name shown;
+ *                                       `foundBySaved`: that is from the address book too
  *   GET /api/contacts                   {people: [{name, also, addresses}]}: everyone in the address books, by the name they
  *                                       have there; `also`: their other names, nickname and organisation (#499)
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads

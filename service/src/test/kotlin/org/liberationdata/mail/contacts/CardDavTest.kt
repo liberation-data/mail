@@ -535,9 +535,9 @@ class CardDavTest {
         assertNull(CardDavPlace.of(null))
         assertNull(CardDavPlace.of(settings(Presets.OTHER)))
         assertNull(CardDavPlace.of(settings(Presets.ZOHO, "evil.example/")))
-        for (region in Presets.ZOHO_REGIONS) {
+        for ((region, domain) in Presets.ZOHO_REGIONS) {
             val s = Presets.candidates(ImapRequest("ada@example.org", Presets.ZOHO, region)).first()
-            assertEquals("https://contacts.zoho.$region/carddav", CardDavPlace.of(s)!!.starts.first().toString())
+            assertEquals("https://contacts.$domain/carddav", CardDavPlace.of(s)!!.starts.first().toString())
         }
     }
 

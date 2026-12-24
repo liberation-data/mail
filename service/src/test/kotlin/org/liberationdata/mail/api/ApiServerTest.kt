@@ -395,7 +395,7 @@ class ApiServerTest {
             assertEquals(200, status)
             body["people"]
         }
-        fun heard(name: String, email: String) = mapOf("name" to name, "email" to email, "saved" to false, "foundBy" to null)
+        fun heard(name: String, email: String) = mapOf("name" to name, "email" to email, "saved" to false, "foundBy" to null, "foundBySaved" to false)
         val ada = heard("Ada", "ada@example.org")
         assertEquals(listOf(ada), ask("Ad"))
         assertEquals(emptyList<Any>(), ask("news"))

@@ -36,9 +36,10 @@ data class Contact(
 
 /**
  * Someone to write to: their name, if known, and one address. [saved]: the name is from the person's own address book,
- * so it needs no guarding against. [foundBy]: what of theirs was typed, where the name shown isn't it.
+ * so it needs no guarding against. [foundBy]: what of theirs was typed, where the name shown isn't it; [foundBySaved]:
+ * that is from the address book too, and not a name their mail gave them.
  */
-data class Suggestion(val name: String?, val email: String, val saved: Boolean = false, val foundBy: String? = null)
+data class Suggestion(val name: String?, val email: String, val saved: Boolean = false, val foundBy: String? = null, val foundBySaved: Boolean = false)
 
 /** Someone in the person's address book, as they are called there, with [also] what else they are found by, and all of their addresses. */
 data class SavedPerson(val name: String, val also: List<String>, val addresses: List<String>)
@@ -66,8 +67,9 @@ class ContactBook(private val sources: List<ContactSource>) {
             val found = (names + aliases)[i]
             if (saved == null) return Suggestion(found, email)
             // Two in the address book may share an address (a family's): the one who was typed, not the other.
-            val name = of.firstOrNull { it.saved && it.names.isNotEmpty() && (found in it.names || found in it.aliases) }?.names?.first() ?: saved
-            return Suggestion(name, email, true, foundBy = found.takeIf { it != name })
+            val whose = of.firstOrNull { it.saved && it.names.isNotEmpty() && (found in it.names || found in it.aliases) }
+            val name = whose?.names?.first() ?: saved
+            return if (found == name) Suggestion(name, email, true) else Suggestion(name, email, true, found, foundBySaved = whose != null)
         }
 
         /** Written to, or in an address book: above those only heard from. */

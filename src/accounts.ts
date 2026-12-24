@@ -521,12 +521,17 @@ export function accountLabels(emails: readonly string[]): ReadonlyMap<string, st
 /** The IMAP accounts Mail can add: Zoho Mail and iCloud Mail with their servers filled in, or any other by its names. */
 export type ImapService = 'zoho' | 'icloud' | 'other'
 
-/** Zoho's data centres, by the ending of their server names (the account's own: zoho.eu for an account made in Europe). */
+/** Zoho's data centres, each by its domain (the account's own: zoho.eu for an account made in Europe), as the service has them (ImapSettings.kt). The country goes first, for a letter typed in the list to find it. */
 export const ZOHO_REGIONS = [
-  { value: 'com', label: 'zoho.com', description: 'United States and most countries' },
-  { value: 'eu', label: 'zoho.eu', description: 'Europe' },
-  { value: 'in', label: 'zoho.in', description: 'India' },
-  { value: 'com.au', label: 'zoho.com.au', description: 'Australia' },
+  { value: 'com', domain: 'zoho.com', label: 'United States and most countries (zoho.com)' },
+  { value: 'eu', domain: 'zoho.eu', label: 'Europe (zoho.eu)' },
+  { value: 'in', domain: 'zoho.in', label: 'India (zoho.in)' },
+  { value: 'com.au', domain: 'zoho.com.au', label: 'Australia (zoho.com.au)' },
+  { value: 'jp', domain: 'zoho.jp', label: 'Japan (zoho.jp)' },
+  { value: 'ca', domain: 'zohocloud.ca', label: 'Canada (zohocloud.ca)' },
+  { value: 'sa', domain: 'zoho.sa', label: 'Saudi Arabia (zoho.sa)' },
+  { value: 'ae', domain: 'zoho.ae', label: 'United Arab Emirates (zoho.ae)' },
+  { value: 'com.cn', domain: 'zoho.com.cn', label: 'China (zoho.com.cn)' },
 ] as const
 export type ZohoRegion = (typeof ZOHO_REGIONS)[number]['value']
 
@@ -614,7 +619,7 @@ export const IMAP_SERVICES: Record<
  * help (https://support.apple.com/102654) gives no address for Sign-In and Security › App-Specific Passwords.
  */
 export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
-  if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
+  if (service === 'zoho') return `https://accounts.${(ZOHO_REGIONS.find(r => r.value === region) ?? ZOHO_REGIONS[0]).domain}/home#security/app_password`
   if (service === 'icloud') return 'https://account.apple.com/'
   return null
 }
