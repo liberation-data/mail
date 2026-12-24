@@ -584,7 +584,7 @@ function createWindow(url) {
     }
     life.gone(details);
     if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept as drafts`);
-    if (waited.notKept) logError(`Its Outbox held ${waited.notKept} invitation(s), answer(s) or cancellation(s), not sent and kept nowhere`);
+    if (waited.notKept) logError(`Its Outbox held ${waited.notKept} message(s) kept nowhere else, which may not have been sent`);
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
 
@@ -763,7 +763,7 @@ ipcMain.on('mail:outbox', (event, count, drafts, notDrafts) => {
 });
 // The page loaded again after one that died, or after a quit from outside: how many messages waited in that one's Outbox, told once.
 ipcMain.handle('mail:lost-outbox', event => {
-  // Not to a page about to go, which nobody will read it in: the next start says it.
+  // Not to a page about to go, which nobody will read it in: what a quit from outside left is said by the next start.
   if (!fromPage(event) || quit.underway) return 0;
   unsaid.set(0);
   return outboxGuard.takeLost();
