@@ -105,6 +105,9 @@ class WebPicturesTest {
         mail("m3", "old@example.net", at = now.get() - WebPictures.RECENT_MILLIS - 1)
         mail("m4", "news@example.com")
         mail("m5", "early@example.info")
+        // Passed, but From not read strictly yet (#551).
+        mail("m8", "before@example.net")
+        store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(ada, "m8")))
         assertEquals(0, web.refresh(ada))
         assertEquals(emptyList(), asked)
         lookedUp("example.info")

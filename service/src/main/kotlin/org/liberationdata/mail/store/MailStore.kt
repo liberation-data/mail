@@ -721,7 +721,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
     ).firstOrNull { it.account in accounts && it.file != null }
 
-    /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
+    /** The threads with mail of [account] that passed DMARC for [domain]: all that show its logo are among them. */
     private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
             .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
@@ -756,7 +756,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     data class Sender(val email: String, val domain: String)
 
     /**
-     * Who [account]'s mail since [since] is from, newest first, each once: only mail that passed DMARC and isn't spam.
+     * Who [account]'s mail since [since] is from, newest first, each once: only mail proven for them ([MessageNode.provenDomain]) that isn't spam.
      * None until the spans it is found by are kept ([TimeSpans]).
      */
     fun sendersProven(account: String, since: Long): List<Sender> {
@@ -794,7 +794,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** The threads with [account]'s mail from [email] that passed DMARC: those that show their picture. */
     private fun threadsProvenFrom(account: String, email: String): List<String> = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.threadId")
+        QuerySpecification.withStatement("MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.senderRead = '${MessageNode.SENDER_STRICTLY}' RETURN DISTINCT m.threadId")
             .bind(mapOf("a" to account, "e" to email)).transform(String::class.java),
     )
 
@@ -1383,6 +1383,21 @@ class MailStore(private val file: Path) : AutoCloseable {
                 mapOf("rows" to named.map { (m, to, cc) -> mapOf("m" to m.id, "p" to m.providerId, "t" to to, "c" to cc) }),
             )
         }
+    }
+
+    // ---- senders read again (#551) --------------------------------------------------------------------------------
+
+    /** The newest [limit] messages of [account], from [since] on, that passed DMARC by the reading of From before #546. */
+    fun sendersToRead(account: String, since: Long, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(SENDERS_TO_READ).bind(mapOf("a" to account, "since" to since, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** The From of each message of [domains] (node ids) was read again: it passed for that domain, or for none. */
+    fun saveSenders(domains: Map<String, String?>) = transaction {
+        setOnMessages(domains.mapValues { (_, d) -> mapOf("dmarcDomain" to d, "senderRead" to d?.let { MessageNode.SENDER_STRICTLY }) })
+        keepReadsOf(threadsOfMessages(domains.keys))
+        // The rest look as they did.
+        changed(Changes.Kind.CONTENT, threadsOfMessages(domains.filterValues { it != null }.keys))
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------
@@ -2974,6 +2989,9 @@ class MailStore(private val file: Path) : AutoCloseable {
             "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
                 "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
+        /** [sendersToRead]. */
+        internal const val SENDERS_TO_READ = "MATCH (m:Message) WHERE m.account = \$a AND m.dmarcDomain IS NOT NULL AND m.senderRead IS NULL AND m.at >= \$since RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
+
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
         /** Messages by subject key, each `$rows` row's key within its times: `{k, lo, hi}` ([joinBySubject]). */
@@ -3021,7 +3039,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** [sendersProven]. */
         internal const val SENDERS_PROVEN_IN_SPANS =
             "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) " +
-                "WHERE m.at >= \$since AND m.dmarcDomain IS NOT NULL AND m.fromEmail IS NOT NULL AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {e: m.fromEmail, d: m.dmarcDomain, at: m.at}"
+                "WHERE m.at >= \$since AND m.senderRead = '${MessageNode.SENDER_STRICTLY}' AND m.dmarcDomain IS NOT NULL AND m.fromEmail IS NOT NULL AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {e: m.fromEmail, d: m.dmarcDomain, at: m.at}"
 
         private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
             "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"

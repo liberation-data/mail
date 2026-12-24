@@ -180,6 +180,57 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `mail from before has its sender's picture once its From is read again, recent mail by itself, older mail opened before its account's work is up (#551)`() {
+        val now = System.currentTimeMillis()
+        val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { ex ->
+                val path = ex.requestURI.path
+                val id = path.substringAfterLast('/')
+                val wanted = ex.requestURI.query.orEmpty().split('&').filter { it.startsWith("metadataHeaders=") }.map { it.substringAfter('=').lowercase() }
+                val headers = mapOf("From" to "News <news@example.com>", "Authentication-Results" to "mx.google.com; dmarc=pass header.from=example.com").filterKeys { it.lowercase() in wanted }
+                val (status, body) = when {
+                    path == "/token" -> 200 to mapOf("access_token" to "at", "expires_in" to 3600)
+                    path.endsWith("/profile") -> 200 to mapOf("emailAddress" to "cleo@example.org", "historyId" to "7", "messagesTotal" to 2)
+                    path.endsWith("/messages") -> 200 to mapOf("messages" to listOf(mapOf("id" to "m9", "threadId" to "t9"), mapOf("id" to "m10", "threadId" to "t10")))
+                    path.endsWith("/labels") || path.endsWith("/history") || path.endsWith("/sendAs") || path.endsWith("/drafts") -> 200 to mapOf("historyId" to "7")
+                    path.endsWith("/messages/$id") -> 200 to mapOf("id" to id, "threadId" to id.replace('m', 't'), "payload" to mapOf("headers" to headers.map { (n, v) -> mapOf("name" to n, "value" to v) }))
+                    else -> 404 to mapOf("error" to mapOf("code" to 404))
+                }
+                val bytes = json.writeValueAsBytes(body)
+                ex.sendResponseHeaders(status, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            start()
+        }
+        val base = "http://127.0.0.1:${google.address.port}"
+        val email = "cleo@example.org"
+        val cleo = Ids.account(email)
+        val list = AccountList(dir.resolve("syncing.json")).apply { save(listOf(AccountEntry(email))) }
+        val syncing = Accounts(store, MemorySecrets(), list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = base) }, signIn = null, everyMillis = 600_000, log = {})
+        val itsPort = ServerSocket(0).use { it.localPort }
+        val its = ApiServer(store, null, itsPort, files = files, secret = secret, accounts = syncing).apply { start() }
+        fun get(path: String) = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$itsPort$path")).build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue<Map<String, Any?>>(it.body()) }
+        try {
+            for ((n, at) in mapOf(9 to 3000L, 10 to now)) store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m$n", "t$n", listOf("INBOX"), "hi", at, 100, "text/plain", mapOf("from" to "News <news@example.com>", "to" to email), authResults = "mx.google.com; dmarc=pass header.from=example.com"))))
+            store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(cleo, "m9")))
+            store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(cleo, "m10")))
+            fun proven() = store.messages(listOf("m9", "m10").map { Ids.message(cleo, it) }).mapNotNull { m -> m.provenDomain()?.let { m.providerId } }.toSet()
+            assertEquals(200, get("/api/threads/${enc(Ids.thread(cleo, "t9"))}/bodies").first)
+            assertEquals(emptySet(), proven())
+            syncing.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("client_id", "c").put("token_uri", "$base/token")))
+            val end = System.nanoTime() + 30_000_000_000
+            while (proven().size < 2) {
+                assertTrue(System.nanoTime() < end, "read again: ${proven()}")
+                Thread.sleep(20)
+            }
+        } finally {
+            its.stop()
+            syncing.runs().forEach { it.stop() }
+            google.stop(0)
+        }
+    }
+
+    @Test
     fun `an account's aliases are the person's own, in the lists and among guests, but no other account's (#275)`() {
         AccountList(dir.resolve("accounts.json")).update { all -> all.map { if (it.email == "ada@example.org") it.copy(aliases = listOf("ada.l@example.net")) else it } }
         assertEquals(listOf("ada@example.org", "bob@example.org", "ada.l@example.net"), call("GET", "/api/threads?place=inbox").second["mine"])
@@ -447,6 +498,11 @@ class ApiAccountsTest {
         }
         assertEquals(hash, pictureOf("p1"))
         assertNull(pictureOf("p2"))
+        // Nor on any stored before From was read strictly, until it is read again (#551).
+        fun read(how: String?) = store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = \$how", mapOf("id" to Ids.message(ada, "p1"), "how" to how))
+        read(null)
+        assertNull(pictureOf("p1"))
+        read("strictly")
 
         val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(200, res.statusCode())
@@ -502,6 +558,11 @@ class ApiAccountsTest {
         assertEquals(hash, pictureOf("w1"))
         assertNull(pictureOf("w2"))
         assertEquals(logo, pictureOf("w3"))
+        // From not read strictly yet: nobody's (#551).
+        for ((read, shown) in listOf(null to listOf(null, null), "strictly" to listOf(hash, logo))) {
+            for (m in listOf("w1", "w3")) store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = \$r", mapOf("id" to Ids.message(ada, m), "r" to read))
+            assertEquals(shown, listOf("w1", "w3").map(::pictureOf))
+        }
         val res = served()
         assertEquals("image/jpeg", res.headers().firstValue("Content-Type").get())
         assertEquals("nosniff", res.headers().firstValue("X-Content-Type-Options").get())
