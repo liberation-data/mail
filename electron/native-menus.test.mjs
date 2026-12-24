@@ -186,8 +186,21 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
       it('has the page’s View items first, then the app’s zoom, developer tools and full screen', () => {
         expect(names(menu(bar, 'View'))).toEqual([
           'Show unread only', 'Media', '|', 'Show Bcc field', '|', 'Expand all messages', 'Collapse all messages', '|',
-          'toggleDevTools', '|', 'resetZoom', 'zoomIn', 'zoomOut', '|', 'togglefullscreen',
+          'toggleDevTools', '|', 'resetZoom', 'zoomIn', 'Zoom Out', '|', 'togglefullscreen',
         ])
+      })
+
+      it('zooms out as the role does, but not so far that the window’s controls cover the sidebar’s buttons (#449)', () => {
+        const zoomOut = menu(bar, 'View').find(i => i.label === 'Zoom Out')
+        expect(zoomOut.accelerator).toBe('CmdOrCtrl+-')
+        let level = 0
+        const win = { webContents: { getZoomLevel: () => level, setZoomLevel: to => { level = to } } }
+        const seen = Array.from({ length: 8 }, () => (zoomOut.click({}, win), level))
+        expect(seen).toEqual([-0.5, -1, -1.5, -2, -2.5, -3, -3, -3])
+        // The buttons start 53 px down the page, the controls end 27 px down the window.
+        expect(1.2 ** level * 53).toBeGreaterThan(27)
+        // With no window in front, nothing.
+        zoomOut.click({}, undefined)
       })
 
       it('gives each key to one item in the whole bar', () => {

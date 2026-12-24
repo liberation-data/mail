@@ -142,6 +142,20 @@ function typingKey(acc) {
   return !others.length && (EDITING_KEYS.has(key) || key === 'Z' || (!shift && ['A', 'X', 'C', 'V'].includes(key)));
 }
 
+/*
+ * Zoom Out on a Mac, in the role's place: half a level a step as the role's, but no further than LEAST_ZOOM (58%). The
+ * window's own controls keep their size while the page's top row, left clear for them, shrinks with it, and below about 51% the
+ * sidebar's first buttons would be under them (#449).
+ */
+const LEAST_ZOOM = -3;
+const ZOOM_OUT = {
+  ...ROLES.zoomOut,
+  click: (_item, win) => {
+    const contents = win?.webContents;
+    contents?.setZoomLevel(Math.max(LEAST_ZOOM, contents.getZoomLevel() - 0.5));
+  },
+};
+
 /** The bar as it stands while a text field has focus (above): the same items, some without their keys. */
 function leaveFieldKeys(bar) {
   return bar.map(menu => ({
@@ -277,7 +291,7 @@ function menuTemplate({ platform = 'darwin', name, menus, items, showLog, inText
         ...roles(['|', 'front', '|', 'window']),
       ],
     },
-  ]);
+  ]).map(menu => ({ ...menu, submenu: menu.submenu.map(item => (item.role === 'zoomOut' ? ZOOM_OUT : item)) }));
   return inTextField ? leaveFieldKeys(bar) : bar;
 }
 
