@@ -37,7 +37,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
-            ThreadReadsNode::class, AccountReadsNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
+            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
     }
@@ -160,13 +160,13 @@ class MailStore(private val file: Path) : AutoCloseable {
                     .bind(mapOf("a" to id)).transform(String::class.java),
             )
         }
-        val pictureFiles = pictures(id).mapNotNull { it.file }
+        val pictureFiles = pictures(id).mapNotNull { it.file } + webPictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         val toSend = draftsAndGone().filter { it.account == id }.flatMap { it.attachments } + sendsOf(id).flatMap { it.files.orEmpty() }
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -178,7 +178,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Every file the store knows of beside it, received mail's and senders' pictures (not the files to send): as paths [ContentFiles] gives. */
     fun contentPaths(): Set<String> {
         val all = HashSet<String>()
-        for ((label, path) in listOf("Body" to "htmlFile", "Attachment" to "localPath", "Attachment" to "thumbPath", "Picture" to "file")) {
+        for ((label, path) in listOf("Body" to "htmlFile", "Attachment" to "localPath", "Attachment" to "thumbPath", "Picture" to "file", "WebPicture" to "file")) {
             all += pm.query(QuerySpecification.withStatement("MATCH (n:$label) WHERE n.$path IS NOT NULL RETURN n.$path").transform(String::class.java))
         }
         return all
@@ -748,6 +748,75 @@ class MailStore(private val file: Path) : AutoCloseable {
         )
         exec("MATCH (p:Picture) DETACH DELETE p", emptyMap())
         files
+    }
+
+    // ---- senders' pictures from the web ---------------------------------------------------------------------------
+
+    /** Someone mail is from, their address proven theirs by DMARC for its [domain]. */
+    data class Sender(val email: String, val domain: String)
+
+    /**
+     * Who [account]'s mail since [since] is from, newest first, each once: only mail that passed DMARC and isn't spam.
+     * None until the spans it is found by are kept ([TimeSpans]).
+     */
+    fun sendersProven(account: String, since: Long): List<Sender> {
+        if (!timeSpansKept) return emptyList()
+        val now = System.currentTimeMillis()
+        return TimeSpans.newestFirst(since, null, now).flatMap { spans ->
+            rows(SENDERS_PROVEN_IN_SPANS, mapOf("a" to account, "spans" to spans, "since" to since))
+                .sortedByDescending { (it["at"] as Number).toLong() }
+                .map { Sender(it["e"] as String, it["d"] as String) }
+        }.distinct().toList()
+    }
+
+    /** What each source of pictures on the web gave for [account]'s senders, or [source] alone. */
+    fun webPictures(account: String, source: String? = null): List<WebPictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {account: \$a}) RETURN properties(p)")
+            .bind(mapOf("a" to account)).transform(WebPictureNode::class.java),
+    ).filter { source == null || it.source == source }
+
+    /** Every account's, of [source] for [key]. */
+    fun webPicturesOf(source: String, key: String): List<WebPictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {key: \$k}) RETURN properties(p)")
+            .bind(mapOf("k" to key)).transform(WebPictureNode::class.java),
+    ).filter { it.source == source }
+
+    /** The hashes of those of [ids] ([WebPictureNode.idOf]) that have a picture, by id. */
+    fun webPictureHashes(ids: Collection<String>): Map<String, String> = ids.toSet().chunked(500).flatMap { batch ->
+        rows("UNWIND \$ids AS id MATCH (p:WebPicture {id: id}) WHERE p.hash IS NOT NULL RETURN {id: p.id, h: p.hash}", mapOf("ids" to batch))
+    }.associate { it["id"] as String to it["h"] as String }
+
+    /** A picture from the web by its hash, if one of [accounts] has it. */
+    fun webPictureByHash(hash: String, accounts: Collection<String>): WebPictureNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {hash: \$h}) RETURN properties(p)")
+            .bind(mapOf("h" to hash)).transform(WebPictureNode::class.java),
+    ).firstOrNull { it.account in accounts && it.file != null }
+
+    /** The threads with [account]'s mail from [email] that passed DMARC: those that show their picture. */
+    private fun threadsProvenFrom(account: String, email: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.dmarcDomain IS NOT NULL RETURN DISTINCT m.threadId")
+            .bind(mapOf("a" to account, "e" to email)).transform(String::class.java),
+    )
+
+    /** Keeps [p] in place of what was kept for its sender, an open window told when the picture is another; gives the file it replaced, if any, to delete. */
+    fun saveWebPicture(p: WebPictureNode): String? = transaction {
+        val before = pm.query(
+            QuerySpecification.withStatement("MATCH (p:WebPicture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(WebPictureNode::class.java),
+        ).firstOrNull()
+        gom.save(p, nullPolicy = NullPolicy.CLEAR)
+        if (p.hash != before?.hash) changed(Changes.Kind.CONTENT, threadsProvenFrom(p.account, p.key))
+        before?.file?.takeIf { it != p.file }
+    }
+
+    /** Forgets every picture from [source], open windows told; gives their files, to delete. */
+    fun removeWebPictures(source: String): List<String> = transaction {
+        val kept = pm.query(
+            QuerySpecification.withStatement("MATCH (p:WebPicture {source: \$s}) RETURN properties(p)").bind(mapOf("s" to source)).transform(WebPictureNode::class.java),
+        )
+        exec("MATCH (p:WebPicture {source: \$s}) DETACH DELETE p", mapOf("s" to source))
+        val shown = kept.filter { it.hash != null }
+        for (p in shown) changed(Changes.Kind.CONTENT, threadsProvenFrom(p.account, p.key))
+        shown.mapNotNull { it.file }
     }
 
     // ---- IMAP folders ---------------------------------------------------------------------------------------------
@@ -2948,6 +3017,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val MESSAGES_IN_SPANS =
             "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) " +
                 "WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC"
+
+        /** [sendersProven]. */
+        internal const val SENDERS_PROVEN_IN_SPANS =
+            "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) " +
+                "WHERE m.at >= \$since AND m.dmarcDomain IS NOT NULL AND m.fromEmail IS NOT NULL AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {e: m.fromEmail, d: m.dmarcDomain, at: m.at}"
 
         private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
             "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"

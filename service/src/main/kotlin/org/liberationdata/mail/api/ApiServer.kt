@@ -38,6 +38,7 @@ import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -56,6 +57,7 @@ import org.liberationdata.mail.store.OutgoingFileNode
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
@@ -159,12 +161,13 @@ import java.util.concurrent.TimeUnit
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
- *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
+ *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety, as image/svg+xml; or one from
+ *                                       the web, drawn again by Mail, as image/jpeg), under a
  *                                       CSP that allows no script and no fetch; a message names its own by `picture`
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups}); PUT changes them
+ *                                       pictureLookups, pictureServices: null until it is set, or the app has said {settingsSeen: true}}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
@@ -226,8 +229,8 @@ data class MessageJson(
     /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
     val messageId: String? = null,
     /**
-     * Its sender's picture (a BIMI logo), by hash, for GET /api/pictures/<hash>: only on mail that passed DMARC for
-     * its From domain, when that domain has one kept. Null: initials.
+     * Its sender's picture (its domain's BIMI logo, or else theirs from the web), by hash, for GET /api/pictures/<hash>:
+     * only on mail that passed DMARC for its From domain, when one is kept. Null: initials.
      */
     val picture: String? = null,
     /**
@@ -817,8 +820,14 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
         val pictures = body.path("pictureLookups")
         if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
+        val services = body.path("pictureServices")
+        if (!services.isMissingNode && !services.isBoolean) return send(ex, 400, mapOf("error" to "pictureServices is true or false."))
+        val seen = body.path("settingsSeen")
+        if (!seen.isMissingNode && !(seen.isBoolean && seen.asBoolean())) return send(ex, 400, mapOf("error" to "settingsSeen is true."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
+        if (services.isBoolean) accounts.setPictureServices(services.asBoolean())
+        if (!seen.isMissingNode) accounts.settingsSeen()
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
@@ -1410,7 +1419,7 @@ class ApiServer(
             val newest = all.takeLast(perThread)
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
-        val pictures = pictureHashes(threads.map { it.account }.toSet())
+        val pictures = picturesFor(shown.values.flatten())
         // Only messages that have files are looked up: most have none. Also while one's body is to be fetched again.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.hasAttachments == true }.map { it.id })
         val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
@@ -1439,7 +1448,7 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        picture = pictures[m.id],
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1448,6 +1457,23 @@ class ApiServer(
                 },
             )
         }
+    }
+
+    /**
+     * The pictures of [messages]' senders, by message id to hash: only of mail that passed DMARC, its domain's logo or
+     * else what the first of the sources on the web gave, as far as each is on.
+     */
+    private fun picturesFor(messages: List<MessageNode>): Map<String, String> {
+        val proven = messages.filter { it.dmarcDomain != null }
+        if (proven.isEmpty()) return emptyMap()
+        val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
+        val found = HashMap<String, String>()
+        for (m in proven) logos[m.account to m.dmarcDomain!!]?.let { found[m.id] = it }
+        if (this.accounts?.preferences?.get()?.asksPictureServices() != true) return found
+        val asked = proven.filter { it.id !in found && it.fromEmail != null }.associate { it.id to WebPictureNode.idOf(it.account, Gravatar.NAME, it.fromEmail!!) }
+        val given = store.webPictureHashes(asked.values)
+        for ((message, id) in asked) given[id]?.let { found[message] = it }
+        return found
     }
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
@@ -1459,14 +1485,17 @@ class ApiServer(
     /**
      * A sender's picture, served so it can do nothing but be drawn: made safe again as it is read ([SvgSafety]), as
      * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
-     * `<img>`, which runs no script in an SVG anyway. Named by its hash, so it never changes: cached a week.
+     * `<img>`, which runs no script in an SVG anyway. One from the web ([WebPictureNode]) is the JPEG Mail drew of it.
+     * Named by its hash, so it never changes: cached a week.
      */
     private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
         if (!Regex("^[0-9a-f]{64}$").matches(hash) || this.accounts?.preferences?.get()?.pictureLookups == false) return send(ex, 404, mapOf("error" to "no such picture"))
-        val p = store.pictureByHash(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
-        val bytes = p.file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }?.let(SvgSafety::sanitise)
-            ?: return send(ex, 404, mapOf("error" to "no such picture"))
-        ex.responseHeaders.set("Content-Type", "image/svg+xml")
+        fun kept(file: String?) = file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }
+        val logo = store.pictureByHash(hash, shown)
+        val bytes = (if (logo != null) kept(logo.file)?.let(SvgSafety::sanitise)
+        else if (this.accounts?.preferences?.get()?.asksPictureServices() == true) kept(store.webPictureByHash(hash, shown)?.file)
+        else null) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        ex.responseHeaders.set("Content-Type", if (logo != null) "image/svg+xml" else "image/jpeg")
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
         ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
         ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")

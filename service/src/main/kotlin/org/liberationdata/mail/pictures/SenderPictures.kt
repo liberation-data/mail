@@ -94,13 +94,13 @@ class SenderPictures(
         val other = store.picturesOf(domain).firstOrNull { it.account != account && it.expiresAt > now } ?: return null
         val svg = other.file?.let { files.file(it) }?.let { runCatching { Files.readAllBytes(it) }.getOrNull() }
         if (other.file != null && svg == null) return null
-        return node(account, domain, svg, other.checkedAt, other.expiresAt) to svg
+        return node(account, domain, svg, other.checkedAt, other.expiresAt).copy(failed = other.failed) to svg
     }
 
     private fun keep(account: String, domain: String, outcome: Outcome, at: Long): PictureNode = when (outcome) {
         is Outcome.Logo -> node(account, domain, outcome.svg, at, at + LOGO_MILLIS)
         Outcome.None -> node(account, domain, null, at, at + NONE_MILLIS)
-        Outcome.Failed -> node(account, domain, null, at, at + FAILED_MILLIS)
+        Outcome.Failed -> node(account, domain, null, at, at + FAILED_MILLIS).copy(failed = true)
     }
 
     private fun node(account: String, domain: String, svg: ByteArray?, checkedAt: Long, expiresAt: Long): PictureNode {

@@ -91,6 +91,18 @@ class SenderPicturesTest {
     }
 
     @Test
+    fun `a lookup that got no answer is told from a domain without a logo`() {
+        records["_dmarc.example.com"] = TxtAnswer.Failed
+        for (a in listOf(ada, bob)) mail(a, "m1", "News <news@example.com>", pass("example.com"))
+        mail(ada, "m2", "Shop <shop@example.net>", pass("example.net"))
+        pictures.refresh(ada)
+        assertEquals(mapOf("example.com" to true, "example.net" to null), store.pictures(ada).associate { it.domain to it.failed })
+        // Another account's, copied, says so too.
+        pictures.refresh(bob)
+        assertEquals(true, store.pictures(bob).single().failed)
+    }
+
+    @Test
     fun `a domain's logo is looked up once, made safe, and kept with the account`() {
         mail(ada, "m1", "News <news@example.com>", pass("example.com"))
         mail(ada, "m2", "Billing <billing@example.com>", pass("example.com"))

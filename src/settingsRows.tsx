@@ -2,7 +2,7 @@
  * The settings that show in two places: their page in Settings, which is their home, and the one look at them on first
  * run (firstLook.tsx). One component each, so both say and do the same.
  */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { SoundsToggle, Toggle } from '@liberation-data/desk/react'
 import { usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
@@ -24,7 +24,11 @@ export function LoadPictures() {
 
 /** What Look up sender pictures does, said under the switch. */
 export const PICTURE_LOOKUPS_HELP =
-  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved logos.'
+  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved pictures.'
+
+/** What Ask Gravatar for pictures does, and what turning it off protects. */
+export const PICTURE_SERVICES_HELP =
+  'For people without a verified logo. Gravatar learns who has written to you, but not when you read it. Turning it off keeps that from Gravatar, and deletes its pictures.'
 
 // The avatars follow the switch at once: turned off, none is asked for, even of the service, from then on; refused, they
 // are back, the switch still shown or not.
@@ -32,7 +36,50 @@ watchPreferences(({ pictureLookups }) => {
   if (pictureLookups !== undefined) setPictureLookups(pictureLookups)
 })
 
-/** The real switch, kept by the Mail service, which does the lookups. */
+/** The switch for asking Gravatar: with no sender pictures looked up at all, there is nothing for it to change. */
+export function PictureServices({ checked, onChange, lookups }: { readonly checked: boolean; readonly onChange: (on: boolean) => void; readonly lookups: boolean }) {
+  return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar for pictures" description={PICTURE_SERVICES_HELP} />
+}
+
+/** Kept in the page's storage on this computer once the switch has been pressed, whatever came of it. */
+const PRESSED = 'mail.pictureServices'
+let pressed = false
+
+function wasPressed(): boolean {
+  try {
+    return pressed || localStorage.getItem(PRESSED) !== null
+  } catch {
+    return pressed
+  }
+}
+
+function press(): void {
+  pressed = true
+  try {
+    localStorage.setItem(PRESSED, 'pressed')
+  } catch {
+    // Storage refused: known until the page closes.
+  }
+}
+
+/**
+ * On unless turned off, but only once there has been the chance to: the service asks Gravatar nothing before it is told
+ * here that first run's look at the settings is behind ([seen]). Never after the switch was pressed: a press to turn it
+ * off that wasn't saved must not end in its being on.
+ */
+export function usePictureServicesOnceSeen(seen: boolean): void {
+  const [prefs, save] = usePreferences()
+  const told = useRef(false)
+  const unset = prefs?.pictureServices === null
+  useEffect(() => {
+    if (!seen || !unset || told.current || wasPressed()) return
+    // Once a start: refused, it stays unset, so nothing is asked, and it is tried at the next.
+    told.current = true
+    void save({ settingsSeen: true })
+  }, [seen, unset, save])
+}
+
+/** The real switches, kept by the Mail service, which does the lookups. */
 export function ServicePictureLookups() {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
@@ -47,6 +94,16 @@ export function ServicePictureLookups() {
         label="Look up sender pictures"
         description={PICTURE_LOOKUPS_HELP}
       />
+      {prefs.pictureServices !== undefined && (
+        <PictureServices
+          checked={prefs.pictureServices !== false}
+          onChange={on => {
+            press()
+            void save({ pictureServices: on }).then(setError)
+          }}
+          lookups={kept}
+        />
+      )}
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>
   )

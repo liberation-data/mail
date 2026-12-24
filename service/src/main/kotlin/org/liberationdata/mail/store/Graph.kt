@@ -14,6 +14,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:LABELLED]->(:Label)
  *   (:Message)-[:HAS_BODY]->(:Body)
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
+ *   (:Picture), (:WebPicture)                                             // senders' logos, and their pictures from the web ([PictureNode], [WebPictureNode])
  *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *   (:Draft)                                                               // a message being written ([DraftNode])
  *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
@@ -530,7 +531,34 @@ data class PictureNode(
     val file: String? = null,
     val checkedAt: Long,
     val expiresAt: Long,
+    /** It couldn't be found whether it has one (its DNS or a server didn't answer): asked again soon. Null: it was. */
+    val failed: Boolean? = null,
 )
+
+/**
+ * What a source on the web ([source]: [org.liberationdata.mail.pictures.PictureSource]) gave for a sender of one
+ * account's mail: their picture, drawn again small as a JPEG and kept in `pictures/` ([ContentFiles]), or that it has
+ * none. Asked again once [expiresAt] has passed. Removed with the account, and all of them when the web isn't to be asked.
+ */
+@NodeFragment(labels = ["WebPicture"])
+data class WebPictureNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val source: String,
+    /** What the source knows the sender by. */
+    @RangeIndex val key: String,
+    /** The picture's SHA-256 (hex): what the app asks for it by. Null: the source has none. */
+    @RangeIndex val hash: String? = null,
+    /** Where it is on disk, relative to the data directory; null with none. */
+    val file: String? = null,
+    val checkedAt: Long,
+    val expiresAt: Long,
+) {
+    companion object {
+        fun idOf(account: String, source: String, key: String) = "$account|$source|$key"
+    }
+}
 
 /**
  * A message being written in Compose (#42), saved as it is typed so it outlives a restart, and copied to its account's

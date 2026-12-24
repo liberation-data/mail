@@ -1,0 +1,143 @@
+package org.liberationdata.mail.pictures
+
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.Drawn
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Thumbnailer
+import org.liberationdata.mail.store.WebPictureNode
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+
+/** Somewhere on the web that keeps pictures of senders, asked for one by [WebPictures]. Tests give their own. */
+interface PictureSource {
+    /** Its name in the store ([WebPictureNode.source]): never changed, nor used again for another. */
+    val name: String
+
+    /** What it knows [sender] by. */
+    fun keyOf(sender: MailStore.Sender): String
+
+    /** Its picture for [key], as it gives it; [Fetched.Refused] when it has none. */
+    fun fetch(key: String): Fetched
+}
+
+/**
+ * Senders' pictures from one [source] on the web, for those with no verified logo ([SenderPictures], whose round comes
+ * first). The source learns who has written to the user, so it is asked as little as that takes: only while [enabled]
+ * (Settings › Privacy), only of mail from the last [RECENT_MILLIS] that passed DMARC and isn't spam (a forged address
+ * never gets the real one's picture), once a sender in [KEPT_MILLIS] whether it has one or not, and only by the sync,
+ * never as mail is opened, so when mail is read isn't told either.
+ *
+ * What comes is drawn again, small, by Mail ([Thumbnailer.small]) and only that is kept, so nothing a stranger made is
+ * shown as it was. A source that doesn't answer is left alone for [FAILED_MILLIS]: a sender without a picture has
+ * their initials.
+ */
+class WebPictures(
+    private val store: MailStore,
+    private val files: ContentFiles,
+    private val source: PictureSource,
+    private val enabled: () -> Boolean,
+    /** The user's own addresses: not asked about. */
+    private val own: () -> Set<String> = { emptySet() },
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** The most one round asks for: the rest wait for the next. */
+    private val perRound: Int = 25,
+    private val log: (String) -> Unit = ::println,
+) {
+    /** The source didn't answer: not asked again before this. */
+    @Volatile private var quietUntil = 0L
+
+    /** When all of an account's recent mail was last looked through with nobody left to ask about. */
+    private val settledAt = ConcurrentHashMap<String, Long>()
+
+    /** Asks for the pictures [account]'s recent senders lack; how many senders were looked up. */
+    fun refresh(account: String, stop: () -> Boolean = { false }): Int {
+        val now = clock()
+        if (!enabled() || now < quietUntil) return 0
+        // A domain not looked up yet, or that didn't answer, may have a logo: its senders wait for that.
+        val logoless = store.pictures(account).filter { it.hash == null && it.failed != true }.mapTo(HashSet()) { it.domain }
+        val mine = own()
+        val fresh = store.webPictures(account, source.name).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.key }
+        // With nobody left, a round looks at the newest mail alone, and at all that is recent once in [SETTLED_MILLIS]:
+        // a busy account's is tens of thousands of messages.
+        val settled = settledAt[account]?.let { now - it in 0 until SETTLED_MILLIS } == true
+        val todo = store.sendersProven(account, now - if (settled) NEWEST_MILLIS else RECENT_MILLIS).asSequence()
+            .filter { it.domain in logoless && it.email !in mine }.map(source::keyOf).distinct().filter { it !in fresh }.take(perRound).toList()
+        if (todo.isEmpty() && !settled) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
+        var done = 0
+        var found = 0
+        for (key in todo) {
+            if (stop() || !enabled()) break
+            // Read and written under the lock [forgetAll] takes, and only while still on; the asking is outside it.
+            val copied = synchronized(this) {
+                if (!enabled()) return done
+                fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first
+            }
+            val node = copied ?: run {
+                val picture = when (val got = source.fetch(key)) {
+                    is Fetched.Got -> when (val small = Thumbnailer.small(got.bytes, SIZE)) {
+                        is Drawn.Made -> small.value
+                        Drawn.None -> null
+                        // No room to draw it now: asked for again next round.
+                        Drawn.Busy -> break
+                    }
+                    Fetched.Refused -> null
+                    Fetched.Failed -> {
+                        // Cut off by signing out, it says nothing of the source.
+                        if (!stop()) quietUntil = clock() + FAILED_MILLIS
+                        break
+                    }
+                }
+                synchronized(this) {
+                    if (!enabled()) return done
+                    val at = clock()
+                    node(account, key, picture, at, at + KEPT_MILLIS).also { save(it, picture) }
+                }
+            }
+            if (node.hash != null) found++
+            done++
+        }
+        if (done > 0) log("Sender pictures: $done senders looked up at ${source.name}, $found with a picture")
+        return done
+    }
+
+    /** Turned off: every picture kept is forgotten, files and all. */
+    @Synchronized
+    fun forgetAll() {
+        files.delete(store.removeWebPictures(source.name))
+    }
+
+    /** Keeps [node], its [picture] put in its place with it; nothing once the account is signed out of. */
+    private fun save(node: WebPictureNode, picture: ByteArray?): Unit = store.alone {
+        if (store.account(node.account) == null) return@alone
+        picture?.let { files.saveWebPicture(node.id, it) }
+        store.saveWebPicture(node)?.let { files.delete(listOf(it)) }
+    }
+
+    /** What another account keeps for [key], copied for [account]. */
+    private fun fromOtherAccount(account: String, key: String, now: Long): Pair<WebPictureNode, ByteArray?>? {
+        val other = store.webPicturesOf(source.name, key).firstOrNull { it.account != account && it.expiresAt > now } ?: return null
+        val picture = other.file?.let { files.file(it) }?.let { runCatching { Files.readAllBytes(it) }.getOrNull() }
+        if (other.file != null && picture == null) return null
+        return node(account, key, picture, other.checkedAt, other.expiresAt) to picture
+    }
+
+    private fun node(account: String, key: String, picture: ByteArray?, checkedAt: Long, expiresAt: Long): WebPictureNode {
+        val id = WebPictureNode.idOf(account, source.name, key)
+        return WebPictureNode(
+            id = id, account = account, source = source.name, key = key,
+            hash = picture?.let(SenderPictures::hash), file = picture?.let { files.webPicturePath(id) },
+            checkedAt = checkedAt, expiresAt = expiresAt,
+        )
+    }
+
+    companion object {
+        const val RECENT_MILLIS = 90 * 24 * 3600_000L
+        const val KEPT_MILLIS = 30 * 24 * 3600_000L
+        const val FAILED_MILLIS = 3600_000L
+        const val SETTLED_MILLIS = 3600_000L
+        const val NEWEST_MILLIS = 2 * 24 * 3600_000L
+
+        /** px: the largest a sender's circle is drawn, on a screen of two dots a px. */
+        const val SIZE = 128
+    }
+}

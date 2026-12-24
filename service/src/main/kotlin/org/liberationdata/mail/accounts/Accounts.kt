@@ -51,8 +51,10 @@ import org.liberationdata.mail.pictures.CrlFetcher
 import org.liberationdata.mail.pictures.Crls
 import org.liberationdata.mail.pictures.MarkCertificates
 import org.liberationdata.mail.pictures.MarkFetcher
+import org.liberationdata.mail.pictures.PictureSource
 import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.pictures.TxtResolver
+import org.liberationdata.mail.pictures.WebPictures
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
@@ -515,6 +517,8 @@ class Accounts(
     private val pictureDns: TxtResolver? = null,
     private val pictureMarks: MarkFetcher? = null,
     private val pictureCrls: CrlFetcher? = null,
+    /** Who on the web is asked for the pictures of senders without a logo, the first to have one shown; none in tests that don't give one. */
+    pictureSources: List<PictureSource> = emptyList(),
     /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
     private val firstPages: FirstPages = FirstPages.opened(),
     /** The people in the accounts' address books, for Compose's suggestions; null: none read. */
@@ -550,14 +554,36 @@ class Accounts(
         )
     } else null
 
+    /** Senders' pictures from the web, a source each, after [pictures] in a round. */
+    private val webPictures: List<WebPictures> = pictureSources.map { source ->
+        WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, log = log)
+    }
+
     /** Turns picture lookups on or off; off forgets every picture kept. */
     fun setPictureLookups(on: Boolean): PreferenceValues {
         val next = preferences.update { it.copy(pictureLookups = on) }
         if (!on) {
             pictures?.forgetAll() ?: files.delete(store.removePictures())
+            webPictures.forEach(WebPictures::forgetAll)
         } else {
             for (run in runs.values) run.syncSoon()
         }
+        return next
+    }
+
+    /** Whether sources of pictures on the web are asked; off forgets every picture they gave. */
+    fun setPictureServices(on: Boolean): PreferenceValues = changePictureServices { on }
+
+    /** First run's look at the settings is behind the person: the sources may be asked, unless that was set either way before. */
+    fun settingsSeen(): PreferenceValues = changePictureServices { it ?: true }
+
+    private fun changePictureServices(to: (Boolean?) -> Boolean): PreferenceValues {
+        var before: Boolean? = null
+        val next = preferences.update {
+            before = it.pictureServices
+            it.copy(pictureServices = to(before))
+        }
+        if (next.pictureServices == false) webPictures.forEach(WebPictures::forgetAll) else if (before != true) for (run in runs.values) run.syncSoon()
         return next
     }
 
@@ -565,7 +591,12 @@ class Accounts(
      * The account's pictures looked up after a sync round, on the sync's own thread. Whatever a lookup throws (an Error
      * from a library included) is logged and the sync carries on; only the JVM's own failing (out of memory) goes on up.
      */
-    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop -> afterSync("Sender pictures", id) { pictures?.refresh(id, stop) } }
+    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop ->
+        afterSync("Sender pictures", id) {
+            pictures?.refresh(id, stop)
+            for (web in webPictures) web.refresh(id, stop)
+        }
+    }
 
     private fun afterSync(what: String, id: String, work: () -> Unit) {
         try {
