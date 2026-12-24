@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import guarding from './outbox-guard.cjs'
 import flushing from './draft-flush.cjs'
+import life from './page-life.cjs'
 import quitting from './quit.cjs'
 const { createOutboxGuard } = guarding
 const { createDraftFlush } = flushing
@@ -14,12 +15,16 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
   const did = []
   const timers = []
   const asked = []
-  const guard = createOutboxGuard(options => {
+  // Each answer a button, or what happens while the question is open, giving one; with none left, nobody answers.
+  const guard = createOutboxGuard((options, signal) => new Promise(resolve => {
     did.push('asked')
     asked.push(options.buttons[1])
+    // The dialog itself goes a moment later.
+    signal.addEventListener('abort', () => (did.push('question closed'), setTimeout(() => resolve(0), 3)))
+    if (!answers.length) return
     const answer = answers.shift()
-    return typeof answer === 'function' ? answer() : answer
-  })
+    setImmediate(() => resolve(typeof answer === 'function' ? answer() : answer))
+  }))
   const flush = createDraftFlush({ timeoutMs: 50 })
   const web = {
     isDestroyed: () => false,
@@ -31,7 +36,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
   }
   const step = name => () => void did.push(name)
   const q = createQuit({
-    mayLeave: leaving => guard.mayLeave(leaving),
+    outbox: guard,
     leaving: step('leaving'),
     stayed: step('stayed'),
     saveDrafts: async () => {
@@ -74,7 +79,8 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     q.beforeClose({ preventDefault: () => (prevented = true) }, {
       last,
       saveDrafts: () => flush.flush(web),
-      close: () => close({ last }),
+      // Later, as a Mac leaving full screen first has it.
+      close: () => setImmediate(() => close({ last })),
     })
     if (prevented) return
     did.push('window closed')
@@ -184,6 +190,7 @@ describe('closing Mail’s window', () => {
     const a = app({ answers: [0, 0] })
     a.guard.report(1)
     a.close()
+    await a.settled()
     a.quit()
     await a.settled()
     expect(a.did).toEqual(['asked', 'stayed', 'asked', 'stayed'])
@@ -235,12 +242,14 @@ describe('closing Mail’s window', () => {
 
   it('on a Mac, a quit as the window closes asks nothing twice, and the window goes with Mail', async () => {
     for (const stage of [null, () => new Promise(() => {})]) {
-      const a = app({ answers: [1], stage })
+      // As its drafts are saved, once it was agreed to.
+      const page = { onFlush: () => ((page.onFlush = null), a.quit()) }
+      const a = app({ answers: [1], stage, page })
       // An update being made ready too, asked for before the message was sent.
       if (stage) void a.restart()
+      await a.settled()
       a.guard.report(1)
       a.close({ last: false })
-      a.quit()
       await a.settled()
       expect(a.did.filter(d => d === 'asked')).toHaveLength(1)
       expect(a.did).not.toContain('window closed')
@@ -253,57 +262,110 @@ describe('called off', () => {
   it('then does what waited for that, the last given, and only then', async () => {
     const page = { onFlush: () => a.guard.report(1) }
     const a = app({ answers: [0], page })
-    expect(a.q.onceStayed(() => a.did.push('never'))).toBe(false)
+    expect(a.q.onceAnswered(() => a.did.push('never'))).toBe(false)
     a.quit()
-    expect(a.q.onceStayed(() => a.did.push('first'))).toBe(true)
-    expect(a.q.onceStayed(() => a.did.push('service gone, said'))).toBe(true)
+    expect(a.q.onceAnswered(() => a.did.push('first'))).toBe(true)
+    expect(a.q.onceAnswered(() => a.did.push('service gone, said'))).toBe(true)
     await a.settled()
     expect(a.did).toEqual(['leaving', 'drafts saved', 'asked', 'stayed', 'service gone, said'])
   })
 
-  it('a quit asked for while the question is open settles it: the other answer changes nothing', async () => {
-    for (const late of [0, 1]) {
-      let a = null
-      a = app({ answers: [() => (a.quit(), late), 1] })
+  it('so too of what waited for a question’s answer, whichever it is, unless Mail goes', async () => {
+    for (const [ask, answer, then] of [['quit', 0, true], ['quit', 1, false], ['restart', 0, true], ['restart', 1, true], ['close', 0, true], ['close', 1, true]]) {
+      const a = app({ answers: [() => (a.q.onceAnswered(() => a.did.push('service gone, said')), answer)], stage: () => new Promise(() => {}) })
       a.guard.report(1)
-      a.quit()
+      void a[ask]({ last: false })
       await a.settled()
-      expect(a.did).toEqual(['asked', 'asked', 'leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone'])
-      a = app({ answers: [() => (a.quit(), late), 0] })
-      a.guard.report(1)
-      a.quit()
-      await a.settled()
-      expect(a.did).toEqual(['asked', 'asked', 'stayed'])
+      expect([ask, answer, a.did.includes('service gone, said')]).toEqual([ask, answer, then])
     }
   })
 })
 
-describe('while a question is open', () => {
+describe('while a question is open (#541)', () => {
   const went = ['leaving', 'drafts saved', 'hidden', 'service stopped', 'stopped', 'gone']
 
-  it('a quit from outside, as Restart to update asks, goes on by itself: the restart gives way, whatever is answered', async () => {
-    for (const late of [0, 1]) {
-      let s
-      const page = { stopping: async () => void a.did.push(`underway: ${a.q.underway}`) }
-      const a = app({ page, answers: [() => (s.send('SIGTERM'), late)] })
-      s = signalled(a)
+  it('another quit, close or restart asks nothing more: the question is there to be answered', async () => {
+    for (const answer of [0, 1]) {
+      const a = app({ answers: [() => (a.quit(), a.close(), void a.restart(), answer)] })
       a.guard.report(1)
-      await expect(a.restart()).resolves.toBe('stayed')
+      a.quit()
+      expect([a.q.asking, a.q.underway]).toEqual([true, false])
       await a.settled()
-      expect(a.did).toEqual(['asked', 'leaving', 'drafts saved', 'hidden', 'underway: true', ...went.slice(3)])
+      expect(a.did).toEqual(['asked', ...(answer ? went : ['stayed'])])
+      expect(a.q.asking).toBe(false)
     }
   })
 
-  it('a quit from outside, as a restart asks once its update is ready, goes on; Cancel still installs nothing', async () => {
-    for (const late of [0, 1]) {
-      let s
-      const a = app({ stage: async () => a.guard.report(1), answers: [() => (s.send('SIGTERM'), late)] })
-      s = signalled(a)
-      await a.restart()
-      await a.settled()
-      expect(a.did.includes('installed')).toBe(late === 1)
-      expect(a.did.at(-1)).toBe('gone')
+  it('a quit from outside closes it, whatever it was asked for, and Mail goes: nobody may be there', async () => {
+    for (const ask of ['quit', 'close', 'restart']) {
+      for (const last of [true, false]) {
+        const a = app()
+        a.guard.report(1)
+        void a[ask]({ last })
+        await a.settled()
+        expect(a.did).toEqual(['asked'])
+        signalled(a).send('SIGTERM')
+        await a.settled()
+        expect(a.did).toEqual(['asked', 'question closed', ...went])
+      }
     }
+  })
+
+  it('and so of one sent as the drafts were saved, or once an update is ready, which isn’t installed', async () => {
+    for (const restart of [false, true]) {
+      const page = { onFlush: () => a.guard.report(1) }
+      const a = app({ page })
+      void (restart ? a.restart() : a.quit())
+      await a.settled()
+      signalled(a).send('SIGTERM')
+      await a.settled()
+      expect(a.did).toEqual([...(restart ? ['staged'] : []), 'leaving', 'drafts saved', 'asked', 'question closed', ...went.slice(2)])
+    }
+    const b = app({ stage: async () => b.guard.report(1) })
+    void b.restart()
+    await b.settled()
+    signalled(b).send('SIGTERM')
+    await b.settled()
+    expect(b.did).toEqual(['staged', 'asked', 'question closed', ...went])
+  })
+
+  it('from outside, it stays open while something would be lost, and closes once nothing would', async () => {
+    const a = app()
+    const s = signalled(a)
+    a.guard.report(1, 1)
+    a.quit()
+    s.send('SIGTERM')
+    a.guard.report(2, 1)
+    a.q.recheck()
+    await a.settled()
+    expect(a.did).toEqual(['asked'])
+    a.guard.report(2, 0)
+    a.q.recheck()
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'question closed', ...went])
+  })
+
+  it('a change in what waits doesn’t close a question the person is there for', async () => {
+    const a = app()
+    a.guard.report(1, 1)
+    a.quit()
+    a.guard.report(1)
+    a.q.recheck()
+    await a.settled()
+    expect(a.did).toEqual(['asked'])
+  })
+
+  it('one sent meanwhile is asked about next; those that go aren’t (#539)', async () => {
+    const a = app({ answers: [() => (a.guard.report(2), 1), 1] })
+    a.guard.report(1)
+    a.quit()
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'asked', ...went])
+    const b = app({ answers: [() => (b.guard.report(1), 1)] })
+    b.guard.report(2)
+    b.quit()
+    await b.settled()
+    expect(b.did).toEqual(['asked', ...went])
   })
 
   it('about one sent as the drafts were saved, another close doesn’t go through: Cancel keeps the window', async () => {
@@ -316,22 +378,144 @@ describe('while a question is open', () => {
     }
   })
 
-  it('on a Mac, a quit as the window’s close is asked about takes the window with it, whatever is answered', async () => {
-    for (const late of [0, 1]) {
-      const a = app({ answers: [() => (a.quit(), late), 1] })
+  it('on a Mac, a quit takes the place of the window’s question, the first or the one after its drafts are saved', async () => {
+    const a = app({ answers: [() => (a.quit(), 1), 1] })
+    a.guard.report(1)
+    a.close({ last: false })
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'question closed', 'asked', ...went])
+    expect(a.asked).toEqual(['Close anyway', 'Quit anyway'])
+    const page = { onFlush: () => (b.guard.report(1), (page.onFlush = null)) }
+    const b = app({ page, answers: [() => (b.quit(), 1), 0] })
+    b.close({ last: false })
+    await b.settled()
+    // Called off: the window stays, and closes as ever.
+    expect(b.did).toEqual(['drafts saved', 'asked', 'question closed', 'asked', 'stayed'])
+    expect(b.q.windowGoing).toBe(false)
+    b.guard.report(0)
+    b.close({ last: false })
+    await b.settled()
+    expect(b.did.slice(5)).toEqual(['drafts saved', 'window closed'])
+  })
+
+  it('on a Mac, what comes up as the window’s drafts are saved, with no question open, waits until it has closed', async () => {
+    const page = { onFlush: () => (held = a.q.onceAnswered(() => a.did.push('service gone, said'))) }
+    let held = null
+    const a = app({ page })
+    a.close({ last: false })
+    await a.settled()
+    expect(held).toBe(true)
+    expect(a.did).toEqual(['drafts saved', 'window closed', 'service gone, said'])
+  })
+
+  it('on a Mac, what waited for the window’s answer waits for the quit’s, in its place', async () => {
+    for (const answer of [0, 1]) {
+      const a = app({ answers: [() => (a.q.onceAnswered(() => a.did.push('service gone, said')), a.quit(), 0), answer] })
       a.guard.report(1)
       a.close({ last: false })
       await a.settled()
-      expect(a.did).toEqual(['asked', 'asked', ...went])
+      expect(a.did).toEqual(['asked', 'question closed', 'asked', ...(answer ? went : ['stayed', 'service gone, said'])])
     }
-    // And as it is asked about one sent while its drafts were saved.
-    for (const late of [0, 1]) {
-      const page = { onFlush: () => (a.guard.report(1), (page.onFlush = null)) }
-      const a = app({ page, answers: [() => (a.quit(), late), 1] })
-      a.close({ last: false })
+  })
+
+  it('its page dead, there is nothing left to ask: Mail goes, and no dead page stays', async () => {
+    for (const late of [false, true]) {
+      const page = late ? { onFlush: () => a.guard.report(1) } : {}
+      const a = app({ page })
+      const loads = []
+      const lives = life.createPageLife({ load: async () => void loads.push('loaded'), giveUp: () => loads.push('asked about'), leaving: () => a.q.windowGoing })
+      if (!late) a.guard.report(1)
+      a.quit()
       await a.settled()
-      expect(a.did).toEqual(['drafts saved', 'asked', 'asked', ...went])
+      expect(a.did.at(-1)).toBe('asked')
+      a.guard.gone()
+      a.q.emptied()
+      lives.gone({ reason: 'crashed' })
+      await a.settled()
+      expect(a.did.slice(a.did.indexOf('question closed'))).toEqual(['question closed', ...(late ? went.slice(2) : went)])
+      expect(loads).toEqual([])
     }
+  })
+
+  it('on a Mac, what waited for the window’s answer comes once it has closed, not over it as it goes', async () => {
+    const a = app({ answers: [() => (a.q.onceAnswered(() => a.did.push('service gone, said')), 1)] })
+    a.guard.report(1)
+    a.close({ last: false })
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'drafts saved', 'window closed', 'service gone, said'])
+  })
+
+  it('on a Mac, one sent before the window has closed, as it leaves full screen, is asked about', async () => {
+    const a = app({ answers: [0] })
+    const { asks } = a.guard
+    a.guard.asks = function (leaving) {
+      const asked = asks.call(this, leaving)
+      // After the last look, before the window has closed.
+      if (a.did.includes('drafts saved') && !asked) queueMicrotask(() => a.guard.report(1))
+      return asked
+    }
+    a.close({ last: false })
+    await a.settled()
+    expect(a.did).toEqual(['drafts saved', 'asked'])
+    expect(a.q.windowGoing).toBe(false)
+  })
+
+  it('its page dead after a SIGTERM that left the question open, Mail doesn’t restart into the update', async () => {
+    const a = app({ page: { onFlush: () => a.guard.report(0, 1) }, stage: () => a.did.push('staged') })
+    await a.restart()
+    await a.settled()
+    a.q.fromOutside()
+    await a.settled()
+    expect(a.did.at(-1)).toBe('asked')
+    a.guard.gone()
+    a.q.emptied()
+    await a.settled()
+    expect(a.did).toContain('question closed')
+    expect(a.did).not.toContain('installed')
+    expect(a.did.slice(-went.length + 2)).toEqual(went.slice(2))
+  })
+
+  it('on a Mac, its page dead under the window’s question, the window closes and no page is loaded for it', async () => {
+    const a = app()
+    const loads = []
+    const lives = life.createPageLife({ load: async () => void loads.push('loaded'), giveUp: () => loads.push('asked about'), leaving: () => a.q.windowGoing })
+    a.guard.report(1)
+    a.close({ last: false })
+    await a.settled()
+    a.guard.gone()
+    a.q.emptied()
+    lives.gone({ reason: 'crashed' })
+    await a.settled()
+    expect(a.did.at(-1)).toBe('window closed')
+    expect(loads).toEqual([])
+  })
+
+  it('what waited for a restart’s first answer is said once, though its second is Cancel', async () => {
+    const a = app({ answers: [() => (a.q.onceAnswered(() => a.did.push('service gone, said')), 1), 0], page: { onFlush: () => a.guard.report(2) }, stage: () => a.did.push('staged') })
+    a.guard.report(1)
+    await a.restart()
+    await a.settled()
+    expect(a.did.at(-1)).toBe('stayed')
+    expect(a.did.filter(d => d === 'service gone, said')).toHaveLength(1)
+  })
+
+  it('its window gone, there is nothing left to ask: Mail goes', async () => {
+    const a = app()
+    a.guard.report(1)
+    a.quit()
+    a.guard.reset()
+    a.q.closed()
+    await a.settled()
+    expect(a.did).toEqual(['asked', 'question closed', ...went])
+  })
+
+  it('one that can’t be shown is taken for Cancel', async () => {
+    const a = app()
+    a.guard.ask = async () => { throw new Error('no display') }
+    a.guard.report(1)
+    a.quit()
+    await a.settled()
+    expect(a.did).toEqual(['error', 'stayed'])
   })
 })
 
@@ -357,7 +541,8 @@ describe('restart to update', () => {
     let a = null
     a = app({ answers: [1, 0], stage: async () => a.guard.report(2) })
     a.guard.report(1)
-    await expect(a.restart()).resolves.toBe('stayed')
+    await expect(a.restart()).resolves.toBe('leaving')
+    await a.settled()
     expect(a.did).toEqual(['asked', 'staged', 'asked', 'stayed'])
   })
 
@@ -385,7 +570,8 @@ describe('restart to update', () => {
   it('asks of a message sent as the update is made ready, and as the drafts are saved', async () => {
     let a = null
     a = app({ answers: [0], stage: async () => a.guard.report(1) })
-    await expect(a.restart()).resolves.toBe('stayed')
+    await expect(a.restart()).resolves.toBe('leaving')
+    await a.settled()
     expect(a.did).toEqual(['staged', 'asked', 'stayed'])
 
     const page = {}
@@ -400,8 +586,10 @@ describe('restart to update', () => {
     let made = null
     const a = app({ answers: [0], stage: () => new Promise(resolve => (made = resolve)) })
     const restarting = a.restart()
+    await a.settled()
     a.guard.report(1)
     a.quit()
+    await a.settled()
     expect(a.did).toEqual(['staged', 'asked', 'stayed'])
     // The message goes, so nothing would ask again.
     a.guard.report(0)
@@ -553,49 +741,55 @@ describe('quitting, in any order', () => {
       }))
     }
     const timers = []
-    let waiting = 0 // in the Outbox
-    let agreed = 0 // of those, left by a Quit anyway
+    /** What waits, each told apart: 'kept' (a draft too), 'nowhere' (kept nowhere else), or 'large' (a draft too large to save). */
+    let waiting = []
+    /** Of those, what a Quit anyway was about, while that holds. */
+    let agreed = new Set()
     let asked = false // a restart, not called off since
+    let mustGo = false // a SIGTERM came, and wasn't called off since
     let hidden = false
     let gone = false
-    let kept = false
-    let restartAsks = false // the next question is a restart's own
-    let restarts = 0
-    let depth = 0 // of questions open
-    let yeses = 0
     let closing = false // the window, alone, its drafts being saved
     let open = true // Mail's window; closed alone on a Mac, and opened again
     let button = 'ready'
-    const guard = createOutboxGuard(options => {
+    let questions = 0
+    let restarts = 0
+    const lost = () => waiting.some(one => one.kind !== 'kept')
+    const dropped = outside => waiting.some(one => !agreed.has(one) && !(outside && one.kind === 'kept'))
+    const guard = createOutboxGuard(({ buttons: [, how] }, signal) => new Promise(resolve => {
       if (hidden) wrong('a question on a hidden window')
-      say('a question')
-      const ofRestart = restartAsks
-      restartAsks = false
-      // Something else, as it is open.
-      let agreedMeanwhile = false
-      if (depth < 2 && random(3) === 0) {
-        depth++
-        const before = yeses
-        const name = ['quit', 'close', 'SIGTERM', 'restart'][random(4)]
-        say(`${name} meanwhile`)
-        events[name]()
-        agreedMeanwhile = yeses !== before
-        depth--
+      if (questions++) wrong('two questions at once')
+      say(`a question, ${how}`)
+      const about = [...waiting]
+      const windows = !last && how === 'Close anyway'
+      const answer = () => {
+        questions--
+        if (mustGo && !lost()) wrong('a question left open after a SIGTERM')
+        const yes = random(2)
+        say(yes ? 'Quit anyway' : 'Cancel')
+        if (yes) for (const one of about) agreed.add(one)
+        else {
+          agreed.clear()
+          mustGo = false
+          // On a Mac a close called off is the window's alone: a restart asks again itself.
+          if (!windows) asked = false
+        }
+        resolve(yes)
       }
-      const yes = random(2)
-      yeses += yes
-      // Its own answer, after a Cancel at another question while it was open.
-      if (yes && ofRestart) asked = true
-      say(yes ? 'Quit anyway' : 'Cancel')
-      agreed = yes ? waiting : agreedMeanwhile ? agreed : 0
-      // On a Mac a close called off is the window's alone: a restart asks again itself.
-      if (!yes && !agreedMeanwhile && (last || options.buttons[1] === 'Quit anyway')) asked = false
-      return yes
-    })
+      ends.push(answer)
+      signal.addEventListener('abort', () => {
+        questions--
+        say('question closed')
+        // After a SIGTERM: nobody said yes. Without one, its page gone, a restart goes on as asked for.
+        if (!windows && mustGo) asked = false
+        ends.splice(ends.indexOf(answer), 1, () => resolve(0)) // The dialog itself goes later.
+      })
+    }))
     const outbox = next => {
       waiting = next
-      agreed = Math.min(agreed, waiting)
-      guard.report(waiting)
+      const count = kind => waiting.filter(one => one.kind === kind).length
+      guard.report(count('kept') + count('nowhere'), count('large'), count('nowhere'))
+      q.recheck()
     }
     const quit = () => {
       let prevented = false
@@ -603,16 +797,18 @@ describe('quitting, in any order', () => {
       if (!prevented) gone = true
     }
     const q = createQuit({
-      mayLeave: leaving => guard.mayLeave(leaving),
-      stayed: () => (button = button === 'restarting' ? 'ready' : button),
+      outbox: guard,
+      stayed: () => {
+        button = button === 'restarting' ? 'ready' : button
+        agreed.clear()
+      },
       saveDrafts: () => step('saving drafts'),
       hide: () => void (hidden = true),
       stopService: leaving => {
         if (!hidden) wrong('the service stops under a window in use')
         if (!q.underway) wrong('the service stops with Mail not quitting')
-        // From outside, each is kept for the next start.
-        kept = leaving.outside
-        if (waiting > agreed && !kept) wrong('a message dropped without a yes')
+        // From outside, those kept are there at the next start.
+        if (dropped(leaving.outside)) wrong('a message dropped without a yes')
         return step('stopping', [null, null, new Error('no')])
       },
       quit,
@@ -622,10 +818,11 @@ describe('quitting, in any order', () => {
     const restart = async () => {
       if (button !== 'ready') return
       button = 'restarting'
-      asked = true
-      const mine = ++restarts
-      restartAsks = true
-      const going = q.restartToUpdate({
+      // Pressed while something else is under way, it does nothing: nobody asked for a restart by it.
+      const refused = q.asking || q.leaving || asked
+      asked ||= !refused
+      const mine = refused ? 0 : ++restarts
+      const went = await q.restartToUpdate({
         stage: () => step('staging', [null, null, new Error('another signature')]),
         install: () => {
           if (!asked) wrong('installed after Cancel')
@@ -636,35 +833,43 @@ describe('quitting, in any order', () => {
           if (how === 1) quit()
         },
       })
-      restartAsks = false
-      const went = await going
-      // Agreed to for a restart that isn't coming, unless for the window's close too, or a restart asked for since.
-      if (went === 'failed' && mine === restarts && !q.underway && !closing) agreed = 0
+      if (refused && went !== 'stayed') wrong('a restart begun over something else')
+      // Not coming, so nothing may be installed for it.
+      if (went !== 'leaving' && mine === restarts) asked = false
+      // Agreed to for a restart that isn't coming, unless for the window's close, a quit or a later restart too.
+      if (went === 'failed' && mine === restarts && !q.windowGoing && !q.asking && !closing) agreed.clear()
       if (went !== 'leaving' && button === 'restarting') button = went === 'failed' ? 'stuck' : 'ready'
     }
     const close = () => {
       if (!open || gone) return
       let prevented = false
-      q.beforeClose({ preventDefault: () => (prevented = true) }, { last, saveDrafts: () => ((closing = true), step('saving the window’s drafts').finally(() => (closing = false))), close })
+      q.beforeClose({ preventDefault: () => (prevented = true) }, { last, saveDrafts: () => ((closing = true), step('saving the window’s drafts').finally(() => (closing = false))), close: () => ends.push(close) })
       if (prevented) return
-      if (waiting > agreed && !kept) wrong('a message dropped with its window without a yes')
+      if (dropped(q.underway && mustGo)) wrong('a message dropped with its window without a yes')
       say('window closed')
       open = false
       guard.reset()
-      waiting = agreed = 0
+      waiting = []
+      agreed.clear()
       q.closed()
     }
     const events = {
       quit,
-      SIGTERM: () => q.fromOutside(),
+      SIGTERM: () => {
+        mustGo = true
+        q.fromOutside()
+      },
       close,
       open: () => void (open = true),
       restart: () => void (hidden || !open || restart()),
-      send: () => void (hidden || !open || outbox(waiting + 1)),
-      'one goes': () => void (waiting && outbox(waiting - 1)),
+      send: () => void (hidden || !open || outbox([...waiting, { kind: random(4) ? 'kept' : 'nowhere' }])),
+      'a draft grows too large': () => void (hidden || !open || outbox([...waiting, { kind: 'large' }])),
+      'one goes, or is saved': () => void (waiting.length && outbox(waiting.toSpliced(random(waiting.length), 1))),
       'the page dies': () => {
         guard.gone()
-        waiting = agreed = 0
+        waiting = []
+        agreed.clear()
+        q.emptied()
       },
     }
     const names = Object.keys(events)
@@ -684,6 +889,7 @@ describe('quitting, in any order', () => {
     }
     if (!gone) for (const fn of timers) fn()
     if (!gone && (hidden || q.stopped)) wrong('a hidden window with no way back')
+    if (!gone && mustGo) wrong('a SIGTERM came to nothing')
     if (!gone && q.windowGoing) wrong('a window for ever closing')
     if (!gone && button === 'restarting') wrong('Restarting… for ever')
     expect(wrongs).toEqual([])
@@ -693,7 +899,7 @@ describe('quitting, in any order', () => {
   it('drops no message without a yes, installs nothing after Cancel, and ends gone or open', async () => {
     const seen = new Set()
     for (let seed = 1; seed <= SEEDS; seed++) for (const last of [true, false]) for (const what of await run(seed, last)) seen.add(what)
-    expect([...seen]).toEqual(expect.arrayContaining(['Cancel', 'Quit anyway', 'staging: failed', 'stopping: failed', 'installing', 'window closed', 'SIGTERM meanwhile', 'close meanwhile', 'restart meanwhile']))
+    expect([...seen]).toEqual(expect.arrayContaining(['Cancel', 'Quit anyway', 'staging: failed', 'stopping: failed', 'installing', 'window closed', 'question closed']))
   })
 })
 

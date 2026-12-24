@@ -64,8 +64,8 @@ function keptUnsaid(file, { fs = require('fs'), logError = () => {} } = {}) {
 const isCount = n => Number.isInteger(n) && n >= 0 && n < 10_000;
 
 /**
- * Keeps the page's Outbox count, and its drafts too large to save, and asks before leaving it. `ask(options)` shows the question and gives the chosen
- * button's index. What someone chose to leave is noted in the leaving it was asked for (quit.cjs), and isn't asked again of
+ * Keeps the page's Outbox count, and its drafts too large to save, and asks before leaving it. `ask(options, signal)` shows the question and gives
+ * (a promise of) the chosen button's index; aborted, it closes. What someone chose to leave is noted in the leaving it was asked for (quit.cjs), and isn't asked again of
  * that one, unless more are sent. `before`: how many a quit from outside left at the last start's end (keptUnsaid).
  */
 function createOutboxGuard(ask, { before = 0 } = {}) {
@@ -102,14 +102,23 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
         listedGone = 0;
       }
     },
-    /** True to go ahead with `leaving` (quit.cjs: how, outside, agreedTo): nothing would be lost, or the person chose to leave it. */
-    mayLeave(leaving) {
-      if (unsent + unsaved === 0 || leaving.agreedTo === asking) return true;
+    /** Something would be left behind by `leaving` (quit.cjs: how, outside, agreedTo) that the person hasn't agreed to. */
+    asks(leaving) {
+      if (unsent + unsaved === 0 || leaving.agreedTo === asking) return false;
       // From outside (a SIGTERM): nothing asked while all of them are kept, there again at the next start (#494).
-      if (leaving.outside && unsaved + unkept === 0) return true;
-      if (ask(outboxQuestion(unsent, leaving.how, unsaved)) !== 1) return false;
-      leaving.agreedTo = asking;
-      return true;
+      return !(leaving.outside && this.keepsAll);
+    },
+    /** Asks: a promise of true if the person chose to leave them. `signal`: aborted, the question closes, unanswered. */
+    async ask(leaving, signal) {
+      // One sent while it is open isn't in it: noted before.
+      const about = asking;
+      const yes = (await ask(outboxQuestion(unsent, leaving.how, unsaved), signal)) === 1 && !signal?.aborted;
+      if (yes) leaving.agreedTo = about;
+      return yes;
+    },
+    /** What waits is all kept, there again at the next start. */
+    get keepsAll() {
+      return unsaved + unkept === 0;
     },
     /**
      * How many messages `leaving`, a quit from outside, leaves without having asked, to log: those of a page that died too, not told

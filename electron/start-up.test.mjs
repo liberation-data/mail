@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, toBeSeen, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar,
 } from './start-up.cjs'
 import { exitedBeforeAnswer } from './service.cjs'
@@ -492,6 +492,21 @@ describe('shownPage: Mail’s window once it has shown', () => {
     expect(send).toHaveBeenCalledWith('mail:flush-drafts', 1)
     draftFlush.done(1, [], 0)
     await expect(flushed).resolves.toEqual({ answered: true, unsaved: [], saved: 0 })
+  })
+})
+
+describe('toBeSeen: before a question on Mail’s window', () => {
+  const window = (minimized, visible) => ({ did: [], isMinimized: () => minimized, isVisible: () => visible, restore() { this.did.push('restored'); visible = true }, show() { this.did.push('shown') } })
+  it('leaves one that can be seen as it is, restores a minimized one, and shows a hidden one, a Mac’s app too', () => {
+    const app = { show: vi.fn() }
+    const [seen, small, hidden, linux] = [window(false, true), window(true, false), window(false, false), window(false, false)]
+    toBeSeen(seen, app)
+    toBeSeen(small, app)
+    expect(app.show).not.toHaveBeenCalled()
+    toBeSeen(hidden, app)
+    expect(app.show).toHaveBeenCalledTimes(1)
+    toBeSeen(linux, {})
+    expect([seen, small, hidden, linux].map(w => w.did)).toEqual([[], ['restored'], ['shown'], ['shown']])
   })
 })
 
