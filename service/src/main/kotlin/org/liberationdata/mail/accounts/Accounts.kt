@@ -648,7 +648,7 @@ class Accounts(
                 // Not once it is signed out of: another sign-in to it reads them anew.
                 if (id !in preferences.get().aliasesRead) {
                     val noted = preferences.update { if (stop()) it else it.copy(aliasesRead = it.aliasesRead + id) }
-                    // Only asked to look for new mail first: pictures wait for this, so again after the next round, not in an hour.
+                    // Not noted, as a sync was asked for meanwhile: read again after the next round, not in an hour, as pictures wait for it.
                     if (id !in noted.aliasesRead) asked = null
                 }
                 if (changed) tellAccount(id)()
