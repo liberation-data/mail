@@ -218,8 +218,7 @@ class ScaleIndexesTest {
     fun `messages without the names of those they went to are found by the index on account, and one that went to nobody is done too (#104)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             store.searchesBy("Messageaccount", MailStore.UNNAMED, mapOf("a" to acct, "limit" to 10), equalities = 2)
-            store.searchesBy("Messageaccount", MailStore.SENDERS_TO_READ, mapOf("a" to acct, "limit" to 10), equalities = 2)
-            store.searchesBy("Messageaccount", MailStore.SENDERS_TO_PUT_OFF, mapOf("a" to acct, "since" to 0L, "limit" to 10), equalities = 2)
+            store.searchesBy("Messageaccount", MailStore.SENDERS_TO_READ, mapOf("a" to acct, "since" to 0L, "limit" to 10), equalities = 2)
             store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
             store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m1", "t1", listOf("SENT"), null, 1000, 100, "text/plain", mapOf("from" to "Me <me@example.com>", "to" to "undisclosed-recipients:;")))))
             assertEquals(emptyList(), store.unnamed(acct, 10), "fetched with no recipients: nothing to read again")

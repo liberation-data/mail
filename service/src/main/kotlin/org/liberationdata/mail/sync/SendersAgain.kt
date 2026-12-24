@@ -7,13 +7,13 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
- * Decides again whether mail stored before From was read strictly (#546) passed DMARC for its sender (#551), so that
- * all mail goes by the same reading. From isn't kept as written, so it is asked for ([headers]): for mail of the last
- * [RECENT_MILLIS] in the background, while the sync rests, as [NamesAgain] does. Older mail no longer counts as passed
- * until it is opened ([opened]), and is asked about then ([whenOpened]). What can't be read is passed over: until the
- * next start, or until it is opened again.
+ * Decides again whether mail stored before From was read strictly (#546) passed DMARC for its sender (#551). Until then
+ * it counts as not having passed ([MessageNode.provenDomain]), so all mail goes by the same reading. From isn't kept as
+ * written, so it is asked for ([headers]): for mail of the last [RECENT_MILLIS] in the background, while the sync rests,
+ * as [NamesAgain] does ([run]); for any older when it is opened ([opened], [whenOpened]).
  */
 class SendersAgain(
     private val store: MailStore,
@@ -26,51 +26,74 @@ class SendersAgain(
 ) {
     private val waiting = LinkedBlockingQueue<Collection<String>>()
 
-    /** All that is stored. [stop] and [rest] as [NamesAgain.run]'s. */
+    @Volatile private var awaited = false
+
+    /** Recent mail, newest first. [stop] and [rest] as [NamesAgain.run]'s; one that fails twice is passed over until the next start. */
     fun run(stop: () -> Boolean, rest: () -> Unit) {
         val since = clock() - RECENT_MILLIS
-        while (true) {
-            val some = store.alone {
-                if (stop()) throw SyncStoppedException()
-                store.putOffSenders(account, since, SLICE)
-            }
-            if (some == 0) break
-        }
         val passed = HashSet<String>()
+        fun tried(work: () -> Unit) = triedTwice(stop, rest, retryMillis, { e, again -> failed(e, if (again) "trying again later" else "passed over until Mail next starts") }, work)
         while (true) {
             rest()
-            val left = store.sendersToRead(account, SLICE + passed.size).filter { it.id !in passed }
+            val left = store.sendersToRead(account, since, SLICE + passed.size).filter { it.id !in passed }
             if (left.isEmpty()) return
-            for (m in left) {
-                val done = triedTwice(stop, rest, retryMillis, { e, again -> failed(e, if (again) "trying again later" else "passed over until Mail next starts") }) { read(m, stop) }
-                if (!done) passed += m.id
-            }
-        }
-    }
-
-    /** Messages (node ids) are shown: those put off are read soon, on the thread [whenOpened] has. */
-    fun opened(ids: Collection<String>) {
-        if (ids.isNotEmpty()) waiting += ids
-    }
-
-    /** Reads what is [opened], until [stop]. */
-    fun whenOpened(stop: () -> Boolean) {
-        while (!stop()) {
-            for (m in store.messages(waiting.take()).filter { it.account == account && it.senderRead == MessageNode.SENDER_LATER }) {
-                try {
-                    read(m, stop)
-                } catch (e: InterruptedException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (stop()) throw SyncStoppedException()
-                    failed(e, "tried when it is next opened")
-                    break
+            // Some at once: each time some are stored, open windows are told.
+            for (some in left.chunked(AT_ONCE)) {
+                val read = HashMap<String, String?>()
+                for (m in some) {
+                    if (!tried { read[m.id] = read(m) }) passed += m.id
                 }
+                if (!tried { save(read, stop) }) passed += read.keys
             }
         }
     }
 
-    private fun read(m: MessageNode, stop: () -> Boolean) {
+    /** Messages (node ids) are shown: read soon, on the thread [whenOpened] has. */
+    fun opened(ids: Collection<String>) {
+        if (awaited && ids.isNotEmpty()) waiting += ids
+    }
+
+    /** Reads what is [opened], until [stop]; what fails once more, when nothing has been opened for [retryMillis]. */
+    fun whenOpened(stop: () -> Boolean) {
+        awaited = true
+        var again: List<String> = emptyList()
+        while (!stop()) {
+            val next = if (again.isEmpty()) waiting.take() else waiting.poll(retryMillis, TimeUnit.MILLISECONDS)
+            if (next != null) again = again + readNow(next, stop, "trying again later")
+            else readNow(again, stop, "tried when its conversation is next loaded").also { again = emptyList() }
+        }
+    }
+
+    /** Reads [ids], and gives those that failed: all that are left once there is no answer at all. */
+    private fun readNow(ids: Collection<String>, stop: () -> Boolean, then: String): List<String> = try {
+        val asked = store.messages(ids).filter { it.account == account && it.senderToRead() }
+        val read = HashMap<String, String?>()
+        for (m in asked) {
+            try {
+                read[m.id] = read(m)
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (e: Exception) {
+                if (stop()) throw SyncStoppedException()
+                failed(e, then)
+                if (e !is GmailException) break
+            }
+        }
+        save(read, stop)
+        asked.map { it.id }.filter { it !in read }
+    } catch (e: InterruptedException) {
+        throw e
+    } catch (e: SyncStoppedException) {
+        throw e
+    } catch (e: Exception) {
+        // The store's.
+        if (stop()) throw SyncStoppedException()
+        failed(e, then)
+        ids.toList()
+    }
+
+    /** The domain [m] passed for, From read strictly; null for none. */
+    private fun read(m: MessageNode): String? {
         val got = try {
             headers(m.providerId)
         } catch (e: GmailException) {
@@ -78,11 +101,12 @@ class SendersAgain(
             if (e.status != 400) throw e
             null
         }
-        val domain = got?.let { Mapping.dmarcDomain(account, it, m.fromEmail?.let { from -> Address(from, null) }) }
-        store.alone {
-            if (stop()) throw SyncStoppedException()
-            store.saveSender(m.id, domain)
-        }
+        return got?.let { Mapping.dmarcDomain(account, it, m.fromEmail?.let { from -> Address(from, null) }) }
+    }
+
+    private fun save(read: Map<String, String?>, stop: () -> Boolean) = store.alone {
+        if (stop()) throw SyncStoppedException()
+        if (read.isNotEmpty()) store.saveSenders(read)
     }
 
     private fun failed(e: Exception, then: String) = log("Couldn't check the sender of older mail again (${(e.cause ?: e).javaClass.simpleName}): $then")
@@ -92,5 +116,8 @@ class SendersAgain(
 
         /** How many messages are looked for in the store at once. */
         private const val SLICE = 500
+
+        /** How many are read before they are stored. */
+        private const val AT_ONCE = 25
     }
 }

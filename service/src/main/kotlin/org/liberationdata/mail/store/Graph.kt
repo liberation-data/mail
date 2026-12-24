@@ -160,12 +160,12 @@ data class MessageNode(
     /**
      * The From domain DMARC passed for, as the receiving provider's own Authentication-Results said
      * ([org.liberationdata.mail.pictures.AuthResults]): the only mail a sender picture (a BIMI logo) is shown on. Null:
-     * no pass, or not known (mail stored before Mail read the header, IMAP mail).
+     * no pass, or not known (mail stored before Mail read the header, IMAP mail). What is shown goes by [provenDomain].
      */
     @RangeIndex val dmarcDomain: String? = null,
     /**
-     * How From was read for [dmarcDomain], when there is one: [SENDER_STRICTLY]. [SENDER_LATER] with none: older mail to be read so when it is opened,
-     * its domain gone meanwhile. Null with one: as before #546 ([org.liberationdata.mail.sync.SendersAgain]).
+     * How From was read for [dmarcDomain], when there is one: [SENDER_STRICTLY], or null, as before #546: it counts for
+     * nothing then, until From is read again ([org.liberationdata.mail.sync.SendersAgain]).
      */
     val senderRead: String? = null,
     /**
@@ -178,9 +178,14 @@ data class MessageNode(
     /** The span [at] is in ([TimeSpans]), worked out from it here; null on mail stored before they were kept, until [MailStore.keepTimeSpans] has run. */
     val timeSpan: Long? = at?.let(TimeSpans::of),
 ) {
+    /** [dmarcDomain], if From was read strictly for it: what a picture is shown by. */
+    fun provenDomain(): String? = dmarcDomain.takeIf { senderRead == SENDER_STRICTLY }
+
+    /** Whether [dmarcDomain] waits for From to be read again. */
+    fun senderToRead(): Boolean = dmarcDomain != null && senderRead != SENDER_STRICTLY
+
     companion object {
         const val SENDER_STRICTLY = "strictly"
-        const val SENDER_LATER = "later"
     }
 }
 

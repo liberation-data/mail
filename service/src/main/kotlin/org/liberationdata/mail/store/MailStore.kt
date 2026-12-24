@@ -1318,27 +1318,15 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- senders read again (#551) --------------------------------------------------------------------------------
 
-    /** The newest [limit] messages of [account] that passed DMARC by the reading of From before #546. */
-    fun sendersToRead(account: String, limit: Int): List<MessageNode> = pm.query(
-        QuerySpecification.withStatement(SENDERS_TO_READ).bind(mapOf("a" to account, "limit" to limit)).transform(MessageNode::class.java),
+    /** The newest [limit] messages of [account], from [since] on, that passed DMARC by the reading of From before #546. */
+    fun sendersToRead(account: String, since: Long, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(SENDERS_TO_READ).bind(mapOf("a" to account, "since" to since, "limit" to limit)).transform(MessageNode::class.java),
     )
 
-    /** Of those, up to [limit] from before [since], or with no time, no longer count as passed until they are read again; how many. */
-    fun putOffSenders(account: String, since: Long, limit: Int): Int = transaction {
-        val old = pm.query(
-            QuerySpecification.withStatement(SENDERS_TO_PUT_OFF).bind(mapOf("a" to account, "since" to since, "limit" to limit)).transform(String::class.java),
-        )
-        setSenders(old, null, MessageNode.SENDER_LATER)
-        old.size
-    }
-
-    /** Message [id]'s From was read again: it passed for [domain], or for none. */
-    fun saveSender(id: String, domain: String?) = transaction { setSenders(listOf(id), domain, domain?.let { MessageNode.SENDER_STRICTLY }) }
-
-    private fun setSenders(ids: Collection<String>, domain: String?, read: String?) {
-        if (ids.isEmpty()) return
-        setOnMessages(ids.associateWith { mapOf("dmarcDomain" to domain, "senderRead" to read) })
-        refreshThreads(threadsOfMessages(ids), Changes.Kind.CONTENT)
+    /** The From of each message of [domains] (node ids) was read again: it passed for that domain, or for none. */
+    fun saveSenders(domains: Map<String, String?>) = transaction {
+        setOnMessages(domains.mapValues { (_, d) -> mapOf("dmarcDomain" to d, "senderRead" to d?.let { MessageNode.SENDER_STRICTLY }) })
+        refreshThreads(threadsOfMessages(domains.keys), Changes.Kind.CONTENT)
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------
@@ -2930,11 +2918,8 @@ class MailStore(private val file: Path) : AutoCloseable {
             "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
                 "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
-        private const val SENDER_READ_BEFORE = "MATCH (m:Message) WHERE m.account = \$a AND m.dmarcDomain IS NOT NULL AND m.senderRead IS NULL "
         /** [sendersToRead]. */
-        internal const val SENDERS_TO_READ = SENDER_READ_BEFORE + "RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
-        /** [putOffSenders]. */
-        internal const val SENDERS_TO_PUT_OFF = SENDER_READ_BEFORE + "AND (m.at IS NULL OR m.at < \$since) RETURN m.id LIMIT \$limit"
+        internal const val SENDERS_TO_READ = "MATCH (m:Message) WHERE m.account = \$a AND m.dmarcDomain IS NOT NULL AND m.senderRead IS NULL AND m.at >= \$since RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

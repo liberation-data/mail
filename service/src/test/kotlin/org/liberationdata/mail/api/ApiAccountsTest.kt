@@ -447,6 +447,11 @@ class ApiAccountsTest {
         }
         assertEquals(hash, pictureOf("p1"))
         assertNull(pictureOf("p2"))
+        // Nor on any stored before From was read strictly, until it is read again (#551).
+        fun read(how: String?) = store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = \$how", mapOf("id" to Ids.message(ada, "p1"), "how" to how))
+        read(null)
+        assertNull(pictureOf("p1"))
+        read("strictly")
 
         val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofString())
         assertEquals(200, res.statusCode())

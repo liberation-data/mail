@@ -1439,7 +1439,7 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        picture = m.provenDomain()?.let { pictures[m.account to it] },
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1487,7 +1487,7 @@ class ApiServer(
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
         // Any whose picture waits for this shows it a moment later, the window told.
-        accounts?.run(t.account)?.senders?.opened(ms.filter { it.senderRead == MessageNode.SENDER_LATER }.map { it.id })
+        accounts?.run(t.account)?.senders?.opened(ms.filter { it.senderToRead() }.map { it.id })
         val bodies = store.bodies(ms.map { it.id })
         // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
         // fetched then, as Compose would open those first words as the whole of it.

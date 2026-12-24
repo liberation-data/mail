@@ -16,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Mail stored before From was read strictly, checked again (#551): made-up mail, no server. */
@@ -53,8 +54,10 @@ class SendersAgainTest {
 
     private fun stored(id: String) = store.messages(listOf(Ids.message(acct, id))).single().let { it.dmarcDomain to it.senderRead }
 
+    private fun proven(id: String) = store.messages(listOf(Ids.message(acct, id))).single().provenDomain()
+
     @Test
-    fun `recent mail is read again, older mail put off until it is opened, and mail read strictly left alone`() {
+    fun `recent mail is read again, older mail counts for nothing until it is opened, and mail read strictly is left alone`() {
         old("new", 1)
         old("two", 2, "jo@example.net, cy@example.net")
         old("gone", 3)
@@ -63,6 +66,8 @@ class SendersAgainTest {
         old("older", 400, "jo@example.net, cy@example.net")
         store.saveFetched(acct, listOf(Mapping.parse(acct, message("fine", "Jo <jo@example.net>", now - day))))
         assertEquals("example.net" to MessageNode.SENDER_STRICTLY, stored("fine"))
+        for (id in listOf("new", "two", "gone", "old", "older")) assertNull(proven(id), id)
+        assertEquals("example.net", proven("fine"))
         val told = Collections.synchronizedSet(HashSet<String>())
         store.changes.listen { kind, ids -> if (kind == Changes.Kind.CONTENT) told += ids }
         var rests = 0
@@ -71,21 +76,21 @@ class SendersAgainTest {
         assertTrue(rests >= 3)
         assertEquals("example.net" to MessageNode.SENDER_STRICTLY, stored("new"))
         for (none in listOf("two", "gone")) assertEquals(null to null, stored(none), none)
-        for (later in listOf("old", "older")) assertEquals(null to MessageNode.SENDER_LATER, stored(later), later)
-        assertTrue(told.containsAll(listOf("two", "old").map { Ids.thread(acct, "t$it") }))
+        assertEquals("example.net", proven("new"))
+        for (later in listOf("old", "older")) assertNull(proven(later), later)
+        assertEquals(listOf("new", "two", "gone").map { Ids.thread(acct, "t$it") }.toSet(), told.toSet())
         // What the store keeps of its domains goes with it.
-        assertEquals(setOf("example.net"), store.dmarcDomains(acct).toSet())
         assertEquals(store.dmarcDomainsScanned(acct).toSet(), store.dmarcDomains(acct).toSet())
         senders.run({ false }) {}
         assertEquals(3, asked.size, "once")
     }
 
     @Test
-    fun `older mail is read as it is opened, once, and again at the next opening if that fails`() {
+    fun `mail is read as it is opened, however old, once, and those that fail once more later`() {
         for (id in listOf("a", "b")) old(id, 100)
         old("two", 100, "jo@example.net, cy@example.net")
-        senders.run({ false }) {}
-        assertEquals(emptyList(), store.dmarcDomains(acct))
+        old("new", 1)
+        senders.opened(listOf(Ids.message(acct, "a")))
         var stopped = false
         val worker = thread { try { senders.whenOpened { stopped } } catch (_: InterruptedException) {} }
         fun open(vararg ids: String) = senders.opened(ids.map { Ids.message(acct, it) })
@@ -93,20 +98,23 @@ class SendersAgainTest {
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
             while (!done()) { assertTrue(System.nanoTime() < end, what); Thread.sleep(10) }
         }
+        until("it is up") { worker.state == Thread.State.WAITING }
         val works = headers
-        headers = { throw GmailException(503, "busy") }
-        open("a")
-        until("it failed") { logged.size == 1 }
-        assertEquals(null to MessageNode.SENDER_LATER, stored("a"))
-        headers = works
-        open("a", "two")
-        until("both read") { stored("two").second == null }
-        assertEquals("example.net" to MessageNode.SENDER_STRICTLY, stored("a"))
+        headers = { if (it == "a") throw GmailException(503, "busy") else works(it) }
+        open("a", "two", "new")
+        until("all but one read") { proven("new") != null }
         assertEquals(null to null, stored("two"))
-        open("a", "two")
-        open("b")
-        until("the next") { stored("b").first != null }
-        assertEquals(listOf("a", "a", "two", "b"), asked)
+        assertNull(proven("a"))
+        until("given up for now") { logged.size >= 2 }
+        assertEquals("example.net" to null, stored("a"))
+        headers = { throw java.io.IOException("no network") }
+        open("a", "b")
+        until("tried twice, one request each time") { logged.size >= 4 }
+        headers = works
+        open("a", "b", "two", "new")
+        until("the rest") { proven("a") != null && proven("b") != null }
+        assertEquals(1, asked.count { it == "two" })
+        assertEquals(1, asked.count { it == "new" })
         assertEquals(listOf("example.net"), store.dmarcDomains(acct))
         stopped = true
         worker.interrupt()
@@ -134,6 +142,16 @@ class SendersAgainTest {
         headers = works
         senders.run({ false }) {}
         assertEquals("example.net" to MessageNode.SENDER_STRICTLY, stored("b"))
+    }
+
+    @Test
+    fun `what can't be stored (the disk is full) is tried again`() {
+        old("a", 1)
+        var failing = 1
+        store.arriving = { if (failing-- > 0) throw IllegalStateException("the disk is full") }
+        senders.run({ false }) {}
+        assertEquals("example.net", proven("a"))
+        assertEquals(1, asked.size)
     }
 
     @Test
