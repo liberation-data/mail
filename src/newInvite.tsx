@@ -178,7 +178,7 @@ export function NewInvitation() {
   // One sent already, being changed (#241): as it is now, its times in its own zone, from the account that sent it.
   const [change] = useState(() => {
     const event = changedBy(route)
-    return event === null ? undefined : changing.get(event)
+    return event === null ? undefined : (restored?.changes ?? changing.get(event))
   })
   const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
@@ -253,13 +253,25 @@ export function NewInvitation() {
   }
   // The window came back without what it was changing, or what was taken back into it (the page started again): never a
   // new invitation in its place.
-  const lost = route.startsWith('outbox:') ? !restored : changedBy(route) !== null && !change
+  const lost = (route.startsWith('outbox:') && !restored) || (changedBy(route) !== null && !change)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => void (lost && close()), [lost])
 
+  // Closed, by any way there is, what was taken back is let go; Mail stopping, or its page dying, closes no window (#512).
+  useEffect(
+    () => () => {
+      if (!restored || (id && desk.getState().stack.includes(id))) return
+      takenBack.delete(restored.message.sendId)
+      outbox.letGo(restored.message.sendId)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  )
+
   // A try that may have gone went from this account: from another, what is sent now couldn't be a later version of it (#241).
   const fromFixed = Boolean(restored?.maybe)
-  const zone = change?.event.zone
+  // Its times are in the zone they were set in: one kept since before Mail stopped may be edited in another (#512).
+  const zone = change?.event.zone ?? restored?.message.event?.zone
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const send = () => {
@@ -271,7 +283,7 @@ export function NewInvitation() {
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
     else if (problems.guests && emails.length) setGuestsTold(was => ({ words: problems.guests!, told: was.told + 1 }))
     if (Object.keys(problems).length) return
-    const event = change?.event.zone ? eventOf(form, change.event.zone) : eventOf(form)
+    const event = eventOf(form, zone)
     // Once a try of it may have gone, it is sent all the same: the guests may have what that said.
     if (change && !fromFixed && !change.unsure && sameMeeting(event, form.guests, change.event, change.guests)) return setUnchanged(true)
     playSound('sent')
@@ -289,6 +301,7 @@ export function NewInvitation() {
       },
       route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
+      ...(change ? { changes: change } : {}),
       tries: restored?.tries ?? 0,
       ...(restored?.maybe ? { maybe: true } : {}),
     })

@@ -165,7 +165,7 @@ function printsToNobody(streams = [process.stdout, process.stderr]) {
  * is ready (`on`: process.on), so after Electron's own, which they replace. A signal while Mail quits is logged and
  * nothing more: it doesn't quit again (quitThen's install would go at once, as before-quit no longer stops anything
  * then), nor go at once, which would lose what quitting is there to keep. Quitting is bounded (the page's answer, then
- * GONE_MS); whoever can't wait has SIGKILL. Messages waiting in the Outbox are drafts, open again at the next start, so it
+ * GONE_MS); whoever can't wait has SIGKILL. Messages waiting in the Outbox are kept, there again at the next start, so it
  * asks only about what would be lost (outbox-guard.cjs fromOutside, #494). A quit called off (Cancel at that question) is
  * quit again by the next.
  */

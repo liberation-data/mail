@@ -30,6 +30,7 @@
  * service has kept it (one sent or discarded since is dropped); a retry saves the draft as it is then, as a new
  * revision.
  */
+import { quietStorage } from './storage'
 import { useSyncExternalStore } from 'react'
 import { answerRoute, newMessageRoute } from './compose'
 import type { ComposeMode } from './compose'
@@ -237,14 +238,7 @@ const REMOVAL_KEY = 'mail.draftRemoval:'
 
 /** Copies in the page's localStorage: in the app's profile, which only its owner can read (the desktop app's is 0700). */
 export function storageCopies(storage: () => Storage | undefined = () => globalThis.localStorage): LocalCopies {
-  const quietly = <T>(f: (s: Storage) => T, otherwise: T): T => {
-    try {
-      const s = storage()
-      return s ? f(s) : otherwise
-    } catch {
-      return otherwise
-    }
-  }
+  const quietly = quietStorage(storage)
   const removalRev = (s: Storage, key: string): number | null => {
     try {
       const v: unknown = JSON.parse(s.getItem(key) ?? '')

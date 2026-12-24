@@ -8,10 +8,11 @@ import cases from '../service/src/test/resources/invite-cases.json'
 import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
 import { setOwnAddresses, THREADS } from './data'
 import { drafts } from './drafts'
-import { changeInvite } from './invites'
+import { changeInvite, changing } from './invites'
 import type { Invite } from './invites'
 import { MessageInvite } from './inviteBanner'
 import { outbox, reopen, takenBack } from './outbox'
+import type { Queued } from './outbox'
 import { OutboxToasts } from './outboxView'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
@@ -198,6 +199,36 @@ describe('New Invitation, in its window', () => {
     for (const d of [...drafts.items]) await drafts.remove(d.id)
   })
 
+  it('taken back in another time zone, keeps the one its times were set in, and says so (#512)', async () => {
+    const event = { summary: 'Planning', date: '2027-01-05', start: '09:00', end: '10:00', zone: 'Pacific/Chatham' }
+    act(() => outbox.add({ message: { to: 'bo@example.net', subject: 'Invitation: Planning', text: '', html: '', sendId: 'zone-000000000001', event }, route: 'invite', toShown: 'bo' }))
+    act(() => void reopen('zone-000000000001'))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    expect(within(form()).getByText('Times are in Pacific/Chatham.')).toBeTruthy()
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.event).toEqual(event)
+  })
+
+  it('taken back, then cancelled, is let go; not while its window is open (#512)', async () => {
+    const letGo = vi.spyOn(outbox, 'letGo')
+    try {
+      const form = open()
+      fill(form())
+      press(form(), 'Send')
+      await waitFor(() => expect(outbox.items).toHaveLength(1))
+      const sendId = outbox.items[0]!.message.sendId
+      act(() => void reopen(sendId))
+      await waitFor(() => expect(field(form(), 'What').value).toBe('Planning'))
+      expect(letGo).not.toHaveBeenCalled()
+      press(form(), 'Cancel')
+      await waitFor(() => expect(letGo).toHaveBeenCalledWith(sendId))
+      expect(takenBack.has(sendId)).toBe(false)
+    } finally {
+      letGo.mockRestore()
+    }
+  })
+
   it('Undo brings it back as it was, with the same send id, so it still goes once', async () => {
     const form = open()
     fill(form())
@@ -301,6 +332,23 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ change: { event: sentInvite.organised, sequence: 1 }, event: { start: '08:00' } })
+  })
+
+  it('Change… (#241): one taken back after a restart is still that change, never a new invitation (#512)', async () => {
+    act(() => changeInvite(sentInvite))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    type(form(), 'Start', '10:00')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    // As it is kept and read again, by a page that knows nothing of the window it was changed in.
+    const { state: _, ...kept } = JSON.parse(JSON.stringify(outbox.takeBack(outbox.items[0]!.message.sendId))) as Queued
+    changing.clear()
+    act(() => outbox.add(kept))
+    act(() => void reopen(kept.message.sendId))
+    expect(field(form(), 'Start').value).toBe('10:00')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ sendId: kept.message.sendId, change: { event: sentInvite.organised, sequence: 1 }, event: { start: '10:00' } })
   })
 
   it('Change… (#241): a window come back without what it was changing closes, never a new invitation in its place', async () => {
