@@ -329,6 +329,11 @@ function runKey(win, action, quit) {
  * clear for them, shrinks with it, and below about 51% the sidebar's first buttons would be under them (#449).
  */
 const LEAST_ZOOM = -3;
+/*
+ * The furthest the page zooms in (207%): past it View itself, with the way back, may be off the edge of the smallest
+ * window with the largest text, and no key undoes a zoom.
+ */
+const MOST_ZOOM = 4;
 
 /**
  * The page's zoom level after View › Zoom in, Zoom out or Actual size ('in', 'out', 'actual'), half a level a step as
@@ -336,7 +341,7 @@ const LEAST_ZOOM = -3;
  */
 function zoomLevel(level, what, platform = process.platform) {
   if (what === 'actual') return 0;
-  if (what === 'in') return level + 0.5;
+  if (what === 'in') return Math.min(MOST_ZOOM, level + 0.5);
   if (what === 'out') return platform === 'darwin' ? Math.max(LEAST_ZOOM, level - 0.5) : level - 0.5;
   return level;
 }

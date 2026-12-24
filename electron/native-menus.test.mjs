@@ -375,6 +375,12 @@ describe('zoomLevel', () => {
     expect(eightOut('linux').at(-1)).toBe(-4)
   })
 
+  it('stops zooming in while View, with the way back, is still in the smallest window with the largest text', () => {
+    expect([zoomLevel(3.5, 'in'), zoomLevel(4, 'in')]).toEqual([4, 4])
+    // View ends 344 px along the menu bar at 150% text; the window is at least 760 px wide.
+    expect(760 / 1.2 ** 4).toBeGreaterThan(344)
+  })
+
   it('stops on a Mac before the window’s controls cover the sidebar’s buttons (#449)', () => {
     expect(eightOut('darwin')).toEqual([-0.5, -1, -1.5, -2, -2.5, -3, -3, -3])
     // The buttons start 53 px down the page, the controls end 27 px down the window.
