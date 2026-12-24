@@ -726,7 +726,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /** [threadsPassing] for any of [domains]. */
     internal fun threadsPassing(account: String, domains: Collection<String>): List<String> = domains.toSet().chunked(500).flatMap { batch ->
-        rows(THREADS_PASSING, mapOf("ds" to batch, "a" to account)).map { it["t"] as String }
+        rows(THREADS_PASSING, mapOf("ds" to batch)).filter { it["a"] == account }.map { it["t"] as String }
     }.distinct()
 
     /**
@@ -2976,8 +2976,8 @@ class MailStore(private val file: Path) : AutoCloseable {
             "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
                 "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
-        /** [threadsPassing]. */
-        internal const val THREADS_PASSING = "UNWIND \$ds AS d MATCH (m:Message {dmarcDomain: d}) WHERE m.account = \$a RETURN DISTINCT {t: m.threadId}"
+        /** [threadsPassing], every account's: with the account in it, all its mail would be gone through. */
+        internal const val THREADS_PASSING = "UNWIND \$ds AS d MATCH (m:Message {dmarcDomain: d}) RETURN {t: m.threadId, a: m.account}"
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
