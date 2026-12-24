@@ -112,6 +112,11 @@ describe('understand', () => {
       expect(only("from mary's", ['St. Mary’s Clinic'], ['Mary’s Bakery']).from?.label).toBe("Mary's")
     })
 
+    it('keeps a curly apostrophe in the words looked for, as the mail has it', () => {
+      expect(understand('Ada’s invoice', saved).topic).toEqual(['ada’s', 'invoice'])
+      expect(understand('haven’t read from mum', saved)).toMatchObject({ unread: true, from: { label: 'Teresa Calder' }, topic: [] })
+    })
+
     it('says several by the word typed', () => {
       expect(from('from fjord tools')).toEqual({ label: 'Fjord Tools', ids: ['zoe@example.org', 'zoltan@example.org'] })
     })

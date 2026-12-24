@@ -112,7 +112,7 @@ import java.util.concurrent.TimeUnit
  *                                       that hold the words; each hit names its files
  *   GET /api/search?q=…&from=<address>,…&since=<ISO time>&until=<ISO time>&unread=1&flagged=1&kind=photo|pdf|attachment
  *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
- *                                       of the senders (20 at most), from `since` and before `until`, with a file of the
+ *                                       of the senders (100 at most), from `since` and before `until`, with a file of the
  *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest

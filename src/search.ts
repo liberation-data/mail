@@ -125,7 +125,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
-  let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `.replace(/’/g, "'")
+  let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `
   const take = (re: RegExp): RegExpMatchArray | null => {
     const m = q.match(re)
     if (m) q = q.replace(m[0], ' ')
@@ -134,7 +134,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   // "from me": the mail you sent, not a name with "me" in it (James).
   if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
-  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'.-]+(?: [\p{L}\p{M}&'.-]+)?)/u)
+  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
   if (f) {
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").
@@ -152,7 +152,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   if (take(/ (photos?|pictures?|pics|images?)( of| with)? /)) has = 'photo'
   else if (take(/ (pdfs?|documents?) /)) has = 'pdf'
   else if (take(/ (attachments?|files?) /)) has = 'attachment'
-  const unread = Boolean(take(/ (unread|new|haven'?t read) /))
+  const unread = Boolean(take(/ (unread|new|haven['’]?t read) /))
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   let since: Filters['since']
   const day = 86_400_000
@@ -191,7 +191,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 export const inSpan = (t: Date, since: NonNullable<Filters['since']>) => t >= since.at && (!since.until || t < since.until)
 
 /** Each word with a capital, and O'Neil's second, but not Mary's s. */
-const titleCase = (s: string) => s.replace(/(?<![\p{L}\p{M}\p{N}])\p{L}(?!(?<='.)(?!\p{L}))/gu, c => c.toUpperCase())
+const titleCase = (s: string) => s.replace(/(?<![\p{L}\p{M}\p{N}])\p{L}(?!(?<=['’].)(?!\p{L}))/gu, c => c.toUpperCase())
 
 /**
  * A rough singular: bikes → bike, holidays → holiday, retries → retry. Keys into NEAR. Short words keep their
