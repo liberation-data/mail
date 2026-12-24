@@ -4,6 +4,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
+import { forgetSavedPeople } from './savedPeople'
 import { serviceSetting } from './serviceSetting'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
 import { setChangePlace, setKeyringOpens } from './store'
@@ -301,6 +302,7 @@ export async function setAliases(id: string, aliases: readonly string[], fetcher
 export async function suggestContacts(id: string, on: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'PUT', accountPath(id), { contacts: on })
   if (typeof res === 'string') return res
+  forgetSavedPeople()
   await refreshAccounts(fetcher)
   return null
 }
@@ -320,7 +322,7 @@ export interface ComputerContacts {
 
 /** Under "Suggest people from this computer's contacts": what is read, and that none of it is kept on disk. */
 export const COMPUTER_CONTACTS_HELP =
-  'Mail reads names, organisations and email addresses from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. It never changes them, and holds them only while it runs. Turning it off forgets them.'
+  'Mail reads names, organisations and email addresses from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.'
 
 /** A setting as the service keeps it; null from one from before it. Throws when the service is away or starting (the app answers 502 or 503 for it). */
 async function askSetting<T>(path: string): Promise<T | null> {
@@ -338,6 +340,7 @@ const computerContacts = serviceSetting<ComputerContacts>(
   async ({ on }) => {
     const res = await write(fetch, 'PUT', '/api/contacts/computer', { on })
     if (typeof res === 'string') return res
+    forgetSavedPeople()
     const contacts = (await res.json().catch(() => 'Mail couldn’t reach its service.')) as ComputerContacts | string
     return typeof contacts === 'string' || contacts.available ? contacts : null
   },
@@ -414,6 +417,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
+  forgetSavedPeople()
   await changed(fetcher)
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
@@ -672,7 +676,7 @@ export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => (
 
 /** Under an account's "Suggest people" switch: what is read, and where it stays; where turning it on asks first, that. */
 export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service' | 'contacts'>): string =>
-  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. ${
+  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer, for search and sender cards too. It never changes them in ${contactsPlace(a)}. ${
     a.contacts?.ask ? 'Turning it on asks for Google’s permission in your browser.' : a.provider === 'imap' ? 'Turning it off deletes the copy here.' : 'Turning it off deletes the copy here; Google’s permission lasts until you sign out.'
   }`
 

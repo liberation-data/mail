@@ -8,6 +8,7 @@
  */
 import { currentTime, knownPeople, ME, person } from './data'
 import type { Thread } from './data'
+import { folded, startOf, wordsOf } from './folded'
 import { brandsOf, domainsOf, nameClaim, shownName } from './senderCheck'
 import type { Brands } from './senderCheck'
 import { SOURCE } from './source'
@@ -24,38 +25,7 @@ export interface Suggested {
 /** As many as are read at a glance: the service gives no more. */
 const MOST = 6
 
-/* ---- What was typed, looked for and marked: the service folds text the same way (ContactBook.kt, Folded) ---- */
-
-/** Letters Unicode doesn't take apart. */
-const LETTERS: Readonly<Record<string, string>> = { ß: 'ss', æ: 'ae', œ: 'oe', ø: 'o', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i', ς: 'σ' }
-
-/** [s] with no case or accents, and for each of its UTF-16 units the place in [s] it came from. */
-function folded(s: string): { text: string; from: number[] } {
-  let text = ''
-  const from: number[] = []
-  let i = 0
-  for (const c of s) {
-    const plain = c.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
-    for (const p of plain) {
-      const as = LETTERS[p] ?? p
-      text += as
-      for (let k = 0; k < as.length; k++) from.push(i)
-    }
-    i += c.length
-  }
-  return { text, from }
-}
-
-const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c)
-
-/** What was typed, as words to look for: each with a letter or digit in it. */
-const wordsOf = (typed: string) => folded(typed.slice(0, 200)).text.split(/\s+/).filter(w => /[\p{L}\p{N}]/u.test(w)).slice(0, 8)
-
-/** Where [word] starts a word of [text], before [end]; -1: nowhere. */
-function startOf(text: string, word: string, end = text.length): number {
-  for (let i = text.indexOf(word); i >= 0 && i < end; i = text.indexOf(word, i + 1)) if (i === 0 || !isWord(text[i - 1]) || !isWord(word[0])) return i
-  return -1
-}
+/* ---- What was typed, looked for and marked (folded.ts) ---- */
 
 const SECOND = new Set(['ac', 'co', 'com', 'edu', 'gov', 'net', 'or', 'org'])
 /** Where an address's ending starts (".com", ".co.uk"), which is no word of it: it would match everyone. */

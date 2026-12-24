@@ -238,7 +238,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
       open
       onDismiss={() => !busy && onDone()}
       title={again ? `Sign in to ${again.email} again` : info.title}
-      description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to.'}
+      description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to, find people in search and show your names for them.'}
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>

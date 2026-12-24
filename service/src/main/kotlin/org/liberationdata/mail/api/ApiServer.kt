@@ -112,7 +112,7 @@ import java.util.concurrent.TimeUnit
  *                                       that hold the words; each hit names its files
  *   GET /api/search?q=…&from=<address>,…&since=<ISO time>&until=<ISO time>&unread=1&flagged=1&kind=photo|pdf|attachment
  *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
- *                                       of the senders (20 at most), from `since` and before `until`, with a file of the
+ *                                       of the senders (100 at most), from `since` and before `until`, with a file of the
  *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
@@ -124,6 +124,8 @@ import java.util.concurrent.TimeUnit
  *                                       saved, foundBy}]}, the best six first; `not`: those in the field already; `saved`:
  *                                       the name is from the person's address book; `foundBy`: what was typed starts this
  *                                       other name, nickname or organisation of theirs, not the name shown
+ *   GET /api/contacts                   {people: [{name, also, addresses}]}: everyone in the address books, by the name they
+ *                                       have there; `also`: their other names, nickname and organisation (#499)
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
@@ -584,6 +586,7 @@ class ApiServer(
                 val not = q["not"].orEmpty().split(',').mapNotNullTo(HashSet()) { a -> a.trim().lowercase().ifEmpty { null } }
                 send(ex, 200, mapOf("people" to contacts.suggest(q["q"].orEmpty(), shown, own = mine(shown).toSet(), not = not)))
             }
+            segments == listOf("api", "contacts") -> send(ex, 200, mapOf("people" to contacts.saved(shown)))
             segments == listOf("api", "sender") -> {
                 val address = q["address"]?.trim()?.lowercase()?.takeIf { '@' in it } ?: return send(ex, 400, mapOf("error" to "address needed"))
                 val before = q["before"]?.toLongOrNull() ?: Long.MAX_VALUE

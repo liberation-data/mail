@@ -84,8 +84,11 @@ class ComputerContactsSettingTest {
         assertEquals(200 to view(available = true, on = true), call("GET", "/api/contacts/computer"))
         accounts.startAll()
         until("suggested") { suggested() == listOf("grace@example.net") }
+        fun saved() = call("GET", "/api/contacts").second["people"].map { p -> p["addresses"].map { it.asText() } }
+        assertEquals(listOf(listOf("grace@example.net")), saved())
         assertEquals(200 to view(available = true, on = false), call("PUT", "/api/contacts/computer", """{"on":false}"""))
         assertEquals(emptyList(), suggested())
+        assertEquals(emptyList(), saved())
         val read = reads.get()
         accounts.startAll()
         Thread.sleep(100)
