@@ -35,13 +35,17 @@ class DomainIconsTest {
 
     private fun png(i: BufferedImage) = ByteArrayOutputStream().also { ImageIO.write(i, "png", it) }.toByteArray()
 
-    /** [i] as an icon holds it without PNG: 32 bits a dot, bottom row first, and its mask. */
-    private fun dib(i: BufferedImage): ByteArray {
+    private fun header(n: Int, bits: Int) = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN).putInt(40).putInt(n).putInt(n * 2).putShort(1).putShort(bits.toShort()).array()
+
+    /** Which dots of [image]'s are clear: those around the middle half. */
+    private fun mask(n: Int): ByteArray = (0 until n).map { y -> ByteArray((n + 31) / 32 * 4).also { row -> for (x in 0 until n) if (x !in n / 4 until n * 3 / 4 || y !in n / 4 until n * 3 / 4) row[x / 8] = (row[x / 8].toInt() or (0x80 shr x % 8)).toByte() } }.reduce(ByteArray::plus)
+
+    /** [i] as an icon holds it without PNG: 32 bits a dot, bottom row first, and its mask; without [alpha], that alone says what is clear. */
+    private fun dib(i: BufferedImage, alpha: Boolean = true): ByteArray {
         val n = i.width
-        val out = ByteBuffer.allocate(40 + n * n * 4 + (n + 31) / 32 * 4 * n).order(ByteOrder.LITTLE_ENDIAN)
-        out.putInt(40).putInt(n).putInt(n * 2).putShort(1).putShort(32).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0).putInt(0)
-        for (y in n - 1 downTo 0) for (x in 0 until n) out.putInt(i.getRGB(x, y))
-        return out.array()
+        val out = ByteBuffer.allocate(n * n * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (y in n - 1 downTo 0) for (x in 0 until n) out.putInt(i.getRGB(x, y) and (if (alpha) -1 else 0xffffff))
+        return header(n, 32) + out.array() + (if (alpha) ByteArray((n + 31) / 32 * 4 * n) else mask(n))
     }
 
     private fun ico(vararg some: Pair<Int, ByteArray>): ByteArray {
@@ -61,6 +65,8 @@ class DomainIconsTest {
         val red = image(32, Color.RED)
         for ((what, icon) in listOf(
             "bitmaps" to ico(16 to dib(image(16, Color.BLUE)), 32 to dib(red)), "png" to ico(32 to png(red), 16 to png(image(16, Color.BLUE))), "no icon but a png" to png(red),
+            "8 bits" to ico(32 to indexed(8)), "4 bits" to ico(32 to indexed(4)), "1 bit" to ico(32 to indexed(1)), "24 bits" to ico(32 to rgb()), "32 bits, by its mask" to ico(32 to dib(red, alpha = false)),
+            "one outside the file" to ico(32 to dib(red), 48 to ByteArray(0)),
         )) {
             val got = drawn(icon)
             assertEquals(32 to 32, got.width to got.height, what)
@@ -69,6 +75,46 @@ class DomainIconsTest {
             assertEquals(true, Color(got.getRGB(1, 1)).let { it.red > 240 && it.green > 240 && it.blue > 240 }, what)
         }
         assertEquals(80, drawn(png(image(400, Color.RED))).width)
+        assertEquals(80, drawn(ico(32 to png(image(400, Color.RED)))).width, "by the PNG's own size, not the one it is listed as")
+    }
+
+    /** A 32 px bitmap of [bits] a dot, red in the middle, clear around it by its mask. */
+    private fun indexed(bits: Int): ByteArray = bitmap(bits, 1 shl bits) { row, x, red -> if (red) row[x * bits / 8] = (row[x * bits / 8].toInt() or (1 shl (8 - bits - x * bits % 8))).toByte() }
+    private fun rgb(): ByteArray = bitmap(24, 0) { row, x, red -> if (red) row[3 * x + 2] = -1 }
+
+    private fun bitmap(bits: Int, colours: Int, dot: (ByteArray, Int, Boolean) -> Unit): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(header(32, bits))
+        // Colour 1 is red; the rest are blue.
+        repeat(colours) { out.write(if (it == 1) byteArrayOf(0, 0, -1, 0) else byteArrayOf(-1, 0, 0, 0)) }
+        for (y in 0 until 32) out.write(ByteArray((32 * bits + 31) / 32 * 4).also { row -> for (x in 0 until 32) dot(row, x, x in 8..23 && y in 8..23) })
+        out.write(mask(32))
+        return out.toByteArray()
+    }
+
+    @Test
+    fun `an icon that isn't what it lists is no picture, and costs little`() {
+        // A PNG of 20,000 px a side, listed as 32: refused by its own size.
+        val huge = ByteArrayOutputStream().also { o ->
+            val out = java.io.DataOutputStream(o)
+            fun chunk(type: String, bytes: ByteArray) = (type.toByteArray() + bytes).let { b -> out.writeInt(bytes.size); out.write(b); out.writeInt(java.util.zip.CRC32().also { it.update(b) }.value.toInt()) }
+            out.write(byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 13, 10, 26, 10))
+            chunk("IHDR", ByteBuffer.allocate(13).putInt(20_000).putInt(20_000).put(1).put(0).put(0).put(0).put(0).array())
+            chunk("IDAT", ByteArrayOutputStream().also { z -> java.util.zip.DeflaterOutputStream(z).use { it.write(ByteArray(20_000 * 2_501)) } }.toByteArray())
+            chunk("IEND", ByteArray(0))
+        }.toByteArray()
+        val threads = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        val before = threads.totalThreadAllocatedBytes
+        assertEquals(Drawn.None, DomainIcons().draw(ico(32 to huge)))
+        assertEquals(true, threads.totalThreadAllocatedBytes - before < 20_000_000)
+        val fine = dib(image(32, Color.RED))
+        fun with(at: Int, value: Int) = ByteBuffer.wrap(fine.copyOf()).order(ByteOrder.LITTLE_ENDIAN).putInt(at, value).array()
+        for ((what, bytes) in listOf("wide" to with(4, 100_000), "tall" to with(8, Int.MAX_VALUE), "upside down" to with(8, -64), "packed" to with(16, 1), "long header" to with(0, 1 shl 20), "cut" to fine.copyOf(600), "nothing" to ByteArray(0))) {
+            assertEquals(Drawn.None, DomainIcons().draw(ico(32 to bytes)), what)
+        }
+        assertEquals(Drawn.None, DomainIcons().draw(ByteArray(30).also { it[2] = 1; it[4] = -1; it[5] = -1 }), "a list longer than the file")
+        // Only an icon is read so: no attachment or person's picture is.
+        assertEquals(Drawn.None, org.liberationdata.mail.store.Thumbnailer.small(ico(32 to fine), 80))
     }
 
     @Test

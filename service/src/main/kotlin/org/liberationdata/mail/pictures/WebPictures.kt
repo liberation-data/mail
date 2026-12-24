@@ -44,8 +44,8 @@ class WebPictures(
     private val enabled: () -> Boolean,
     /** The user's own addresses: not asked about. */
     private val own: () -> Set<String> = { emptySet() },
-    /** The source whose picture is shown rather than this one's: its senders with one aren't asked about. */
-    private val after: PictureSource? = null,
+    /** Whose pictures are shown rather than these: this source is asked only about senders that one has none for. */
+    private val after: WebPictures? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     /** The most one round asks for: the rest wait for the next. */
     private val perRound: Int = 25,
@@ -79,13 +79,15 @@ class WebPictures(
         val logoless = store.pictures(account).filter { it.hash == null && it.failed != true }.mapTo(HashSet()) { it.domain }
         val mine = own()
         val fresh = store.webPictures(account, source.name).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.key }
-        val pictured = after?.let { store.webPictures(account, it.name) }.orEmpty().filter { it.hash != null }.mapTo(HashSet<String?>()) { it.key }
+        // Of the senders the source before was asked about, whether it had a picture.
+        val before = after?.let { store.webPictures(account, it.source.name) }.orEmpty().associate { it.key to (it.hash != null) }
         // With nobody left, a round looks at the newest mail alone, and at all that is recent once in [SETTLED_MILLIS]:
         // a busy account's is tens of thousands of messages.
         val settled = within(settledAt[account], now, SETTLED_MILLIS)
         val todo = store.sendersProven(account, now - if (settled) NEWEST_MILLIS else RECENT_MILLIS).asSequence()
-            .filter { it.domain in logoless && it.email !in mine && after?.keyOf(it) !in pictured }.mapNotNull(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
-        if (todo.isEmpty() && !settled) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
+            .filter { it.domain in logoless && it.email !in mine && after?.source?.keyOf(it)?.let { key -> before[key] == false } != false }.mapNotNull(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
+        // While the source before is still asking, there will be more to ask here.
+        if (todo.isEmpty() && !settled && after?.isAsking(account) != true) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
         var done = 0
         var found = 0
         for (key in todo) {
@@ -93,9 +95,8 @@ class WebPictures(
             // Read and written under the lock [forgetAll] takes, and only while still on; the asking is outside it.
             val copied = synchronized(this) {
                 if (!enabled()) return done
-                fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first
+                fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first.also { if (it == null && !asking.add(key)) continue }
             }
-            if (copied == null && !asking.add(key)) continue
             val node = copied ?: try {
                 val picture = when (val got = source.fetch(key)) {
                     is Fetched.Got -> when (val small = source.draw(got.bytes)) {
@@ -134,6 +135,9 @@ class WebPictures(
         return done
     }
 
+    /** Whether there are senders in [account] left to ask about, and it answers. */
+    private fun isAsking(account: String): Boolean = clock().let { now -> !within(settledAt[account], now, SETTLED_MILLIS) && !within(failedAt, now, FAILED_MILLIS) }
+
     /** While it is off, removes what a stop of Mail left as it was turned off. */
     @Synchronized
     fun tidy() {
@@ -161,10 +165,12 @@ class WebPictures(
         store.saveWebPicture(node, ::threadsOf)?.let { files.delete(listOf(it)) }
     }
 
-    /** The threads that show [node]: those with proven mail from its key, an address, or from a domain it is the key of. */
-    private fun threadsOf(node: WebPictureNode): Collection<String> =
-        if ('@' in node.key) store.threadsProvenFrom(node.account, node.key)
-        else store.dmarcDomains(node.account).filter { source.keyOf(MailStore.Sender("", it)) == node.key }.flatMapTo(HashSet()) { store.threadsPassing(node.account, it) }
+    /** The threads that show [nodes]: those with proven mail from a key, an address, or from a domain one is the key of. */
+    private fun threadsOf(nodes: List<WebPictureNode>): Collection<String> = nodes.groupBy { it.account }.flatMapTo(HashSet()) { (account, its) ->
+        val keys = its.mapTo(HashSet()) { it.key }
+        if (source.icon) store.threadsPassing(account, store.dmarcDomains(account).filter { source.keyOf(MailStore.Sender("", it)) in keys })
+        else keys.flatMap { store.threadsProvenFrom(account, it) }
+    }
 
     /** What another account keeps for [key], copied for [account]. */
     private fun fromOtherAccount(account: String, key: String, now: Long): Pair<WebPictureNode, ByteArray?>? {

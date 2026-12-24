@@ -518,7 +518,6 @@ class Accounts(
     private val pictureMarks: MarkFetcher? = null,
     private val pictureCrls: CrlFetcher? = null,
     /** Who on the web is asked for the pictures of senders without a logo, the first to have one shown; none in tests that don't give one. */
-    /** Where senders without a verified logo have a picture from, the first that has one. */
     val pictureSources: List<PictureSource> = emptyList(),
     /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
     private val firstPages: FirstPages = FirstPages.opened(),
@@ -556,8 +555,8 @@ class Accounts(
     } else null
 
     /** Senders' pictures from the web, a source each, after [pictures] in a round. */
-    private val webPictures: List<WebPictures> = pictureSources.mapIndexed { i, source ->
-        WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, after = pictureSources.getOrNull(i - 1), log = log)
+    private val webPictures: List<WebPictures> = pictureSources.fold(emptyList()) { before, source ->
+        before + WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, after = before.lastOrNull(), log = log)
     }
 
     /** Turns picture lookups on or off; off forgets every picture kept. */
@@ -632,7 +631,7 @@ class Accounts(
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
                 // Not once it is signed out of: another sign-in to it reads them anew.
-                if (id !in preferences.get().aliasesRead && list.all().any { it.id == id } && runs[id]?.stopped != true) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
+                if (id !in preferences.get().aliasesRead && !stop()) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
                 if (changed) tellAccount(id)()
             }
         }

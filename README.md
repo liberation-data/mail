@@ -46,7 +46,7 @@ The first sync of a 30k-message mailbox took about 90 minutes. Gmail allows an a
 
 - only for mail of the last 90 days that passed DMARC as above and isn't spam, and never about your own addresses (so not before each account's other addresses have been read);
 - after a sync round, at most 25 senders a round each, never as mail is opened;
-- Gravatar by the SHA-256 of the address, DuckDuckGo by the organisation's domain (`shop.example` for `news.shop.example`), and only where Gravatar had no picture; with no cookies and nothing that names Mail;
+- Gravatar by the SHA-256 of the address, DuckDuckGo by the organisation's domain (`shop.example` for `news.shop.example`), and only once Gravatar has answered that it has no picture (while Gravatar doesn't answer about a sender, they have their initials); with no cookies and nothing that names Mail;
 - once in 30 days for each, whether there is a picture or not, and not for an hour after one fails to answer (nor for a day about the sender it failed on).
 
 A picture is at most 256 KiB, in 5 s (an icon 3 s), and is never shown as it came: the service draws it again as a small JPEG and keeps only that, in `pictures/`. Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures is on by default, but nothing is asked until the first run's look at the settings is done, so it can be turned off before anything is sent (someone who was through that before Mail asked them has it on from their next start); if turning it off then couldn't be saved, or Continue was pressed before the switch could be shown or with Look up sender pictures off, it stays off until you turn it on. Off, the pictures they gave are deleted. With Look up sender pictures off, neither is asked.
