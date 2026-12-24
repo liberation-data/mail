@@ -350,4 +350,13 @@ class ThumbsTest {
         assertEquals(Drawn.None, Thumbnailer.photo(ByteArray(Thumbnailer.PHOTO_BYTES + 1)))
         assertEquals(Drawn.None, Thumbnailer.photo(Samples.picture(400, 400, "png").copyOf(100)))
     }
+
+    @Test
+    fun `a photo's long thin picture is read only in its middle square - a strip under the pixel limit isn't held whole`() {
+        // 6000 × 100: within MAX_PIXELS, and too short to be read at a step. Held whole, a longer one would be hundreds of MB.
+        val strip = Samples.picture(6000, 100, "png")
+        val read = Thumbnailer.read({ ImageIO.createImageInputStream(ByteArrayInputStream(strip)) }, Thumbnailer.PHOTO_SIZE, cover = true)!!
+        assertEquals(100 to 100, read.width to read.height)
+        assertEquals(100, made(Thumbnailer.photo(strip)).width)
+    }
 }

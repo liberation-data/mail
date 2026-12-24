@@ -318,6 +318,26 @@ class AddressBooksTest {
     }
 
     @Test
+    fun `photos that can't be removed don't keep the people read on disk`() {
+        val b64 = java.util.Base64.getEncoder().encodeToString(org.liberationdata.mail.store.Samples.picture(60, 60))
+        server.put("1.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL:ada@home.example\r\nPHOTO;ENCODING=b;TYPE=JPEG:$b64\r\nEND:VCARD\r\n")
+        val b = books(every = 600_000)
+        b.begin()
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val people = folder.resolve(AddressBooks.hashOf(id) + ".json")
+        until("the people kept") { Files.exists(people) }
+        val photos = folder.resolve("photos").resolve(AddressBooks.hashOf(id))
+        if (!OwnerOnly.posix(photos)) return
+        Files.setPosixFilePermissions(photos, PosixFilePermissions.fromString("r-x------"))
+        try {
+            runCatching { b.forget(id) }
+            assertFalse(Files.exists(people))
+        } finally {
+            Files.setPosixFilePermissions(photos, PosixFilePermissions.fromString("rwx------"))
+        }
+    }
+
+    @Test
     fun `a permission taken back takes the photos with the people`() {
         val face = org.liberationdata.mail.store.Samples.picture(60, 60)
         val contacts = object : AccountContacts {

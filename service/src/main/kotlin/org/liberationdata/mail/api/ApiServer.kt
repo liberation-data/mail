@@ -1450,7 +1450,7 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        picture = provenDomain(m)?.let { pictures[m.account to it] },
                         photo = provenPhoto(m, photos),
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
@@ -1469,9 +1469,16 @@ class ApiServer(
      */
     private fun provenPhoto(m: MessageNode, photos: Map<String, String>): String? {
         val from = m.fromEmail?.lowercase() ?: return null
-        if (m.dmarcDomain == null || Domains.of(from) != m.dmarcDomain) return null
+        val proven = provenDomain(m) ?: return null
+        if (Domains.of(from) != proven) return null
         return photos[from]
     }
+
+    /**
+     * The From domain [m] proves it is from ([MessageNode.dmarcDomain]), or null: the one place a logo and a photo are
+     * both decided by, so what makes a sender proven for one makes it so for the other.
+     */
+    private fun provenDomain(m: MessageNode): String? = m.dmarcDomain
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
     private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {

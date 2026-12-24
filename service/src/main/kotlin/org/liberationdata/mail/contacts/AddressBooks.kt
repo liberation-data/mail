@@ -147,11 +147,12 @@ class AddressBooks(
         synchronized(lock) {
             // Not read again from a file that can't be removed.
             accounts[id] = Account(Kept())
-            photos.forget(id)
             val file = file(id)
             Files.deleteIfExists(file)
             // And what a write cut off by the computer stopping left of them ([OwnerOnly.write]).
             if (Files.isDirectory(folder)) Files.newDirectoryStream(folder, ".${file.fileName.toString().substringBefore('.')}-*.tmp").use { it.forEach(Files::deleteIfExists) }
+            // After the people: photos that can't be removed don't keep them on disk.
+            photos.forget(id)
         }
     }
 

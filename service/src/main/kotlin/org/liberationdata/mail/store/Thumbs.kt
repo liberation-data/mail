@@ -178,9 +178,9 @@ object Thumbnailer {
 
     /**
      * The picture in what [open] gives, read no bigger than needed for [size] on its longest side, or its shortest when
-     * it is to [cover] that size; null when it can't be or is too big.
+     * it is to [cover] that size (then its middle square alone); null when it can't be or is too big.
      */
-    private fun read(open: () -> javax.imageio.stream.ImageInputStream?, size: Int, cover: Boolean): BufferedImage? =
+    internal fun read(open: () -> javax.imageio.stream.ImageInputStream?, size: Int, cover: Boolean): BufferedImage? =
         open()?.use { input ->
             val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
             try {
@@ -190,7 +190,12 @@ object Thumbnailer {
                 if (w <= 0 || h <= 0 || w.toLong() * h > MAX_PIXELS) return null
                 // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
                 val step = max(1, (if (cover) min(w, h) else max(w, h)) / (size * 2))
-                val param = reader.defaultReadParam.apply { if (step > 1) setSourceSubsampling(step, step, 0, 0) }
+                val param = reader.defaultReadParam.apply {
+                    if (step > 1) setSourceSubsampling(step, step, 0, 0)
+                    // To cover it, only its middle square is kept ([square]): read alone, so a long thin picture, read at
+                    // no step, isn't held whole.
+                    if (cover) min(w, h).let { side -> sourceRegion = java.awt.Rectangle((w - side) / 2, (h - side) / 2, side, side) }
+                }
                 // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
                 // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
                 reader.addIIOReadProgressListener(StopWhenInterrupted)

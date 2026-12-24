@@ -127,6 +127,8 @@ class ApiPhotosTest {
         assertEquals(hash to logo, all.getValue("real").text("photo") to all.getValue("real").text("picture"))
         assertEquals(null to logo, all.getValue("uma").text("photo") to all.getValue("uma").text("picture"))
         assertEquals(null to null, all.getValue("forged").text("photo") to all.getValue("forged").text("picture"))
+        // Her photo and her domain's logo are decided alike: on each of her messages, both or neither.
+        for (id in listOf("real", "forged", "unsaid", "other", "lower")) assertEquals(all.getValue(id).text("picture") != null, all.getValue(id).text("photo") != null, id)
     }
 
     @Test
