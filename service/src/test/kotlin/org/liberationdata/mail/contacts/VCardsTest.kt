@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** What Mail takes from a card, in the forms address books write them. Everyone in them is made up. */
 class VCardsTest {
@@ -111,5 +112,34 @@ class VCardsTest {
             repeat(1 + random.nextInt(6)) { s.setCharAt(random.nextInt(s.length), "=\\;:,\"\r\n \t\u0000.AÅ\uD83D"[random.nextInt(15)]) }
             VCards.parse(s.toString())
         }
+    }
+
+    private fun photo(vararg lines: String) = VCards.withPhoto((listOf("BEGIN:VCARD", "VERSION:3.0", "FN:Ada", "EMAIL:ada@example.org") + lines + "END:VCARD").joinToString("\r\n", postfix = "\r\n"))!!.second
+
+    @Test
+    fun `a photo is given apart from the card - inline in each version's way, or where it is`() {
+        val bytes = ByteArray(5000) { (it * 7).toByte() }
+        val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val folded = b64.chunked(74).joinToString("\r\n ")
+        for (line in listOf("PHOTO;ENCODING=b;TYPE=JPEG:$folded", "item1.PHOTO;ENCODING=BASE64;TYPE=JPEG:$folded", "PHOTO;JPEG;ENCODING=BASE64:$b64", "PHOTO:data:image/jpeg;base64,$folded", "PHOTO;MEDIATYPE=image/png:data:image/png;base64,$b64")) {
+            val got = photo(line)
+            assertTrue(got is CardPhoto.Inline && got.bytes.contentEquals(bytes), line)
+        }
+        assertEquals(CardPhoto.At("https://p42-contacts.icloud.com/1234567/photo/1"), photo("PHOTO;VALUE=uri:https://p42-contacts.icloud.com/1234567/photo/1"))
+        assertEquals(CardPhoto.At("file:///home/ada/.local/share/evolution/addressbook/system/photos/pas-id-1"), photo("PHOTO;VALUE=uri:file:///home/ada/.local/share/evolution/addressbook/system/photos/pas-id-1"))
+        assertEquals(CardPhoto.At("https://example.org/ada.jpg"), photo("PHOTO:https://example.org/ada.jpg"))
+        // The first that is one.
+        assertEquals(CardPhoto.At("https://example.org/b.jpg"), photo("PHOTO;ENCODING=b:", "PHOTO;VALUE=uri:https://example.org/b.jpg"))
+        // None, or none Mail reads: no photo, and the card as ever.
+        for (line in listOf("NOTE:no photo", "PHOTO:", "PHOTO:data:image/jpeg,%FF%D8", "PHOTO;ENCODING=b:!!!")) assertNull(photo(line), line)
+        assertEquals("Ada", VCards.withPhoto("BEGIN:VCARD\r\nFN:Ada\r\nEMAIL:ada@example.org\r\nPHOTO:data:image/jpeg;base64,$b64\r\nEND:VCARD\r\n")!!.first.name)
+    }
+
+    @Test
+    fun `a photo too large isn't read, and the card around it is`() {
+        val huge = "QUJD".repeat(org.liberationdata.mail.store.Thumbnailer.PHOTO_BYTES / 3 + 1000)
+        val read = VCards.withPhoto("BEGIN:VCARD\r\nFN:Ada\r\nPHOTO;ENCODING=b:$huge\r\nEMAIL:ada@example.org\r\nEND:VCARD\r\n")!!
+        assertNull(read.second)
+        assertEquals(Card("Ada", emptyList(), listOf("ada@example.org")), read.first)
     }
 }

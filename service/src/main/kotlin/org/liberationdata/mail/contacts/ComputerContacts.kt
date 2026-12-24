@@ -7,9 +7,9 @@ interface ComputerBooks {
 
     /**
      * Everyone in each address book, by the book's id. One that can't be read now is as in [before], what was read last,
-     * and counted in [Reading.failed]. Throws when none can be asked for at all.
+     * and counted in [Reading.failed]. Throws when none can be asked for at all. Their photos go to [photos].
      */
-    fun read(before: Map<String, List<Card>>, stop: () -> Boolean): Reading
+    fun read(before: Map<String, List<Card>>, stop: () -> Boolean, photos: PhotoKeeper = PhotoKeeper.NONE): Reading
 
     class Reading(val books: Map<String, List<Card>>, val failed: Int)
 }
@@ -17,9 +17,9 @@ interface ComputerBooks {
 /**
  * The people in this computer's own address books, to be suggested beside the mail's own and the accounts' ([AddressBooks]).
  *
- * Kept in memory only, never on disk, as they are here already: read after the window's first pages ([startAfter]), then
- * every [every] ms. Turned off ([stop]), they are forgotten at once, one being read too. A reading that fails keeps
- * what was read before, and is tried again after a wait that doubles each time.
+ * Kept in memory only, never on disk, as they are here already, their photos too ([PhotosInMemory]): read after the
+ * window's first pages ([startAfter]), then every [every] ms. Turned off ([stop]), they are forgotten at once, one being
+ * read too. A reading that fails keeps what was read before, and is tried again after a wait that doubles each time.
  */
 class ComputerContacts(
     private val books: ComputerBooks,
@@ -32,9 +32,17 @@ class ComputerContacts(
     private var reader: Reader? = null
     private var kept: Map<String, List<Card>> = emptyMap()
     private var people: List<Contact> = emptyList()
+    private val photos = PhotosInMemory()
+    private var photosBy: Pair<List<Contact>, Map<String, String>>? = null
 
     /** The same for every account: they are the person's, not an account's. */
     override fun people(accounts: Set<String>): List<Contact> = synchronized(lock) { people }
+
+    override fun photos(accounts: Set<String>): Map<String, String> = synchronized(lock) {
+        photosBy?.takeIf { it.first === people }?.second ?: photosOf(people).also { photosBy = people to it }
+    }
+
+    override fun photo(hash: String, accounts: Set<String>): ByteArray? = photos.photo(hash)
 
     fun available(): Boolean = books.available()
 
@@ -54,6 +62,7 @@ class ComputerContacts(
         synchronized(lock) {
             kept = emptyMap()
             people = emptyList()
+            photos.forget()
             reader.also { reader = null }
         }?.stop()
     }
@@ -87,8 +96,9 @@ class ComputerContacts(
             // None on this computer now: nothing failed, and one may be put in later.
             if (!books.available()) return every
             val failed = try {
-                val read = books.read(synchronized(lock) { kept }) { stopped }
-                keep(read.books)
+                val reading = photos.reading()
+                val read = books.read(synchronized(lock) { kept }, { stopped }, reading)
+                keep(read.books, reading)
                 if (read.failed > 0) "${read.failed} of its address books" else null
             } catch (e: InterruptedException) {
                 throw e
@@ -106,9 +116,10 @@ class ComputerContacts(
         }
 
         /** Unless turned off meanwhile. The list stays the same one while the people do ([ContactSource.people]). */
-        private fun keep(books: Map<String, List<Card>>) = synchronized(lock) {
+        private fun keep(books: Map<String, List<Card>>, reading: PhotosInMemory.Reading) = synchronized(lock) {
             if (reader !== this) return@synchronized
             kept = books
+            photos.keep(reading, books.values.flatten().mapNotNullTo(HashSet()) { it.photo })
             // No more than an account's may have, as they are looked through at each letter.
             val now = books.values.flatten().filter { it.emails.isNotEmpty() }.take(CardDav.MOST_CARDS).map(Card::contact)
             if (now != people) people = now

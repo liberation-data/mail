@@ -2,11 +2,13 @@ package org.liberationdata.mail.contacts
 
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -19,7 +21,7 @@ class ComputerContactsTest {
     private val said = CopyOnWriteArrayList<String>()
     private val books = object : ComputerBooks {
         override fun available() = asked().let { there }
-        override fun read(before: Map<String, List<Card>>, stop: () -> Boolean): ComputerBooks.Reading {
+        override fun read(before: Map<String, List<Card>>, stop: () -> Boolean, photos: PhotoKeeper): ComputerBooks.Reading {
             rounds += System.nanoTime()
             return give(before)
         }
@@ -147,5 +149,37 @@ class ComputerContactsTest {
 
     private companion object {
         val ADA = mapOf("a" to listOf(Card("Ada", listOf("Countess"), listOf("ada@example.org"))))
+    }
+
+    @Test
+    fun `their photos are held in memory only, made safe once, and forgotten with them`() {
+        val face = org.liberationdata.mail.store.Samples.picture(200, 200)
+        val made = java.util.concurrent.atomic.AtomicInteger()
+        val withPhotos = object : ComputerBooks {
+            override fun available() = true
+            override fun read(before: Map<String, List<Card>>, stop: () -> Boolean, photos: PhotoKeeper): ComputerBooks.Reading {
+                rounds += System.nanoTime()
+                val kept = photos.keep(face)
+                if (kept is PhotoKept.As) made.incrementAndGet()
+                return ComputerBooks.Reading(mapOf("a" to listOf(Card("Ada", emails = listOf("ada@example.org"), photo = (kept as? PhotoKept.As)?.hash))), 0)
+            }
+        }
+        val c = ComputerContacts(withPhotos, every = 5, firstWait = 5)
+        try {
+            c.start()
+            until("the photo") { c.photos(emptySet()).isNotEmpty() }
+            val hash = c.photos(setOf("gmail:me@example.com")).getValue("ada@example.org")
+            val jpeg = assertNotNull(c.photo(hash, emptySet()))
+            assertEquals(hash, photoHash(jpeg))
+            assertEquals(0xD8, jpeg[1].toInt() and 0xff)
+            val n = rounds.size
+            until("read again") { rounds.size > n + 3 }
+            assertSame(jpeg, c.photo(hash, emptySet()))
+            c.stop()
+            assertEquals(emptyMap(), c.photos(emptySet()))
+            assertNull(c.photo(hash, emptySet()))
+        } finally {
+            c.stop()
+        }
     }
 }

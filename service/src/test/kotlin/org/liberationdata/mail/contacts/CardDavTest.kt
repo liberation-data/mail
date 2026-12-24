@@ -113,12 +113,12 @@ class CardDavTest {
     }
 
     @Test
-    fun `only a card's names and addresses are asked for, and the whole of it where a server can't give that`() {
+    fun `only a card's names, addresses and photo are asked for, and the whole of it where a server can't give that`() {
         val s = fake()
         s.put("1.vcf", "Ada", "ada@example.org")
         read(s)
         val body = s.asked.last().body
-        assertTrue("""<C:prop name="EMAIL"/>""" in body && "PHOTO" !in body)
+        assertTrue("""<C:prop name="EMAIL"/>""" in body && """<C:prop name="PHOTO"/>""" in body && "TEL" !in body && "NOTE" !in body)
         s.lines = false
         assertEquals(listOf("Ada"), names(read(s)))
         s.answer = { a -> if ("<C:prop name" in a.body) FakeCardDav.Reply(400) else null }
@@ -181,7 +181,7 @@ class CardDavTest {
                 else -> null
             }
         }
-        assertEquals(mapOf(s.book to KeptBook(cards = mapOf("${s.book}1.vcf" to KeptCard(card = Card("Ada", emails = listOf("ada@example.org")))))), read(s))
+        assertEquals(mapOf(s.book to KeptBook(cards = mapOf("${s.book}1.vcf" to KeptCard(card = Card("Ada", emails = listOf("ada@example.org")))), asked = CardDav.ASKED)), read(s))
         s.answer = { FakeCardDav.multi("<D:response>" + "<D:href>/a</D:href>".repeat(1_000_000) + "</D:response>") }
         assertEquals("an answer that isn't what was asked for", fails(ContactsException.Kind.TROUBLE) { read(s) }.message)
     }
@@ -390,7 +390,7 @@ class CardDavTest {
         // One kept from elsewhere on the server is asked for at its own address.
         val old = "/old/ada å@example.org/contacts/"
         s.answer = { a -> if (java.net.URI(a.path).path == old && a.depth == "0") FakeCardDav.multi(FakeCardDav.item(a.path, "<D:resourcetype><C:addressbook/></D:resourcetype><D:sync-token>t</D:sync-token>")) else null }
-        assertEquals((all + "Old").sorted(), names(read(s, mapOf(old to KeptBook(token = "t", cards = mapOf("${old}1.vcf" to KeptCard("1", Card("Old", emails = listOf("old@example.org")))))), zoho)))
+        assertEquals((all + "Old").sorted(), names(read(s, mapOf(old to KeptBook(token = "t", cards = mapOf("${old}1.vcf" to KeptCard("1", Card("Old", emails = listOf("old@example.org")))), asked = CardDav.ASKED)), zoho)))
     }
 
     @Test
@@ -549,10 +549,99 @@ class CardDavTest {
         assertTrue(files.size >= 5)
         val writes = Regex("""\b(PUT|POST|DELETE|PROPPATCH|PATCH|MKCOL|MOVE|COPY|LOCK|ACL)\b|HttpRequest\.BodyPublishers\.ofFile""")
         for (f in files) assertNull(writes.find(f.readText())?.value, f.fileName.toString())
-        // The one place a method is given to the JDK's client takes it from those two; the one other request there is, Google's, is a GET.
+        // The one place a method is given to the JDK's client takes it from those two; the other requests there are GETs:
+        // Google's list, and a photo from Google's photo host or from the address book's own server.
         assertEquals(1, files.sumOf { f -> Regex("""\.method\(""").findAll(f.readText()).count() })
-        assertEquals(1, files.sumOf { f -> Regex("""\.GET\(\)""").findAll(f.readText()).count() })
-        assertEquals(2, files.sumOf { f -> Regex("""HttpRequest\.newBuilder""").findAll(f.readText()).count() })
+        assertEquals(3, files.sumOf { f -> Regex("""\.GET\(\)""").findAll(f.readText()).count() })
+        assertEquals(4, files.sumOf { f -> Regex("""HttpRequest\.newBuilder""").findAll(f.readText()).count() })
+    }
+
+    /** Photos kept as a reading keeps them: by the hash of what was given, as if made safe. */
+    private class Keeper : PhotoKeeper {
+        val kept = java.util.concurrent.CopyOnWriteArrayList<ByteArray>()
+        @Volatile var later = false
+        override fun keep(bytes: ByteArray): PhotoKept = if (later) PhotoKept.Later else PhotoKept.As(photoHash(bytes)).also { kept += bytes }
+    }
+
+    private fun photoCard(name: String, email: String, photo: String) = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:$name\r\nEMAIL:$email\r\n$photo\r\nEND:VCARD\r\n"
+    private fun photos(books: Map<String, KeptBook>) = books.values.flatMap { it.cards.values }.mapNotNull { it.card }.associate { it.name to it.photo }
+
+    @Test
+    fun `a card's photo is kept as it is read - in the card, or from the address book's own server with the account's password`() {
+        val s = fake()
+        val inline = org.liberationdata.mail.store.Samples.picture(60, 60)
+        val there = org.liberationdata.mail.store.Samples.picture(80, 80)
+        s.put("1.vcf", photoCard("Ada", "ada@example.org", "PHOTO;ENCODING=b;TYPE=JPEG:" + java.util.Base64.getEncoder().encodeToString(inline).chunked(70).joinToString("\r\n ")))
+        s.photos["/1234567/photos/2"] = there
+        s.put("2.vcf", photoCard("Bo", "bo@example.org", "PHOTO;VALUE=uri:https://p42-contacts.icloud.com:443/1234567/photos/2"))
+        s.put("3.vcf", photoCard("Cy", "cy@example.org", "NOTE:none"))
+        val keeper = Keeper()
+        val books = CardDav(iCloud, s.user, s.password, s.http(), photos = keeper).read(emptyMap()) {}
+        assertEquals(mapOf<String?, String?>("Ada" to photoHash(inline), "Bo" to photoHash(there), "Cy" to null), photos(books))
+        assertEquals(2, keeper.kept.size)
+        // The lines asked for name the photo; the one GET is to the card's own host, signed in as the cards are.
+        assertTrue(s.asked.filter { it.method == "REPORT" }.all { "<C:prop name=\"PHOTO\"/>" in it.body })
+        val get = s.asked.single { it.method == "GET" }
+        assertEquals("p42-contacts.icloud.com" to "/1234567/photos/2", get.host to get.path)
+        assertEquals("Basic " + java.util.Base64.getEncoder().encodeToString("${s.user}:${s.password}".toByteArray()), get.authorization)
+        assertEquals(CardDav.ASKED, books.values.single().asked)
+    }
+
+    @Test
+    fun `a photo anywhere but the card's own server is never fetched, and the password never goes there`() {
+        val s = fake()
+        for ((i, at) in listOf("https://evil.example/ada.jpg", "http://p42-contacts.icloud.com/1234567/photos/1", "https://contacts.icloud.com/1234567/photos/1", "https://p43-contacts.icloud.com/1234567/photos/1", "https://ada@p42-contacts.icloud.com/x", "https://p42-contacts.icloud.com:8443/x", "file:///etc/passwd").withIndex()) {
+            s.put("$i.vcf", photoCard("P$i", "p$i@example.org", "PHOTO;VALUE=uri:$at"))
+        }
+        // One that sends Mail on, elsewhere.
+        s.put("r.vcf", photoCard("R", "r@example.org", "PHOTO;VALUE=uri:https://p42-contacts.icloud.com/1234567/photos/away"))
+        s.answer = { a -> if (a.method == "GET") FakeCardDav.Reply(302, headers = mapOf("Location" to "https://evil.example/r.jpg")) else null }
+        val books = CardDav(iCloud, s.user, s.password, s.http(), photos = Keeper()).read(emptyMap()) {}
+        assertTrue(photos(books).values.all { it == null })
+        assertEquals(listOf("p42-contacts.icloud.com /1234567/photos/away"), s.asked.filter { it.method == "GET" }.map { "${it.host} ${it.path}" })
+        assertTrue(s.asked.none { it.host == "evil.example" })
+    }
+
+    @Test
+    fun `a photo that can't be had now is asked for again at the next reading, though nothing changed`() {
+        val s = fake()
+        s.photos["/1234567/photos/1"] = org.liberationdata.mail.store.Samples.picture(50, 50)
+        s.put("1.vcf", photoCard("Ada", "ada@example.org", "PHOTO;VALUE=uri:https://p42-contacts.icloud.com/1234567/photos/1"))
+        s.answer = { a -> if (a.method == "GET") FakeCardDav.Reply(503) else null }
+        val keeper = Keeper()
+        val first = CardDav(iCloud, s.user, s.password, s.http(), photos = keeper).read(emptyMap()) {}
+        assertEquals(mapOf<String?, String?>("Ada" to null), photos(first))
+        assertTrue(first.values.single().cards.values.single().photoLater)
+        s.answer = null
+        s.asked.clear()
+        val next = CardDav(iCloud, s.user, s.password, s.http(), photos = keeper).read(first) {}
+        assertEquals(mapOf<String?, String?>("Ada" to photoHash(s.photos.getValue("/1234567/photos/1"))), photos(next))
+        assertFalse(next.values.single().cards.values.single().photoLater)
+        // The card itself asked for again (it holds where the photo is), and the photo.
+        assertEquals(listOf("PROPFIND", "PROPFIND", "PROPFIND", "REPORT", "GET"), s.asked.map { it.method })
+        // So with one in the card that couldn't be made safe for want of room.
+        s.put("2.vcf", photoCard("Bo", "bo@example.org", "PHOTO;ENCODING=b:" + java.util.Base64.getEncoder().encodeToString(org.liberationdata.mail.store.Samples.picture(20, 20))))
+        keeper.later = true
+        val busy = CardDav(iCloud, s.user, s.password, s.http(), photos = keeper).read(next) {}
+        assertNull(photos(busy)["Bo"])
+        keeper.later = false
+        assertEquals(setOf("Ada", "Bo"), photos(CardDav(iCloud, s.user, s.password, s.http(), photos = keeper).read(busy) {}).filterValues { it != null }.keys)
+    }
+
+    @Test
+    fun `address books kept before photos were read are read again once, their people staying meanwhile`() {
+        val s = fake()
+        val face = org.liberationdata.mail.store.Samples.picture(50, 50)
+        s.put("1.vcf", photoCard("Ada", "ada@example.org", "PHOTO;ENCODING=b:" + java.util.Base64.getEncoder().encodeToString(face)))
+        val before = read(s).mapValues { (_, b) -> b.copy(asked = 0, cards = b.cards.mapValues { (_, c) -> c.copy(card = c.card!!.copy(photo = null)) }) }
+        s.asked.clear()
+        val again = CardDav(iCloud, s.user, s.password, s.http(), photos = Keeper()).read(before) {}
+        assertEquals(mapOf<String?, String?>("Ada" to photoHash(face)), photos(again))
+        assertEquals(1, s.asked.count { it.method == "REPORT" && "addressbook-multiget" in it.body })
+        s.asked.clear()
+        // Once: then nothing changed is three small questions again.
+        assertEquals(again, CardDav(iCloud, s.user, s.password, s.http(), photos = Keeper()).read(again) {})
+        assertEquals(3, s.asked.size)
     }
 
     companion object {

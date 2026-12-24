@@ -6,6 +6,7 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.contacts.Card
 import org.liberationdata.mail.contacts.ComputerBooks
 import org.liberationdata.mail.contacts.ComputerContacts
+import org.liberationdata.mail.contacts.PhotoKeeper
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
@@ -37,7 +38,7 @@ class ComputerContactsSettingTest {
     @Volatile private var there = true
     private val contacts = ComputerContacts(object : ComputerBooks {
         override fun available() = there
-        override fun read(before: Map<String, List<Card>>, stop: () -> Boolean): ComputerBooks.Reading {
+        override fun read(before: Map<String, List<Card>>, stop: () -> Boolean, photos: PhotoKeeper): ComputerBooks.Reading {
             reads.incrementAndGet()
             return ComputerBooks.Reading(mapOf("a" to listOf(Card("Grace Hopper", emails = listOf("grace@example.net")))), 0)
         }

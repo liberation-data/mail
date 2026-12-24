@@ -1,26 +1,41 @@
 package org.liberationdata.mail.contacts
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import org.liberationdata.mail.gmail.Addresses
+import org.liberationdata.mail.store.Thumbnailer
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 
-/** What Mail takes from a card: what the person called them there, other words they are found by (nickname, organisation), and their addresses. */
-data class Card(val name: String? = null, val aliases: List<String> = emptyList(), val emails: List<String> = emptyList()) {
+/**
+ * What Mail takes from a card: what the person called them there, other words they are found by (nickname, organisation),
+ * and their addresses; [photo], their photo as kept ([KeptPhotos], by its hash), and [photoFrom], where it was fetched
+ * from, where it was (Google's), so the same isn't fetched again.
+ */
+data class Card(
+    val name: String? = null,
+    val aliases: List<String> = emptyList(),
+    val emails: List<String> = emptyList(),
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val photo: String? = null,
+    @get:JsonInclude(JsonInclude.Include.NON_NULL) val photoFrom: String? = null,
+) {
     /** Who it is, to be suggested: someone in an address book. */
-    internal fun contact() = Contact(listOfNotNull(name), emails, aliases = aliases, saved = true)
+    internal fun contact() = Contact(listOfNotNull(name), emails, aliases = aliases, saved = true, photo = photo)
 }
 
 /**
  * Reads a vCard: 3.0 (RFC 2426) and 4.0 (RFC 6350), and 2.1's quoted-printable, which old address books still hold. Only
- * the names, nicknames, organisation and email addresses are read; anything else, a photo above all, is passed over
- * without being put together. It never throws: a card it can't make sense of, or a group's, gives null.
+ * the names, nicknames, organisation and email addresses are read, and the photo ([withPhoto]: given apart, to be made
+ * safe before anything of it is kept); anything else is passed over without being put together. It never throws: a
+ * card it can't make sense of, or a group's, gives null.
  */
 object VCards {
-    private val READ = setOf("FN", "N", "NICKNAME", "ORG", "EMAIL", "KIND", "X-ADDRESSBOOKSERVER-KIND", "X-EVOLUTION-LIST")
+    private val READ = setOf("FN", "N", "NICKNAME", "ORG", "EMAIL", "KIND", "X-ADDRESSBOOKSERVER-KIND", "X-EVOLUTION-LIST", "PHOTO")
     /** More than any value read here needs; a longer one is cut. */
     private const val LONGEST = 4_000
+    /** A photo's line: [Thumbnailer.PHOTO_BYTES] in base64, and room for how it is said. A longer one is no photo. */
+    private const val LONGEST_PHOTO = Thumbnailer.PHOTO_BYTES / 3 * 4 + 1_000
     private const val MOST_EMAILS = 50
     /** Lines read of one card: each is held until its end. */
     private const val MOST_LINES = 1_000
@@ -32,13 +47,16 @@ object VCards {
         fun param(name: String) = params.firstOrNull { it.first == name }?.second
     }
 
-    fun parse(text: String): Card? = try {
+    fun parse(text: String): Card? = withPhoto(text)?.first
+
+    /** The card, and its photo as the card gives it, where it has one. */
+    fun withPhoto(text: String): Pair<Card, CardPhoto?>? = try {
         read(text)
     } catch (_: RuntimeException) {
         null
     }
 
-    private fun read(text: String): Card? {
+    private fun read(text: String): Pair<Card, CardPhoto?>? {
         val properties = ArrayList<Property>()
         var depth = 0
         var ended = false
@@ -65,8 +83,33 @@ object VCards {
             nicknames = all("NICKNAME").flatMap { parts(it.value, ',') },
             organisations = all("ORG").map { parts(it.value, ';').firstOrNull().orEmpty() },
             emails = all("EMAIL").map { unescape(it.value) },
-        )
+        ) to all("PHOTO").firstNotNullOfOrNull(::photo)
     }
+
+    /**
+     * A PHOTO line's photo: 4.0's `data:` URL, 3.0's and 2.1's base64 (`ENCODING=b`, `ENCODING=BASE64`), or where it is
+     * (a URI: 4.0's own way, 3.0's `VALUE=uri`, 2.1's `VALUE=URL`). Null: none of those, or one too large.
+     */
+    private fun photo(p: Property): CardPhoto? {
+        val value = p.value.trim()
+        // One cut at [LONGEST_PHOTO] is too large, not a photo with its end missing.
+        if (value.isEmpty() || value.length > Thumbnailer.PHOTO_BYTES / 3 * 4 + 200) return null
+        val bytes = when {
+            value.startsWith("data:", ignoreCase = true) -> {
+                val comma = value.indexOf(',')
+                if (comma < 0 || !value.substring(0, comma).endsWith(";base64", ignoreCase = true)) return null
+                base64(value.substring(comma + 1))
+            }
+            p.param("ENCODING")?.lowercase() in setOf<String?>("b", "base64") -> base64(value)
+            p.param("VALUE")?.lowercase() in setOf<String?>("uri", "url") || URI_START.containsMatchIn(value) -> return CardPhoto.At(value)
+            else -> null
+        }
+        return bytes?.takeIf { it.isNotEmpty() && it.size <= Thumbnailer.PHOTO_BYTES }?.let(CardPhoto::Inline)
+    }
+
+    private val URI_START = Regex("""^(https?|file):""", RegexOption.IGNORE_CASE)
+
+    private fun base64(text: String): ByteArray? = runCatching { java.util.Base64.getMimeDecoder().decode(text) }.getOrNull()
 
     /** A card from what an address book holds of someone, vCard or not: the best name first in each, and only what Mail can show and send to. */
     internal fun card(names: List<String>, nicknames: List<String> = emptyList(), organisations: List<String>, emails: List<String>): Card {
@@ -117,7 +160,14 @@ object VCards {
     }
 
     private fun append(line: StringBuilder, text: String, from: Int, to: Int) {
-        line.append(text, from, minOf(to, from + maxOf(0, LONGEST - line.length)))
+        val most = if (photoLine(if (line.isEmpty()) text.subSequence(from, minOf(to, from + 100)) else line)) LONGEST_PHOTO else LONGEST
+        line.append(text, from, minOf(to, from + maxOf(0, most - line.length)))
+    }
+
+    /** A PHOTO line, which may be far longer than any other (`item1.PHOTO;ENCODING=b:` and the like). */
+    private fun photoLine(start: CharSequence): Boolean {
+        val name = start.subSequence(0, start.indexOfFirst { it == ';' || it == ':' }.takeIf { it >= 0 } ?: start.length)
+        return name.toString().substringAfterLast('.').trim().equals("PHOTO", ignoreCase = true)
     }
 
     private fun quotedPrintable(line: CharSequence) = line.substring(0, maxOf(0, line.indexOf(':'))).contains("QUOTED-PRINTABLE", ignoreCase = true)

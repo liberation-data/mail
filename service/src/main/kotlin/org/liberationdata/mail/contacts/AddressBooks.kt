@@ -24,6 +24,9 @@ import java.util.HexFormat
  * offered over and over. Where reading takes a permission of its own ([AccountContacts.ownPermission]), a refusal takes
  * the people read away too. Where the provider doesn't offer contacts to this copy of Mail at all, that is said once,
  * and looked at again each day. Whatever happens here never touches the account's mail or its sign-in's state.
+ *
+ * Their photos (#481) are read with them, made safe and kept in `photos/` in [folder] ([KeptPhotos]): those no card
+ * names once a reading is over go, and all of an account's go with its people.
  */
 class AddressBooks(
     private val folder: Path,
@@ -61,6 +64,11 @@ class AddressBooks(
 
     private val json = jacksonObjectMapper()
     private val lock = Any()
+    private val photos = KeptPhotos(folder.resolve("photos"))
+    /** [photos] made last, from the lists [people] gave then. */
+    private var photosBy: Pair<List<List<Contact>>, Map<String, String>>? = null
+    /** Every hash in a map [photos] gave. */
+    private var photosNamed: Pair<Map<String, String>, Set<String>>? = null
     private val accounts = HashMap<String, Account>()
     private val readers = HashMap<String, Reader>()
     private var joined: Pair<List<List<Contact>>, List<Contact>>? = null
@@ -69,6 +77,19 @@ class AddressBooks(
         val lists = accounts.map { account(it).people() }.filter { it.isNotEmpty() }
         joined?.let { (of, all) -> if (of.size == lists.size && of.indices.all { of[it] === lists[it] }) return all }
         lists.flatten().also { joined = lists to it }
+    }
+
+    override fun photos(accounts: Set<String>): Map<String, String> = synchronized(lock) {
+        val lists = accounts.sorted().map { account(it).people() }
+        photosBy?.let { (of, by) -> if (of.size == lists.size && of.indices.all { of[it] === lists[it] }) return by }
+        photosOf(lists.flatten()).also { photosBy = lists to it }
+    }
+
+    override fun photo(hash: String, accounts: Set<String>): ByteArray? {
+        // Only while one of theirs names it: a reading may have left it for a moment before it goes.
+        val by = photos(accounts)
+        val named = synchronized(lock) { photosNamed?.takeIf { it.first === by }?.second ?: by.values.toHashSet().also { photosNamed = by to it } }
+        return if (hash in named) photos.photo(hash, accounts) else null
     }
 
     /** Why [id]'s address books can't be read, for Settings: refused, unavailable, or failing (a few times in a row). Null: they can, as far as is known. */
@@ -114,7 +135,10 @@ class AddressBooks(
     /** [id]'s sign-in is without the permission its contacts need: no more reading, and none of its people, until it is given ([signedIn]). Never throws. */
     fun notAllowed(id: String) {
         stop(id)
-        synchronized(lock) { if (account(id).kept != NOT_ALLOWED) tryToKeep(id, NOT_ALLOWED) }
+        synchronized(lock) {
+            if (account(id).kept != NOT_ALLOWED) tryToKeep(id, NOT_ALLOWED)
+            runCatching { photos.forget(id) }
+        }
     }
 
     /** [id] signed out of, or its people no longer wanted: none of them, here or on disk, from now on. */
@@ -123,6 +147,7 @@ class AddressBooks(
         synchronized(lock) {
             // Not read again from a file that can't be removed.
             accounts[id] = Account(Kept())
+            photos.forget(id)
             val file = file(id)
             Files.deleteIfExists(file)
             // And what a write cut off by the computer stopping left of them ([OwnerOnly.write]).
@@ -131,8 +156,7 @@ class AddressBooks(
     }
 
     /** By a hash of the account's id, so the folder's names say nothing of whose they are. */
-    private fun file(id: String): Path =
-        folder.resolve(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(id.toByteArray())).take(32) + ".json")
+    private fun file(id: String): Path = folder.resolve(hashOf(id) + ".json")
 
     /** Under [lock]. A file that can't be read is as none: it is all read again. */
     private fun account(id: String): Account = accounts.getOrPut(id) {
@@ -178,7 +202,10 @@ class AddressBooks(
             var read: Map<String, KeptBook>? = null
             val next = try {
                 val kept = synchronized(lock) { account(id).kept }
-                if (!kept.refused && !wait()) save(contacts.read(kept.books, stop = { stopped }) { read = it; savePart(it) })
+                if (!kept.refused && !wait()) {
+                    save(contacts.read(kept.books, stop = { stopped }, save = { read = it; savePart(it) }, photos = keeper))
+                    keepNamedPhotos()
+                }
                 failures = 0
                 every
             } catch (e: InterruptedException) {
@@ -194,6 +221,7 @@ class AddressBooks(
                 if (!unavailable || before != "unavailable") log("An account's contacts at ${contacts.name} couldn't be read: ${e.message}")
                 // What was read until then, as it wasn't saved each time. Going on where the folder can't be written to.
                 runCatching { save(if (refused && contacts.ownPermission) emptyMap() else read, refused, unavailable || !refused && before == "unavailable") }.onFailure { log("An account's contacts couldn't be kept (${it.javaClass.simpleName})") }
+                if (refused && contacts.ownPermission) keepNamedPhotos()
                 if (unavailable) unavailableWait else waiting(if (e.kind == ContactsException.Kind.UNREACHABLE) LONGEST_OFFLINE else LONGEST_WAIT, e.retryAfterMillis ?: 0)
             } catch (e: Exception) {
                 if (stopped) throw InterruptedException()
@@ -207,6 +235,16 @@ class AddressBooks(
         }
 
         private fun waiting(most: Long, asked: Long) = maxOf(asked, minOf(most, firstWait shl minOf(failures - 1, 12)))
+
+        /** Where this reading keeps photos: written only while it is still the account's reading, so none comes back after [forget]. */
+        private val keeper = photos.keeper(id) { write -> synchronized(lock) { if (readers[id] === this) write() } }
+
+        /** Only the photos the cards kept name stay: a reading is over. */
+        private fun keepNamedPhotos() = synchronized(lock) {
+            if (readers[id] !== this) return@synchronized
+            val named = account(id).kept.books.values.flatMap { it.cards.values }.mapNotNullTo(HashSet()) { it.card?.photo }
+            runCatching { photos.keepOnly(id, named) }.onFailure { log("An account's contacts' photos couldn't be tidied (${it.javaClass.simpleName})") }
+        }
 
         /** Some of a first reading: kept now and then, as each time writes the whole file. */
         private fun savePart(books: Map<String, KeptBook>) {
@@ -225,6 +263,9 @@ class AddressBooks(
     }
 
     companion object {
+        /** An account's id as its files are named, so the folder's names say nothing of whose they are. */
+        internal fun hashOf(id: String): String = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(id.toByteArray())).take(32)
+
         /** Failed this many times in a row, Settings says so: a laptop opened on a train is no news. */
         const val FAILING = 3
         private val NOT_ALLOWED = Kept(refused = true)

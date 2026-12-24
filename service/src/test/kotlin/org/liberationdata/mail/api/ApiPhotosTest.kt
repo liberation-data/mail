@@ -1,0 +1,161 @@
+package org.liberationdata.mail.api
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
+import org.liberationdata.mail.accounts.Preferences
+import org.liberationdata.mail.accounts.SignedIn
+import org.liberationdata.mail.contacts.Card
+import org.liberationdata.mail.contacts.ComputerBooks
+import org.liberationdata.mail.contacts.ComputerContacts
+import org.liberationdata.mail.contacts.PhotoKeeper
+import org.liberationdata.mail.contacts.PhotoKept
+import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.pictures.SenderPictures
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.PictureNode
+import org.liberationdata.mail.store.Samples
+import java.net.ServerSocket
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Photos from the address books (#481) as the API gives them: on mail only where it proves it is from the address the
+ * photo is chosen by (DMARC, as a logo's), and wherever the address book itself is asked (suggestions, its people).
+ * This computer's contacts stand in for every address book; the people and their photos are made up.
+ */
+class ApiPhotosTest {
+    private val dir = Files.createTempDirectory("api-photos-test")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val json = jacksonObjectMapper()
+    private val http = HttpClient.newHttpClient()
+    private val files = ContentFiles(dir)
+    private val face = Samples.picture(200, 200)
+    @Volatile private var hash: String? = null
+    private val computer = ComputerContacts(object : ComputerBooks {
+        override fun available() = true
+        override fun read(before: Map<String, List<Card>>, stop: () -> Boolean, photos: PhotoKeeper): ComputerBooks.Reading {
+            hash = (photos.keep(face) as PhotoKept.As).hash
+            return ComputerBooks.Reading(mapOf("a" to listOf(Card("Tess Example", listOf("Tessie"), listOf("tess@example.com"), photo = hash), Card("Uma", emails = listOf("uma@example.com")))), 0)
+        }
+    }, every = 600_000)
+    private val accounts = Accounts(
+        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = Preferences(dir.resolve("preferences.json")), computerContacts = computer,
+    )
+    private val ada = Ids.account("ada@example.org")
+    private val port = ServerSocket(0).use { it.localPort }
+    private val secret = "s".repeat(64)
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts)
+
+    init {
+        accounts.add(SignedIn("ada@example.org", json.createObjectNode().put("refresh_token", "rt").put("token", "at")))
+        fun gm(id: String, from: String, auth: String?) = GmailMessage(id, "t$id", listOf("INBOX"), "s", 5000, 1, "text/plain", mapOf("from" to from, "to" to "ada@example.org", "subject" to "Hi"), authResults = auth)
+        store.saveFetched(ada, listOf(
+            // Tess's own: Gmail says it passed DMARC for her domain.
+            Mapping.parse(ada, gm("real", "Tess <tess@example.com>", "mx.google.com; dmarc=pass header.from=example.com")),
+            // Anyone can write her address in From: one that failed, one with no result, one whose result is another's or written lower down.
+            Mapping.parse(ada, gm("forged", "Tess <tess@example.com>", "mx.google.com; dmarc=fail header.from=example.com")),
+            Mapping.parse(ada, gm("unsaid", "Tess <tess@example.com>", null)),
+            Mapping.parse(ada, gm("other", "Tess <tess@example.com>", "mx.google.com; dmarc=pass header.from=evil.example")),
+            Mapping.parse(ada, gm("lower", "Tess <tess@example.com>", "evil.example; dmarc=pass header.from=example.com")),
+            // Proven, but no photo of theirs.
+            Mapping.parse(ada, gm("uma", "Uma <uma@example.com>", "mx.google.com; dmarc=pass header.from=example.com")),
+        ))
+        server.start()
+        computer.start()
+        val end = System.nanoTime() + 20_000_000_000
+        while (computer.photos(emptySet()).isEmpty()) {
+            check(System.nanoTime() < end) { "never read" }
+            Thread.sleep(5)
+        }
+    }
+
+    @OptIn(kotlin.io.path.ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        computer.stop()
+        server.stop()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun call(method: String, path: String, body: String? = null): Pair<Int, JsonNode> {
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).method(method, body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody())
+            .header("Content-Type", "application/json").header("X-Mail-Secret", secret)
+        return http.send(req.build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readTree(it.body()) }
+    }
+
+    private fun raw(path: String) = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofByteArray())
+
+    private fun messages(): Map<String, JsonNode> =
+        call("GET", "/api/threads?place=inbox").second["threads"].flatMap { it["messages"] }.associateBy { it["id"].asText().substringAfterLast(':') }
+
+    private fun JsonNode.text(field: String): String? = get(field)?.takeIf { !it.isNull }?.asText()
+
+    @Test
+    fun `a photo shows on mail only where it proves it is from the address - a forged From gets initials`() {
+        val all = messages()
+        assertEquals(hash, all.getValue("real").text("photo"))
+        for (id in listOf("forged", "unsaid", "other", "lower", "uma")) assertNull(all.getValue(id).text("photo"), id)
+        // No logo was looked up for example.com, so the photo is the only picture.
+        assertNull(all.getValue("real").text("picture"))
+    }
+
+    @Test
+    fun `beside a verified logo, both are given, and the photo goes first in the app`() {
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
+        val logo = SenderPictures.hash(svg)
+        store.savePicture(PictureNode("$ada|example.com", ada, "example.com", logo, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
+        val all = messages()
+        assertEquals(hash to logo, all.getValue("real").text("photo") to all.getValue("real").text("picture"))
+        assertEquals(null to logo, all.getValue("uma").text("photo") to all.getValue("uma").text("picture"))
+        assertEquals(null to null, all.getValue("forged").text("photo") to all.getValue("forged").text("picture"))
+    }
+
+    @Test
+    fun `where the address book itself is asked, its photo is given - suggestions and its people`() {
+        val suggested = call("GET", "/api/people?q=tes").second["people"]
+        assertEquals(listOf("tess@example.com" to hash), suggested.map { it["email"].asText() to it.text("photo") })
+        // Found by a nickname, too.
+        assertEquals(hash, call("GET", "/api/people?q=tessie").second["people"].single().text("photo"))
+        val saved = call("GET", "/api/contacts").second["people"].associate { it["name"].asText() to it.text("photo") }
+        assertEquals(mapOf("Tess Example" to hash, "Uma" to null), saved)
+    }
+
+    @Test
+    fun `served as a picture alone, a JPEG Mail made, whether logos are looked up or not, and gone with the contacts`() {
+        val res = raw("/api/pictures/$hash")
+        assertEquals(200, res.statusCode())
+        assertEquals("image/jpeg", res.headers().firstValue("Content-Type").get())
+        assertEquals("nosniff", res.headers().firstValue("X-Content-Type-Options").get())
+        assertTrue("sandbox" in res.headers().firstValue("Content-Security-Policy").get())
+        assertEquals(0xD8, res.body()[1].toInt() and 0xff)
+        assertTrue(res.body().size < face.size * 2 && !res.body().contentEquals(face))
+        // Logos off: they are a lookup on the network, photos aren't.
+        assertEquals(false, call("PUT", "/api/preferences", """{"pictureLookups":false}""").second["pictureLookups"].asBoolean())
+        assertEquals(200, raw("/api/pictures/$hash").statusCode())
+        assertEquals(hash, messages().getValue("real").text("photo"))
+        // This computer's contacts turned off: no photo anywhere, none served.
+        assertEquals(200, call("PUT", "/api/contacts/computer", """{"on":false}""").first)
+        assertEquals(404, raw("/api/pictures/$hash").statusCode())
+        assertNull(messages().getValue("real").text("photo"))
+        assertEquals(404, raw("/api/pictures/${"0".repeat(64)}").statusCode())
+    }
+}

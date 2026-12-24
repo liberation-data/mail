@@ -49,7 +49,7 @@ class GoogleContactsTest {
             cards(book).mapValues { it.value.card },
         )
         for (a in google.asked) {
-            assertEquals("metadata,names,emailAddresses,organizations", a.params["personFields"])
+            assertEquals("metadata,names,emailAddresses,organizations,photos", a.params["personFields"])
             assertEquals("READ_SOURCE_TYPE_CONTACT", a.params["sources"])
             assertEquals("1000", a.params["pageSize"])
         }
@@ -175,7 +175,7 @@ class GoogleContactsTest {
     fun `without the permission nothing is asked`() {
         kept = google.signIn(me, FakeGoogle.MAIL)
         val mailOnly = GoogleContacts(OAuthToken(store), google.http())
-        assertEquals(ContactsException.Kind.REFUSED, assertFailsWith<ContactsException> { mailOnly.read(emptyMap(), { false }) {} }.kind)
+        assertEquals(ContactsException.Kind.REFUSED, assertFailsWith<ContactsException> { mailOnly.read(emptyMap(), { false }, {}) }.kind)
         assertEquals(0, google.asked.size)
     }
 
@@ -202,5 +202,53 @@ class GoogleContactsTest {
             said += assertFailsWith<ContactsException> { read() }.toString()
         }
         for (secret in listOf("Ada", "ada", "at-", "rt-", "https")) assertTrue(said.none { secret in it }, "$secret in $said")
+    }
+
+    /** Photos kept as a reading keeps them, by the hash of what was given, as if made safe. */
+    private class Keeper : PhotoKeeper {
+        val kept = java.util.concurrent.CopyOnWriteArrayList<String>()
+        override fun keep(bytes: ByteArray): PhotoKept = PhotoKept.As(photoHash(bytes)).also { kept += it.hash }
+        override fun has(hash: String) = hash in kept
+    }
+
+    private fun readPhotos(keeper: PhotoKeeper, from: Map<String, KeptBook> = emptyMap()) = contacts.read(from, { false }, {}, keeper)
+    private fun photos(of: Map<String, KeptBook>) = cards(of).values.associate { it.card!!.name to it.card!!.photo }
+
+    @Test
+    fun `the photo each saved, from Google's photo host alone, at the size drawn, with nothing of the account`() {
+        val face = org.liberationdata.mail.store.Samples.picture(100, 100)
+        google.photos["/contacts/ada"] = face
+        google.photos["/contacts/initials"] = org.liberationdata.mail.store.Samples.picture(10, 10)
+        google.put(me, "1", "Bo", "bo@example.org", photo = "https://lh3.googleusercontent.com/contacts/ada", initials = "https://lh3.googleusercontent.com/contacts/initials")
+        google.put(me, "2", "Cy", "cy@example.org", initials = "https://lh3.googleusercontent.com/contacts/initials")
+        google.put(me, "3", "Di", "di@example.org", photo = "https://evil.example/contacts/ada")
+        google.put(me, "4", "Ed", "ed@example.org", photo = "http://lh3.googleusercontent.com/contacts/ada")
+        val keeper = Keeper()
+        val book = readPhotos(keeper)
+        assertEquals(mapOf<String?, String?>("Bo" to photoHash(face), "Cy" to null, "Di" to null, "Ed" to null), photos(book))
+        assertEquals(listOf("/contacts/ada?sz=128"), google.photosAsked)
+        assertEquals(setOf("https://people.googleapis.com:-1", "https://lh3.googleusercontent.com:-1"), google.hosts.toSet())
+        // Read again as nothing changed: none fetched again. Everyone read again (the token gone): the same photo isn't either.
+        google.photosAsked.clear()
+        assertEquals(photos(book), photos(readPhotos(keeper, book)))
+        assertEquals(photos(book), photos(readPhotos(keeper, book.mapValues { it.value.copy(token = null) })))
+        assertEquals(emptyList(), google.photosAsked)
+        // A new photo is.
+        google.photos["/contacts/ada2"] = org.liberationdata.mail.store.Samples.picture(90, 90)
+        google.put(me, "1", "Bo", "bo@example.org", photo = "https://lh3.googleusercontent.com/contacts/ada2")
+        assertEquals(photoHash(google.photos.getValue("/contacts/ada2")), photos(readPhotos(keeper, book))["Bo"])
+    }
+
+    @Test
+    fun `a photo Google doesn't give now is asked for again at the next reading`() {
+        google.photos["/contacts/ada"] = org.liberationdata.mail.store.Samples.picture(100, 100)
+        google.put(me, "1", "Bo", "bo@example.org", photo = "https://lh3.googleusercontent.com/contacts/ada")
+        google.photoStatus = 503
+        val keeper = Keeper()
+        val first = readPhotos(keeper)
+        assertEquals(mapOf<String?, String?>("Bo" to null), photos(first))
+        google.photoStatus = 200
+        assertEquals(mapOf<String?, String?>("Bo" to photoHash(google.photos.getValue("/contacts/ada"))), photos(readPhotos(keeper, first)))
+        assertEquals(2, google.photosAsked.size)
     }
 }

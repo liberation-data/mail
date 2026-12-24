@@ -1,5 +1,6 @@
 package org.liberationdata.mail.contacts
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.http.HttpClient
@@ -37,14 +38,26 @@ interface AccountContacts {
      * given what is read so far, where a reading cut off can go on from that. [stop] ends it between requests. Throws
      * [ContactsException]; what was saved stands.
      */
-    fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook>
+    fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper = PhotoKeeper.NONE): Map<String, KeptBook>
 }
 
-/** An address book as last read: the server's marks for "nothing changed since", and its cards by their place in it. */
-data class KeptBook(val ctag: String? = null, val token: String? = null, val cards: Map<String, KeptCard> = emptyMap())
+/**
+ * An address book as last read: the server's marks for "nothing changed since", and its cards by their place in it.
+ * [asked]: what was asked for its cards ([CardDav.ASKED]); kept from before photos were, its cards are read again once.
+ */
+data class KeptBook(
+    val ctag: String? = null,
+    val token: String? = null,
+    val cards: Map<String, KeptCard> = emptyMap(),
+    @get:JsonInclude(JsonInclude.Include.NON_DEFAULT) val asked: Int = 0,
+)
 
-/** A card as last read: the server's mark for its version, and what Mail takes from it (null: no person's, or not readable). */
-data class KeptCard(val etag: String? = null, val card: Card? = null)
+/**
+ * A card as last read: the server's mark for its version, and what Mail takes from it (null: no person's, or not
+ * readable). [photoLater]: its photo couldn't be had this time (no answer, or too many asked for at once), and is tried
+ * again at the next reading, though the card hasn't changed.
+ */
+data class KeptCard(val etag: String? = null, val card: Card? = null, @get:JsonInclude(JsonInclude.Include.NON_DEFAULT) val photoLater: Boolean = false)
 
 /**
  * Why address books couldn't be read. The message says no more than the kind: never an address, a URL (they hold user
@@ -72,13 +85,13 @@ internal fun retryAfter(said: String?, now: Long): Long {
     return (s.toLongOrNull()?.coerceIn(0, 86_400)?.times(1000) ?: runCatching { Instant.from(DateTimeFormatter.RFC_1123_DATE_TIME.parse(s)).toEpochMilli() - now }.getOrDefault(0)).coerceIn(0, 86_400_000)
 }
 
-/** A request answered whole, within a time and up to [MOST_BYTES]; anything else is a [ContactsException]. */
+/** A request answered whole, within a time and up to [MOST_BYTES] (or [most]); anything else is a [ContactsException]. */
 internal object Bounded {
     /** The most an answer may hold: a list of iCloud's 50,000 cards, or [CardDav.BATCH] cards with their photos. */
     private const val MOST_BYTES = 32 * 1024 * 1024
 
-    fun <T> ask(client: HttpClient, request: HttpRequest, within: Duration, answer: (HttpResponse<ByteArray>) -> T): T {
-        val sent = client.sendAsync(request) { Capped(MOST_BYTES) }
+    fun <T> ask(client: HttpClient, request: HttpRequest, within: Duration, most: Int = MOST_BYTES, answer: (HttpResponse<ByteArray>) -> T): T {
+        val sent = client.sendAsync(request) { Capped(most) }
         try {
             // The request's own timeout ends with the headers; this is for all of the answer.
             return answer(sent.get(within.toMillis(), TimeUnit.MILLISECONDS))
