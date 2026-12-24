@@ -11,6 +11,9 @@
 # mailService.jre.modules; jdeps' list over the jars must be the same, or this fails, printing both: update
 # package.json. MAIL_SKIP_GRADLE=1 stages what service/build/install already has, without building it.
 #
+# When all it is made from is as it was last time, electron/service is left alone: made again, its files have new dates,
+# and the service's class archive, which the JVM uses only with the files it was made with, is no use (class-archive.cjs).
+#
 #   JAVA_HOME   the JDK to build and link with (21 or later; default: the one java on the PATH belongs to)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +30,16 @@ if [ -z "${MAIL_SKIP_GRADLE:-}" ]; then
 fi
 [ -f "$dist/bin/mail-service" ] || { echo "No $dist: the service's installDist failed" >&2; exit 1; }
 
+# A hash of all electron/service is made from, kept once it is made whole.
+staged="$here/service/build/staged-service.sha256"
+from="$(node "$here/electron/staged-from.mjs" "$here" "$jdk")"
+[ -n "$from" ] || { echo "No hash from electron/staged-from.mjs" >&2; exit 1; }
+if [ -d "$out/lib" ] && [ -s "$out/classpath.txt" ] && [ -f "$out/parent-watch.jar" ] && [ -x "$out/jre/bin/java" ] && [ "$(cat "$staged" 2>/dev/null)" = "$from" ]; then
+  echo "The Mail service in electron/service is up to date"
+  exit 0
+fi
+
+rm -f "$staged"
 rm -rf "$out"
 mkdir -p "$out/lib"
 cp "$dist"/lib/*.jar "$out/lib/"
@@ -63,3 +76,4 @@ extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []
 "$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
+printf '%s\n' "$from" > "$staged"
