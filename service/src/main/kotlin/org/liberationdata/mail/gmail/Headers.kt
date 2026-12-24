@@ -14,9 +14,11 @@ data class Address(val email: String, val name: String?)
  * Header values as Gmail gives them. Gmail usually decodes RFC 2047 encoded words already; what it leaves is decoded
  * here. Address lists follow RFC 5322 closely enough for real mail: quoted names may hold commas and angle brackets,
  * comments in parentheses are dropped (or kept as the name for `ada@example.com (Ada)`), groups (`Team: a@x, b@y;`)
- * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped.
+ * give their members, and an address with no `@` (`undisclosed-recipients:;`) is skipped. An encoded word is only ever
+ * part of a name (RFC 2047, section 5), so a list is split, and its addresses read, before any is decoded.
  */
 object Headers {
+    private val encodedWord = Regex("""=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=""")
 
     /**
      * The message ids in a Message-ID, In-Reply-To or References header (RFC 5322 msg-id, `<left@right>`), in order,
@@ -35,14 +37,35 @@ object Headers {
     fun addresses(value: String?): List<Address> {
         if (value.isNullOrBlank()) return emptyList()
         val seen = LinkedHashMap<String, Address>()
-        for (part in splitList(decodeWords(value))) {
+        for (part in splitList(value)) {
             val a = mailbox(part) ?: continue
-            seen.putIfAbsent(a.email, a)
+            seen.putIfAbsent(a.email, a.copy(name = a.name?.let(::decodedName)?.takeUnless { it.equals(a.email, ignoreCase = true) }))
         }
         return seen.values.toList()
     }
 
-    /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
+    /**
+     * The address of a From header that names one sender beyond doubt; null for several, or where which it is could be
+     * read two ways. For what is said of the address itself, as that it is proven: [addresses] is for showing.
+     */
+    fun soleAddress(value: String?): String? {
+        if (value == null || value.length > MAX_SOLE) return null
+        val part = splitList(value).singleOrNull() ?: return null
+        val bare = part.replace(encodedWord, " ").replace(Regex(""""(?:[^"\\]++|\\.)*+""""), " ").replace(Regex("""\([^()]*\)"""), " ")
+        if ('"' in bare || '(' in bare || bare.count { it == '<' } > 1) return null
+        return mailbox(bare)?.email?.takeIf { it.count { c -> c == '@' } == 1 }
+    }
+
+    /** Far longer than a name and an address are. */
+    private const val MAX_SOLE = 2000
+
+    /** A name as written, its encoded words read; quotes around the whole of it go. */
+    private fun decodedName(written: String): String? {
+        val s = decodeWords(written).replace(Regex("""\s+"""), " ").trim()
+        return (if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s.substring(1, s.length - 1) else s).trim().ifEmpty { null }
+    }
+
+    /** Splits at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets, comments and encoded words. */
     internal fun splitList(value: String): List<String> {
         val out = mutableListOf<String>()
         val cur = StringBuilder()
@@ -52,7 +75,9 @@ object Headers {
         var i = 0
         while (i < value.length) {
             val c = value[i]
+            val word = if (c == '=' && !quoted && angle == 0) encodedWord.matchAt(value, i) else null
             when {
+                word != null -> { cur.append(word.value); i += word.value.length - 1 }
                 quoted && c == '\\' && i + 1 < value.length -> { cur.append(c).append(value[i + 1]); i++ }
                 c == '"' && comment == 0 -> { quoted = !quoted; cur.append(c) }
                 quoted -> cur.append(c)
@@ -105,8 +130,6 @@ object Headers {
         s = s.replace("\\\"", "\"").replace("\\\\", "\\").replace(Regex("""\s+"""), " ").trim().trim('\'').trim()
         return s.ifEmpty { null }
     }
-
-    private val encodedWord = Regex("""=\?([^?\s]+)\?([BbQq])\?([^?\s]*)\?=""")
 
     /** Decodes RFC 2047 encoded words (`=?UTF-8?B?…?=`); whitespace between two of them goes, as the RFC says. */
     fun decodeWords(value: String): String {

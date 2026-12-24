@@ -47,6 +47,15 @@ class MappingTest {
     }
 
     @Test
+    fun `mail is proven for its sender only when From names one`() {
+        fun from(from: String) = Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "s", 1, 1, "text/plain", mapOf("from" to from), authResults = "mx.google.com; dmarc=pass header.from=example.net")).node
+        for (one in listOf("Jo <jo@example.net>", "=?utf-8?Q?cy=40example.net=2C?= <jo@example.net>", "\"cy@example.net,\" <jo@example.net>")) {
+            assertEquals("jo@example.net" to "example.net", from(one).let { it.fromEmail to it.dmarcDomain }, one)
+        }
+        for (several in listOf("cy@example.net, jo@example.net", "cy@example.net, <jo@example.net>")) assertEquals("cy@example.net" to null, from(several).let { it.fromEmail to it.dmarcDomain }, several)
+    }
+
+    @Test
     fun `a message without Reply-To has none`() {
         val n = Mapping.parse(acct, GmailMessage("m1", "t1", listOf("INBOX"), "s", 1, 1, "text/plain", mapOf("from" to "ada@example.org"))).node
         assertEquals(null, n.replyToEmails)

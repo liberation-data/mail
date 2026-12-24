@@ -42,8 +42,28 @@ class HeadersTest {
         // Whitespace between two encoded words goes; elsewhere it stays.
         assertEquals("ab c", Headers.decodeWords("=?UTF-8?Q?a?= =?UTF-8?Q?b?= c"))
         assertEquals(listOf(a("j@example.org", "Jürgen")), Headers.addresses("=?utf-8?q?J=C3=BCrgen?= <j@example.org>"))
+        // Part of a name, whatever is in it: never where one address ends and the next begins, nor an address.
+        assertEquals(listOf(a("j@example.org", "cy@example.net,")), Headers.addresses("=?utf-8?Q?cy=40example.net=2C?= <j@example.org>"))
+        assertEquals(listOf(a("j@example.org", "<cy@example.net>")), Headers.addresses("=?utf-8?Q?=3Ccy=40example.net=3E?= <j@example.org>"))
+        assertEquals(listOf(a("j@example.org", "Smith, Jo (Work)"), a("bo@example.net")), Headers.addresses("=?utf-8?Q?Smith,_Jo_=28Work=29?= <j@example.org>, bo@example.net"))
+        assertEquals(listOf(a("j@example.org", "Jo Smith")), Headers.addresses("\"=?utf-8?Q?Jo?= =?utf-8?Q?_Smith?=\" <j@example.org>"))
+        assertEquals(listOf(a("j@example.org", "Jo Smith")), Headers.addresses("=?utf-8?Q?=22Jo_Smith=22?= <j@example.org>"))
+        assertEquals(listOf(a("j@example.org")), Headers.addresses("=?utf-8?Q?j=40example.org?= <j@example.org>"))
         // An unknown charset is left as written.
         assertEquals("=?x-nope?Q?a?=", Headers.decodeWords("=?x-nope?Q?a?="))
+    }
+
+    @Test
+    fun `one sender beyond doubt, or none`() {
+        for (from in listOf(
+            "j@example.org", "<J@Example.org>", "Jo <j@example.org>", "\"cy@example.net, Jo\" <j@example.org>", "j@example.org (Jo)", "cy@example.net <j@example.org>",
+            "=?utf-8?Q?cy=40example.net=2C?= <j@example.org>", "=?utf-8?Q?<cy@example.net>,?= <j@example.org>", "\"a \\\" <cy@example.net>\" <j@example.org>",
+        )) assertEquals("j@example.org", Headers.soleAddress(from), from)
+        for (from in listOf(
+            null, "", "Jo", "cy@example.net, j@example.org", "cy@example.net, <j@example.org>", "cy@example.net, Jo <j @example.org>", "cy@example.net; j@example.org",
+            "<cy@example.net> <j@example.org>", "\"Jo <cy@example.net>", "cy@example.net ((x) <j@example.org>", "=?utf-8?Q?cy=40example.net?=", "=?utf-8?Q?<cy@example.net>?=", "<cy@example.net@example.org>",
+            "\"" + "\\\"".repeat(100_000) + "\" <j@example.org>", "a".repeat(100_000) + " <j@example.org>",
+        )) assertNull(Headers.soleAddress(from), from?.take(80))
     }
 
     @Test
