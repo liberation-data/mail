@@ -221,6 +221,49 @@ describe('the wheel’s end, by the wheel’s clock (#497)', () => {
   })
 })
 
+/*
+ * The row's width is read as it starts to move and on a resize, never each frame (#506): read after a frame's writes,
+ * it had the browser lay the page out in the middle of the script.
+ */
+describe('the row’s width (#506)', () => {
+  const reads = () => vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length
+
+  it('is read once a swipe, not each frame', () => {
+    const before = reads()
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    expect(play([...SWIPE, ...GLIDE, ...second]).done).toEqual(['Trash a', 'Trash b'])
+    expect(reads() - before).toBe(2)
+  })
+
+  it('a resize mid-swipe counts at once: a swipe that latches only at the new width sends the row away', () => {
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        o: { cb: ResizeObserverCallback; el?: Element }
+        constructor(cb: ResizeObserverCallback) {
+          observers.push((this.o = { cb }))
+        }
+        observe(el: Element) {
+          this.o.el = el
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const steady = Array.from({ length: 28 }, (_, i) => ({ t: 16 * (i + 1), dx: 20 }))
+    const resized = (w: number) => {
+      const el = document.querySelector('.swipe')!
+      for (const o of observers.filter(o => o.el === el)) o.cb([{ target: el, borderBoxSize: [{ inlineSize: w, blockSize: 80 }], contentRect: { width: w } } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+    }
+    // 560 px of travel draws the row 210 px across: short of the latch on a 364 px row (255), past it on a 250 px one (175).
+    expect(play(steady).done).toEqual([])
+    cleanup()
+    const at250 = play([...steady, { t: 16 * 29 + 2000, dx: 0 }], { on: e => (e.t === 16 * 14 ? (resized(250), undefined) : undefined) })
+    expect(at250.done).toEqual(['Trash a'])
+  })
+})
+
 describe('replay: a recorded swipe log played through real rows', () => {
   /** Records a play of these events and gives the log, as the app's stdout would have it. */
   const recordOf = (events: readonly Wheel[], options?: Parameters<typeof play>[1]) => {

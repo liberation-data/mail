@@ -366,21 +366,33 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
     expect(g).toMatchObject({ smooth: true, spent: expect.anything() })
   })
   it('with no smooth glide seen, smooth steps that speed up still start a new swipe', () => {
-    // From 150 ms after the commit on (REACT_MS): before, a stroke is the push that made it (#497).
-    const { g, next } = after([...Array.from({ length: 6 }, () => [16, 40] as const), [16, 20], [16, 40], [16, 80], [16, 130]], notches())
+    // From 400 ms after the commit on (FLOOR_MS), the stroke begun 150 ms after it or more (REACT_MS, #497).
+    const { g, next } = after([...Array.from({ length: 25 }, () => [16, 40] as const), [16, 20], [16, 40], [16, 80], [16, 130]], notches())
     expect(g.row).toBe(next)
   })
-  it('...but a stroke begun less than 150 ms after the commit is the push that made it, however it rises (#497)', () => {
-    const { g } = after([[16, 20], [16, 40], [16, 80], [16, 130], [16, 130], [16, 130]], notches())
-    expect(g.spent).not.toBeNull()
-    // A commit at the wheel's end comes 120 ms after its last step: the 150 ms count from then.
-    const steps = [...Array.from({ length: 10 }, () => [16, 40] as const), [16, 20], [16, 40], [16, 80], [16, 130]] as const
+  it('...but a stroke begun less than 150 ms after the commit is the push that made it, however late it rises (#497)', () => {
+    // Begun 16 ms after the commit, held, and rising only 450 ms after it: past FLOOR_MS, still the same push.
+    const held = Array.from({ length: 25 }, () => [16, 22] as const)
+    const rise = [[16, 40], [16, 80], [16, 130], [16, 130]] as const
+    expect(after([[16, 20], ...held, ...rise], notches()).g.spent).not.toBeNull()
+    // Begun 160 ms after the commit (its slowest there), it is a stroke of its own. A commit at the wheel's end comes
+    // 120 ms after its last step: the 150 ms count from then.
+    const steps = [...Array.from({ length: 9 }, () => [16, 40] as const), [16, 20], ...held, ...rise] as const
     const atLast = notches()
     spend(atLast.g, 1)
     expect(after(steps, atLast).g.spent).toBeNull()
     const late = notches()
     spend(late.g, 1, late.t + 120)
     expect(after(steps, late).g.spent).not.toBeNull()
+  })
+  it('nothing starts again within 400 ms of the commit, whatever restarted the stroke (FLOOR_MS, #506)', () => {
+    // A stroke begun 160 ms after the commit (past REACT_MS) that rises at once: not before 400 ms.
+    const steps = [...Array.from({ length: 9 }, () => [16, 40] as const), [16, 20], [16, 40], [16, 80], [16, 130], [16, 130]] as const
+    expect(after(steps, notches()).g.spent).not.toBeNull()
+  })
+  it('fingers again after a real pause still start a new swipe: they send little over it, a stall’s batch much (BATCH, #506)', () => {
+    // Against capture 55's 1192 px after 268 ms (swipeStress.dom.test.tsx), the hand moving all through the stall.
+    expect(after([[15, 96], [11, 96], [62, 96], [8, 48], [450, 96], [11, 96], [11, 144]]).g.spent).toBeNull()
   })
   it('over a stall in whole notches, a step must also be 1.5 times the stall’s own speed', () => {
     // 4 px/ms, then 70 ms and 240 px (3.4 px/ms): 4.7 px/ms is past the slowed glide, but not 1.5 times the stall's own.

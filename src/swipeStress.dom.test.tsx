@@ -11,7 +11,7 @@ import { KINDS, type Labelled, type Outcome, label } from './swipeStrokes'
  * speed changed (swipeStress.tsx). A row the person didn't swipe must never move or be removed (a carry-over); a stroke
  * the person committed should still commit (a dead swipe is less bad: they can swipe again).
  *
- * The recordings: src/fixtures/swipe-capture-1/-2/-3.jsonl (3 as `reported-3`) and src/fixtures/swipe-stress/*.jsonl (records only: times,
+ * The recordings: src/fixtures/swipe-capture-1/-2/-3/-55.jsonl (3 as `reported-3`) and src/fixtures/swipe-stress/*.jsonl (records only: times,
  * sizes, row numbers and the log's fixed words). capture-6 was two sessions of the app, so 6a and 6b; capture-28 holds
  * capture-27, the carry-over reported onto "the row above". Those without commits (3, 8, 22, 23, 25b, 29, 30, 31) still must not carry over.
  * 29 to 32 came after the notch rule (#395) was tuned on the others, and were left out of it: scrolling with a few
@@ -27,6 +27,8 @@ export const RECORDINGS: Record<string, string> = {
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
   // The carry-over reported after those (a session of its own, not swipe-stress/capture-3.jsonl).
   'reported-3': 'src/fixtures/swipe-capture-3.jsonl',
+  // A busy machine (#497): the second push begun 26 ms after row 31's commit took row 32, 1.0 s later.
+  'capture-55': 'src/fixtures/swipe-capture-55.jsonl',
   ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '3', '8', '22', '23', '25b', '29', '30', '31', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
 
@@ -59,8 +61,11 @@ describe('the labels, from the raw steps', () => {
     expect(rec('capture-2').commits.map(c => c.carryOver)).toEqual([false, false, false, false, false, false, true])
     expect(rec('capture-28').commits.map(c => c.carryOver)).toEqual([false, false, true])
   })
+  it('capture-55’s 5th commit, by a push begun 26 ms after the 4th’s commit, is a carry-over of it (#497: REACT_MS)', () => {
+    expect(rec('capture-55').commits.map(c => c.carryOver)).toEqual([false, false, false, false, true])
+  })
   it('every other recorded commit was meant', () => {
-    for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
+    for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3', 'capture-55'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
   })
 })
 
@@ -73,6 +78,8 @@ interface Cell {
   carryCommits: number
   dead: number
   extra: number
+  /** Carry-overs in the known plays (KNOWN_PLAYS, #514), not counted in carryOvers. */
+  known: number
   /** The plays with a carry-over or a dead stroke, by seed, for a failing case to be played again. */
   failing: { seed: number; carry: Outcome['carryOvers']; dead: Outcome['dead'] }[]
 }
@@ -109,6 +116,18 @@ describe('every recording, as recorded and with the page held up (one seed each)
     }
 })
 
+/*
+ * Capture 55's second push, begun as row 31 went (#497), with the page held up 268 ms in it: what came meanwhile
+ * arrived as one step of 1192 px. Read as a pause, it made a stroke of its own from there, past REACT_MS, and it rose
+ * and took the row that slid in (#506). Its size over the gap says the hand kept moving through it.
+ */
+describe('a stall’s batch is no pause (#506)', () => {
+  for (const [kind, seed] of [['jitter', 3], ['60 Hz', 4], ['everything', 1]] as const)
+    it(`capture-55 / ${kind}, seed ${seed}: no carry-over`, { timeout: 30_000 }, () => {
+      expect(run('capture-55', kind, seed).carryOvers).toEqual([])
+    })
+})
+
 describe('the measure', () => {
   it('a row the stroke drew before its commit, springing back to rest after it, is no carry-over (capture-24, stalls anywhere, seed 12)', { timeout: 30_000 }, () => {
     // A 181 ms stall in stroke 29 moved the pointer from row 50 (drawn to 35 px) on to row 49, which went; row 50 was at
@@ -134,6 +153,22 @@ describe('the notch rule’s pause, at plays the full stress run found', () => {
     })
 })
 
+/**
+ * Capture 55's plays that still carry over (#514): steps lost in the push read as its slowest yet and restart its stroke,
+ * and a stall's batch or the glide after it then rises past that, 424 to 759 ms after the commit (swipe.tsx, FLOOR_MS).
+ * Each is marked to fail as expected, so fixing #514 turns it red and the mark goes; the full run leaves them out of
+ * its count. Key: "recording / kind / seed".
+ */
+const KNOWN_PLAYS = ['capture-55 / stall after commit, lost / 4', 'capture-55 / stall after commit, lost / 10', 'capture-55 / stalls anywhere / 5', 'capture-55 / stalls anywhere / 6', 'capture-55 / everything / 6', 'capture-55 / everything / 12']
+describe('capture 55’s plays still carried over (known, #514)', () => {
+  for (const key of KNOWN_PLAYS) {
+    const [name, kind, seed] = key.split(' / ') as [string, string, string]
+    it.fails(`${key}: no carry-over`, { timeout: 30_000 }, () => {
+      expect(run(name, kind, Number(seed)).carryOvers).toEqual([])
+    })
+  }
+})
+
 const STRESS = Number(process.env.MAIL_SWIPE_STRESS ?? 0)
 describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many seeds', () => {
   const only = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')
@@ -142,9 +177,13 @@ describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many
   for (const name of Object.keys(RECORDINGS).filter(n => !only || only.includes(n)))
     for (const kind of kinds)
       it(`${name} / ${kind}`, { timeout: 24 * 3600_000 }, () => {
-        const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, failing: [] })
+        const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, known: 0, failing: [] })
         for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) {
-          tally(cell, seed, rec(name).intended.size, run(name, kind, seed))
+          const o = run(name, kind, seed)
+          // Known (#514): its carry-overs are kept apart, not counted.
+          const known = KNOWN_PLAYS.includes(`${name} / ${kind} / ${seed}`)
+          if (known) cell.known += o.carryOvers.length
+          tally(cell, seed, rec(name).intended.size, known ? { ...o, carryOvers: [] } : o)
         }
         if (process.env.MAIL_SWIPE_STRESS_OUT) writeFileSync(process.env.MAIL_SWIPE_STRESS_OUT, JSON.stringify(table, null, 1))
         expect(cell.carryOvers).toBe(0)

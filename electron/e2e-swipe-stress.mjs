@@ -35,8 +35,12 @@ const RECORDINGS = {
   'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
   'reported-3': 'src/fixtures/swipe-capture-3.jsonl',
+  // Known to carry over now and then (#514: steps DevTools drops restart the push's stroke): played and reported as
+  // KNOWN, but its carry-overs don't fail the run.
+  'capture-55': 'src/fixtures/swipe-capture-55.jsonl',
   ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
+const KNOWN = { 'capture-55': '#514' }
 const RATES = (process.env.MAIL_SWIPE_STRESS_RATES ?? '1,2,4,6').split(',').map(Number)
 const ONLY = process.env.MAIL_SWIPE_STRESS_RECORDINGS?.split(',')
 const ROWS_SHOWN = 8
@@ -166,7 +170,7 @@ export async function swipeStress() {
         }
         const cell = { rate, sent: sent.length, got: wheel, travel, across, meant: rec.intended.size, commits: o.commits.length, trashed, carryOvers: o.carryOvers, dead: o.dead, extra: o.extra }
         ;(table[name] ??= []).push(cell)
-        console.log(`${o.carryOvers.length ? 'CARRY' : 'ok'} - ${name} at ${rate}x CPU: ${o.commits.length} commits (${trashed} to Trash) of ${rec.intended.size} meant, ${o.carryOvers.length} carry-overs ${JSON.stringify(o.carryOvers)}, dead ${JSON.stringify(o.dead)}, extra (a stroke taken further than recorded) ${JSON.stringify(o.extra)}; ${wheel} of ${sent.length} steps reached the page, ${travel} of ${steps.reduce((a, s) => a + Math.abs(s.dx), 0)} px across`)
+        console.log(`${o.carryOvers.length ? (KNOWN[name] ? `KNOWN (${KNOWN[name]}) CARRY` : 'CARRY') : 'ok'} - ${name} at ${rate}x CPU: ${o.commits.length} commits (${trashed} to Trash) of ${rec.intended.size} meant, ${o.carryOvers.length} carry-overs ${JSON.stringify(o.carryOvers)}, dead ${JSON.stringify(o.dead)}, extra (a stroke taken further than recorded) ${JSON.stringify(o.extra)}; ${wheel} of ${sent.length} steps reached the page, ${travel} of ${steps.reduce((a, s) => a + Math.abs(s.dx), 0)} px across`)
         break
       }
     }
@@ -182,6 +186,6 @@ export async function swipeStress() {
 
 if (process.argv[1] === import.meta.filename) {
   const table = await swipeStress()
-  const carried = Object.values(table).flat().reduce((a, c) => a + c.carryOvers.length, 0)
+  const carried = Object.entries(table).filter(([name]) => !KNOWN[name]).flatMap(([, cells]) => cells).reduce((a, c) => a + c.carryOvers.length, 0)
   process.exitCode = carried ? 1 : 0
 }

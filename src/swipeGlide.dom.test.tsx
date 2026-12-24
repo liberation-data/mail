@@ -407,9 +407,11 @@ describe('a swipe meant soon after is a swipe', () => {
     expect(firstMove(events, 'b', second.at)).toBeLessThanOrEqual(second.at + RAMP)
   })
 
-  it('a laptop trackpad’s second flick, 0.7 s after the first', () => {
+  it('a laptop trackpad’s second flick, 1.0 s after the first', () => {
+    // Its glide runs 0.4 s and the commit comes at the wheel's end: nothing starts again within 400 ms of that (FLOOR_MS,
+    // #506). At 0.7 s, 170 ms after the commit, b still went, a quarter of a second late; no recording has one that soon.
     const first: Touch = { at: 0, speed: 12, hold: 120 }
-    const second: Touch = { at: RAMP + 120 + 700, speed: 12, hold: 120 }
+    const second: Touch = { at: RAMP + 120 + 1000, speed: 12, hold: 120 }
     const events = wheel([first, second], LAPTOP, { skip: 0 })
     expect(play(events).done).toEqual(['Trash a', 'Trash b'])
     cleanup()
