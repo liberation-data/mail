@@ -125,12 +125,18 @@ export function label(text: string): Labelled {
 
 /**
  * The carry-overs known and not yet fixed, by recording: capture 55's push begun as its 4th commit's row went (stroke
- * 9) still takes the next row now and then (#514). Only that stroke's are known: one by any other stroke still counts,
- * here and in the real window (electron/e2e-swipe-stress.mjs).
+ * 9) still moves the next row now and then, and may take it (#514). Only that is known: one by any other stroke, or
+ * that stroke moving a second row or taking one twice, still counts, here and in the real window
+ * (electron/e2e-swipe-stress.mjs, which names a row by `row`, not `id`).
  */
 export const KNOWN_CARRY: Readonly<Record<string, { readonly issue: string; readonly stroke: number }>> = { 'capture-55': { issue: '#514', stroke: 9 } }
-/** The carry-overs of a play of `name` that aren't known (KNOWN_CARRY). */
-export const unknownCarryOvers = <C extends { readonly stroke: number }>(name: string, carryOvers: readonly C[]): C[] => carryOvers.filter(c => c.stroke !== KNOWN_CARRY[name]?.stroke)
+/** The carry-overs of a play of `name` that aren't known (KNOWN_CARRY): all of the known stroke's if they are more than one row, taken at most once. */
+export const unknownCarryOvers = <C extends { readonly stroke: number; readonly kind: string; readonly id?: string; readonly row?: number | null }>(name: string, carryOvers: readonly C[]): C[] => {
+  const known = KNOWN_CARRY[name]
+  const of = carryOvers.filter(c => c.stroke === known?.stroke)
+  const oneRow = new Set(of.map(c => c.id ?? c.row)).size <= 1 && of.filter(c => c.kind === 'commit').length <= 1
+  return oneRow ? carryOvers.filter(c => c.stroke !== known?.stroke) : [...carryOvers]
+}
 
 /** A seeded random, so a case is the same each run. */
 export const random = (seed: number) => {

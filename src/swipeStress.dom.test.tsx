@@ -70,6 +70,16 @@ describe('the labels, from the raw steps', () => {
     expect(unknownCarryOvers('capture-55', carried)).toEqual([{ stroke: 8, kind: 'moved' }])
     expect(unknownCarryOvers('capture-2', carried)).toEqual(carried)
   })
+  it('#514’s carry-over is one row, taken once: a second row or a second take by that stroke counts', () => {
+    const one = [{ stroke: 9, kind: 'moved', id: 'r23' }, { stroke: 9, kind: 'commit', id: 'r23' }]
+    expect(unknownCarryOvers('capture-55', one)).toEqual([])
+    const rows = [{ stroke: 9, kind: 'moved', id: 'r23' }, { stroke: 9, kind: 'moved', id: 'r24' }]
+    expect(unknownCarryOvers('capture-55', rows)).toEqual(rows)
+    const twice = [{ stroke: 9, kind: 'commit', id: 'r23' }, { stroke: 9, kind: 'commit', id: 'r23' }]
+    expect(unknownCarryOvers('capture-55', twice)).toEqual(twice)
+    // The real window names a row by `row`, not `id`.
+    expect(unknownCarryOvers('capture-55', [{ stroke: 9, kind: 'moved', row: 33 }, { stroke: 9, kind: 'commit', row: 34 }])).toHaveLength(2)
+  })
   it('every other recorded commit was meant', () => {
     for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3', 'capture-55'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
   })
