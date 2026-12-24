@@ -445,6 +445,8 @@ class CardDav(
             } catch (_: ContactsException) {
                 return PhotoKept.Later
             }
+            // Told to wait: none more in this reading, as each would be told the same.
+            if (a.status == 429 || a.retryAfter != null) photosLeft = 0
             when (a.status) {
                 200 -> return photos.keep(a.body)
                 301, 302, 303, 307, 308 -> at = runCatching { resolve(at, a.location ?: return PhotoKept.None) }.getOrNull() ?: return PhotoKept.None

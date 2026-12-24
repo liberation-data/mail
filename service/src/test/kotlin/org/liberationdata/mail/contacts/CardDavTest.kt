@@ -647,4 +647,20 @@ class CardDavTest {
     companion object {
         fun settings(service: String, region: String? = null) = ImapSettings(service, region, "imap.example.org", 993, username = "ada")
     }
+
+    @Test
+    fun `told to wait for photos, no more are asked for in that reading`() {
+        val s = fake()
+        for (i in 1..5) {
+            s.photos["/1234567/photos/$i"] = org.liberationdata.mail.store.Samples.picture(20 + i, 20)
+            s.put("$i.vcf", photoCard("P$i", "p$i@example.org", "PHOTO;VALUE=uri:https://p42-contacts.icloud.com/1234567/photos/$i"))
+        }
+        s.answer = { a -> if (a.method == "GET") FakeCardDav.Reply(429, headers = mapOf("Retry-After" to "60")) else null }
+        val first = CardDav(iCloud, s.user, s.password, s.http(), photos = Keeper()).read(emptyMap()) {}
+        assertEquals(1, s.asked.count { it.method == "GET" })
+        assertTrue(first.values.single().cards.values.all { it.photoLater })
+        s.answer = null
+        assertTrue(photos(CardDav(iCloud, s.user, s.password, s.http(), photos = Keeper()).read(first) {}).values.all { it != null })
+    }
 }
+

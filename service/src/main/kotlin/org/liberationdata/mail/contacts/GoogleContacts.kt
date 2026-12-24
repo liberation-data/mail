@@ -154,6 +154,8 @@ class GoogleContacts(private val token: OAuthToken, private val http: PeopleHttp
             } catch (_: ContactsException) {
                 return PhotoKept.Later
             }
+            // Told to wait: none more in this reading, as each would be told the same.
+            if (a.status == 429 || a.retryAfter != null) left = 0
             return when (a.status) {
                 200 -> keeper.keep(a.body)
                 408, 429, in 500..599 -> PhotoKept.Later

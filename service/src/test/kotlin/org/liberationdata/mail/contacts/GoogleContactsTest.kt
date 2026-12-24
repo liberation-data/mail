@@ -251,4 +251,19 @@ class GoogleContactsTest {
         assertEquals(mapOf<String?, String?>("Bo" to photoHash(google.photos.getValue("/contacts/ada"))), photos(readPhotos(keeper, first)))
         assertEquals(2, google.photosAsked.size)
     }
+
+    @Test
+    fun `told to wait for photos, no more are asked for in that reading`() {
+        for (i in 1..5) {
+            google.photos["/contacts/$i"] = org.liberationdata.mail.store.Samples.picture(20 + i, 20)
+            google.put(me, "$i", "P$i", "p$i@example.org", photo = "https://lh3.googleusercontent.com/contacts/$i")
+        }
+        google.photoStatus = 429
+        val keeper = Keeper()
+        val first = readPhotos(keeper)
+        assertEquals(1, google.photosAsked.size)
+        assertTrue(cards(first).values.all { it.photoLater })
+        google.photoStatus = 200
+        assertTrue(photos(readPhotos(keeper, first)).values.all { it != null })
+    }
 }

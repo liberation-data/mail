@@ -355,4 +355,29 @@ class AddressBooksTest {
         assertEquals(emptyMap(), b.photos(setOf(id)))
         assertEquals(emptyList(), Files.walk(folder).use { all -> all.filter { it.toString().endsWith(".jpg") }.toList() })
     }
+
+    @Test
+    fun `a permission found taken back as they are read takes the photos too`() {
+        val face = org.liberationdata.mail.store.Samples.picture(60, 60)
+        val refusing = java.util.concurrent.atomic.AtomicBoolean()
+        val contacts = object : AccountContacts {
+            override val name = "a made-up one"
+            override val ownPermission = true
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper): Map<String, KeptBook> {
+                if (refusing.get()) throw ContactsException(ContactsException.Kind.REFUSED, "no permission")
+                val hash = (photos.keep(face) as PhotoKept.As).hash
+                return mapOf("book" to KeptBook(cards = mapOf("1" to KeptCard(card = Card("Ada", emails = listOf("ada@home.example"), photo = hash)))))
+            }
+        }
+        val b = books(every = 20, firstWait = 20)
+        b.start(id, contacts)
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val jpgs = { Files.walk(folder).use { all -> all.filter { it.toString().endsWith(".jpg") }.toList() } }
+        assertEquals(1, jpgs().size)
+        refusing.set(true)
+        until("refused") { b.problem(id) == "refused" }
+        assertEquals(emptyMap(), b.photos(setOf(id)))
+        until("the photo gone") { jpgs().isEmpty() }
+    }
 }
+

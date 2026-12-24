@@ -10,6 +10,8 @@ const { forgetSavedPeople, readSavedPeople, savedAt, savedPeople, setSavedPeople
 const { signOut, suggestContacts, useComputerContacts } = await import('./accounts')
 const { savedName, SenderName } = await import('./senderCard')
 const { DeskShell } = await import('@liberation-data/desk/react')
+const { allThreads, replaceThreads } = await import('./store')
+const { THREADS } = await import('./data')
 
 const TESS: SavedPerson = { name: 'Mum', also: [], addresses: ['tess@harbourside.example', 'tess@home.example'] }
 const answering = (...answers: (readonly SavedPerson[] | number)[]) =>
@@ -60,11 +62,15 @@ describe('who is in the address books (#499)', () => {
     let turn: ReturnType<typeof useComputerContacts>[1] | undefined
     const Setting = () => ((turn = useComputerContacts()[1]), null)
     render(<Setting />)
+    const photo = `/api/pictures/${'e'.repeat(64)}`
     for (const off of [() => suggestContacts('imap:ada@example.net', false), () => signOut('imap:ada@example.net'), () => turn!(false)]) {
       setSavedPeople([TESS])
+      // Mail loaded before, naming a photo from them (#481): it goes too, not only when that mail is next loaded.
+      replaceThreads([{ ...THREADS[0]!, messages: THREADS[0]!.messages.map(m => ({ ...m, photo })) }])
       const asking = readSavedPeople(slow, (clock += 120_000))
       await off()
       expect(savedPeople()).toEqual([])
+      expect(allThreads().flatMap(t => t.messages).filter(m => m.photo)).toEqual([])
       answered(new Response(JSON.stringify({ people: [TESS] })))
       await asking
       expect(savedPeople()).toEqual([])

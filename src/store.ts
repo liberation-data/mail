@@ -56,6 +56,17 @@ export const replaceThreads = (threads: readonly Thread[]) => {
 }
 
 /**
+ * Contacts turned off or an account signed out of (accounts.ts): the photos from them (#481) that loaded mail names go at
+ * once, as the service's do, not when that mail is next loaded. Mail loaded again brings those still kept.
+ */
+export function dropPhotos() {
+  const has = (t: Thread) => t.messages.some(m => m.photo)
+  if (!state.threads.some(has)) return
+  const without = ({ photo: _, ...m }: Message): Message => m
+  set({ ...state, threads: state.threads.map(t => (has(t) ? { ...t, messages: t.messages.map(without) } : t)) })
+}
+
+/**
  * Threads changed in this window (moved, flagged, read) whose change hasn't been settled: when the service sends one
  * of them meanwhile, what was done here stays. With the Mail service, a thread leaves once its change is saved (the
  * service then sends it as Gmail holds it); with the made-up mail, which saves nothing, it stays.

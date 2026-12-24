@@ -55,7 +55,7 @@ describe('an account’s contacts', () => {
   it('has one switch, on the account that has some, saying what is read and where it stays', async () => {
     const toggle = await open()
     expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('true')
-    expect(document.body.textContent).toContain('Mail reads names, organisations and email addresses from iCloud and keeps them on this computer, for search and sender cards too. It never changes them in iCloud. Turning it off deletes the copy here.')
+    expect(document.body.textContent).toContain('Mail reads names, organisations, email addresses and photos from iCloud and keeps them on this computer, for search and sender cards too. It never changes them in iCloud. Turning it off deletes the copy here.')
     fireEvent.click(toggle)
     await waitFor(() => expect(puts).toEqual([{ url: '/api/accounts/imap%3Aada%40example.org', body: { contacts: false } }]))
     await waitFor(() => expect(toggle.getAttribute('aria-checked') ?? String((toggle as HTMLInputElement).checked)).toBe('false'))
@@ -125,6 +125,7 @@ describe('an account’s contacts', () => {
       await open()
       const toggle = await find()
       expect(checked(toggle)).toBe('true')
+      expect(document.body.textContent).toContain('Mail reads names, organisations, email addresses and photos from this computer’s address books')
       expect(document.body.textContent).toContain('They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.')
       expect(document.body.textContent).not.toContain('Mail can’t read all of this computer’s contacts')
       fireEvent.click(toggle)
