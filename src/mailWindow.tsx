@@ -720,7 +720,14 @@ export function MailWindow({
   const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
   useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
-  useCommand(Commands.toggleRead, () => thread && markAs(thread, !thread.unread), { enabled: Boolean(thread) })
+  // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
+  // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
+  useCommand(Commands.toggleRead, () => {
+    if (!thread) return
+    const waiting = thread.id === selected && shownId !== selected && unreadAsCame.current !== selected
+    if (waiting) read()
+    markAs(thread, waiting || !thread.unread)
+  }, { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {

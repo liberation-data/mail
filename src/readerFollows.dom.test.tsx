@@ -253,4 +253,26 @@ describe('arrowing quickly down a mailbox', () => {
     expect(commits.at(-1)?.slice(0, 2)).toEqual(['t1', 'row-t1'])
     expect(threadById('t1')?.unread).toBe(true)
   })
+
+  it('Mark as read or unread on an unread row chosen before the reader drew it leaves it unread, as choosing read it', async () => {
+    replaceThreads(['t0', 't1'].map((id, i) => ({ ...thread(id, i), unread: true })))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t0')!)
+    commits.length = 0
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    try {
+      screen.getByRole('listbox').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+      await Promise.resolve()
+      expect(commits.at(-1)?.slice(0, 2)).toEqual(['t0', 'row-t1'])
+      // Arrowing onto a row and pressing Shift-Command-M at once keeps it unread: choosing it read it, and the toggle
+      // undid that, before the reader followed the list (#520) as after.
+      perform(desk, Commands.toggleRead)
+      await new Promise(r => setTimeout(r, 50))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(commits.at(-1)?.slice(0, 2)).toEqual(['t1', 'row-t1'])
+    expect(threadById('t1')?.unread).toBe(true)
+  })
 })
