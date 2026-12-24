@@ -178,6 +178,7 @@ class WebPicturesTest {
         assertEquals(0, web.refresh(ada))
         now.addAndGet(-24 * 3600_000L)
         assertEquals(1, web.refresh(ada))
+        assertEquals(1, asked.distinct().size)
     }
 
     @Test
@@ -200,14 +201,25 @@ class WebPicturesTest {
         assertEquals(emptyList(), store.webPictures(ada))
         now.addAndGet(WebPictures.FAILED_MILLIS)
         give = { Fetched.Refused }
-        assertEquals(3, web.refresh(ada))
-        // Cut off by signing out: nothing of the source's.
-        now.addAndGet(WebPictures.KEPT_MILLIS + 1)
-        var asking = false
-        give = { asking = true; Fetched.Failed }
-        assertEquals(0, web.refresh(ada) { asking })
-        give = { Fetched.Refused }
-        assertEquals(3, web.refresh(ada))
+        // The one it failed on may be why: the rest go on without it, till a day later.
+        assertEquals(2, web.refresh(ada))
+        assertEquals(1, asked.count { it == "s1@example.net" })
+        now.addAndGet(WebPictures.KEY_FAILED_MILLIS)
+        assertEquals(1, web.refresh(ada))
+        assertEquals(2, asked.count { it == "s1@example.net" })
+    }
+
+    @Test
+    fun `what was left as Mail stopped while it was being turned off goes at the next round`() {
+        lookedUp("example.net")
+        mail("m1", "cy@example.net")
+        assertEquals(1, web.refresh(ada))
+        val file = store.webPictures(ada).single().file!!
+        on.set(false)
+        // Mail starts again.
+        assertEquals(0, pictures().refresh(ada))
+        assertEquals(emptyList(), store.webPictures(ada))
+        assertNull(files.file(file))
     }
 
     @Test

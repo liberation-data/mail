@@ -36,8 +36,8 @@ data class PreferenceValues(
     val pictureLookups: Boolean = true,
     /**
      * Settings › Privacy › Ask Gravatar for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
-     * [pictureLookups] is on. Null: on, as it comes, but nobody has had the chance to turn it off yet, so nothing is
-     * asked: the app says when first run's look at the settings is behind them ([Accounts.settingsSeen]).
+     * [pictureLookups] is on. Null: never set, so nothing is asked. It is on by default, but only once the app says that
+     * first run's look at the settings is done ([Accounts.settingsSeen]), and the app doesn't when it was turned off there.
      */
     val pictureServices: Boolean? = null,
     /**
@@ -49,6 +49,8 @@ data class PreferenceValues(
     val contactsOn: Set<String> = emptySet(),
     /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
     val computerContacts: Boolean? = null,
+    /** The accounts whose other addresses their provider has given once, none or some ([Accounts.learnAliases]). Not in accounts.json, for the reason above. */
+    val aliasesRead: Set<String> = emptySet(),
 ) {
     /** Whether sources of pictures on the web are asked. */
     fun asksPictureServices(): Boolean = pictureLookups && pictureServices == true

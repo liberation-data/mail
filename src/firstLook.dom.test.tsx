@@ -15,6 +15,7 @@ describe('the first look at what Mail does by default', () => {
   let changes: Promise<Response>[]
   /** Whether Gravatar may be asked, as the service has it; undefined: one from before there was the setting. */
   let pictureServices: boolean | null | undefined
+  let pictureLookups = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
   const imap = { id: 'imap:bo@example.net', email: 'bo@example.net', name: null, state: 'signed-in', provider: 'imap' }
 
@@ -26,6 +27,7 @@ describe('the first look at what Mail does by default', () => {
     answered = Promise.resolve()
     changes = []
     pictureServices = undefined
+    pictureLookups = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -36,7 +38,7 @@ describe('the first look at what Mail does by default', () => {
       }
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }) })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups, ...(pictureServices === undefined ? {} : { pictureServices }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: true, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
@@ -340,6 +342,23 @@ describe('the first look at what Mail does by default', () => {
       render(<ServicePictureLookups />)
       expect(on(await gravatar())).toBe('false')
       expect(puts).toEqual([])
+    })
+
+    it('Continue with no sender pictures looked up: shown off, so not turned on with them later', async () => {
+      pictureServices = null
+      changes.push(Promise.resolve(kept({ pictureLookups: false, pictureServices: null })), Promise.resolve(kept({ pictureServices: null })))
+      await start()
+      await gravatar()
+      pictureLookups = false
+      fireEvent.click(await screen.findByRole('switch', { name: /^Look up sender pictures/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      fireEvent.click(await screen.findByRole('switch', { name: /^Look up sender pictures/ }))
+      await act(async () => {})
+      expect(on(await gravatar())).toBe('false')
+      expect(puts.map(p => p.body)).toEqual([{ pictureLookups: false }, { pictureLookups: true }])
     })
 
     it('has nothing to change while no sender pictures are looked up', async () => {

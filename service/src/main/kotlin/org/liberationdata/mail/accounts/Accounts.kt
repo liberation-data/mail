@@ -559,9 +559,6 @@ class Accounts(
         WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, log = log)
     }
 
-    /** The accounts whose other addresses were read since the service started ([learnAliases]). */
-    private val aliasesRead: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-
     /** Turns picture lookups on or off; off forgets every picture kept. */
     fun setPictureLookups(on: Boolean): PreferenceValues {
         val next = preferences.update { it.copy(pictureLookups = on) }
@@ -596,12 +593,11 @@ class Accounts(
      */
     private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit {
         webPictures.forEach { it.startsOver(id) }
-        aliasesRead -= id
         return { stop ->
             afterSync("Sender pictures", id) {
                 pictures?.refresh(id, stop)
                 // Not before the person's other addresses are known: those aren't asked about.
-                if (id in aliasesRead || aliasesOf(id).isNotEmpty()) for (web in webPictures) web.refresh(id, stop)
+                if (ownAddressesKnown()) for (web in webPictures) web.refresh(id, stop)
             }
         }
     }
@@ -628,14 +624,20 @@ class Accounts(
             asked = System.nanoTime()
             afterSync("The account's other addresses", id) {
                 val found = read()
-                aliasesRead += id
                 var changed = false
                 list.update { now ->
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
+                if (id !in preferences.get().aliasesRead) preferences.update { it.copy(aliasesRead = it.aliasesRead + id) }
                 if (changed) tellAccount(id)()
             }
         }
+    }
+
+    /** Whether the other addresses of every account signed in to have been read once, or are the person's to give. */
+    private fun ownAddressesKnown(): Boolean {
+        val read = preferences.get().aliasesRead
+        return list.all().none { runs.containsKey(it.id) && it.provider != "imap" && it.aliases.isEmpty() && it.id !in read }
     }
 
     /** [this] with [found] as its other addresses: lower case, each once, its own left out. */
@@ -1491,7 +1493,7 @@ class Accounts(
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
         dropPeople(id)
-        if (preferences.get().run { id in contactsOff || id in contactsOn }) preferences.update { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id) }
+        if (preferences.get().run { id in contactsOff || id in contactsOn || id in aliasesRead }) preferences.update { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id, aliasesRead = it.aliasesRead - id) }
     }
 
     private fun dropPeople(id: String) {

@@ -41,7 +41,7 @@ export function PictureServices({ checked, onChange, lookups }: { readonly check
   return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar for pictures" description={PICTURE_SERVICES_HELP} />
 }
 
-/** Kept in the page's storage on this computer once the switch is never to be turned on by itself: it was pressed, whatever came of it, or never shown on first run. */
+/** Kept in the page's storage on this computer once the switch is never to be turned on by itself: it was pressed, whatever came of it; or on first run it wasn't shown, or was shown off. */
 const LEFT_OFF = 'mail.pictureServices'
 let left = false
 
@@ -72,12 +72,15 @@ export function usePictureServicesOnceSeen(seen: boolean): () => void {
   const [prefs, save] = usePreferences()
   const told = useRef(false)
   const unset = prefs?.pictureServices === null
+  const noLookups = prefs?.pictureLookups === false
   useEffect(() => {
     if (!seen || !unset || told.current || leftOff()) return
+    // Shown off and unavailable with all sender pictures off: turning those on later doesn't turn this on with them.
+    if (noLookups) return leaveOff()
     // Once a start: refused, it stays unset, so nothing is asked, and it is tried at the next.
     told.current = true
     void save({ settingsSeen: true })
-  }, [seen, unset, save])
+  }, [seen, unset, noLookups, save])
   return () => {
     if (!prefs) leaveOff()
   }

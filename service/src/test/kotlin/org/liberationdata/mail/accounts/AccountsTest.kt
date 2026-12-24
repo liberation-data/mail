@@ -77,7 +77,12 @@ class AccountsTest {
         accounts.settingsSeen()
         round()
         assertEquals(emptyList(), asked, "the person's other addresses couldn't be read yet, so one could be asked about")
-        list.update { now -> now.map { it.copy(aliases = listOf("ada.b@example.net")) } }
+        accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
+        accounts.add(SignedIn("bea@example.org", token("bea@example.org").put("token_uri", "http://127.0.0.1:1/none")))
+        round()
+        assertEquals(emptyList(), asked, "nor another account's")
+        val bea = Ids.account("bea@example.org")
+        list.update { now -> now.map { if (it.id == bea) it.copy(aliases = listOf("bea.b@example.net")) else it } }
         round()
         assertEquals(listOf("cy@example.net"), asked)
         val file = kept().single()
