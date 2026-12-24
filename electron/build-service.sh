@@ -33,12 +33,14 @@ fi
 # A hash of all electron/service is made from, kept once it is made whole.
 staged="$here/service/build/staged-service.sha256"
 from="$(node "$here/electron/staged-from.mjs" "$here" "$jdk")"
-if [ -x "$out/jre/bin/java" ] && [ "$(cat "$staged" 2>/dev/null)" = "$from" ]; then
+[ -n "$from" ] || { echo "No hash from electron/staged-from.mjs" >&2; exit 1; }
+if [ -d "$out/lib" ] && [ -s "$out/classpath.txt" ] && [ -f "$out/parent-watch.jar" ] && [ -x "$out/jre/bin/java" ] && [ "$(cat "$staged" 2>/dev/null)" = "$from" ]; then
   echo "The Mail service in electron/service is up to date"
   exit 0
 fi
 
-rm -rf "$out" "$staged"
+rm -f "$staged"
+rm -rf "$out"
 mkdir -p "$out/lib"
 cp "$dist"/lib/*.jar "$out/lib/"
 sed -n 's/^CLASSPATH=//p' "$dist/bin/mail-service" | tr -d '\r' | tr ':' '\n' | sed 's|^\$APP_HOME/lib/||' > "$out/classpath.txt"

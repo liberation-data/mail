@@ -3,9 +3,9 @@
 // modules, and what the service's installDist made, its launcher (which lists the jars in order) and the jars. By what
 // is in them, not their dates.
 import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 export function stagedFrom(here, jdk) {
   const hash = createHash('sha256')
@@ -20,4 +20,5 @@ export function stagedFrom(here, jdk) {
   return hash.digest('hex')
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) console.log(stagedFrom(process.argv[2], process.argv[3]))
+// Through a link to the checkout too: node gives its own path with links followed, and argv's as typed.
+if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) console.log(stagedFrom(process.argv[2], process.argv[3]))
