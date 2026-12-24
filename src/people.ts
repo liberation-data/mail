@@ -166,12 +166,12 @@ export async function suggestPeople(typed: string, not: readonly string[], signa
   try {
     const res = await fetcher(`/api/people?${new URLSearchParams({ q: typed, not: not.join(',') })}`, { signal })
     if (!res.ok) return []
-    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null }[] }
+    const { people } = (await res.json()) as { people: readonly { name: string | null; email: string; saved?: boolean; foundBy?: string | null; foundBySaved?: boolean }[] }
     return people.map(p => {
       const who = suggested(p.name, p.email, brands(), p.saved)
       if (!p.foundBy) return who
-      // Shown by the rules their name is.
-      const foundBy = suggested(p.foundBy, p.email, brands(), p.saved).name
+      // Shown by the rules a name is: one their mail gave them may not pass for someone else's.
+      const foundBy = suggested(p.foundBy, p.email, brands(), p.foundBySaved).name
       return { ...who, unshown: `${who.unshown ?? ''} ${p.foundBy}`.trim(), ...(who.name && foundBy ? { foundBy } : {}) }
     })
   } catch {

@@ -90,17 +90,19 @@ describe('someone’s name', () => {
       { name: 'Harbourside', email: 'x@elsewhere.example', saved: true, foundBy: null },
       { name: 'harbourside.example help', email: 'y@elsewhere.example', saved: true },
       { name: 'tess@harbourside.example', email: 'z@elsewhere.example', saved: true },
-      { name: 'Mum', email: 'anna@example.org', saved: true, foundBy: 'Harbour Choir' },
-      { name: 'Dad', email: 'bo@example.org', saved: true, foundBy: 'tess@harbourside.example' },
+      { name: 'Mum', email: 'anna@example.org', saved: true, foundBy: 'Harbour Choir', foundBySaved: true },
+      { name: 'Dad', email: 'bo@example.org', saved: true, foundBy: 'tess@harbourside.example', foundBySaved: true },
+      { name: 'Aunt', email: 'cy@example.org', saved: true, foundBy: 'Harbourside', foundBySaved: true },
+      { name: 'Uncle', email: 'di@example.org', saved: true, foundBy: 'Harbourside', foundBySaved: false },
     ]
     const fetcher = (async () => Response.json({ people })) as unknown as typeof fetch
     vi.resetModules()
     vi.doMock('./source', () => ({ SOURCE: 'service' }))
     const { isTyped, suggestPeople } = await import('./people')
     const found = await suggestPeople('harb', [], undefined, fetcher)
-    expect(found.map(p => p.name)).toEqual(['Tess', 'Harbourside', 'harbourside.example help', null, 'Mum', 'Dad'])
-    // What they were found by is said, but for another's address.
-    expect(found.map(p => p.foundBy)).toEqual([undefined, undefined, undefined, undefined, 'Harbour Choir', undefined])
+    expect(found.map(p => p.name)).toEqual(['Tess', 'Harbourside', 'harbourside.example help', null, 'Mum', 'Dad', 'Aunt', 'Uncle'])
+    // What they were found by is said, but for another's address, and another's name that only their mail gave them.
+    expect(found.map(p => p.foundBy)).toEqual([undefined, undefined, undefined, undefined, 'Harbour Choir', undefined, 'Harbourside', undefined])
     // Found by another of their names, and still there as more of either is typed.
     const mum = found[4]!
     expect(['harbour ch', 'mum', 'choir anna@'].map(t => isTyped(mum, t))).toEqual([true, true, true])
