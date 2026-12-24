@@ -3,18 +3,13 @@
  * narrower window, or as a picture above comes (#525). The browser keeps the place in a page by itself, but it doesn't
  * see into a frame, and a message's HTML is in one: as the frame grew, the words being read moved down out of view.
  *
- * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when a
- * frame in it has another height ([keepPlace]). A pane at its very top stays there, and one being scrolled is left alone.
+ * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when
+ * something in it has another height ([keepPlace]). The browser's own keeping is off meanwhile, so whatever else scrolls
+ * the pane is the person's doing, and is left alone. At its very top, or where no frame is, the browser keeps the place.
  */
 
 /** How long after the last scroll a pane counts as at rest. */
 export const REST_MS = 100
-
-/**
- * How long a new size or width may take to be laid out: scrolling in that time is the browser's, keeping its own place
- * around the frames, unless the person does something that scrolls.
- */
-export const LAYOUT_MS = 300
 
 /** How far down from the pane's edge words are looked for, and how far apart: past a gap between paragraphs, or a picture. */
 const LOOK = 160
@@ -31,9 +26,10 @@ interface Mark {
 class Place {
   private mark: Mark | null = null
   private moving: ReturnType<typeof setTimeout> | undefined
-  private laying: ReturnType<typeof setTimeout> | undefined
   /** Where [restore] left it: a scroll event there isn't the person's. */
   private put: number | null = null
+  /** Told as anything in the pane has another height, before that is drawn: what isn't in a frame, too, as the browser would be. */
+  private readonly sizes = new ResizeObserver(() => this.restore())
 
   constructor(private readonly pane: HTMLElement) {
     pane.addEventListener('scroll', this.scrolled, { passive: true })
@@ -42,7 +38,11 @@ class Place {
   }
 
   private readonly scrolled = () => {
-    if (this.laying !== undefined || this.put === this.pane.scrollTop) return
+    if (this.put !== this.pane.scrollTop) this.moved()
+  }
+
+  /** The person is scrolling, though the pane may not have moved yet: moved now, it would end somewhere else. */
+  readonly moved = () => {
     this.put = null
     clearTimeout(this.moving)
     this.moving = setTimeout(this.look, REST_MS)
@@ -53,26 +53,15 @@ class Place {
     clearTimeout(this.moving)
     this.moving = undefined
     this.mark = this.pane.scrollTop > 0 ? markIn(this.pane) : null
+    // By the browser too, its scrolling couldn't be told from the person's.
+    this.pane.style.overflowAnchor = this.mark ? 'none' : ''
+    this.sizes.disconnect()
+    if (this.mark) for (const e of this.pane.children) this.sizes.observe(e)
   }
 
-  /** The text is about to be laid out again. Where the person has only just scrolled to counts too. */
+  /** The text is about to be laid out again: where the person has only just scrolled to counts too. */
   settle(): void {
     if (this.moving !== undefined) this.look()
-    clearTimeout(this.laying)
-    this.laying = setTimeout(this.laidOut, LAYOUT_MS)
-  }
-
-  /** The person is scrolling, though the pane may not have moved yet: from here on it is theirs. */
-  gesture(): void {
-    clearTimeout(this.laying)
-    this.put = null
-    this.laidOut()
-  }
-
-  private readonly laidOut = () => {
-    this.laying = undefined
-    // Not where it was left: scrolled meanwhile, or nothing in a frame changed and the browser kept the place.
-    this.scrolled()
   }
 
   restore(): void {
@@ -144,9 +133,10 @@ const MODIFIERS = new Set(['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'])
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 /**
- * What scrolls [paneOf], done in [target]: the pane, or a frame's page, which keeps its events to itself. The pane as it
- * is then: a page is here before its frame is tall enough for the pane to scroll. The wheel with Ctrl is a zoom.
- * Any key alone counts: more of them scroll than the arrows (Tab, to a link far below), and one that doesn't costs little.
+ * What may scroll [paneOf], done in [target]: the pane, or a frame's page, which keeps its events to itself. The pane as
+ * it is then: a page is here before its frame is tall enough for the pane to scroll. Heard before the first scroll, which
+ * says the same a moment later: a picture coming between the two would make Home stop short. The wheel with Ctrl is a
+ * zoom. Any key alone counts: more of them scroll than the arrows (Tab, to a link far below).
  */
 export function heedGestures(target: EventTarget, paneOf: () => HTMLElement | null): void {
   const heed = (e: Event) => {
@@ -154,7 +144,7 @@ export function heedGestures(target: EventTarget, paneOf: () => HTMLElement | nu
     if (e.type === 'wheel' && ctrlKey) return
     if (e.type === 'keydown' && (MODIFIERS.has(key) || ((ctrlKey || metaKey) && !SCROLL_KEYS.has(key)))) return
     const pane = paneOf()
-    if (pane) places.get(pane)?.gesture()
+    if (pane) places.get(pane)?.moved()
   }
   for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) target.addEventListener(type, heed, { passive: true, capture: true })
 }
@@ -165,7 +155,7 @@ function placeIn(pane: HTMLElement): Place {
   return place
 }
 
-/** The text of a frame in [pane] is about to be laid out again. */
+/** The text of a frame in [pane] is about to be laid out again, in another size or width. */
 export const settlePlace = (pane: HTMLElement | null): void => {
   if (pane) placeIn(pane).settle()
 }

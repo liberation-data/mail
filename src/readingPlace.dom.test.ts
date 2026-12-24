@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { heedGestures, keepPlace, LAYOUT_MS, REST_MS, settlePlace } from './readingPlace'
+import { heedGestures, keepPlace, REST_MS, settlePlace } from './readingPlace'
 
 /*
  * The words at the top of the reader kept there as a message's frame is laid out again (#525). happy-dom lays nothing
@@ -20,10 +20,19 @@ describe('the place in a long message', () => {
     pane.scrollTop = to
     pane.dispatchEvent(new Event('scroll'))
   }
+  /** Tells of another height, as the browser does of those observed. */
+  let resized: () => void
+  let observed: Element[]
   const rest = () => vi.advanceTimersByTime(REST_MS)
 
   beforeEach(() => {
     vi.useFakeTimers()
+    observed = []
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(told: () => void) { resized = told }
+      observe(e: Element) { observed.push(e) }
+      disconnect() { observed = [] }
+    })
     line = 20
     document.body.innerHTML = '<div class="reader"><iframe class="mail-html"></iframe></div>'
     pane = document.querySelector('.reader')!
@@ -46,7 +55,10 @@ describe('the place in a long message', () => {
     }
     keepPlace(pane)
   })
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
 
   it('is kept as the text grows, and as it goes back', () => {
     scroll(40 * 20)
@@ -61,20 +73,26 @@ describe('the place in a long message', () => {
     expect(pane.scrollTop).toBe(40 * 20)
   })
 
-  it('is kept through the browser’s own scrolling around the frames meanwhile', () => {
+  it('is kept here alone, not by the browser too, while it is in a message’s frame', () => {
+    expect(pane.style.overflowAnchor).toBe('')
+    expect(observed).toEqual([])
     scroll(40 * 20)
     rest()
-    settlePlace(pane)
-    scroll(40 * 20 + 8)
+    expect(pane.style.overflowAnchor).toBe('none')
+    // Whatever in the pane has another height.
+    expect(observed).toEqual([...pane.children])
     line = 25
-    keepPlace(pane)
+    resized()
     expect(pane.scrollTop).toBe(40 * 25)
     // Its own scroll is told of later, and is no one's: the words remembered are the same ones.
     pane.dispatchEvent(new Event('scroll'))
-    vi.advanceTimersByTime(LAYOUT_MS + REST_MS)
     line = 30
-    keepPlace(pane)
+    resized()
     expect(pane.scrollTop).toBe(40 * 30)
+    scroll(0)
+    rest()
+    expect(pane.style.overflowAnchor).toBe('')
+    expect(observed).toEqual([])
   })
 
   it('is where the person had only just scrolled to', () => {
@@ -106,15 +124,24 @@ describe('the place in a long message', () => {
     expect(pane.scrollTop).toBe(10 * 20)
   })
 
-  it('scrolled while the text was laid out, and nothing in the frame changed: the new place counts', () => {
+  it('scrolled as the text is laid out: it is the person’s, however often frames change', () => {
     scroll(40 * 20)
     rest()
     settlePlace(pane)
-    scroll(60 * 20)
-    vi.advanceTimersByTime(LAYOUT_MS + REST_MS)
     line = 25
     keepPlace(pane)
-    expect(pane.scrollTop).toBe(60 * 25)
+    for (const to of [1200, 1400, 1600]) {
+      scroll(to)
+      line += 1
+      keepPlace(pane)
+      resized()
+      expect(pane.scrollTop).toBe(to)
+    }
+    // Back to just where it was put before: the person's too.
+    scroll(1000)
+    line += 1
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(1000)
   })
 
   it.each([
@@ -127,108 +154,23 @@ describe('the place in a long message', () => {
     ['Tab, to a link', () => frame.contentDocument!, new KeyboardEvent('keydown', { key: 'Tab' })],
     ['a key with Ctrl', () => pane, new KeyboardEvent('keydown', { key: 'Home', ctrlKey: true })],
     ['a key with Command', () => pane, new KeyboardEvent('keydown', { key: 'ArrowUp', metaKey: true })],
-  ])('scrolled with %s as the text is laid out: it is the person’s, however often frames change', (_, target, event) => {
+  ])('is the person’s from %s on, though the pane has yet to move', (_, target, event) => {
     heedGestures(frame.contentDocument!, () => pane)
     scroll(40 * 20)
     rest()
-    settlePlace(pane)
-    line = 25
-    keepPlace(pane)
     target().dispatchEvent(event)
-    for (const to of [1200, 1400, 1600]) {
-      scroll(to)
-      line += 1
-      keepPlace(pane)
-      expect(pane.scrollTop).toBe(to)
-    }
-  })
-
-  it('is the person’s from the key on, though the pane has yet to move', () => {
-    scroll(40 * 20)
-    rest()
     line = 25
     keepPlace(pane)
-    pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }))
-    line = 26
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(40 * 25)
+    expect(pane.scrollTop).toBe(40 * 20)
   })
 
-  it('is kept as pictures come one soon after another, each scroll told of between them', () => {
+  it('a zoom, a shortcut or a key held for one is no scrolling', () => {
     scroll(40 * 20)
     rest()
-    for (line of [25, 26, 27]) {
-      keepPlace(pane)
-      expect(pane.scrollTop).toBe(40 * line)
-      pane.dispatchEvent(new Event('scroll'))
-    }
-    // Away, and back to just there: the person's, both times.
-    scroll(1200)
-    scroll(40 * 27)
-    line = 30
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(40 * 27)
-  })
-
-  it('is kept while one new size follows another', () => {
-    scroll(40 * 20)
-    rest()
-    settlePlace(pane)
-    vi.advanceTimersByTime(LAYOUT_MS - 50)
-    settlePlace(pane)
-    vi.advanceTimersByTime(100)
-    scroll(40 * 20 + 8)
-    line = 25
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(40 * 25)
-  })
-
-  it('is kept in a new size though the one before was scrolled in', () => {
-    scroll(40 * 20)
-    rest()
-    settlePlace(pane)
-    vi.advanceTimersByTime(LAYOUT_MS - 50)
-    pane.dispatchEvent(new Event('pointerdown'))
-    settlePlace(pane)
-    vi.advanceTimersByTime(100)
-    scroll(40 * 20 + 8)
-    line = 25
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(40 * 25)
-  })
-
-  it('scrolled some other way a while after a new size: the person’s, though frames went on changing', () => {
-    scroll(40 * 20)
-    rest()
-    settlePlace(pane)
-    vi.advanceTimersByTime(LAYOUT_MS - 100)
-    line = 25
-    keepPlace(pane)
-    vi.advanceTimersByTime(150)
-    scroll(1200)
-    line = 26
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(1200)
-  })
-
-  it('moved with no gesture as the text was laid out, then clicked: where it is now counts', () => {
-    scroll(40 * 20)
-    rest()
-    settlePlace(pane)
-    scroll(60 * 20)
-    pane.dispatchEvent(new Event('pointerdown'))
-    rest()
-    line = 25
-    keepPlace(pane)
-    expect(pane.scrollTop).toBe(60 * 25)
-  })
-
-  it('a zoom, or a key held for one, is no scrolling', () => {
-    scroll(40 * 20)
-    rest()
-    settlePlace(pane)
-    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), new KeyboardEvent('keydown', { key: '-', metaKey: true }), new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }), new KeyboardEvent('keydown', { key: 'Meta', metaKey: true })]) pane.dispatchEvent(e)
-    scroll(40 * 20 + 8)
+    for (const e of [
+      Object.assign(new Event('wheel'), { ctrlKey: true }), new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), new KeyboardEvent('keydown', { key: '-', metaKey: true }),
+      new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }), new KeyboardEvent('keydown', { key: 'Shift' }),
+    ]) pane.dispatchEvent(e)
     line = 25
     keepPlace(pane)
     expect(pane.scrollTop).toBe(40 * 25)
