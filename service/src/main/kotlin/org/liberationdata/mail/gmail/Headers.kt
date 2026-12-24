@@ -37,22 +37,23 @@ object Headers {
         if (value.isNullOrBlank()) return emptyList()
         // Each encoded word is set aside while the list is read, whatever is in it, and read back in the name it is of.
         val words = mutableListOf<String>()
-        val bare = encodedWord.replace(value.replace(ASIDE, "").replace(ASIDE_END, "")) { "$ASIDE${words.size}$ASIDE_END".also { _ -> words += it.value } }
-        val found = mailboxes(bare).filter { ASIDE !in it.email }
-            .map { a -> a.copy(name = a.name?.let { nameOf(it, words) }?.takeUnless { it.equals(a.email, ignoreCase = true) }) }
-        // Some programs encode the address too, though it can't be read then without a guess: better than nobody.
-        return found.ifEmpty { if (words.isEmpty()) found else mailboxes(decodeWords(value)) }
+        val bare = encodedWord.replace(value.replace(ASIDE, "\uFFFD").replace(ASIDE_END, "\uFFFD")) { "$ASIDE${words.size}$ASIDE_END".also { _ -> words += it.value } }
+        val found = mutableListOf<Address>()
+        val guessed = mutableListOf<Address>()
+        for (entry in splitList(bare)) {
+            val a = mailbox(entry)
+            if (a != null && ASIDE !in a.email) found += a.copy(name = a.name?.let { nameOf(it, words) }?.takeUnless { it.equals(a.email, ignoreCase = true) })
+            // Some programs encode the address too, though it can't be read then without a guess: better than leaving
+            // someone out, but after those that can.
+            else if (ASIDE in entry) guessed += splitList(decodeWords(putBack(entry, words))).mapNotNull(::mailbox)
+        }
+        return (found + guessed).distinctBy { it.email }
     }
-
-    private fun mailboxes(list: String): List<Address> = splitList(list).mapNotNull(::mailbox).distinctBy { it.email }
 
     /** A name as [mailbox] gives it, its encoded [words] put back and read. */
-    private fun nameOf(name: String, words: List<String>): String? {
-        if (ASIDE !in name) return name
-        val whole = asideWord.replace(name) { words[it.groupValues[1].toInt()] }
-        val s = decodeWords(whole).replace(Regex("""\s+"""), " ").trim()
-        return (if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s.substring(1, s.length - 1) else s).trim().trim('\'').trim().ifEmpty { null }
-    }
+    private fun nameOf(name: String, words: List<String>): String? = if (ASIDE in name) plainName(decodeWords(putBack(name, words))) else name
+
+    private fun putBack(text: String, words: List<String>): String = asideWord.replace(text) { words[it.groupValues[1].toInt()] }
 
     /** Around the number of an encoded word set aside: characters of no script (Unicode's private use). */
     private const val ASIDE = "\uE000"
@@ -78,7 +79,7 @@ object Headers {
     private val oneSender = run {
         val address = """[A-Za-z0-9!#$%&*+/=?^_`{|}~.-][A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]*@[A-Za-z0-9.-]+"""
         val comment = """\([^()"\\<>@]*+\)"""
-        val name = """(?:[^"\\<>(),;:@]++|"[^"\\]*+"|$comment)*+"""
+        val name = """(?:[^"\\<>(),;:@]++|"[^"\\<>;]*+"|$comment)*+"""
         Regex("""\s*(?:($address)\s*<($address)>|$name<($address)>|($address)\s*(?:$comment)?)\s*""")
     }
 
@@ -122,7 +123,7 @@ object Headers {
             val gt = text.indexOf('>', lt)
             text.substring(0, lt) to text.substring(lt + 1, if (gt > lt) gt else text.length)
         } else {
-            val comment = text.takeIf { ')' in it }?.let(comments::find)?.value?.drop(1)?.dropLast(1)
+            val comment = comments.find(text.substring(0, commentsEnd(text)))?.value?.drop(1)?.dropLast(1)
             (comment ?: "") to replaceComments(text, "")
         }
         val email = rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
@@ -131,9 +132,12 @@ object Headers {
         return Address(email, name?.takeUnless { it.equals(email, ignoreCase = true) })
     }
 
-    /** Each `(…)` of [text] as [by]. No further than the last `)`, past which each `(` would be looked for one to the end. */
+    /** Where to stop looking for comments in [text]: past its last `)`, each `(` would be followed to the end. */
+    private fun commentsEnd(text: String): Int = text.lastIndexOf(')') + 1
+
+    /** Each `(…)` of [text] as [by]. */
     private fun replaceComments(text: String, by: String): String {
-        val end = text.lastIndexOf(')') + 1
+        val end = commentsEnd(text)
         return text.substring(0, end).replace(comments, by) + text.substring(end)
     }
 
@@ -149,8 +153,11 @@ object Headers {
         return found
     }
 
-    private fun cleanName(raw: String): String? {
-        var s = replaceComments(raw, " ").trim()
+    private fun cleanName(raw: String): String? = plainName(replaceComments(raw, " "))
+
+    /** [text] without the quotes around it, and its spaces tidied. */
+    private fun plainName(text: String): String? {
+        var s = text.trim()
         if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) s = s.substring(1, s.length - 1)
         s = s.replace("\\\"", "\"").replace("\\\\", "\\").replace(Regex("""\s+"""), " ").trim().trim('\'').trim()
         return s.ifEmpty { null }
@@ -194,7 +201,7 @@ object Headers {
     fun date(value: String?): Long? {
         if (value.isNullOrBlank()) return null
         // Drop a trailing comment ("(UTC)") and a day name, which RFC 1123's parser is strict about.
-        var s = value.replace(Regex("""\([^)]*\)"""), "").trim().replace(Regex("""\s+"""), " ")
+        var s = replaceComments(value, "").trim().replace(Regex("""\s+"""), " ")
         s = s.replace(Regex("""^[A-Za-z]{3},\s*"""), "")
         // Two-digit years and named zones are obsolete but seen; RFC 1123 wants a four-digit year and a numeric zone.
         s = s.replace(Regex("""\b(UT|GMT|UTC|Z)$"""), "+0000")

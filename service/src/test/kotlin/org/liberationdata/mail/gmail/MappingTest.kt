@@ -59,7 +59,7 @@ class MappingTest {
     }
 
     @Test
-    fun `mail with two From headers is proven for nobody, though together they may read as one sender`() {
+    fun `mail is proven only with exactly one From header`() {
         fun message(vararg froms: String) = GmailClient.parseMessage(jacksonObjectMapper().valueToTree(mapOf(
             "id" to "m1", "threadId" to "t1", "labelIds" to listOf("INBOX"), "payload" to mapOf("headers" to
                 (listOf("Authentication-Results" to "mx.google.com; dmarc=pass header.from=example.net") + froms.map { "From" to it }).map { (n, v) -> mapOf("name" to n, "value" to v) }),
