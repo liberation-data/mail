@@ -123,6 +123,15 @@ export function label(text: string): Labelled {
   return { steps, intended: new Set(commits.filter(c => !c.carryOver).map(c => c.stroke)), commits, width }
 }
 
+/**
+ * The carry-overs known and not yet fixed, by recording: capture 55's push begun as its 4th commit's row went (stroke
+ * 9) still takes the next row now and then (#514). Only that stroke's are known: one by any other stroke still counts,
+ * here and in the real window (electron/e2e-swipe-stress.mjs).
+ */
+export const KNOWN_CARRY: Readonly<Record<string, { readonly issue: string; readonly stroke: number }>> = { 'capture-55': { issue: '#514', stroke: 9 } }
+/** The carry-overs of a play of `name` that aren't known (KNOWN_CARRY). */
+export const unknownCarryOvers = <C extends { readonly stroke: number }>(name: string, carryOvers: readonly C[]): C[] => carryOvers.filter(c => c.stroke !== KNOWN_CARRY[name]?.stroke)
+
 /** A seeded random, so a case is the same each run. */
 export const random = (seed: number) => {
   let s = (seed * 2654435761) >>> 0 || 1
