@@ -30,7 +30,7 @@ import { useCommand } from '@liberation-data/desk/react'
  * A message's HTML, in a frame that runs nothing and loads nothing from the web (see mailHtml.ts). Pictures from the
  * web wait for Load images, as Apple Mail's privacy default does. The frame grows to fit what it shows.
  */
-function MailHtml({ html, remote }: { readonly html: string; readonly remote: boolean }) {
+function MailHtml({ html, remote, leaving }: { readonly html: string; readonly remote: boolean; readonly leaving: boolean }) {
   const always = useLoadImages()
   const [asked, setImages] = useState(false)
   const images = always || asked
@@ -39,7 +39,32 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])
   const observer = useRef<ResizeObserver | null>(null)
   useEffect(() => () => observer.current?.disconnect(), [])
+  // Another conversation chosen (#520): once the click is drawn the frame is hidden, so neither its page nor a picture
+  // still coming is laid out again while the next is drawn, and it goes with that one. Taken away with the click, or
+  // hidden in its frame, it held up the list showing the click.
+  const hidden = useRef(false)
+  useEffect(() => {
+    const f = frame.current
+    if (!leaving) {
+      hidden.current = false
+      if (f) f.style.display = ''
+      return
+    }
+    // After the next frame is drawn (a task queued in it runs after its paint).
+    let t = 0
+    const id = requestAnimationFrame(() => {
+      t = window.setTimeout(() => {
+        hidden.current = true
+        if (f) f.style.display = 'none'
+      })
+    })
+    return () => {
+      cancelAnimationFrame(id)
+      clearTimeout(t)
+    }
+  }, [leaving])
   const fit = () => {
+    if (hidden.current) return
     const d = frame.current?.contentDocument
     // The height of everything shown, including what overflows a body of fixed height, and the page's own margin
     // around the body (its padding).
@@ -105,8 +130,8 @@ function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-function Body({ m }: { readonly m: Message }) {
-  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} />
+function Body({ m, leaving }: { readonly m: Message; readonly leaving: boolean }) {
+  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} leaving={leaving} />
   return (
     <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
       <PlainBody text={m.body} />
@@ -276,6 +301,7 @@ export function Reader({
   actions,
   back,
   waiting = false,
+  leaving = false,
 }: {
   readonly thread: Thread | undefined
   /** Unread when it was chosen: choosing marks it read before it gets here. */
@@ -298,6 +324,11 @@ export function Reader({
    * selected", which would claim a state the window is about to leave (the list beside it says it is loading).
    */
   readonly waiting?: boolean
+  /**
+   * Another conversation is chosen, and this one is still shown until the next is drawn (#520): its messages' frames are
+   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile.
+   */
+  readonly leaving?: boolean
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const desk = useDesk()
@@ -459,7 +490,7 @@ export function Reader({
               {isOpen && (
                 <div className="message-body">
                   <MessageInvite m={m} />
-                  <Body m={m} />
+                  <Body m={m} leaving={leaving} />
                   {m.attachments && m.attachments.length > 0 && (
                     <div className="files">
                       {m.attachments.map(a => (

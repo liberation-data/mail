@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import type { ReactNode } from 'react'
 import {
@@ -33,7 +33,7 @@ import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, undo, useThreads } from './store'
+import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
@@ -410,6 +410,15 @@ export function MailWindow({
   // In the Outbox no conversation is shown, so none is acted on (Delete, Archive, Reply…); nor on Media's grid, which
   // has no list beside it.
   const thread = showOutbox || (mediaBrowse && showGrid) ? undefined : readerThread(listed.find(t => t.id === selected), hits ? null : account)
+  // What the reader shows: the conversation chosen, drawn after the list shows it chosen, so a click on a row is seen at
+  // once though the message it opens takes a while to draw (#520). The one it leaves is `leaving` meanwhile: its frames
+  // are hidden once the click is drawn, or a newsletter still loading its pictures held the next one up.
+  const inReader = useDeferredValue(thread)
+  // Real mail: its bodies asked for as it is chosen, not once the reader draws it (which loads them too, as messages join).
+  const chosenShowing = thread ? threadsShowing(thread).join('\n') : ''
+  useEffect(() => {
+    if (chosenShowing && SOURCE === 'service') for (const id of chosenShowing.split('\n')) void loadBodies(id)
+  }, [chosenShowing])
   // Real mail: the place's count is the service's, until every thread of it is here. In an unread list, what is left to read.
   const shownCount = placeTotal != null && !unreadOnly && threadCount(listed) < placeTotal ? placeTotal : unreadOnly ? listed.filter(t => t.unread).length : listed.length
   /** Real mail: the next page of a place, as its list nears the end. */
@@ -1090,10 +1099,11 @@ export function MailWindow({
     />
   ) : (
     <Reader
-      thread={thread}
-      wasUnread={Boolean(thread && (thread.unread || rowKept(thread, kept)))}
+      thread={inReader}
+      leaving={inReader?.id !== thread?.id}
+      wasUnread={Boolean(inReader && (inReader.unread || rowKept(inReader, kept)))}
       onReply={answerWith}
-      draft={thread && madeElsewhere(thread) ? { opening: openingDraft === madeElsewhere(thread)!.id, onOpen: () => openDraft(thread) } : undefined}
+      draft={inReader && madeElsewhere(inReader) ? { opening: openingDraft === madeElsewhere(inReader)!.id, onOpen: () => openDraft(inReader) } : undefined}
       onSplit={splitMessage}
       onMoveBack={moveMessageBack}
       onQuietToInbox={t => toInbox(t)}
