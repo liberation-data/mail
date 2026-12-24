@@ -61,7 +61,7 @@ export async function restartsToUpdate() {
     await mail.send('Being sent')
     await until(async () => (await test()).sends.length === 1, 'handed to the service', 15000)
     await mail.write('sam@example.org', 'Still writing', 'The first words,')
-    await mail.main(`{ globalThis.leaving = []; require('electron').dialog.showMessageBoxSync = (...args) => (leaving.push(args.at(-1).message), 0) }`)
+    await mail.main(`{ globalThis.leaving = []; require('electron').dialog.showMessageBox = async (...args) => (leaving.push(args.at(-1).message), { response: 0 }) }`)
     const restart = () => mail.page(`[...document.querySelectorAll('.update-notice button')].find(b => b.textContent === 'Restart to update').click()`)
     await restart()
     await until(() => mail.main('leaving.length === 1'), 'the question')

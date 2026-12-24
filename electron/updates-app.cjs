@@ -40,7 +40,7 @@ function parts(log) {
 }
 
 /**
- * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `quitting`: quit.cjs's. `updating()` while Mail stops for an install.
+ * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `quitting`: quit.cjs's.
  */
 function connectUpdates({ fromPage, send, quitting, log }) {
   const own = parts(log);
