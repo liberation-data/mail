@@ -84,6 +84,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
                 "CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(subject, sender, text, tokenize = 'unicode61 remove_diacritics 2')",
             )
             if (!dated) st.execute("ALTER TABLE doc ADD COLUMN at INTEGER")
+            // Each match's time by its row, read for every match of a search (TIMES): `doc`'s own rows are wide with ids, and read
+            // from the disk for a common word they were most of the wait (#421). SQLite keeps it with `doc`.
+            st.execute("CREATE INDEX IF NOT EXISTS doc_time ON doc (rowid, at)")
             // Files: a name like "Invoice_2026-03.pdf" is split at _ - . so each part is a word.
             st.execute("CREATE TABLE IF NOT EXISTS fdoc (rowid INTEGER PRIMARY KEY, aid TEXT NOT NULL UNIQUE, mid TEXT NOT NULL, tid TEXT NOT NULL)")
             // Files are forgotten by their message when it is deleted.
@@ -267,9 +270,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         if (words.isEmpty()) return emptyList()
         // bm25() is lower for better; the hits are given as positive scores, best first.
         val sql = """
-            SELECT doc.mid, doc.tid, bm25(body, 3.0, 2.0, 1.0) AS s
-            FROM body JOIN doc ON doc.rowid = body.rowid
-            WHERE body MATCH ? AND $WITHIN ORDER BY s LIMIT ?
+            SELECT doc.mid, doc.tid, s
+            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $TIMES WHERE body MATCH ? AND $WITHIN ORDER BY s LIMIT ?)
+            JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
         return conn.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
@@ -321,7 +324,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         if (words.isEmpty()) return Ranking { null }
         val sql = """
             SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0) / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
-            FROM body JOIN doc ON doc.rowid = body.rowid
+            FROM $TIMES
             WHERE body MATCH ? AND $WITHIN ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
         var rows = LongArray(1024)
@@ -372,6 +375,8 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         /** The `user_version` of an index built in full, with messages' times (#285). */
         const val BUILT = 1
         /** Of the times asked for ([within]), or with none kept. */
-        const val WITHIN = "(doc.at IS NULL OR (doc.at >= ? AND doc.at < ?))"
+        const val WITHIN = "coalesce(doc.at >= ? AND doc.at < ?, 1)"
+        /** The matches with their times and nothing else of `doc`, from its narrow index: SQLite by itself takes the wide rows. */
+        const val TIMES = "body JOIN doc INDEXED BY doc_time ON doc.rowid = body.rowid"
     }
 }
