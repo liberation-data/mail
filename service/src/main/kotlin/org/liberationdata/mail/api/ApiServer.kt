@@ -1450,7 +1450,7 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = provenDomain(m)?.let { pictures[m.account to it] },
+                        picture = m.provenDomain()?.let { pictures[m.account to it] },
                         photo = provenPhoto(m, photos),
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
@@ -1464,21 +1464,16 @@ class ApiServer(
 
     /**
      * The photo in the address books for [m]'s From address, when [m] proves it is from there: it passed DMARC for that
-     * address's own domain, by its provider's own Authentication-Results, as a logo's must ([MessageNode.dmarcDomain]).
-     * A From anyone could have written gets none: the photo would vouch for a message it never came with.
+     * address's own domain, by its provider's own Authentication-Results, with From read strictly, as a logo's must
+     * ([MessageNode.provenDomain], the one place both are decided by). A From anyone could have written gets none: the
+     * photo would vouch for a message it never came with.
      */
     private fun provenPhoto(m: MessageNode, photos: Map<String, String>): String? {
         val from = m.fromEmail?.lowercase() ?: return null
-        val proven = provenDomain(m) ?: return null
+        val proven = m.provenDomain() ?: return null
         if (Domains.of(from) != proven) return null
         return photos[from]
     }
-
-    /**
-     * The From domain [m] proves it is from ([MessageNode.dmarcDomain]), or null: the one place a logo and a photo are
-     * both decided by, so what makes a sender proven for one makes it so for the other.
-     */
-    private fun provenDomain(m: MessageNode): String? = m.dmarcDomain
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
     private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {
@@ -1522,6 +1517,8 @@ class ApiServer(
     private fun bodies(t: ThreadNode): List<BodyJson> {
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
+        // Any whose picture waits for this shows it a moment later, the window told.
+        accounts?.openedToRead(t.account, ms.filter { it.senderToRead() }.map { it.id })
         val bodies = store.bodies(ms.map { it.id })
         // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
         // fetched then, as Compose would open those first words as the whole of it.

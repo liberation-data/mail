@@ -721,7 +721,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
     ).firstOrNull { it.account in accounts && it.file != null }
 
-    /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
+    /** The threads with mail of [account] that passed DMARC for [domain]: all that show its logo are among them. */
     private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
         QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
             .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
@@ -1314,6 +1314,21 @@ class MailStore(private val file: Path) : AutoCloseable {
                 mapOf("rows" to named.map { (m, to, cc) -> mapOf("m" to m.id, "p" to m.providerId, "t" to to, "c" to cc) }),
             )
         }
+    }
+
+    // ---- senders read again (#551) --------------------------------------------------------------------------------
+
+    /** The newest [limit] messages of [account], from [since] on, that passed DMARC by the reading of From before #546. */
+    fun sendersToRead(account: String, since: Long, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(SENDERS_TO_READ).bind(mapOf("a" to account, "since" to since, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** The From of each message of [domains] (node ids) was read again: it passed for that domain, or for none. */
+    fun saveSenders(domains: Map<String, String?>) = transaction {
+        setOnMessages(domains.mapValues { (_, d) -> mapOf("dmarcDomain" to d, "senderRead" to d?.let { MessageNode.SENDER_STRICTLY }) })
+        keepReadsOf(threadsOfMessages(domains.keys))
+        // The rest look as they did.
+        changed(Changes.Kind.CONTENT, threadsOfMessages(domains.filterValues { it != null }.keys))
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------
@@ -2904,6 +2919,9 @@ class MailStore(private val file: Path) : AutoCloseable {
         internal const val UNNAMED =
             "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
                 "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
+
+        /** [sendersToRead]. */
+        internal const val SENDERS_TO_READ = "MATCH (m:Message) WHERE m.account = \$a AND m.dmarcDomain IS NOT NULL AND m.senderRead IS NULL AND m.at >= \$since RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
 
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"

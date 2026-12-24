@@ -47,11 +47,12 @@ object Mapping {
     /**
      * The From domain [m] passed DMARC for, by Gmail's own Authentication-Results ([AuthResults]); null for mail the
      * user sent or drafted (Gmail adds none to those, so the topmost would be one that came with the message) and for
-     * IMAP accounts, whose providers' authserv-ids Mail doesn't know yet.
+     * IMAP accounts, whose providers' authserv-ids Mail doesn't know yet. Null too unless its one From header can be read
+     * one way only ([Headers.soleAddress]), as [from], the sender shown.
      */
     internal fun dmarcDomain(account: String, m: GmailMessage, from: Address?): String? {
-        if (Ids.providerOf(account) != "gmail" || m.labelIds.any { it == "SENT" || it == "DRAFT" }) return null
-        return AuthResults.dmarcPass(m.authResults, AuthResults.GMAIL, from?.email)
+        if (Ids.providerOf(account) != "gmail" || !m.oneFrom || m.labelIds.any { it == "SENT" || it == "DRAFT" }) return null
+        return AuthResults.dmarcPass(m.authResults, AuthResults.GMAIL, Headers.soleAddress(m.headers["from"])?.takeIf { it == from?.email })
     }
 
     fun parse(account: String, m: GmailMessage): ParsedMessage {
@@ -59,6 +60,7 @@ object Mapping {
         val to = Headers.addresses(m.headers["to"])
         val cc = Headers.addresses(m.headers["cc"])
         val replyTo = Headers.addresses(m.headers["reply-to"])
+        val passed = dmarcDomain(account, m, from)
         val node = MessageNode(
             id = Ids.message(account, m.id),
             account = account,
@@ -81,7 +83,8 @@ object Mapping {
             replyToEmails = replyTo.map { it.email }.ifEmpty { null },
             mimeType = m.mimeType,
             hasAttachments = m.mimeType.equals("multipart/mixed", ignoreCase = true),
-            dmarcDomain = dmarcDomain(account, m, from),
+            dmarcDomain = passed,
+            senderRead = passed?.let { MessageNode.SENDER_STRICTLY },
         ).withThreading(m.headers)
         return ParsedMessage(node, from, to, cc)
     }
