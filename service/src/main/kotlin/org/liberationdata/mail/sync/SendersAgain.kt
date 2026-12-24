@@ -45,8 +45,8 @@ class SendersAgain(
     }
 
     /**
-     * Reads what is [opened], until [stop]: at once, and what fails again and again, ever longer after, when nothing has
-     * been opened meanwhile. What is left then goes back to [opened], for the account's next run.
+     * Reads what is [opened], until [stop]: at once, and what fails again and again, ever longer after, or as soon as
+     * something else opened could be read. What is left then goes back to [opened], for the account's next run.
      */
     fun whenOpened(stop: () -> Boolean) {
         val left = LinkedHashSet<String>()
@@ -56,9 +56,14 @@ class SendersAgain(
                 val next = if (left.isEmpty()) opened.take() else opened.poll(wait, TimeUnit.MILLISECONDS)
                 val ids = if (next == null) left.toList() else mutableListOf(next).also { opened.drainTo(it) }.distinct()
                 left += ids
-                val failed = readNow(ids, stop, {}, "trying again later").toSet()
-                left.removeAll { it in ids && it !in failed }
-                wait = if (next == null) minOf(wait * 2, MOST_WAIT) else retryMillis
+                var read = false
+                // Some at once: a long conversation's first pictures don't wait for its last.
+                for (some in ids.chunked(AT_ONCE)) {
+                    val failed = readNow(some, stop, {}, "trying again later").toSet()
+                    left.removeAll { it in some && it !in failed }
+                    if (failed.size < some.size) read = true
+                }
+                wait = if (next == null) (wait * 2).coerceIn(retryMillis, MOST_WAIT) else if (read) 0 else retryMillis
             }
         } finally {
             opened += left

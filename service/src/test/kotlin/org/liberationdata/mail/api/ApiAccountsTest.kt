@@ -180,19 +180,22 @@ class ApiAccountsTest {
     }
 
     @Test
-    fun `older mail opened before its account's work is up has its sender's picture once Gmail is asked for its From again (#551)`() {
-        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+    fun `mail from before has its sender's picture once its From is read again, recent mail by itself, older mail opened before its account's work is up (#551)`() {
+        val now = System.currentTimeMillis()
         val google = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
             createContext("/") { ex ->
                 val path = ex.requestURI.path
+                val id = path.substringAfterLast('/')
                 val wanted = ex.requestURI.query.orEmpty().split('&').filter { it.startsWith("metadataHeaders=") }.map { it.substringAfter('=').lowercase() }
                 val headers = mapOf("From" to "News <news@example.com>", "Authentication-Results" to "mx.google.com; dmarc=pass header.from=example.com").filterKeys { it.lowercase() in wanted }
                 val (status, body) = when {
                     path == "/token" -> 200 to mapOf("access_token" to "at", "expires_in" to 3600)
-                    path.endsWith("/messages/m9") -> 200 to mapOf("id" to "m9", "threadId" to "t9", "payload" to mapOf("headers" to headers.map { (n, v) -> mapOf("name" to n, "value" to v) }))
+                    path.endsWith("/profile") -> 200 to mapOf("emailAddress" to "cleo@example.org", "historyId" to "7", "messagesTotal" to 2)
+                    path.endsWith("/messages") -> 200 to mapOf("messages" to listOf(mapOf("id" to "m9", "threadId" to "t9"), mapOf("id" to "m10", "threadId" to "t10")))
+                    path.endsWith("/labels") || path.endsWith("/history") || path.endsWith("/sendAs") || path.endsWith("/drafts") -> 200 to mapOf("historyId" to "7")
+                    path.endsWith("/messages/$id") -> 200 to mapOf("id" to id, "threadId" to id.replace('m', 't'), "payload" to mapOf("headers" to headers.map { (n, v) -> mapOf("name" to n, "value" to v) }))
                     else -> 404 to mapOf("error" to mapOf("code" to 404))
                 }
-                if (path.endsWith("/messages/m9")) asked += path
                 val bytes = json.writeValueAsBytes(body)
                 ex.sendResponseHeaders(status, bytes.size.toLong())
                 ex.responseBody.use { it.write(bytes) }
@@ -208,16 +211,16 @@ class ApiAccountsTest {
         val its = ApiServer(store, null, itsPort, files = files, secret = secret, accounts = syncing).apply { start() }
         fun get(path: String) = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$itsPort$path")).build(), HttpResponse.BodyHandlers.ofString()).let { it.statusCode() to json.readValue<Map<String, Any?>>(it.body()) }
         try {
-            store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m9", "t9", listOf("INBOX"), "hi", 3000L, 100, "text/plain", mapOf("from" to "News <news@example.com>", "to" to email), authResults = "mx.google.com; dmarc=pass header.from=example.com"))))
+            for ((n, at) in mapOf(9 to 3000L, 10 to now)) store.saveFetched(cleo, listOf(Mapping.parse(cleo, GmailMessage("m$n", "t$n", listOf("INBOX"), "hi", at, 100, "text/plain", mapOf("from" to "News <news@example.com>", "to" to email), authResults = "mx.google.com; dmarc=pass header.from=example.com"))))
             store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(cleo, "m9")))
-            fun proven() = store.messages(listOf(Ids.message(cleo, "m9"))).single().provenDomain()
+            store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = null", mapOf("id" to Ids.message(cleo, "m10")))
+            fun proven() = store.messages(listOf("m9", "m10").map { Ids.message(cleo, it) }).mapNotNull { m -> m.provenDomain()?.let { m.providerId } }.toSet()
             assertEquals(200, get("/api/threads/${enc(Ids.thread(cleo, "t9"))}/bodies").first)
-            assertNull(proven())
-            asked.clear()
+            assertEquals(emptySet(), proven())
             syncing.add(SignedIn(email, json.createObjectNode().put("refresh_token", "rt").put("client_id", "c").put("token_uri", "$base/token")))
             val end = System.nanoTime() + 30_000_000_000
-            while (proven() == null) {
-                assertTrue(System.nanoTime() < end, "not read again: $asked")
+            while (proven().size < 2) {
+                assertTrue(System.nanoTime() < end, "read again: ${proven()}")
                 Thread.sleep(20)
             }
         } finally {

@@ -10,7 +10,9 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -29,9 +31,9 @@ class SendersAgainTest {
     private val day = 24 * 3600_000L
     /** From as each message has it, by provider id. */
     private val froms = HashMap<String, String>()
-    private val asked = Collections.synchronizedList(mutableListOf<String>())
-    private val logged = Collections.synchronizedList(mutableListOf<String>())
-    private var headers: (String) -> GmailMessage? = { id -> froms[id]?.let { message(id, it, 0) } }
+    private val asked = CopyOnWriteArrayList<String>()
+    private val logged = CopyOnWriteArrayList<String>()
+    @Volatile private var headers: (String) -> GmailMessage? = { id -> froms[id]?.let { message(id, it, 0) } }
     private val opened = LinkedBlockingQueue<String>()
     private val senders = SendersAgain(store, acct, { asked += it; headers(it) }, opened, { logged += it }, { now }, retryMillis = 1)
 
@@ -97,37 +99,66 @@ class SendersAgainTest {
             val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
             while (!done()) { assertTrue(System.nanoTime() < end, what); Thread.sleep(10) }
         }
-        var stopped = false
-        fun start() = thread { try { senders.whenOpened { stopped } } catch (_: InterruptedException) {} catch (_: SyncStoppedException) {} }
-        fun stop(worker: Thread) { stopped = true; worker.interrupt(); worker.join(5_000); assertTrue(!worker.isAlive); stopped = false }
+        val stopped = AtomicBoolean()
+        fun start() = thread { try { senders.whenOpened(stopped::get) } catch (_: InterruptedException) {} catch (_: SyncStoppedException) {} }
+        fun stop(worker: Thread) { stopped.set(true); worker.interrupt(); worker.join(20_000); assertTrue(!worker.isAlive); stopped.set(false) }
 
         open("two", "new", "new")
         var worker = start()
-        until("those from before it was up") { proven("new") != null }
-        assertEquals(null to null, stored("two"))
+        until("those from before it was up") { proven("new") != null && stored("two").first == null }
         assertEquals(listOf("new", "two"), asked)
+        stop(worker)
         // One refused holds up no others.
         val works = headers
         headers = { if (it == "a") throw GmailException(503, "busy") else works(it) }
         open("a", "b")
+        worker = start()
         until("the other") { proven("b") != null }
         until("and again") { asked.count { it == "a" } >= 3 }
+        stop(worker)
         // No network: not each of them asked about.
         headers = { throw java.io.IOException("no network") }
         asked.clear()
-        logged.clear()
         open("c", "d")
-        until("failing") { logged.size >= 3 }
-        assertEquals(asked.size, logged.size)
-        assertTrue("d" !in asked, "$asked")
+        worker = start()
+        until("again") { asked.size >= 3 }
         stop(worker)
-        assertNull(proven("c"))
+        // "a" is the newest of those left.
+        assertEquals(setOf("a"), asked.toSet())
+        for (id in listOf("a", "c", "d")) assertNull(proven(id), id)
         headers = works
         worker = start()
         until("by the next run") { listOf("a", "c", "d").all { proven(it) != null } }
         assertEquals(listOf("example.net"), store.dmarcDomains(acct))
         stop(worker)
         assertTrue(opened.isEmpty())
+    }
+
+    @Test
+    fun `a long conversation is stored as it is read, and what failed is tried again once something else could be read`() {
+        for (i in 1..60) old("m$i", 100 + i)
+        // Fails once it has read some.
+        headers = { id -> if (asked.size > 30) throw java.io.IOException("no network") else message(id, froms[id]!!, 0) }
+        opened += (1..60).map { Ids.message(acct, "m$it") }
+        val patient = SendersAgain(store, acct, { asked += it; headers(it) }, opened, { logged += it }, { now }, retryMillis = 3600_000)
+        val worker = thread { try { patient.whenOpened { false } } catch (_: InterruptedException) {} }
+        fun until(done: () -> Boolean) {
+            val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            while (!done()) { assertTrue(System.nanoTime() < end); Thread.sleep(10) }
+        }
+        try {
+            until { proven("m30") != null }
+            // Asked once more at once, as some could be read, then not for an hour.
+            until { logged.size >= 3 }
+            assertNull(proven("m60"))
+            headers = { id -> message(id, froms[id]!!, 0) }
+            old("other", 500)
+            opened += Ids.message(acct, "other")
+            until { proven("m60") != null }
+        } finally {
+            worker.interrupt()
+            worker.join(20_000)
+        }
     }
 
     @Test
