@@ -1464,19 +1464,20 @@ class ApiServer(
     }
 
     /**
-     * The pictures of [messages]' senders, by message id to hash: only of mail that passed DMARC, its domain's logo or
-     * else what the first of the sources on the web gave, as far as each is on.
+     * The pictures of [messages]' senders, by message id to hash: only of mail proven for them
+     * ([MessageNode.provenDomain]), its domain's logo or else what the first of the sources on the web gave, as far as
+     * each is on.
      */
     private fun picturesFor(messages: List<MessageNode>): Map<String, SenderPicture> {
-        val proven = messages.filter { it.dmarcDomain != null }
+        val proven = messages.filter { it.provenDomain() != null }
         if (proven.isEmpty()) return emptyMap()
         val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
         val found = HashMap<String, SenderPicture>()
-        for (m in proven) logos[m.account to m.dmarcDomain!!]?.let { found[m.id] = SenderPicture(it) }
+        for (m in proven) logos[m.account to m.provenDomain()!!]?.let { found[m.id] = SenderPicture(it) }
         val accounts = this.accounts?.takeIf { it.preferences.get().asksPictureServices() } ?: return found
         for (source in accounts.pictureSources) {
             val asked = proven.filter { it.id !in found && it.fromEmail != null }
-                .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.dmarcDomain!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
+                .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.provenDomain()!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
             val given = store.webPictureHashes(asked.map { it.second })
             for ((message, id) in asked) given[id]?.let { found[message] = SenderPicture(it, source.icon) }
         }
@@ -1525,6 +1526,8 @@ class ApiServer(
     private fun bodies(t: ThreadNode): List<BodyJson> {
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
+        // Any whose picture waits for this shows it a moment later, the window told.
+        accounts?.openedToRead(t.account, ms.filter { it.senderToRead() }.map { it.id })
         val bodies = store.bodies(ms.map { it.id })
         // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
         // fetched then, as Compose would open those first words as the whole of it.

@@ -17,7 +17,7 @@ import java.security.MessageDigest
  * A domain's logo is shown only when its DMARC policy is enforced (quarantine or reject, for all its mail, at the
  * domain or else at its organisational domain), as BIMI asks; its record is `default._bimi.<domain>`, else
  * `default._bimi.<organisational domain>`; and, as the mailbox providers do, only when that record's `a=` names a
- * mark certificate (a Verified or Common Mark Certificate) that verifies for the record's domain ([MarkCertificates]):
+ * mark certificate (a Verified or Common Mark Certificate) that verifies for the record's domain and is in a public log ([MarkCertificates]):
  * without one a logo is only the domain's own claim, and a lookalike domain can publish anyone's. The certificate is
  * fetched over HTTPS ([HttpsMarkFetcher]), and checked not revoked by its CA's CRLs (when they can't be had: no
  * picture, asked again after [FAILED_MILLIS]); its own logo, never the record's `l=`, is made safe ([SvgSafety]) and kept

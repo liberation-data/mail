@@ -41,14 +41,14 @@ val otherDatabaseStacks = listOf(
 dependencies {
     // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
     // only Drivine's own test helpers (org.drivine.test) use them, and Mail runs no containers: left out (#9).
-    implementation("org.drivine:drivine4j:12.0.0") {
+    implementation("org.drivine:drivine4j:12.1.0") {
         exclude(group = "org.testcontainers")
         for (left in otherDatabaseStacks) {
             val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
             if (module == null) exclude(group = group) else exclude(group = group, module = module)
         }
     }
-    // The SQLite backend: the version drivine4j 12.0.0 builds and tests against.
+    // The SQLite backend: the version drivine4j 12.1.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
     // drivine4j brings Jackson at runtime; the service uses it directly.
     implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.19.2")
