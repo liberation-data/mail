@@ -36,7 +36,7 @@ class ImapSettingsTest {
         val canada = Presets.candidates(ImapRequest("ada@northwind.example", Presets.ZOHO, region = "ca"))
         assertEquals(listOf("imappro.zohocloud.ca", "imap.zohocloud.ca"), canada.map { it.imapHost })
         assertEquals(listOf("smtppro.zohocloud.ca", "smtp.zohocloud.ca"), canada.map { it.smtpHost })
-        assertEquals(listOf("zoho.jp", "zoho.sa", "zoho.com.cn").map { "imap.$it" }, listOf("jp", "sa", "com.cn").map { Presets.candidates(ImapRequest("ada@northwind.example", Presets.ZOHO, region = it)).last().imapHost })
+        assertEquals(listOf("zoho.jp", "zoho.sa", "zoho.ae", "zoho.com.cn").map { "imap.$it" }, listOf("jp", "sa", "ae", "com.cn").map { Presets.candidates(ImapRequest("ada@northwind.example", Presets.ZOHO, region = it)).last().imapHost })
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@zoho.com", Presets.ZOHO, region = "mars")) }
     }
 

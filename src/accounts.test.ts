@@ -476,7 +476,7 @@ describe('making an app password', () => {
     const { ZOHO_REGIONS } = await import('./accounts')
     const service = readFileSync('service/src/main/kotlin/org/liberationdata/mail/imap/ImapSettings.kt', 'utf8')
     const theirs = /ZOHO_REGIONS = mapOf\(([^)]*)\)/.exec(service)![1]!
-    expect(ZOHO_REGIONS.map(r => [r.value, r.label])).toEqual([...theirs.matchAll(/"([^"]+)" to "([^"]+)"/g)].map(m => [m[1], m[2]]))
+    expect(ZOHO_REGIONS.map(r => [r.value, r.domain])).toEqual([...theirs.matchAll(/"([^"]+)" to "([^"]+)"/g)].map(m => [m[1], m[2]]))
     expect(appPasswordPage('zoho', 'ca')).toBe('https://accounts.zohocloud.ca/home#security/app_password')
     expect(appPasswordPage('zoho', 'evil.example/' as never)).toBe('https://accounts.zoho.com/home#security/app_password')
     expect(appPasswordPage('icloud', 'com')).toBe('https://account.apple.com/')

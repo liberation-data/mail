@@ -61,12 +61,12 @@ object Presets {
     val SERVICES = setOf(ZOHO, ICLOUD, OTHER)
 
     /**
-     * Zoho's data centres (https://help.zoho.com/portal/en/kb/accounts/manage-your-zoho-account/articles/data-center-for-zoho-account),
+     * The data centres Zoho Mail is in (https://www.zoho.com/mail/help/api/getting-started-with-api.html),
      * each with the domain its servers' names end in: mail's, contacts' and accounts' alike.
      */
     val ZOHO_REGIONS = mapOf(
         "com" to "zoho.com", "eu" to "zoho.eu", "in" to "zoho.in", "com.au" to "zoho.com.au",
-        "jp" to "zoho.jp", "ca" to "zohocloud.ca", "sa" to "zoho.sa", "com.cn" to "zoho.com.cn",
+        "jp" to "zoho.jp", "ca" to "zohocloud.ca", "sa" to "zoho.sa", "ae" to "zoho.ae", "com.cn" to "zoho.com.cn",
     )
 
     /** Zoho's domain at [region], an account's own; none kept with it: zoho.com. */

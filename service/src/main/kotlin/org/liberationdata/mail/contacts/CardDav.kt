@@ -29,7 +29,7 @@ class CardDavPlace internal constructor(val name: String, val starts: List<URI>,
     companion object {
         /** contacts.icloud.com, the account's own (p42-contacts.icloud.com), and the same in China. */
         private val ICLOUD = Regex("""^(p\d{1,4}-)?contacts\.icloud\.com(\.cn)?$""")
-        /** One for each of Zoho's data centres. */
+        /** One for each of Zoho Mail's data centres. */
         private val ZOHO = Presets.ZOHO_REGIONS.mapValues { (_, domain) -> "contacts.$domain" }
 
         /** Null: an account whose address books Mail doesn't know how to find (Gmail's, another IMAP server's). */
