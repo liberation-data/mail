@@ -54,7 +54,7 @@ import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
 import { FirstLook, firstLookToCome, sizeWindow, useFirstLook } from './firstLook'
-import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, ServicePictureLookups } from './settingsRows'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, usePictureServicesOnceSeen } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
@@ -205,9 +205,10 @@ function MailOrWelcome() {
   useEffect(() => {
     if (nobody) firstLookToCome()
   }, [nobody])
+  const continued = usePictureServicesOnceSeen(SOURCE === 'service' && accounts !== null && !nobody && !look.due)
   if (nobody) return <Welcome />
   // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
-  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
+  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={() => { continued(); look.done() }} />
   return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 
@@ -537,10 +538,18 @@ function ServiceDownloads() {
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
+  const [demoServices, setDemoServices] = useState(true)
   return (
     <div className="settings-rows">
       <LoadPictures />
-      {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
+      {SOURCE === 'service' ? (
+        <ServicePictureLookups />
+      ) : (
+        <>
+          <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />
+          <PictureServices checked={demoServices} onChange={setDemoServices} lookups={demo} />
+        </>
+      )}
     </div>
   )
 }

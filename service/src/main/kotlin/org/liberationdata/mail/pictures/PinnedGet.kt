@@ -54,7 +54,8 @@ internal class PinnedGet(
                     val location = response.location ?: return Fetched.Refused
                     next = runCatching { next.resolve(location) }.getOrNull()?.let { redirect(first, it) } ?: return Fetched.Refused
                 }
-                in 500..599 -> return Fetched.Failed
+                // Asked too often, or for too long: no answer, as when it is unwell.
+                408, 429, in 500..599 -> return Fetched.Failed
                 else -> return Fetched.Refused
             }
         }

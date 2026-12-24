@@ -301,6 +301,6 @@ class SignOutSeededTest {
     }
 
     private companion object {
-        val LABELS = listOf("Account", "Message", "MessageId", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "Send", "OutgoingFile")
+        val LABELS = listOf("Account", "Message", "MessageId", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "Send", "OutgoingFile")
     }
 }

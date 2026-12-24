@@ -29,6 +29,7 @@ import javax.imageio.ImageIO
 import javax.imageio.ImageReader
 import javax.imageio.ImageWriteParam
 import javax.imageio.event.IIOReadProgressListener
+import javax.imageio.stream.ImageInputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -83,6 +84,11 @@ object Thumbnailer {
         !drawable(mimeType, name) -> Drawn.None
         FileKind.of(mimeType, name) == FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
         else -> draw { picture(path, SIZE)?.let(::jpeg) }
+    }
+
+    /** The picture in [bytes], whatever kind Java reads, as a JPEG [size] px at most on its longest side, under [draw]'s limits. */
+    fun small(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        ImageIO.createImageInputStream(bytes.inputStream())?.use { decoded(it, size) }?.let { oriented(it, orientationOf(bytes)) }?.let(::jpeg)
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */
@@ -150,26 +156,30 @@ object Thumbnailer {
 
     /** A picture read no bigger than needed for [size], oriented as its EXIF says; null when it can't be or is too big. */
     internal fun picture(path: Path, size: Int): BufferedImage? {
-        val image = ImageIO.createImageInputStream(path.toFile())?.use { input ->
-            val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
-            try {
-                reader.setInput(input, true, true)
-                val w = reader.getWidth(0)
-                val h = reader.getHeight(0)
-                if (w <= 0 || h <= 0 || w.toLong() * h > MAX_PIXELS) return null
-                // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
-                val step = max(1, max(w, h) / (size * 2))
-                val param = reader.defaultReadParam.apply { if (step > 1) setSourceSubsampling(step, step, 0, 0) }
-                // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
-                // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
-                reader.addIIOReadProgressListener(StopWhenInterrupted)
-                reader.read(0, param).takeUnless { Thread.currentThread().isInterrupted }
-                    ?: throw CancellationException("drawing stopped")
-            } finally {
-                reader.dispose()
-            }
-        } ?: return null
-        return oriented(fit(image, size), orientation(path))
+        val image = ImageIO.createImageInputStream(path.toFile())?.use { decoded(it, size) } ?: return null
+        return oriented(image, orientation(path))
+    }
+
+    /** The picture in [input], scaled to [size] ([fit]); null when Java can't read it, or it is over [MAX_PIXELS]. */
+    private fun decoded(input: ImageInputStream, size: Int): BufferedImage? {
+        val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
+        val image = try {
+            reader.setInput(input, true, true)
+            val w = reader.getWidth(0)
+            val h = reader.getHeight(0)
+            if (w <= 0 || h <= 0 || w.toLong() * h > MAX_PIXELS) return null
+            // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
+            val step = max(1, max(w, h) / (size * 2))
+            val param = reader.defaultReadParam.apply { if (step > 1) setSourceSubsampling(step, step, 0, 0) }
+            // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
+            // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
+            reader.addIIOReadProgressListener(StopWhenInterrupted)
+            reader.read(0, param).takeUnless { Thread.currentThread().isInterrupted }
+                ?: throw CancellationException("drawing stopped")
+        } finally {
+            reader.dispose()
+        }
+        return fit(image, size)
     }
 
     /** Aborts a picture's read, at its next row or so, once its thread is interrupted. */

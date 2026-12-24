@@ -13,6 +13,9 @@ describe('the first look at what Mail does by default', () => {
   let answered: Promise<void>
   /** How each change of a setting is answered, in turn: at once and well, unless it says. */
   let changes: Promise<Response>[]
+  /** Whether Gravatar may be asked, as the service has it; undefined: one from before there was the setting. */
+  let pictureServices: boolean | null | undefined
+  let pictureLookups = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
   const imap = { id: 'imap:bo@example.net', email: 'bo@example.net', name: null, state: 'signed-in', provider: 'imap' }
 
@@ -23,6 +26,8 @@ describe('the first look at what Mail does by default', () => {
     puts = []
     answered = Promise.resolve()
     changes = []
+    pictureServices = undefined
+    pictureLookups = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -33,7 +38,7 @@ describe('the first look at what Mail does by default', () => {
       }
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups, ...(pictureServices === undefined ? {} : { pictureServices }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: true, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
@@ -249,6 +254,128 @@ describe('the first look at what Mail does by default', () => {
     await mail()
     await saved(Response.json({ available: true, on: false, failing: false }))
     expect(on(there)).toBe('false')
+  })
+
+  describe('asking Gravatar for pictures (#482)', () => {
+    const gravatar = () => screen.findByRole('switch', { name: /^Ask Gravatar for pictures/ })
+    const kept = (body: object) => Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, pictureServices, ...body })
+
+    it('shows on, and the service is told so only at Continue: until then it asks nothing', async () => {
+      pictureServices = null
+      await start()
+      expect(on(await gravatar())).toBe('true')
+      expect(puts).toEqual([])
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      await waitFor(() => expect(puts).toEqual([{ url: '/api/preferences', body: { settingsSeen: true } }]))
+    })
+
+    it('turned off here, it is never turned on', async () => {
+      pictureServices = null
+      changes.push(Promise.resolve(kept({ pictureServices: false })))
+      await start()
+      fireEvent.click(await gravatar())
+      await waitFor(() => expect(on(screen.getByRole('switch', { name: /^Ask Gravatar/ }))).toBe('false'))
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      await act(async () => {})
+      expect(puts).toEqual([{ url: '/api/preferences', body: { pictureServices: false } }])
+    })
+
+    it('turned off here and Continue pressed before that is answered: not turned on either', async () => {
+      pictureServices = null
+      await start()
+      const answer = later()
+      fireEvent.click(await gravatar())
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      await answer(kept({ pictureServices: false }))
+      expect(puts.map(p => p.body)).toEqual([{ pictureServices: false }])
+    })
+
+    it('someone who has been through first run is not asked again: it is on', async () => {
+      pictureServices = null
+      localStorage.setItem(KEY, 'seen')
+      await start()
+      await mail()
+      await waitFor(() => expect(puts.map(p => p.body)).toEqual([{ settingsSeen: true }]))
+    })
+
+    it.each(['before', 'after'])('turned off here and refused %s Continue: never turned on, at the next start either', async when => {
+      pictureServices = null
+      await start()
+      const answer = later()
+      fireEvent.click(await gravatar())
+      if (when === 'before') await answer(refused())
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      if (when === 'after') await answer(refused())
+      await act(async () => {})
+      cleanup()
+      vi.resetModules()
+      await start()
+      await mail()
+      await act(async () => {})
+      expect(puts.map(p => p.body)).toEqual([{ pictureServices: false }])
+      // And Settings says so.
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      expect(on(await gravatar())).toBe('false')
+    })
+
+    it('Continue pressed before the switch could be shown: never turned on by itself, and shown off', async () => {
+      pictureServices = null
+      const well = globalThis.fetch
+      let settings!: () => void
+      const late = new Promise<void>(done => (settings = done))
+      vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === '/api/preferences' && !init?.method) await late
+        return well(url, init)
+      }))
+      await start()
+      const go = await screen.findByRole('button', { name: 'Continue' })
+      expect(screen.queryByRole('switch', { name: /^Ask Gravatar/ })).toBeNull()
+      fireEvent.click(go)
+      await mail()
+      await act(async () => settings())
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      expect(on(await gravatar())).toBe('false')
+      expect(puts).toEqual([])
+    })
+
+    it('Continue with no sender pictures looked up: shown off, so not turned on with them later', async () => {
+      pictureServices = null
+      changes.push(Promise.resolve(kept({ pictureLookups: false, pictureServices: null })), Promise.resolve(kept({ pictureServices: null })))
+      await start()
+      await gravatar()
+      pictureLookups = false
+      fireEvent.click(await screen.findByRole('switch', { name: /^Look up sender pictures/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+      await mail()
+      const { ServicePictureLookups } = await import('./settingsRows')
+      render(<ServicePictureLookups />)
+      fireEvent.click(await screen.findByRole('switch', { name: /^Look up sender pictures/ }))
+      await act(async () => {})
+      expect(on(await gravatar())).toBe('false')
+      expect(puts.map(p => p.body)).toEqual([{ pictureLookups: false }, { pictureLookups: true }])
+    })
+
+    it('has nothing to change while no sender pictures are looked up', async () => {
+      pictureServices = true
+      changes.push(Promise.resolve(kept({ pictureLookups: false })))
+      await start()
+      fireEvent.click(await screen.findByRole('switch', { name: /^Look up sender pictures/ }))
+      const it = await gravatar()
+      await waitFor(() => expect(it.hasAttribute('disabled') || it.getAttribute('aria-disabled') === 'true').toBe(true))
+      expect(on(it)).toBe('false')
+    })
+
+    it('isn’t there with a service from before it', async () => {
+      await start()
+      await screen.findByRole('switch', { name: /^Look up sender pictures/ })
+      expect(screen.queryByRole('switch', { name: /^Ask Gravatar/ })).toBeNull()
+    })
   })
 
   it('sender pictures turned off here and refused after Continue are drawn again', async () => {
