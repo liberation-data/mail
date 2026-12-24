@@ -46,8 +46,12 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
   useEffect(() => {
     const f = frame.current
     if (!leaving) {
-      hidden.current = false
-      if (f) f.style.display = ''
+      // Back on show: fitted again, as what came while it was hidden (its pictures) was not.
+      if (hidden.current) {
+        hidden.current = false
+        if (f) f.style.display = ''
+        fit()
+      }
       return
     }
     // After the next frame is drawn (a task queued in it runs after its paint).
@@ -329,7 +333,8 @@ export function Reader({
   readonly waiting?: boolean
   /**
    * Another conversation is chosen, and this one is still shown until the next is drawn (#520): its messages' frames are
-   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile.
+   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile, and Reply
+   * and the Message menu's moves act on none of it.
    */
   readonly leaving?: boolean
 }) {
@@ -404,7 +409,8 @@ export function Reader({
     touched.current = null
   }, [thread?.id])
   const splitTarget = (): string | null => {
-    const id = thread && onSplit ? messageTarget(thread, touched.current) : null
+    // Another chosen (`leaving`): not this one the list no longer shows chosen (#520).
+    const id = thread && onSplit && !leaving ? messageTarget(thread, touched.current) : null
     return id && canSplit(thread!, id) ? id : null
   }
   useCommand(Commands.splitOff, () => {
@@ -412,7 +418,7 @@ export function Reader({
     if (id) onSplit?.(id)
   }, { enabled: () => splitTarget() !== null })
   const backTarget = (): string | null => {
-    const id = thread && onMoveBack ? messageTarget(thread, touched.current) : null
+    const id = thread && onMoveBack && !leaving ? messageTarget(thread, touched.current) : null
     return id && canMoveBack(id) ? id : null
   }
   useCommand(Commands.moveBack, () => {
@@ -420,6 +426,11 @@ export function Reader({
     if (id) onMoveBack?.(id)
   }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
+
+  // Reply answers the conversation chosen, which is not yet this one while another is (`leaving`, #520).
+  const answer = (mode: 'reply' | 'replyAll' | 'forward') => {
+    if (!leaving) onReply(mode)
+  }
 
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
@@ -447,9 +458,9 @@ export function Reader({
             <span className="tools-rule" aria-hidden="true" />
           </>
         )}
-        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply')}>Reply</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll')}>Reply all</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward')}>Forward</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => answer('reply')}>Reply</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => answer('replyAll')}>Reply all</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => answer('forward')}>Forward</Button>
       </div>
       {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} />}
       <header className="reader-head">

@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { createDesk } from '@liberation-data/desk'
+import { canPerform, createDesk } from '@liberation-data/desk'
 import { DeskShell } from '@liberation-data/desk/react'
 import { useLayoutEffect } from 'react'
 import type { ComponentProps } from 'react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
+import { Commands } from './ui'
 import { THREADS } from './data'
 import type { Thread } from './data'
 import type * as ReaderModule from './reader'
@@ -95,5 +96,50 @@ describe('choosing a row', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('fits the frame again when it comes back, as what came while it was hidden was not fitted', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] })
+    try {
+      const reader = (leaving: boolean) => (
+        <DeskShell desk={createDesk()}><Reader thread={thread('t0', 0)} leaving={leaving} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>
+      )
+      const { rerender } = render(reader(false))
+      rerender(reader(true))
+      act(() => void vi.advanceTimersToNextFrame())
+      act(() => void vi.advanceTimersByTime(1))
+      expect(shownFrames()).toBe(0)
+      // Its pictures came while it was hidden: its page is 900 px tall now.
+      const tall = { URL: 'about:blank', body: { scrollHeight: 900, getBoundingClientRect: () => ({ height: 900 }) }, documentElement: { getBoundingClientRect: () => ({ height: 900 }) } }
+      Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', { configurable: true, get: () => tall })
+      try {
+        rerender(reader(false))
+        expect(document.querySelector<HTMLElement>('.reader iframe')!.style.blockSize).toBe('900px')
+      } finally {
+        Object.defineProperty(HTMLIFrameElement.prototype, 'contentDocument', { configurable: true, get: () => null })
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('acts on nothing it still shows once another is chosen: not Reply, nor Move to a new conversation', () => {
+    const two: Thread = { ...thread('t0', 0), messages: [thread('t0', 1).messages[0]!, { ...thread('t0', 0).messages[0]!, id: 't0:2' }] }
+    const replied = vi.fn()
+    const split = vi.fn()
+    const d = createDesk()
+    const reader = (leaving: boolean) => (
+      <DeskShell desk={d}><Reader thread={two} leaving={leaving} onReply={replied} onSplit={split} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>
+    )
+    const { rerender } = render(reader(false))
+    const from = document.querySelector('.reader')!
+    expect(canPerform(d, Commands.splitOff, { from })).toBe(true)
+    rerender(reader(true))
+    // The list shows another chosen; what the reader still shows is not what Reply or the Message menu would act on.
+    expect(canPerform(d, Commands.splitOff, { from })).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    expect(replied).not.toHaveBeenCalled()
+    rerender(reader(false))
+    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+    expect(replied).toHaveBeenCalledWith('reply')
   })
 })
