@@ -484,7 +484,8 @@ export function MailWindow({
     rowEvent({ kind: 'leave', row })
   }
 
-  // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid.
+  // Reading marks read, in one place: when a conversation is what the reader shows, not the Media grid; once it shows it,
+  // so rows arrowed past before the reader drew them stay unread (#520).
   // One that was unread is still opened as such until the selection moves (`kept`).
   const selectedRow = listed.find(t => t.id === selected)
   // Not the one Mail opened on: that is read when it is chosen (`open`).
@@ -497,15 +498,20 @@ export function MailWindow({
       markRead(selected)
     } else if (!(row ? rowKept(row, kept) : kept.has(selected))) setKept(new Set())
   }
+  // The selection read once the reader shows it: not one kept unread as it came (`unreadAsCame`).
+  const unreadAsCame = useRef<string | null>(null)
   useEffect(() => {
     // Back from a search, what was selected before it: nor is that read until it is chosen.
     const returned = selectedRow && cameBack(anchor, listName)
     if (returned) setBack(new Set(rowThreads(selectedRow)))
-    if (returned || broughtBack) return
-    if (selected) setBack(NONE)
-    read()
+    unreadAsCame.current = returned || broughtBack ? selected : null
+    if (!returned && !broughtBack && selected) setBack(NONE)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, showGrid])
+  useEffect(() => {
+    if (shownId === selected && unreadAsCame.current !== selected) read()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, shownId, showGrid])
 
   // A place gone to with a message further down than its pages go (chosen in a search, then left): its rows down to it.
   useEffect(() => {

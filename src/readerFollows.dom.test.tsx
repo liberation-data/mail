@@ -12,7 +12,7 @@ import { THREADS } from './data'
 import type { Thread } from './data'
 import type * as ReaderModule from './reader'
 import { Reader } from './reader'
-import { replaceThreads, setFlagged } from './store'
+import { replaceThreads, setFlagged, threadById } from './store'
 
 /*
  * Issue #520: a click on a row is drawn in the list first, and the reader changes after, so the row shows chosen at once
@@ -187,5 +187,49 @@ describe('choosing a row', () => {
     rerender(reader(false))
     fireEvent.click(screen.getByRole('button', { name: 'Forward' }))
     expect(replied).toHaveBeenLastCalledWith('forward', two)
+  })
+})
+
+describe('arrowing quickly down a mailbox', () => {
+  /** Keys pressed faster than the reader draws: each drawn in the list at once, as the page does, not flushed whole as act does. */
+  const fast = async (keys: string[]) => {
+    const list = screen.getByRole('listbox')
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    try {
+      // Each its own task, as a key is, so what React draws at once is drawn between them.
+      for (const key of keys) {
+        list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        await Promise.resolve()
+      }
+      await new Promise(r => setTimeout(r, 50))
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it('Delete pressed before the reader catches up moves the row shown chosen to the Trash, and the reader goes on to the next', async () => {
+    replaceThreads(['t0', 't1', 't2', 't3'].map(thread))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t0')!)
+    commits.length = 0
+    await fast(['ArrowDown', 'ArrowDown', 'Delete'])
+    // The row shown chosen when Delete was pressed is the one moved; the reader never showed it, nor anything deleted after.
+    expect(threadById('t2')?.mailbox).toBe('trash')
+    expect(['t0', 't1', 't3'].map(id => threadById(id)?.mailbox)).toEqual(['inbox', 'inbox', 'inbox'])
+    expect(commits.at(-1)?.slice(0, 2)).toEqual(['t3', 'row-t3'])
+  })
+
+  it('marks read only what the reader shows: rows passed over before it drew them stay unread', async () => {
+    replaceThreads(['t0', 't1', 't2', 't3'].map((id, i) => ({ ...thread(id, i), unread: true })))
+    render(<App />)
+    act(() => desk.focus('mail'))
+    fireEvent.click(document.getElementById('row-t0')!)
+    commits.length = 0
+    await fast(['ArrowDown', 'ArrowDown'])
+    const drawn = new Set(commits.map(([t]) => t))
+    expect(drawn.has('t1')).toBe(false)
+    expect(threadById('t1')?.unread).toBe(true)
+    expect(threadById('t2')?.unread).toBe(false)
   })
 })
