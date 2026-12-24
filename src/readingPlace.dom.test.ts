@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { keepPlace, LAYOUT_MS, REST_MS, settlePlace } from './readingPlace'
+import { heedGestures, keepPlace, LAYOUT_MS, REST_MS, settlePlace } from './readingPlace'
 
 /*
  * The words at the top of the reader kept there as a message's frame is laid out again (#525). happy-dom lays nothing
@@ -16,8 +16,6 @@ describe('the place in a long message', () => {
   let line: number
   let lines: Text[]
   const box = (top: number, height: number) => ({ top, height, bottom: top + height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON: () => null }) as DOMRect
-  /** Which line is at the pane's edge, and how far below it. */
-  const top = () => [pane.scrollTop / line, 0].map(Math.floor)[0]
   const scroll = (to: number) => {
     pane.scrollTop = to
     pane.dispatchEvent(new Event('scroll'))
@@ -34,7 +32,7 @@ describe('the place in a long message', () => {
     for (let i = 0; i < 200; i++) d.body.append(Object.assign(d.createElement('p'), { textContent: `line ${i}` }))
     lines = [...d.querySelectorAll('p')].map(p => p.firstChild as Text)
     Object.defineProperty(frame, 'contentDocument', { value: d })
-    Object.defineProperty(frame, 'offsetHeight', { get: () => lines.length * line })
+    Object.defineProperty(frame, 'offsetHeight', { configurable: true, get: () => lines.length * line })
     pane.getBoundingClientRect = () => box(EDGE, 600)
     frame.getBoundingClientRect = () => box(EDGE - pane.scrollTop, lines.length * line)
     d.elementFromPoint = () => d.body
@@ -92,14 +90,15 @@ describe('the place in a long message', () => {
   it('is the person’s to change: a pane being scrolled is left alone, and then has its new place', () => {
     scroll(40 * 20)
     rest()
-    scroll(50 * 20)
+    scroll(55 * 20)
     line = 25
     keepPlace(pane)
-    expect(pane.scrollTop).toBe(50 * 20)
+    expect(pane.scrollTop).toBe(55 * 20)
     rest()
+    // Line 44 is there now.
     line = 50
     keepPlace(pane)
-    expect(top()).toBe(40)
+    expect(pane.scrollTop).toBe(44 * 50)
     scroll(10 * 50)
     rest()
     line = 20
@@ -118,11 +117,72 @@ describe('the place in a long message', () => {
     expect(pane.scrollTop).toBe(60 * 25)
   })
 
+  it.each([
+    ['the wheel', () => pane, new Event('wheel')],
+    ['the wheel over a message', () => frame.contentDocument!, new Event('wheel')],
+    ['a key', () => pane, new KeyboardEvent('keydown', { key: 'PageDown' })],
+  ])('scrolled with %s as the text is laid out: it is the person’s, however often frames change', (_, target, event) => {
+    heedGestures(frame.contentDocument!, pane)
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    line = 25
+    keepPlace(pane)
+    target().dispatchEvent(event)
+    for (const to of [1200, 1400, 1600]) {
+      scroll(to)
+      line += 1
+      keepPlace(pane)
+      expect(pane.scrollTop).toBe(to)
+    }
+  })
+
+  it('a zoom, or a key that types, is no scrolling', () => {
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), new KeyboardEvent('keydown', { key: 'r' })]) pane.dispatchEvent(e)
+    scroll(40 * 20 + 8)
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 25)
+  })
+
+  it('is of what can be seen, under the reader’s toolbar', () => {
+    const tools = Object.assign(document.createElement('div'), { className: 'reader-tools' })
+    tools.getBoundingClientRect = () => box(EDGE, 45)
+    pane.prepend(tools)
+    scroll(40 * 20)
+    rest()
+    // Line 42 is cut by the toolbar, 43 the first to be read, 15 px under it: 60 px from the pane's top.
+    settlePlace(pane)
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(43 * 25 - 60)
+  })
+
   it('at the very top stays the top', () => {
     settlePlace(pane)
     line = 25
     keepPlace(pane)
     expect(pane.scrollTop).toBe(0)
+    // Also having been elsewhere.
+    scroll(40 * 25)
+    rest()
+    scroll(0)
+    rest()
+    line = 20
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(0)
+  })
+
+  it('in a message hidden meanwhile is left', () => {
+    scroll(40 * 20)
+    rest()
+    Object.defineProperty(frame, 'offsetHeight', { value: 0 })
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(40 * 20)
   })
 
   it('in a message no longer shown is forgotten', () => {

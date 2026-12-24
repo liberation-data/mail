@@ -5,7 +5,7 @@ import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
-import { keepPlace, settlePlace } from './readingPlace'
+import { heedGestures, keepPlace, settlePlace } from './readingPlace'
 import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
@@ -78,7 +78,7 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
       setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
     }
   }
-  // The window's size and the page's zoom change the width its text has: heard before that is laid out.
+  // The window's size and the page's zoom change the width its text has.
   useEffect(() => {
     const resized = () => settlePlace(scrollerOf(frame.current))
     window.addEventListener('resize', resized)
@@ -87,16 +87,21 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
   useLayoutEffect(() => keepPlace(scrollerOf(frame.current)), [height])
   const attached = useRef<Document | null>(null)
   const scale = useTextScale()
+  const sized = useRef(scale)
   const loaded = () => {
     const d = frame.current?.contentDocument
     if (d?.documentElement) {
-      settlePlace(scrollerOf(frame.current))
+      // Its text is about to change size; not as the page first comes, or each time something in it has loaded.
+      if (d === attached.current && sized.current !== scale) settlePlace(scrollerOf(frame.current))
+      sized.current = scale
       setMailTextScale(d, scale)
     }
     fit()
     if (!d?.body || d === attached.current) return
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
+    const pane = scrollerOf(frame.current)
+    if (pane) heedGestures(d, pane)
     // A frame keeps its drops to itself too.
     letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.

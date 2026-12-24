@@ -10,7 +10,10 @@
 /** How long after the last scroll a pane counts as at rest. */
 export const REST_MS = 100
 
-/** How long a new layout may take: scrolling in that time is the browser's, keeping its own place around the frames. */
+/**
+ * How long a new size or width may take to be laid out: scrolling in that time is the browser's, keeping its own place
+ * around the frames, unless the person does something that scrolls.
+ */
 export const LAYOUT_MS = 300
 
 /** How far down from the pane's edge words are looked for, and how far apart: past a gap between paragraphs, or a picture. */
@@ -21,7 +24,7 @@ interface Mark {
   readonly frame: HTMLIFrameElement
   /** The first character at the edge; where a frame has no words there, the element that is. */
   readonly at: Range | Element
-  /** How far below the pane's top edge it was. */
+  /** How far below the edge it was ([edgeOf]). */
   readonly below: number
 }
 
@@ -34,6 +37,7 @@ class Place {
 
   constructor(private readonly pane: HTMLElement) {
     pane.addEventListener('scroll', this.scrolled, { passive: true })
+    heedGestures(pane, pane)
     this.look()
   }
 
@@ -54,10 +58,6 @@ class Place {
   /** The text is about to be laid out again. Where the person has only just scrolled to counts too. */
   settle(): void {
     if (this.moving !== undefined) this.look()
-    this.lay()
-  }
-
-  private lay(): void {
     clearTimeout(this.laying)
     this.laying = setTimeout(() => {
       this.laying = undefined
@@ -66,19 +66,30 @@ class Place {
     }, LAYOUT_MS)
   }
 
+  /** The person is scrolling: from here on it is theirs. */
+  gesture(): void {
+    clearTimeout(this.laying)
+    this.laying = undefined
+  }
+
   restore(): void {
     if (!this.mark || this.moving !== undefined) return
     const top = topOf(this.mark)
     if (top === null) return
-    const by = top - this.pane.getBoundingClientRect().top - this.mark.below
+    const by = top - edgeOf(this.pane) - this.mark.below
     if (Math.abs(by) >= 1) this.pane.scrollTop += by
     this.put = this.pane.scrollTop
-    if (this.laying !== undefined) this.lay()
   }
 }
 
+/** Where what is read begins: under the reader's toolbar, which stays at the pane's top over the messages. */
+function edgeOf(pane: HTMLElement): number {
+  const top = pane.getBoundingClientRect().top
+  return Math.max(top, pane.querySelector('.reader-tools')?.getBoundingClientRect().bottom ?? top)
+}
+
 function markIn(pane: HTMLElement): Mark | null {
-  const edge = pane.getBoundingClientRect().top
+  const edge = edgeOf(pane)
   for (const frame of pane.querySelectorAll<HTMLIFrameElement>('iframe.mail-html')) {
     const box = frame.getBoundingClientRect()
     if (box.top > edge || box.bottom <= edge) continue
@@ -124,6 +135,17 @@ function topOf({ frame, at }: Mark): number | null {
 }
 
 const places = new WeakMap<HTMLElement, Place>()
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
+
+/** What scrolls [pane], done in [target]: the pane, or a frame's page, which keeps its events to itself. With Ctrl or Command it is a zoom. */
+export function heedGestures(target: EventTarget, pane: HTMLElement): void {
+  const heed = (e: Event) => {
+    const { ctrlKey, metaKey, key } = e as KeyboardEvent
+    if (!ctrlKey && !metaKey && (e.type !== 'keydown' || SCROLL_KEYS.has(key))) places.get(pane)?.gesture()
+  }
+  for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) target.addEventListener(type, heed, { passive: true, capture: true })
+}
 
 function placeIn(pane: HTMLElement): Place {
   let place = places.get(pane)
