@@ -439,7 +439,7 @@ class ImapConnection(
                 e is AuthenticationFailedException -> ImapSignInException(
                     when (s.service) {
                         Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."
-                        Presets.ZOHO -> "Zoho Mail turned down the address and password. Check that IMAP access is on in Zoho Mail's settings (Mail Accounts › IMAP), and with two-factor authentication use an app password from accounts.zoho.${s.region ?: "com"} (Security › App Passwords). Check the address and data centre too."
+                        Presets.ZOHO -> "Zoho Mail turned down the address and password. Check that IMAP access is on in Zoho Mail's settings (Mail Accounts › IMAP), and with two-factor authentication use an app password from accounts.${Presets.zoho(s.region)} (Security › App Passwords). Check the address and data centre too."
                         else -> "$who turned down the username and password. Check them; if the account uses two-factor authentication, make an app password for Mail."
                     },
                     refused = true,

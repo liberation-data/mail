@@ -75,6 +75,8 @@ describe('people suggested as an address is typed', () => {
     await type('anna')
     expect(options()[0]!.textContent).toBe('Mum (Anna Berg)mum@example.org')
     expect(options()[0]!.getAttribute('aria-label')).toBe('Mum, Anna Berg, mum@example.org')
+    // The name is the row's own text, so the row runs its way: a <bdi> takes no direction from one within it.
+    expect(options()[0]!.querySelector('bdi.people-name')!.firstChild!.textContent).toBe('Mum')
     expect([...options()[0]!.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Anna'])
     key('Enter')
     expect(field().value).toBe('Mum <mum@example.org>, ')

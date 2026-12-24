@@ -8,6 +8,7 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.id
 import org.liberationdata.mail.accounts.secretName
 import org.liberationdata.mail.gmail.Ids
+import jakarta.mail.AuthenticationFailedException
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -37,6 +38,15 @@ class ImapSettingsTest {
         assertEquals(listOf("smtppro.zohocloud.ca", "smtp.zohocloud.ca"), canada.map { it.smtpHost })
         assertEquals(listOf("zoho.jp", "zoho.sa", "zoho.com.cn").map { "imap.$it" }, listOf("jp", "sa", "com.cn").map { Presets.candidates(ImapRequest("ada@northwind.example", Presets.ZOHO, region = it)).last().imapHost })
         assertFailsWith<ImapSettingsException> { Presets.candidates(ImapRequest("ada@zoho.com", Presets.ZOHO, region = "mars")) }
+    }
+
+    @Test
+    fun `a password Zoho turns down sends to the App passwords of the account's own data centre`() {
+        for ((region, page) in mapOf("eu" to "accounts.zoho.eu", "ca" to "accounts.zohocloud.ca", null to "accounts.zoho.com")) {
+            val s = Presets.candidates(ImapRequest("ada@northwind.example", Presets.ZOHO, region)).first()
+            val said = ImapConnection.explain(AuthenticationFailedException("no"), s.copy(region = region)).message.orEmpty()
+            assertTrue(" $page (" in said, said)
+        }
     }
 
     @Test

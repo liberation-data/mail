@@ -69,6 +69,9 @@ object Presets {
         "jp" to "zoho.jp", "ca" to "zohocloud.ca", "sa" to "zoho.sa", "com.cn" to "zoho.com.cn",
     )
 
+    /** Zoho's domain at [region], an account's own; none kept with it: zoho.com. */
+    fun zoho(region: String?): String = ZOHO_REGIONS[region] ?: ZOHO_REGIONS.getValue("com")
+
     /**
      * Zoho's own address domains: a personal account, whose servers are imap.zoho.*; any other domain is an organisation's.
      * One not here (Zoho gives no list) is only tried at an organisation's server first.

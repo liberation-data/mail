@@ -252,10 +252,11 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
               onClick={() => take(p)}
             >
               {p.name && (
-                <span className="people-name">
-                  <bdi><Marked text={p.name} typed={found!.typed} /></bdi>
+                // Runs, and is cut, the way the name itself does: nothing around it that would hide which that is.
+                <bdi className="people-name">
+                  <Marked text={p.name} typed={found!.typed} />
                   {p.foundBy && <span className="desk-help people-found"> (<bdi><Marked text={p.foundBy} typed={found!.typed} /></bdi>)</span>}
-                </span>
+                </bdi>
               )}
               <bdi dir="ltr" className={p.name ? 'desk-help people-address' : 'people-address'}><Marked text={p.email} typed={found!.typed} address /></bdi>
             </li>
