@@ -100,8 +100,7 @@ function MailHtml({ html, remote, leaving }: { readonly html: string; readonly r
     if (!d?.body || d === attached.current) return
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
-    const pane = scrollerOf(frame.current)
-    if (pane) heedGestures(d, pane)
+    heedGestures(d, () => scrollerOf(frame.current))
     // A frame keeps its drops to itself too.
     letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.

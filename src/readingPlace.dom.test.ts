@@ -120,9 +120,11 @@ describe('the place in a long message', () => {
   it.each([
     ['the wheel', () => pane, new Event('wheel')],
     ['the wheel over a message', () => frame.contentDocument!, new Event('wheel')],
+    ['a finger', () => frame.contentDocument!, new Event('touchmove')],
+    ['its scroll bar', () => pane, new Event('pointerdown')],
     ['a key', () => pane, new KeyboardEvent('keydown', { key: 'PageDown' })],
   ])('scrolled with %s as the text is laid out: it is the person’s, however often frames change', (_, target, event) => {
-    heedGestures(frame.contentDocument!, pane)
+    heedGestures(frame.contentDocument!, () => pane)
     scroll(40 * 20)
     rest()
     settlePlace(pane)
@@ -137,11 +139,37 @@ describe('the place in a long message', () => {
     }
   })
 
+  it('scrolled some other way a while after a new size: the person’s, though frames went on changing', () => {
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    vi.advanceTimersByTime(LAYOUT_MS - 100)
+    line = 25
+    keepPlace(pane)
+    vi.advanceTimersByTime(150)
+    scroll(1200)
+    line = 26
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(1200)
+  })
+
+  it('moved with no gesture as the text was laid out, then clicked: where it is now counts', () => {
+    scroll(40 * 20)
+    rest()
+    settlePlace(pane)
+    scroll(60 * 20)
+    pane.dispatchEvent(new Event('pointerdown'))
+    rest()
+    line = 25
+    keepPlace(pane)
+    expect(pane.scrollTop).toBe(60 * 25)
+  })
+
   it('a zoom, or a key that types, is no scrolling', () => {
     scroll(40 * 20)
     rest()
     settlePlace(pane)
-    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), new KeyboardEvent('keydown', { key: 'r' })]) pane.dispatchEvent(e)
+    for (const e of [new KeyboardEvent('keydown', { key: '=', ctrlKey: true }), Object.assign(new Event('wheel'), { ctrlKey: true }), Object.assign(new Event('wheel'), { metaKey: true }), new KeyboardEvent('keydown', { key: 'r' })]) pane.dispatchEvent(e)
     scroll(40 * 20 + 8)
     line = 25
     keepPlace(pane)

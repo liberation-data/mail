@@ -3,7 +3,7 @@
  * narrower window, or as a picture above comes (#525). The browser keeps the place in a page by itself, but it doesn't
  * see into a frame, and a message's HTML is in one: as the frame grew, the words being read moved down out of view.
  *
- * So each pane remembers the words at its top edge once it has come to rest, and puts them back there when a frame in it
+ * So each pane remembers the words at the top of what is seen once it has come to rest, and puts them back there when a frame in it
  * has another height ([keepPlace]). A pane at its very top stays there, and one being scrolled is left alone.
  */
 
@@ -37,7 +37,7 @@ class Place {
 
   constructor(private readonly pane: HTMLElement) {
     pane.addEventListener('scroll', this.scrolled, { passive: true })
-    heedGestures(pane, pane)
+    heedGestures(pane, () => pane)
     this.look()
   }
 
@@ -59,17 +59,20 @@ class Place {
   settle(): void {
     if (this.moving !== undefined) this.look()
     clearTimeout(this.laying)
-    this.laying = setTimeout(() => {
-      this.laying = undefined
-      // Not where it was left: scrolled meanwhile, or nothing in a frame changed and the browser kept the place.
-      if (this.put !== this.pane.scrollTop) this.scrolled()
-    }, LAYOUT_MS)
+    this.laying = setTimeout(this.laidOut, LAYOUT_MS)
   }
 
   /** The person is scrolling: from here on it is theirs. */
   gesture(): void {
+    if (this.laying === undefined) return
     clearTimeout(this.laying)
+    this.laidOut()
+  }
+
+  private readonly laidOut = () => {
     this.laying = undefined
+    // Not where it was left: scrolled meanwhile, or nothing in a frame changed and the browser kept the place.
+    if (this.put !== this.pane.scrollTop) this.scrolled()
   }
 
   restore(): void {
@@ -138,11 +141,16 @@ const places = new WeakMap<HTMLElement, Place>()
 
 const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
-/** What scrolls [pane], done in [target]: the pane, or a frame's page, which keeps its events to itself. With Ctrl or Command it is a zoom. */
-export function heedGestures(target: EventTarget, pane: HTMLElement): void {
+/**
+ * What scrolls [paneOf], done in [target]: the pane, or a frame's page, which keeps its events to itself. The pane as it
+ * is then: a page is here before its frame is tall enough for the pane to scroll. With Ctrl or Command it is a zoom.
+ */
+export function heedGestures(target: EventTarget, paneOf: () => HTMLElement | null): void {
   const heed = (e: Event) => {
     const { ctrlKey, metaKey, key } = e as KeyboardEvent
-    if (!ctrlKey && !metaKey && (e.type !== 'keydown' || SCROLL_KEYS.has(key))) places.get(pane)?.gesture()
+    if (ctrlKey || metaKey || (e.type === 'keydown' && !SCROLL_KEYS.has(key))) return
+    const pane = paneOf()
+    if (pane) places.get(pane)?.gesture()
   }
   for (const type of ['wheel', 'touchmove', 'pointerdown', 'keydown']) target.addEventListener(type, heed, { passive: true, capture: true })
 }

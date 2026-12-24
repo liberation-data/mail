@@ -122,11 +122,17 @@ describe('a message’s own text', () => {
   it('keeps the place in it (#525): before a new size or width, and once its frame has another height; not as it first comes', () => {
     // The pane scrolls, as nothing is laid out here.
     const styles = vi.spyOn(globalThis, 'getComputedStyle').mockImplementation(e => ({ overflowY: (e as HTMLElement).className === 'reader' ? 'auto' : 'visible' }) as CSSStyleDeclaration)
-    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(500)
+    const tall = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(0)
     for (const f of [heedGestures, keepPlace, settlePlace]) vi.mocked(f).mockClear()
     render(<DeskShell desk={createDesk()}><Reader thread={thread} onReply={() => {}} actions={{ onNewMessage: () => {}, onShowFrom: () => {} }} /></DeskShell>)
     const pane = document.querySelector('.reader')
-    expect(heedGestures).toHaveBeenCalledExactlyOnceWith(page, pane)
+    expect(heedGestures).toHaveBeenCalledOnce()
+    const [at, paneOf] = vi.mocked(heedGestures).mock.lastCall!
+    expect(at).toBe(page)
+    // The pane scrolls once the frame has its height: found then.
+    expect(paneOf()).toBeNull()
+    tall.mockReturnValue(500)
+    expect(paneOf()).toBe(pane)
     expect(settlePlace).not.toHaveBeenCalled()
     fireEvent.load(document.querySelector('iframe.mail-html')!)
     expect(settlePlace).not.toHaveBeenCalled()
