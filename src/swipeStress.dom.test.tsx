@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { logSwipesTo } from './swipe'
 import { rowsAre, rowsBack, stress } from './swipeStress'
-import { KINDS, KNOWN_CARRY, type Labelled, type Outcome, label, unknownCarryOvers } from './swipeStrokes'
+import { KINDS, type Labelled, type Outcome, label } from './swipeStrokes'
 
 /*
  * Every swipe recorded on a real Magic Mouse (#397, part of #220), played through real rows as recorded and then with
@@ -64,22 +64,6 @@ describe('the labels, from the raw steps', () => {
   it('capture-55’s 5th commit, by a push begun 26 ms after the 4th’s commit, is a carry-over of it (#497: REACT_MS)', () => {
     expect(rec('capture-55').commits.map(c => c.carryOver)).toEqual([false, false, false, false, true])
   })
-  it('only capture 55’s push after its 4th commit is known to carry over (#514): a carry-over by any other stroke counts', () => {
-    expect(rec('capture-55').commits[4]!.stroke).toBe(KNOWN_CARRY['capture-55']!.stroke)
-    const carried = [{ stroke: 9, kind: 'commit' }, { stroke: 8, kind: 'moved' }]
-    expect(unknownCarryOvers('capture-55', carried)).toEqual([{ stroke: 8, kind: 'moved' }])
-    expect(unknownCarryOvers('capture-2', carried)).toEqual(carried)
-  })
-  it('#514’s carry-over is one row, taken once: a second row or a second take by that stroke counts', () => {
-    const one = [{ stroke: 9, kind: 'moved', id: 'r23' }, { stroke: 9, kind: 'commit', id: 'r23' }]
-    expect(unknownCarryOvers('capture-55', one)).toEqual([])
-    const rows = [{ stroke: 9, kind: 'moved', id: 'r23' }, { stroke: 9, kind: 'moved', id: 'r24' }]
-    expect(unknownCarryOvers('capture-55', rows)).toEqual(rows)
-    const twice = [{ stroke: 9, kind: 'commit', id: 'r23' }, { stroke: 9, kind: 'commit', id: 'r23' }]
-    expect(unknownCarryOvers('capture-55', twice)).toEqual(twice)
-    // The real window names a row by `row`, not `id`.
-    expect(unknownCarryOvers('capture-55', [{ stroke: 9, kind: 'moved', row: 33 }, { stroke: 9, kind: 'commit', row: 34 }])).toHaveLength(2)
-  })
   it('every other recorded commit was meant', () => {
     for (const name of Object.keys(RECORDINGS).filter(n => !['capture-2', 'capture-28', 'reported-3', 'capture-55'].includes(n))) expect(rec(name).commits.filter(c => c.carryOver), name).toEqual([])
   })
@@ -94,8 +78,6 @@ interface Cell {
   carryCommits: number
   dead: number
   extra: number
-  /** Carry-overs in the known plays by the known stroke (KNOWN_PLAYS, KNOWN_CARRY, #514), not counted in carryOvers. */
-  known: number
   /** The plays with a carry-over or a dead stroke, by seed, for a failing case to be played again. */
   failing: { seed: number; carry: Outcome['carryOvers']; dead: Outcome['dead'] }[]
 }
@@ -169,26 +151,18 @@ describe('the notch rule’s pause, at plays the full stress run found', () => {
     })
 })
 
-/**
- * Capture 55's plays that still carry over (#514): steps lost in the push read as its slowest yet and restart its stroke,
- * and a stall's batch or the glide after it then rises past that, 424 to 759 ms after the commit (swipe.tsx, FLOOR_MS).
- * Each is marked to fail as expected, so fixing #514 turns it red and the mark goes; the full run leaves them out of
- * its count (that stroke's carry-overs only: KNOWN_CARRY). Key: "recording / kind / seed".
+/*
+ * Capture 55's plays that carried over until #514: steps lost or merged in a stall read as the push's slowest yet,
+ * restarted its stroke and lowered the floor, and a later stall's batch, or the glide after a stall that lost steps
+ * (`pastGlide`, everything seed 12), then rose past that 424 to 759 ms after the commit and took the row that slid in.
+ * Now nothing measured across a stall lowers the floor (swipe.tsx, `Pace.gap`).
  */
-const KNOWN_PLAYS = ['capture-55 / stall after commit, lost / 4', 'capture-55 / stall after commit, lost / 10', 'capture-55 / stalls anywhere / 5', 'capture-55 / stalls anywhere / 6', 'capture-55 / everything / 6', 'capture-55 / everything / 12']
-describe('capture 55’s plays still carried over (known, #514)', () => {
-  // Played once: any other carry-over in it, or a play that fails some other way, fails the first test, not the mark.
-  const played = new Map<string, Outcome>()
-  for (const key of KNOWN_PLAYS) {
-    const [name, kind, seed] = key.split(' / ') as [string, string, string]
-    it(`${key}: no carry-over but by stroke ${KNOWN_CARRY[name]!.stroke}`, { timeout: 30_000 }, () => {
-      played.set(key, run(name, kind, Number(seed)))
-      expect(unknownCarryOvers(name, played.get(key)!.carryOvers)).toEqual([])
+const STALL_PLAYS: [string, number][] = [['stall after commit, lost', 4], ['stall after commit, lost', 10], ['stalls anywhere', 5], ['stalls anywhere', 6], ['everything', 6], ['everything', 12]]
+describe('a stall’s lost or merged steps don’t lower the floor (#514)', () => {
+  for (const [kind, seed] of STALL_PLAYS)
+    it(`capture-55 / ${kind}, seed ${seed}: no carry-over`, { timeout: 30_000 }, () => {
+      expect(run('capture-55', kind, seed).carryOvers).toEqual([])
     })
-    it.fails(`${key}: no carry-over`, { timeout: 30_000 }, () => {
-      expect((played.get(key) ?? run(name, kind, Number(seed))).carryOvers).toEqual([])
-    })
-  }
 })
 
 const STRESS = Number(process.env.MAIL_SWIPE_STRESS ?? 0)
@@ -199,15 +173,8 @@ describe.runIf(STRESS > 0)('MAIL_SWIPE_STRESS: every recording, every kind, many
   for (const name of Object.keys(RECORDINGS).filter(n => !only || only.includes(n)))
     for (const kind of kinds)
       it(`${name} / ${kind}`, { timeout: 24 * 3600_000 }, () => {
-        const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, known: 0, failing: [] })
-        for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) {
-          const o = run(name, kind, seed)
-          // Known (#514): its stroke's carry-overs are kept apart, not counted; any other counts.
-          const known = KNOWN_PLAYS.includes(`${name} / ${kind} / ${seed}`)
-          const counted = known ? unknownCarryOvers(name, o.carryOvers) : o.carryOvers
-          cell.known += o.carryOvers.length - counted.length
-          tally(cell, seed, rec(name).intended.size, { ...o, carryOvers: counted })
-        }
+        const cell = ((table[name] ??= {})[kind] = { plays: 0, commits: 0, meant: 0, carryOvers: 0, carryCommits: 0, dead: 0, extra: 0, failing: [] })
+        for (let seed = 1; seed <= (kind === 'none' ? 1 : STRESS); seed++) tally(cell, seed, rec(name).intended.size, run(name, kind, seed))
         if (process.env.MAIL_SWIPE_STRESS_OUT) writeFileSync(process.env.MAIL_SWIPE_STRESS_OUT, JSON.stringify(table, null, 1))
         expect(cell.carryOvers).toBe(0)
       })

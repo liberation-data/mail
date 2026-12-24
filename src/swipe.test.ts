@@ -96,17 +96,20 @@ describe('lockAxis', () => {
     for (const [gap, d] of [[16, -36], [16, -34], [600, -900], [16, -12], [32, -22], [16, -10]] as const) expect(lockAxis(g, d, 0, (t += gap), next)).toBe('x')
     expect(g.row).toBe(row)
     // Fingers again: slow at first, then faster. The swipe starts once it is clearly faster, two steps in a row, and
-    // counts its steps from the slowest on. The pause before them could be a stall the glide comes back from, so they
-    // must be clearly faster than the glide would have slowed to by then (0.67 px/ms, 0.998 a ms over 120 ms and
-    // more, 1.25 times that): -14 (0.69 px/ms over two steps) and -20 (1.06) are.
+    // counts its steps from the slowest on. The pause before them could be a stall the glide comes back from, and a
+    // stall's steps don't lower the slowest (#514): they must be clearly faster than the glide was (0.67 px/ms, 1.5
+    // times that), as -20 (1.06 px/ms over two steps) and -26 (1.44) are. (Until #514, -14 and -20 were: the slowest
+    // fell to 0.52 over the pause.)
     lockAxis(g, -2, 0, (t += 120), next)
     lockAxis(g, -8, 0, (t += 16), next)
     lockAxis(g, -14, 0, (t += 16), next)
+    lockAxis(g, -20, 0, (t += 16), next)
     expect(g.row).toBe(row)
-    expect(lockAxis(g, -20, 0, (t += 16), next)).toBe('x')
+    expect(lockAxis(g, -26, 0, (t += 16), next)).toBe('x')
     expect(g.row).toBe(next)
     expect(g.spent).toBeNull()
-    expect(g.dx).toBe(-42)
+    // From the slowest step (-8, read alone after the pause) on.
+    expect(g.dx).toBe(-68)
   })
   it('a spent glide that stalls and comes back with a frame’s travel is still the old gesture (#220)', () => {
     // As recorded on a Magic Mouse: 132 px a frame, 101 ms with nothing, then 104 px and on, slowing.
@@ -393,6 +396,60 @@ describe('lockAxis, a mouse in whole notches (#220)', () => {
   it('fingers again after a real pause still start a new swipe: they send little over it, a stall’s batch much (BATCH, #506)', () => {
     // Against capture 55's 1192 px after 268 ms (swipeStress.dom.test.tsx), the hand moving all through the stall.
     expect(after([[15, 96], [11, 96], [62, 96], [8, 48], [450, 96], [11, 96], [11, 144]]).g.spent).toBeNull()
+  })
+  // A stall's lost or merged steps don't lower the slowest since the commit, nor restart the stroke there (#514).
+  // A fast push of notches whose commit comes as it goes on, as capture 55's on a busy machine.
+  const push = () => {
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 48], [11, 96], [11, 96], [11, 144], [22, 240], [11, 192], [16, 66], [8, 32]] as const) lockAxis(g, d, 0, (t += gap), {})
+    spend(g, 1)
+    return { g, t }
+  }
+  it('steps lost in a stall don’t read as the push’s slowest: a later batch and the glide after it don’t rise past them (#514)', () => {
+    // Capture 55's push after its 4th commit, with a stall after the commit that lost two of its notches ("stall after
+    // commit, lost", seed 4): 96 px after 84 ms, then 73 after 53, read as 1.4 px/ms, and the batch 1192 px after 268 ms
+    // rose past that 568 ms after the commit, and the glide after it took the next row.
+    const steps = [[62, 96], [84, 96], [1, 576], [53, 73], [51, 349], [9, 52], [32, 200], [8, 48], [268, 1192], [24, 78], [10, 26], [15, 50], [17, 48], [16, 48], [16, 44], [17, 44], [17, 42], [16, 40]] as const
+    expect(after(steps, push()).g.spent).not.toBeNull()
+  })
+  it('a glide after a stall that lost its steps doesn’t rise past it slowed over the stall (#514)', () => {
+    // Capture 55's push after its 3rd commit ("everything", seed 12): merged, it committed at the wheel's end; then a
+    // stall's batch, and a glide that, 106 ms of it lost, went on all but as fast as before (1.82 px/ms, then 1.75).
+    // Slowed by GLIDE_DECAY over the stall too, it read as 1.25 times past that, and took the next row 1.03 s after the
+    // commit.
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 48], [566, 3897], [40, 188], [172, 653]] as const) lockAxis(g, d, 0, (t += gap), {})
+    spend(g, 1, t + 120)
+    const steps = [[74, 96], [13, 96], [13, 96], [200, 349], [11, 52], [19, 100], [19, 100], [11, 48], [323, 1192], [14, 39], [14, 39], [13, 26], [17, 50], [21, 48], [17, 48], [11, 22], [11, 22], [9.4, 22], [9.4, 22], [9.6, 21], [9.6, 21], [11, 20], [11, 20], [106.6, 17], [9.8, 17], [9.2, 16], [9.2, 16], [10.1, 16], [10.1, 16], [8.9, 16], [8.9, 15], [101, 13], [9.5, 13], [9.5, 13], [14, 18], [14, 18], [9.9, 12]] as const
+    expect(after(steps, { g, t }).g.spent).not.toBeNull()
+  })
+  it('a smooth step long after the last is across a stall, though the steps before it came late too (SMOOTH_GAP_MS, #514)', () => {
+    // Capture 55's push after its 3rd commit ("everything", seed 6), on a page so busy its steps came 62 to 115 ms apart:
+    // a batch, then 22 px 113 ms after it, the rest lost. Over the two steps after it, that read as 0.36 px/ms, and the
+    // glide went on at 2.4 and took the next row.
+    const g = newGesture()
+    let t = 0
+    for (const [gap, d] of [[0, 96], [70, 96], [0.7, 576], [62, 73], [115, 649]] as const) lockAxis(g, d, 0, (t += gap), {})
+    spend(g, 1, t + 120)
+    const steps = [[308, 1192], [113, 22], [9.3, 22], [9.3, 22], [9.5, 21], [9.5, 21], [9.5, 20], [9.5, 20], [10.1, 20], [10.1, 20], [9.7, 19], [9.7, 19], [8.1, 18], [8.1, 18], [18.6, 36], [9.5, 17], [9.5, 17]] as const
+    expect(after(steps, { g, t }).g.spent).not.toBeNull()
+  })
+  it('notches far apart as the fingers start slowly after a glide aren’t a stall: they start a new swipe as they speed up', () => {
+    // Capture 2's 6th stroke ("stalls anywhere", seed 6): notches 216, 90, 58, 44, 34 ms apart, then quicker. Read as
+    // stalls, the 216 and 90 ms ones left the slowest at the glide's, and the swipe began two steps later and stayed dead.
+    const steps = [...GLIDE, [16, 34], [16, 32], [16, 31], [216, 144], [90, 48], [58, 48], [44, 48], [34, 48]] as const
+    const { g, next } = after(steps)
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
+  })
+  it('a stroke whose start comes merged after a pause, with nothing measured since the commit, still starts a new swipe', () => {
+    // Capture 2's 14th stroke ("everything", seed 1): the first step 1685 px after 1029 ms, then fast notches.
+    const steps = [[1029, 1685], [33, 483], [12, 145], [53, 192], [10, 90], [83, 838], [18, 154], [17, 142], [16, 143], [18, 141]] as const
+    const { g, next } = after(steps, push())
+    expect(g.spent).toBeNull()
+    expect(g.row).toBe(next)
   })
   it('over a stall in whole notches, a step must also be 1.5 times the stall’s own speed', () => {
     // 4 px/ms, then 70 ms and 240 px (3.4 px/ms): 4.7 px/ms is past the slowed glide, but not 1.5 times the stall's own.

@@ -34,8 +34,9 @@ import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
  * other way); its slow first steps count. A step more down than across scrolls, and the rest stays spent: mousetouch
  * glides down as well as across if the swipe drifted, and in whole notches a frame can come with a notch down only.
  * Speed is over the real time between steps (a frame is 8 ms at 120 Hz), but a glide can stall and come back with a
- * frame's travel after it, not the stall's, so over a stall the slowest drops only as far as a glide slows (as
- * recorded on a Magic Mouse: src/fixtures/swipe-capture-*.jsonl, swipeReplay.dom.test.tsx). Tuned against those and
+ * frame's travel after it, not the stall's, so the slowest a new swipe rises past is measured only between steps with
+ * no stall between them (as recorded on a Magic Mouse: src/fixtures/swipe-capture-*.jsonl, swipeReplay.dom.test.tsx).
+ * Tuned against those and
  * modelled Magic Mouse and laptop glides with stalls, the page at 60 and 120 Hz (swipeGlide.dom.test.tsx): at RISE 2
  * a gentle second swipe after a fast one could stay dead in whole-notch scrolling, at 1.3 a glide with uneven timing
  * could move the next row. A second swipe moves within about its first four steps, a frame or two later than one on a
@@ -113,9 +114,9 @@ const REACT_MS = 150
  * merged step can read as the slowest yet and restart the stroke (`from`) mid-push, past REACT_MS (#506, capture 55 in
  * the real window). In every recording the soonest stroke after a commit began 657 ms after it (capture 2; 525 ms at
  * the stress run's fastest hand, 1.25 times), and the soonest that meant a commit 695 ms. In the real window, capture
- * 55's push restarted so rose 245 ms after the commit. Not caught: with steps lost, the slowest yet reads low, and a
- * stall's batch or the glide after it rises past that 424-759 ms after the commit (10 of capture 55's stress plays),
- * when a meant swipe can begin too.
+ * 55's push restarted so rose 245 ms after the commit. Past FLOOR_MS, a stall's lost or merged steps read the slowest yet
+ * low too, and a later batch or the glide after it rose past that 424-759 ms after the commit, when a meant swipe can
+ * begin: so nothing measured across a stall lowers the floor a rise is measured against (`Pace.gap`, #514).
  */
 const FLOOR_MS = 400
 const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a time out of order) is part of it, not a burst of speed
@@ -123,7 +124,8 @@ const MIN_DT = 4 // ms: a step less than this after the last (two at once, or a 
  * A step more than GAP_MS after the last, and more than GAP_RATIO times as long as the shortest of the three steps
  * before it took, and with less than 1/GAP_RATIO of the travel the speed before would have sent by then, comes after
  * a stall (the driver or the page paused, and what it sent meanwhile was lost), and a glide may go on after it: over it,
- * the slowest drops only as far as a glide slows, GLIDE_DECAY a ms (`paceOf`, `startsAgain`, #220). (A step a frame
+ * the speed reads no slower than a glide slows to, GLIDE_DECAY a ms (`paceOf`, #220), and the floor since a commit
+ * stays as it was (`Pace.gap`, #514). (A step a frame
  * late with all its travel, 24 ms after an 8 ms one, reads over the real time as it is; taken as a stall, a gentle
  * swipe's fingers there could stay dead.) In whole notches (each step a
  * whole number of the one before, both at least NOTCH_PX, and the one before that too: `wholeNotches`), STALL_MS and
@@ -146,6 +148,17 @@ const STALL_MS = 60
 const STALL_RATIO = 4
 const GAP_MS = 20
 const GAP_RATIO = 2
+/**
+ * A smooth step more than SMOOTH_GAP_MS after the last comes across a stall too, whatever it carries and whatever came
+ * before (`Pace.gap`, #514). Inside a stroke in the recordings (src/fixtures), 856 steps that aren't notches: up to 68 ms
+ * apart (a glide's first step after the fingers lift, 40-68 ms), then 90 (826 px merged, capture 55), 101, 107, 266 (a
+ * glide stalled) and 268 (1192 px merged). On a busy page every step can be late, so the steps before are no measure:
+ * capture 55's 113 ms after 62 ms ones. Not a notch (`isNotch`): fingers start slowly in notches up to 146 ms apart
+ * (capture 24; 90, 126 and 216 in capture 2). Nor a step in whole clicks with the two before (`wholeNotches`): a wheel
+ * whose glide comes in clicks sends them further apart as it slows, and fingers touching down show only as the next
+ * click coming late (swipeGlide.dom.test.tsx).
+ */
+const SMOOTH_GAP_MS = 70
 const NOTCH = 48 // px: mousetouch's notch, as recorded
 const NOTCH_SLACK = 2 // px: see isNotch
 /**
@@ -171,7 +184,7 @@ const REST_MS = 250
  * 3.9 to 8.3 (1152 px after 298 ms, 3897 after 470: capture 55, a busy machine). Read as a pause, capture 55's second
  * push (begun as the row went, so REACT_MS) became a stroke of its own at the batch, rose and took the next row: 33
  * carry-overs in its stress run (MAIL_SWIPE_STRESS=12), 16 of them commits; 14 and 6 with BATCH (10 and 4 with FLOOR_MS too), the rest where a stall
- * lost steps instead (the slowest yet, after it, starts the stroke afresh). The step's size alone can't say it: fingers
+ * lost steps instead (the slowest yet, after it, started the stroke afresh: none since `Pace.gap`, #514). The step's size alone can't say it: fingers
  * at speed send 433-481 px in one step. Merged, steps lose their notch shape too, so MOVE_NOTCHES and "fingers again"
  * can't read them; nothing here guesses a batch's shape.
  */
@@ -192,8 +205,11 @@ const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's sm
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
  * swipe after a fast one), and a glide back with a frame's travel as no slower than its slowest: the step after the
  * stall is all that tells them apart. For PAUSE_MS after a stall, a step RISE times faster than the stall's own and
- * PAST_GLIDE times faster than the glide would have slowed to counts as a rise: a glide never goes faster. Only for
- * PAUSE_MS, as a real glide can slow less than GLIDE_DECAY (0.9986 a ms, recorded), and by 370 ms that is 1.25 times.
+ * PAST_GLIDE times faster than the glide was going before the stall, slowed only from the stall's end, counts as a rise: a
+ * glide never goes faster. Only for PAUSE_MS, as a real glide can slow less than GLIDE_DECAY (0.9986 a ms, recorded), and
+ * by 370 ms that is 1.25 times. Not slowed over the stall itself: a stall the page made (steps lost, not the mouse's own)
+ * leaves the glide as fast as it was, and slowed over 106 ms, a glide after it rose past that (capture 55, everything,
+ * seed 12, #514).
  */
 const PAUSE_MS = 120
 const PAST_GLIDE = 1.25
@@ -287,11 +303,17 @@ interface Spent {
   /** When it committed, on the wheel's clock (REACT_MS); and when the stroke a rise would start began: its slowest step since. */
   made: number
   from: number
-  /** The slowest it has gone since, px/ms, and how many steps since have been at least RISE times that. */
+  /**
+   * The slowest it has gone since, px/ms, measured between steps with no stall between them (`Pace.gap`), and how many
+   * steps since have been at least RISE times that; and the slowest it has read, stalls too, where a stroke starts.
+   */
   floor: number
   rising: number
-  /** The last stall: when it ended, the speed over it, and the speed the glide would have slowed to by then, px/ms. */
-  pause: { at: number; low: number; glide: number } | null
+  low: number
+  /** The last stall: when it ended, the speed over it, the speed the glide would have slowed to by then, and before it, px/ms. */
+  pause: { at: number; low: number; glide: number; before: number } | null
+  /** Whether the last step came across a stall (`Pace.gap`): the next step's speed, over it too, spans the stall. */
+  gapped: boolean
   /** The steps from the slowest on, which count for a swipe that starts there. */
   carry: { dx: number; ax: number; ay: number; n: number }
   /** Notched, steps since a pause that began with a notch, and how many of them were notches (REST_MS). */
@@ -305,7 +327,7 @@ export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 
  * step's time, or that plus WHEEL_END_MS for a commit at the wheel's end): the rest of it is spent.
  */
 export function spend(g: Gesture, dir: number, made = g.last) {
-  g.spent = { at: g.last, dir, made, from: made, floor: Infinity, rising: 0, pause: null, carry: { dx: 0, ax: 0, ay: 0, n: 0 }, fresh: null }
+  g.spent = { at: g.last, dir, made, from: made, floor: Infinity, rising: 0, low: Infinity, pause: null, gapped: false, carry: { dx: 0, ax: 0, ay: 0, n: 0 }, fresh: null }
 }
 
 /**
@@ -317,14 +339,15 @@ export function spend(g: Gesture, dir: number, made = g.last) {
  *
  * A glide can stall, though, and come back with a frame's travel after it, not the stall's: over the stall's time
  * that step read as a glide all but stopped, so the frames after it read as a rise and took the next row (#220, a
- * Magic Mouse glide back after 101 and 266 ms). So over a stall the slowest drops only as far as the glide would have
- * slowed by then (GLIDE_DECAY), and the step after a stall reads alone, not over the stall with it. Fingers starting
+ * Magic Mouse glide back after 101 and 266 ms). So over a stall the speed reads no slower than the glide would have
+ * slowed to by then (GLIDE_DECAY), and the step after a stall reads alone, not over the stall with it; and neither
+ * lowers the floor a rise is measured against, as a stall's lost or merged steps say nothing of it (`Pace.gap`, #514). Fingers starting
  * from rest still read as slow, then fast: their first steps after the stall are as slow as they are; and the rise
  * still reads over the real time, so a stall's travel that comes all at once after it (the page busy) is no burst of
  * speed. A stall can be short (52 ms) and come just before the commit, so every step's speed is read this way
  * (`paceOf`). Fingers that touch down in a stall and go about as fast as the glide did rise past it: see PAST_GLIDE.
  */
-function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number, { pace, stalled, own, glide }: Pace) {
+function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, now: number, dt: number, { pace, stalled, own, glide, gap }: Pace) {
   if (now - s.at > SPENT_MAX_MS || raw * s.dir < 0) {
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     return said(true, raw * s.dir < 0 ? 'other way' : 'timed out')
@@ -359,19 +382,36 @@ function startsAgain(g: Gesture, s: Spent, dx: number, dy: number, raw: number, 
   // Over this step and the one before, so a step that came early or late doesn't read as a change of speed.
   const speed = (Math.abs(raw) + g.lastD) / (dt + g.lastDt)
   const slowest = s.floor
-  if (stalled) s.pause = { at: now, low: own, glide }
+  // The floor is measured only between steps with no stall between them, or none yet since the commit (`Pace.gap`).
+  // A pause is the fingers resting, not a stall: what comes after it starts from rest (REST_MS, BATCH). Taken as one, a
+  // plain mouse's clicks after a pause, as fast as before it, never rose (swipe.test.ts).
+  const stall = gap && !rested
+  const measured = !stall && !s.gapped
+  s.gapped = stall
+  if (stalled) s.pause = { at: now, low: own, glide, before: g.pace }
   const p = s.pause
-  const pastGlide = !!p && now - p.at <= PAUSE_MS && speed >= RISE * p.low && speed > PAST_GLIDE * p.glide * GLIDE_DECAY ** (now - p.at)
+  const pastGlide = !!p && now - p.at <= PAUSE_MS && speed >= RISE * p.low && speed > PAST_GLIDE * p.before * GLIDE_DECAY ** (now - p.at)
   const rose = speed >= RISE * s.floor || pastGlide
   let why = 'not rising'
   // After a pause, what comes is a stroke of its own, from here (REACT_MS).
   if (rested) s.from = now
-  if (pace < s.floor) {
-    s.floor = pace
-    s.rising = 0
+  // The stroke starts again at the slowest yet, across a stall too: the fingers can touch down in one (the glide stops at
+  // once, so the next step comes late and small), and a stroke begun then is as soon after the commit as it began
+  // (REACT_MS). Started only where the floor fell, a push begun as the row went (#497) read as begun a frame later,
+  // past REACT_MS, and took the next row (swipeGlide.dom.test.tsx).
+  const lowest = pace < s.low
+  if (lowest) {
+    s.low = pace
     s.carry = { dx: 0, ax: 0, ay: 0, n: 0 }
     s.from = now
+  }
+  if ((measured || s.floor === Infinity) && pace < s.floor) {
+    s.floor = pace
+    s.rising = 0
     why = 'slowest yet'
+  } else if (lowest) {
+    s.rising = 0
+    why = 'slowest yet, over a stall'
   } else if (!rose || (g.notched && g.smooth && !isNotch(raw))) s.rising = 0
   else if (++s.rising >= RISE_STEPS) {
     if (s.from - s.made >= REACT_MS && now - s.made >= FLOOR_MS) return said(true, 'rose', speed, slowest, s.rising, pace)
@@ -389,6 +429,17 @@ interface Pace {
   stalled: boolean
   own: number
   glide: number
+  /**
+   * Whether the step came across a stall (`stalled`, or smooth and more than SMOOTH_GAP_MS after the last, a batch
+   * whatever it carried; a pause, REST_MS, is the fingers resting, not a stall). Its steps were lost or merged, so its
+   * speed, and the next step's over it, say nothing of how slow the wheel went: neither lowers the floor a new swipe
+   * must rise past (#514). In capture 55's stress plays they did, 10 carry-overs in 6 plays: steps lost in the push read
+   * as its slowest yet, and a later batch, or the glide after a stall, rose past that 424-759 ms after the commit.
+   * Judged over the stall step alone (not the one after), 7 of them; with only `stalled` (not SMOOTH_GAP_MS), 3. Until the
+   * floor has been measured once, a step across a stall still sets it: a stroke begun after a pause, its start merged
+   * into one batch (capture 2, everything, seed 1), else has only its fast steps to rise against, and stays dead.
+   */
+  gap: boolean
 }
 
 /**
@@ -425,8 +476,9 @@ function paceOf(g: Gesture, raw: number, dt: number): Pace {
   const notch = wholeNotches(Math.abs(raw), g.lastD) && wholeNotches(g.lastD, g.prevD)
   const glide = g.pace * GLIDE_DECAY ** dt
   const stalled = notch ? dt > Math.max(STALL_MS, STALL_RATIO * frame) : dt > Math.max(GAP_MS, GAP_RATIO * Math.min(frame, g.prev2Dt)) && GAP_RATIO * own < glide
-  if (stalled) return { pace: Math.max(own, glide), stalled, own, glide }
-  return { pace: g.stalled ? own : (Math.abs(raw) + g.lastD) / (dt + g.lastDt), stalled, own, glide }
+  const gap = stalled || (dt > SMOOTH_GAP_MS && !notch && !isNotch(raw))
+  if (stalled) return { pace: Math.max(own, glide), stalled, own, glide, gap }
+  return { pace: g.stalled ? own : (Math.abs(raw) + g.lastD) / (dt + g.lastDt), stalled, own, glide, gap }
 }
 
 /**
@@ -444,7 +496,7 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     g.tail = isNotch(raw) ? [] : [...g.tail.slice(-GLIDE_STEPS), Math.abs(raw)]
     if (g.notched && isGlide(g.tail)) g.smooth = true
   }
-  const read = raw && dt >= MIN_DT ? paceOf(g, raw, dt) : { pace: g.pace, stalled: g.stalled, own: 0, glide: 0 }
+  const read = raw && dt >= MIN_DT ? paceOf(g, raw, dt) : { pace: g.pace, stalled: g.stalled, own: 0, glide: 0, gap: false }
   const { pace, stalled } = read
   if (g.spent ? startsAgain(g, g.spent, dx, dy, raw, now, dt, read) : now - g.last > WHEEL_END_MS) {
     // A swipe that started on the slow steps before it counts them. Soon after a notched gesture (within SPENT_MAX_MS,
