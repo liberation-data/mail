@@ -35,19 +35,49 @@ function outboxQuestion(count, leaving, drafts = 0) {
   };
 }
 
+/**
+ * How many messages a quit from outside left kept as drafts, unsaid: in a file, for the next start to say (takeLost). A
+ * number and nothing else of them.
+ */
+function keptUnsaid(file, { fs = require('fs'), logError = () => {} } = {}) {
+  return {
+    get() {
+      try {
+        const count = Number(fs.readFileSync(file, 'utf8'));
+        return isCount(count) ? count : 0;
+      } catch {
+        return 0; // None: nothing was left.
+      }
+    },
+    set(count) {
+      try {
+        if (count) fs.writeFileSync(file, String(count));
+        else fs.rmSync(file, { force: true });
+      } catch (error) {
+        logError('How many messages were kept could not be noted:', error);
+      }
+    },
+  };
+}
+
 const isCount = n => Number.isInteger(n) && n >= 0 && n < 10_000;
 
 /**
  * Keeps the page's Outbox count, and its drafts too large to save, and asks before leaving it. `ask(options)` shows the question and gives the chosen
- * button's index. Once someone has chosen to leave them, it doesn't ask again on the way out, unless more are sent.
+ * button's index. Once someone has chosen to leave them, it doesn't ask again on the way out, unless more are sent. `before`:
+ * how many a quit from outside left at the last start's end (keptUnsaid).
  */
-function createOutboxGuard(ask) {
+function createOutboxGuard(ask, { before = 0 } = {}) {
   let unsent = 0;
   /** Drafts written in the page that nothing keeps, as they are too large. */
   let unsaved = 0;
+  /** Messages in the Outbox that are no draft (an invitation, an answer to one, a cancellation): kept nowhere else. */
+  let unkept = 0;
   let leaving = false;
-  /** Messages that waited in an Outbox gone with its page, until the page loaded again asks (takeLost). */
-  let lost = 0;
+  /** Quitting was asked from outside, with perhaps nobody there to answer. */
+  let outside = false;
+  /** Messages that waited in an Outbox gone with its page, or with Mail (before), until the page loaded next asks (takeLost). */
+  let lost = before;
   /**
    * Those the page was told of (takeLost) and still open there (stillOpen), until something is sent from it: if it dies
    * too, its notice went with it.
@@ -55,24 +85,37 @@ function createOutboxGuard(ask) {
   let told = 0;
   return {
     /** The page's counts, as it reports them: whole numbers, else ignored. */
-    report(count, drafts = 0) {
-      if (isCount(count) && isCount(drafts)) {
+    report(count, drafts = 0, notDrafts = 0) {
+      if (isCount(count) && isCount(drafts) && isCount(notDrafts)) {
         // One sent, or grown too large, since the person chose to leave the others wasn't part of that choice: asked about.
         if (count + drafts === 0 || count > unsent || drafts > unsaved) leaving = false;
         if (count > 0) told = 0;
         unsent = count;
         unsaved = drafts;
+        unkept = notDrafts;
       }
     },
     /** True to go ahead with closing or quitting: nothing would be lost, or the person chose to leave it. */
     mayLeave(how) {
       if (unsent + unsaved === 0 || leaving) return true;
+      // From outside: nothing asked while all of them are drafts, open again at the next start (#494).
+      if (outside && unsaved + unkept === 0) return true;
       leaving = ask(outboxQuestion(unsent, how, unsaved)) === 1;
+      if (!leaving) outside = false;
       return leaving;
+    },
+    /** A quit from outside begins (a SIGTERM): it asks only about what would be lost. */
+    fromOutside() {
+      outside = true;
+    },
+    /** How many messages a quit from outside leaves without having asked: to log, and to say at the next start. */
+    get leftUnasked() {
+      return outside && !leaving ? unsent : 0;
     },
     /** Leaving them was agreed to, and then Mail stayed after all: asked again next time. */
     stay() {
       leaving = false;
+      outside = false;
     },
     /** True while messages wait: the page mustn't be reloaded under them. */
     // Nor under a draft too large to save, kept nowhere but in it.
@@ -90,6 +133,7 @@ function createOutboxGuard(ask) {
       told = 0;
       unsent = 0;
       unsaved = 0;
+      unkept = 0;
       leaving = false;
       return waited;
     },
@@ -111,10 +155,11 @@ function createOutboxGuard(ask) {
     reset() {
       unsent = 0;
       unsaved = 0;
+      unkept = 0;
       leaving = false;
       told = 0;
     },
   };
 }
 
-module.exports = { outboxQuestion, createOutboxGuard };
+module.exports = { outboxQuestion, createOutboxGuard, keptUnsaid };

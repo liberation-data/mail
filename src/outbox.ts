@@ -248,7 +248,8 @@ type LostNative = { mailNative?: { lostOutbox?: () => Promise<number>; lostStill
 /**
  * The drafts opened again as the page starts. After a page that died (`lost`: how many messages waited in its Outbox,
  * asked of the desktop app), those with a send id are messages the person had sent: they haven't gone, or may not have,
- * and a window open again doesn't say so by itself. After a restart nothing is said: Mail asked before it quit. The app
+ * and a window open again doesn't say so by itself. So too after a quit from outside, which didn't ask (#494); after any
+ * other restart nothing is said: Mail asked before it quit. The app
  * is told how many are still open (`still`), as that changes: it says them again if this page dies too, and only them.
  */
 export async function tellCameBack(
