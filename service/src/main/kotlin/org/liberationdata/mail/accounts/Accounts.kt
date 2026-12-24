@@ -646,7 +646,11 @@ class Accounts(
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
                 // Not once it is signed out of: another sign-in to it reads them anew.
-                if (id !in preferences.get().aliasesRead) preferences.update { if (stop()) it else it.copy(aliasesRead = it.aliasesRead + id) }
+                if (id !in preferences.get().aliasesRead) {
+                    val noted = preferences.update { if (stop()) it else it.copy(aliasesRead = it.aliasesRead + id) }
+                    // Only asked to look for new mail first: pictures wait for this, so again after the next round, not in an hour.
+                    if (id !in noted.aliasesRead) asked = null
+                }
                 if (changed) tellAccount(id)()
             }
         }
