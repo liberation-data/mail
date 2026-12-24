@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, setTextScale, steppedTextScale, TEXT_SCALES, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, setTextScale, steppedTextScale, TEXT_SCALES, textScale, watchTextSizeKeys, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
 import type { WindowLimits } from '@liberation-data/desk'
 import { EditorCommands } from '@liberation-data/desk/editor'
@@ -271,11 +271,13 @@ const quitItems = (): MenuItem[] => {
  * Appearance. In the desktop app the page's zoom follows, with no keys: it goes further, and makes everything larger.
  */
 const sizeItems = (scale: number): MenuItem[] => {
+  // From the size as it is when chosen: a key may have changed it while the menu was open.
+  const step = (by: 1 | -1) => () => setTextScale(steppedTextScale(textScale(), by))
   const zoom = (globalThis as { mailNative?: { zoom?: (what: 'in' | 'out' | 'actual') => void } }).mailNative?.zoom
   return [
     menuSeparator(),
-    menuAction('Make text bigger', () => setTextScale(steppedTextScale(scale, 1)), { shortcut: 'mod+=', disabled: scale >= TEXT_SCALES.at(-1)! }),
-    menuAction('Make text smaller', () => setTextScale(steppedTextScale(scale, -1)), { shortcut: 'mod+-', disabled: scale <= TEXT_SCALES[0] }),
+    menuAction('Make text bigger', step(1), { shortcut: 'mod+=', disabled: scale >= TEXT_SCALES.at(-1)! }),
+    menuAction('Make text smaller', step(-1), { shortcut: 'mod+-', disabled: scale <= TEXT_SCALES[0] }),
     menuAction('Default text size', () => setTextScale(1), { shortcut: 'mod+0', disabled: scale === 1 }),
     ...(zoom ? [menuSeparator(), menuAction('Zoom in', () => zoom('in')), menuAction('Zoom out', () => zoom('out')), menuAction('Actual size', () => zoom('actual'))] : []),
   ]
@@ -639,6 +641,13 @@ const APP: DeskApp = {
     ],
   },
 }
+
+/*
+ * Desk's own watcher for the text size's keys, started before the menu binds View's: the first to hear a key takes it.
+ * The menu goes by the key's place too, and on a Swedish, Danish, Norwegian or Finnish keyboard + is where a US one has -,
+ * so there Ctrl and + made the text smaller.
+ */
+watchTextSizeKeys()
 
 desk.open('mail')
 if (SOURCE === 'service') sizeWindow()

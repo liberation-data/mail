@@ -59,6 +59,23 @@ describe('View’s text size', () => {
     expect(zoom).not.toHaveBeenCalled()
   })
 
+  it('goes by the character typed, not the key’s place: + is where a US keyboard has - on a Swedish one', async () => {
+    await start(true)
+    const plus = () => (press('+', { code: 'Minus' }), textScale())
+    expect([plus(), plus(), plus(), plus()]).toEqual([1.1, 1.25, 1.5, 1.5])
+    press('-', { code: 'Slash' })
+    expect(textScale()).toBe(1.25)
+  })
+
+  it('an item chosen from a menu left open goes on from the size as it is now', async () => {
+    await start(true)
+    const item = await view()
+    const bigger = item('Make text bigger')!
+    press('=')
+    fireEvent.click(bigger)
+    expect(textScale()).toBe(1.25)
+  })
+
   it('its items do the same, off where there is no further to go', async () => {
     await start(true)
     const item = await view()
