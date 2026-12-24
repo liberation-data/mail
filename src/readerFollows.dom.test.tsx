@@ -122,7 +122,7 @@ describe('choosing a row', () => {
     }
   })
 
-  it('acts on nothing it still shows once another is chosen: not Reply, nor Move to a new conversation', () => {
+  it('moves no message it still shows once another is chosen, and Reply answers the conversation it shows', () => {
     const two: Thread = { ...thread('t0', 0), messages: [thread('t0', 1).messages[0]!, { ...thread('t0', 0).messages[0]!, id: 't0:2' }] }
     const replied = vi.fn()
     const split = vi.fn()
@@ -134,12 +134,13 @@ describe('choosing a row', () => {
     const from = document.querySelector('.reader')!
     expect(canPerform(d, Commands.splitOff, { from })).toBe(true)
     rerender(reader(true))
-    // The list shows another chosen; what the reader still shows is not what Reply or the Message menu would act on.
+    // The list shows another chosen; the Message menu moves none of what the reader still shows...
     expect(canPerform(d, Commands.splitOff, { from })).toBe(false)
+    // ...but Reply, a button beside it that looks as it always does, answers it, not the one the reader hasn't drawn.
     fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    expect(replied).not.toHaveBeenCalled()
+    expect(replied).toHaveBeenLastCalledWith('reply', two)
     rerender(reader(false))
-    fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
-    expect(replied).toHaveBeenCalledWith('reply')
+    fireEvent.click(screen.getByRole('button', { name: 'Forward' }))
+    expect(replied).toHaveBeenLastCalledWith('forward', two)
   })
 })

@@ -712,7 +712,8 @@ export function MailWindow({
   useCommand(Commands.compose, newMessage)
   // From one account's own mailbox (not a search), a reply answers what that mailbox shows: the menu's or the reader's.
   const answering = accountShown && !hits ? account : null
-  const answerWith = (mode: 'reply' | 'replyAll' | 'forward') => thread && onCompose(answerRoute(mode, thread.id, answering))
+  // The menu's answers the list's selection; the reader's buttons, what the reader shows (not yet that, just after a click: #520).
+  const answerWith = (mode: 'reply' | 'replyAll' | 'forward', t = thread) => t && onCompose(answerRoute(mode, t.id, answering))
   // Move to a new conversation: the reader stays on the conversation it shows, which the message leaves; Undo is in the toast.
   const splitMessage = (id: string) =>
     void splitOff(id).then(done => ('error' in done ? toast.show({ message: done.error, tone: 'bad' }) : announce(done.label)))

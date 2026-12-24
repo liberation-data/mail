@@ -313,7 +313,11 @@ export function Reader({
   readonly thread: Thread | undefined
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
-  readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /**
+   * Reply, Reply all or Forward from the reader's buttons: the conversation shown, which while another is chosen
+   * (`leaving`, #520) is not yet the list's.
+   */
+  readonly onReply: (mode: 'reply' | 'replyAll' | 'forward', thread: Thread) => void
   /** It holds a draft made elsewhere (#43): opens it in Compose, saying so while its text is fetched. */
   readonly draft?: { readonly opening: boolean; readonly onOpen: () => void } | undefined
   /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
@@ -333,8 +337,8 @@ export function Reader({
   readonly waiting?: boolean
   /**
    * Another conversation is chosen, and this one is still shown until the next is drawn (#520): its messages' frames are
-   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile, and Reply
-   * and the Message menu's moves act on none of it.
+   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile, and the
+   * Message menu's moves act on none of it (its own Reply buttons still answer it).
    */
   readonly leaving?: boolean
 }) {
@@ -427,11 +431,6 @@ export function Reader({
   }, { enabled: () => backTarget() !== null })
   useCommand(Commands.collapseAll, () => setOpen(new Set(thread ? [thread.messages.at(-1)!.id] : [])), { enabled: Boolean(thread && thread.messages.length > 1) })
 
-  // Reply answers the conversation chosen, which is not yet this one while another is (`leaving`, #520).
-  const answer = (mode: 'reply' | 'replyAll' | 'forward') => {
-    if (!leaving) onReply(mode)
-  }
-
   if (!thread) return <ReaderEmpty waiting={waiting} />
 
   const people = [...new Set(thread.messages.flatMap(m => [m.from, ...m.to]))].filter(id => id !== ME)
@@ -458,9 +457,9 @@ export function Reader({
             <span className="tools-rule" aria-hidden="true" />
           </>
         )}
-        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => answer('reply')}>Reply</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => answer('replyAll')}>Reply all</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => answer('forward')}>Forward</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply', thread)}>Reply</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll', thread)}>Reply all</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward', thread)}>Forward</Button>
       </div>
       {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} />}
       <header className="reader-head">
