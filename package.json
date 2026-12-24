@@ -19,6 +19,7 @@
     "preelectron:test": "install-electron",
     "electron:test": "node electron/e2e.mjs",
     "swipe:stress": "node electron/e2e-swipe-stress.mjs",
+    "reader:stress": "node electron/e2e-reader-stress.mjs",
     "pretest:electron": "install-electron",
     "test:electron": "vitest run electron",
     "package:linux": "npm run build:electron && npm run service:build && electron-builder --linux --dir",
