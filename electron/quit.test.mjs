@@ -31,7 +31,10 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     mayLeave: () => guard.mayLeave('quit'),
     leaving: step('leaving'),
     stayed: step('stayed'),
-    saveDrafts: () => flush.flush(web),
+    saveDrafts: async () => {
+      await flush.flush(web)
+      await page.saving
+    },
     hide: step('hidden'),
     stopService: async () => {
       await page.stopping?.()
@@ -316,9 +319,13 @@ describe('a SIGTERM or SIGINT from outside (#489)', () => {
 
   it('still asks nothing when an update fails to be made ready meanwhile (#494)', async () => {
     let s
-    const a = app({ stage: async () => (a.guard.report(1), s.send('SIGTERM'), Promise.reject(new Error('full'))) })
+    let saved
+    // The drafts are still being saved as the update fails.
+    const a = app({ page: { saving: new Promise(resolve => (saved = resolve)) }, stage: async () => (a.guard.report(1), s.send('SIGTERM'), Promise.reject(new Error('full'))) })
     s = signalled(a)
     await expect(a.restart()).resolves.toBe('failed')
+    expect(a.did).not.toContain('hidden')
+    saved()
     await a.settled()
     expect(a.did).not.toContain('asked')
     expect(a.did.at(-1)).toBe('gone')

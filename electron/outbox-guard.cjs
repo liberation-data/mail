@@ -128,18 +128,19 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
     },
     /**
      * The page died, and its Outbox with it (page-life.cjs): nothing there is sent any more, however long Mail waits, so
-     * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id. Gives how many.
-     * A draft too large to save went too, but for what was saved of it before.
+     * closing and quitting don't ask. Each message is a draft the Mail service keeps, with its send id: gives how many
+     * (`kept`), and how many were none (an invitation), so went with it (`notKept`). A draft too large to save went too, but for what was saved of it before.
      */
     gone() {
-      const waited = unsent;
-      lost += waited + told;
+      const notKept = Math.min(unkept, unsent);
+      const kept = unsent - notKept;
+      lost += kept + told;
       told = 0;
       unsent = 0;
       unsaved = 0;
       unkept = 0;
       leaving = false;
-      return waited;
+      return { kept, notKept };
     },
     /** How many messages waited in the pages that died, not told yet, or told to a page that died too: to say so. */
     get lost() {

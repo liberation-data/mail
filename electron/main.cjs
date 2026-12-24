@@ -576,14 +576,15 @@ function createWindow(url) {
     if (!mainShown()) return logError('The page stopped:', JSON.stringify(details));
     // What it held is gone with it: its Outbox (kept as drafts), a flush it was asked for, and a Mac's menus, which would
     // reach no one; the page loaded again publishes its own.
-    const waited = outboxGuard.gone();
+    const waited = outboxGuard.gone(); // { kept, notKept }
     draftFlush.gone();
     if (drawn.win === win) {
       drawn = { win: null, bar: null, inTextField: false };
       setMenu();
     }
     life.gone(details);
-    if (waited && !quitting) log(`Its Outbox held ${waited} message(s), kept as drafts`);
+    if (waited.kept && !quitting) log(`Its Outbox held ${waited.kept} message(s), kept as drafts`);
+    if (waited.notKept) logError(`Its Outbox held ${waited.notKept} invitation(s), answer(s) or cancellation(s), not sent and kept nowhere`);
   });
   win.webContents.on('did-finish-load', () => tellSignIn());
 
@@ -762,7 +763,8 @@ ipcMain.on('mail:outbox', (event, count, drafts, notDrafts) => {
 });
 // The page loaded again after one that died, or after a quit from outside: how many messages waited in that one's Outbox, told once.
 ipcMain.handle('mail:lost-outbox', event => {
-  if (!fromPage(event)) return 0;
+  // Not to a page about to go, which nobody will read it in: the next start says it.
+  if (!fromPage(event) || quit.underway) return 0;
   unsaid.set(0);
   return outboxGuard.takeLost();
 });
