@@ -258,8 +258,8 @@ class Organised(
     /** The day [e] goes on from in another invitation (#618). Null for none, and while [e], given a later end since, has dates from then on itself. */
     fun goesOnIn(e: OrganisedEventNode): String? = linkedDay(e.goesOnIn)?.takeIf { day -> whole(e)?.let { w -> (w.repeat?.days(w.first) ?: sequenceOf(w.first)).none { it.toString() >= day } } == true }
 
-    /** Whether a new invitation was to go on from [e] (#618), so that a date over in it ([over]) may be one of that one's now. */
-    fun split(e: OrganisedEventNode): Boolean = e.splitAt != null || e.goesOnIn != null
+    /** Whether the date replies name [key], over in [e] ([over]), may be one of a new invitation's now, which was to go on from [e] (#618). */
+    internal fun elsewhere(e: OrganisedEventNode, key: String): Boolean = e.split == true && over(e, key)
 
     /** The day [json], a [LinkedEvent], says. */
     fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
@@ -378,6 +378,7 @@ class Organised(
             // Where it went on once, before it was given dates past that again, is no longer where it goes on.
             goesOnIn = next.goesOnIn.takeIf { !split || (linkedDay(it) ?: "") > day.toString() },
             splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), own - dates.toSet())) else null,
+            split = if (split) true else next.split,
         )
         return fresh(asked, ended, ends, kept, tries, said)
     }
@@ -535,6 +536,7 @@ class Organised(
             dates = own.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
             goesOnFrom = kept?.goesOnFrom,
             goesOnIn = kept?.goesOnIn,
+            split = kept?.split,
         )
     }
 

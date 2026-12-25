@@ -897,6 +897,28 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed from a date on, then the first half changed again or cancelled - the copy of a date the new invitation may have still isn't called cancelled (#618)`() {
+        for ((n, sentBoth) in listOf(true, false).withIndex()) {
+            val sendId = "splitgone-0000-$n-1"
+            assertEquals(200, invite(sendId, event = weekly).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            assertEquals(200, changeDate("splitgone-0000-$n-2", eventId, 0, "2027-01-05", moved).first)
+            val before = sentCopy("gone$n-1", 10L * n + 1)
+            assertEquals(200, changeDate("splitgone-0000-$n-3", eventId, 1, "2027-01-26", moved.replace("2027-01-06", "2027-01-27")).first)
+            val after = sentCopy("gone$n-2", 10L * n + 2)
+            // Not sent, it is given up: the person may have sent one with New invitation instead.
+            if (!sentBoth) refuse = { it.subject.startsWith("Invitation: ") }
+            assertEquals(if (sentBoth) 200 else 502, changeFrom("splitgone-0000-$n-4", eventId, 2, "2027-01-19", weeklyFrom("2027-01-19")).first)
+            refuse = { false }
+            fun said() = listOf(before, after).map { banner(it)!!["cancelled"] }
+            assertEquals(200, cancelDate("splitgone-0000-$n-5", eventId, 3, "2027-01-12").first)
+            assertEquals(listOf<Any?>(false, false), said(), "changed again, $sentBoth")
+            assertEquals(200, cancel("splitgone-0000-$n-6", eventId, 4).first)
+            assertEquals(listOf<Any?>(true, false), said(), "cancelled, $sentBoth")
+        }
+    }
+
+    @Test
     fun `changed from a date on, only its first mail gone, and changed again - its banner no longer waits for the other (#618)`() {
         val sendId = "splitgiven-000-1"
         assertEquals(200, invite(sendId, event = weekly).first)
