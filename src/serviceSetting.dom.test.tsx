@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, renderHook } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { serviceSetting } from './serviceSetting'
 
 /* One value for every copy of a setting (#496), each answer of the service's given when the test says. */
@@ -11,7 +11,10 @@ interface Two {
 }
 
 describe('a setting the service keeps', () => {
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
   const made = () => {
     const asks: { give: (v: Two | null) => void; fail: () => void }[] = []
     const puts: { change: Partial<Two>; give: (v: Two | null | string) => void }[] = []
@@ -51,6 +54,44 @@ describe('a setting the service keeps', () => {
     expect(result.current).toEqual({ a: true, b: false })
     await settle(() => puts[1]!.give('No.'))
     expect(result.current).toEqual({ a: true, b: true })
+  })
+
+  it('kept though its answer was lost, shows as the service has it, asked until it says', async () => {
+    vi.useFakeTimers()
+    const { asks, puts, setting } = made()
+    const { result } = renderHook(() => setting.use())
+    await settle(() => asks[0]!.give({ a: true, b: true }))
+    let said: Promise<string | null> | undefined
+    await settle(() => void (said = setting.save({ a: false })))
+    await settle(() => puts[0]!.give('Mail couldn’t reach its service.'))
+    expect(await said).toBe('Mail couldn’t reach its service.')
+    expect(result.current).toEqual({ a: true, b: true })
+    expect(asks).toHaveLength(2)
+    await settle(() => asks[1]!.fail())
+    expect(asks).toHaveLength(2)
+    await act(() => vi.advanceTimersByTimeAsync(1000))
+    expect(asks).toHaveLength(3)
+    await settle(() => asks[2]!.give({ a: false, b: true }))
+    expect(result.current).toEqual({ a: false, b: true })
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(asks).toHaveLength(3)
+  })
+
+  it('asks no more what it has once another change is made, and shows that one’s answer', async () => {
+    vi.useFakeTimers()
+    const { asks, puts, setting } = made()
+    const { result } = renderHook(() => setting.use())
+    await settle(() => asks[0]!.give({ a: true, b: true }))
+    await settle(() => void setting.save({ a: false }))
+    await settle(() => puts[0]!.give('No.'))
+    await settle(() => void setting.save({ b: false }))
+    // From before that change, or after: not to be known.
+    await settle(() => asks[1]!.give({ a: true, b: true }))
+    expect(result.current).toEqual({ a: true, b: false })
+    await settle(() => puts[1]!.give({ a: false, b: false }))
+    expect(result.current).toEqual({ a: false, b: false })
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(asks).toHaveLength(2)
   })
 
   it('a change made stays, whatever was asked while it was being saved, and whichever is answered first', async () => {
