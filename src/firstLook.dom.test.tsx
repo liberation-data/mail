@@ -74,6 +74,123 @@ describe('the first look at what Mail does by default', () => {
     expect(told).toEqual([false])
   })
 
+  it('has only the app’s and the Window menu, and none of the mail’s keys, until Continue; a message being written has them all (#564)', async () => {
+    const menus = () => screen.getAllByRole('menuitem').map(m => m.textContent)
+    await start()
+    await screen.findByRole('heading', { level: 1, name: 'Liberation Mail' })
+    await screen.findByRole('heading', { level: 2, name: TITLE })
+    expect(menus()).toEqual(['Liberation Mail', 'Window'])
+    for (const key of [{ key: 'n', ctrlKey: true, altKey: true }, { key: 'n', ctrlKey: true }]) fireEvent.keyDown(document.body, key)
+    const { compose, desk } = await import('./app')
+    const { focusedId } = await import('@liberation-data/desk')
+    expect(focusedId(desk.getState())).toBe('mail')
+    expect(screen.queryByLabelText('Subject')).toBeNull()
+    act(() => compose('new'))
+    await screen.findByLabelText('Subject')
+    expect(menus()).toEqual(['Liberation Mail', 'File', 'Edit', 'View', 'Format', 'Message', 'Window'])
+    act(() => desk.focus('mail'))
+    expect(menus()).toEqual(['Liberation Mail', 'Window'])
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await mail()
+    expect(menus()).toContain('Message')
+  })
+
+  it('has only those menus while no one has signed in, too, with Close window in Window', async () => {
+    accounts = []
+    await start()
+    await screen.findByRole('heading', { name: 'Welcome to Liberation Mail' })
+    expect(screen.getAllByRole('menuitem').map(m => m.textContent)).toEqual(['Liberation Mail', 'Window'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Window' }))
+    await screen.findByRole('menuitem', { name: /^Close window/ })
+  })
+
+  describe('its keys and menus in the desktop app (#564)', () => {
+    const close = vi.fn()
+    const minimize = vi.fn()
+    beforeEach(() => {
+      close.mockClear()
+      minimize.mockClear()
+      Object.assign(globalThis, { mailNative: { platform: 'linux', quit: () => {}, window: { minimize, zoom: () => {}, close, state: () => ({ focused: true, zoomed: false, fullScreen: false }), onState: () => () => {} } } })
+    })
+    /** Whether the page left the key to the browser, or to the field it was pressed in. */
+    const press = (key: string, more: object = {}, at: Element = document.activeElement ?? document.body) => {
+      let left = true
+      act(() => void (left = fireEvent.keyDown(at, { key, ctrlKey: true, ...more })))
+      return left
+    }
+    const menus = () => screen.getAllByRole('menuitem').map(m => m.textContent)
+    const BARE = ['Liberation Mail', 'Window']
+
+    it('has them so before the accounts are known, and again once the last account is signed out of', async () => {
+      let answer = () => {}
+      answered = new Promise(done => (answer = done))
+      await start()
+      expect(menus()).toEqual(BARE)
+      await act(async () => answer())
+      fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+      await mail()
+      expect(menus()).toContain('File')
+      accounts = [{ ...gmail, state: 'signed-out' }]
+      const { refreshAccounts } = await import('./accounts')
+      await act(() => refreshAccounts())
+      await screen.findByRole('heading', { name: 'Welcome to Liberation Mail' })
+      expect(menus()).toEqual(BARE)
+    })
+
+    it('Ctrl+W and Ctrl+M are the app’s window’s, once each', async () => {
+      await start()
+      await screen.findByRole('heading', { name: TITLE })
+      press('m')
+      expect(minimize).toHaveBeenCalledOnce()
+      press('w')
+      press('w', { repeat: true })
+      expect(close).toHaveBeenCalledOnce()
+    })
+
+    it('Settings, by its key, has only those menus too, and Ctrl+W closes it, not Mail; the text size’s keys work', async () => {
+      await start()
+      await screen.findByRole('heading', { name: TITLE })
+      const settings = () => document.querySelector('[data-desk-window="settings"]')
+      press(',')
+      await waitFor(() => expect(settings()).not.toBeNull())
+      expect(menus().slice(0, 2)).toEqual(BARE)
+      expect(menus()).not.toContain('File')
+      press('n')
+      expect(screen.queryByLabelText('Subject')).toBeNull()
+      press('w')
+      await waitFor(() => expect(settings()).toBeNull())
+      expect(close).not.toHaveBeenCalled()
+      const { textScale } = await import('@liberation-data/desk')
+      press('=')
+      expect(textScale()).toBeGreaterThan(1)
+      press('0')
+      expect(textScale()).toBe(1)
+    })
+
+    it('Ctrl+Z in a sign-in’s field is the field’s', async () => {
+      accounts = []
+      await start()
+      fireEvent.click(await screen.findByRole('button', { name: /another server…$/ }))
+      fireEvent.click(await screen.findByText('Zoho Mail'))
+      const field = (await screen.findAllByRole('textbox'))[0]!
+      field.focus()
+      expect(press('z', {}, field)).toBe(true)
+    })
+  })
+
+  it('minimized in a browser tab, comes back from Window (#564)', async () => {
+    await start()
+    await screen.findByRole('heading', { name: TITLE })
+    const { desk } = await import('./app')
+    const { focusedId } = await import('@liberation-data/desk')
+    act(() => desk.minimize('mail'))
+    expect(focusedId(desk.getState())).toBeNull()
+    expect(screen.getAllByRole('menuitem').map(m => m.textContent)).toEqual(['Liberation Mail', 'Window'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Window' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Liberation Mail.*0$/ }))
+    expect(focusedId(desk.getState())).toBe('mail')
+  })
+
   it('has it small while no one has signed in yet, too', async () => {
     const told: boolean[] = []
     Object.assign(globalThis, { mailNative: { firstRun: (first: boolean) => void told.push(first) } })

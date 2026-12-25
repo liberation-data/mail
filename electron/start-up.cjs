@@ -89,7 +89,7 @@ function splashPosition(platform, { width, height }, area) {
 }
 
 /** Mail's window while first run shows (src/firstLook.tsx), in CSS pixels: as narrow as Mail's window goes, and as high as what it asks. */
-const FIRST_RUN_SIZE = { width: 760, height: 860 };
+const FIRST_RUN_SIZE = { width: 760, height: 992 };
 
 /** A window of a size in the middle of the screen's work area, and no higher than that part of it (first run's never looks full). */
 function centred(size, area, part = 1) {

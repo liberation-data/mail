@@ -119,10 +119,10 @@ describe('Get new mail', () => {
     expect(dimmed()).toBe(false)
   })
 
-  it('is dimmed with no account signed in, and with the made-up mail; the key then does nothing', async () => {
+  it('is not there with no account signed in, and dimmed with the made-up mail; the key then does nothing', async () => {
     accounts = [{ email: 'ada@example.org', state: 'signed-out' }]
     await open()
-    expect(dimmed()).toBe(true)
+    expect(screen.queryByRole('menuitem', { name: 'File' })).toBeNull()
     press()
     cleanup()
     vi.resetModules()

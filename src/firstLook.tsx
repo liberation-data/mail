@@ -77,9 +77,12 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
   return (
     <section className="first-look" aria-labelledby="first-look-title">
       <div className="first-look-scroll">
-        <FirstRunPicture id="first-look-title" title="What Mail does by default" />
+        <FirstRunPicture title="Liberation Mail" />
         <div className="first-look-column">
-          <p>Mail is ready to use as it is. Change anything here now, or later in Settings.</p>
+          <div className="first-look-title">
+            <h2 id="first-look-title">What Mail does by default</h2>
+            <p>Change anything here now, or later in Settings.</p>
+          </div>
           <div className="settings-rows">
             <ComputerContactsSetting />
             <LoadPictures />
