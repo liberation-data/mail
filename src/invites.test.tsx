@@ -79,6 +79,7 @@ describe('the banner', () => {
     expect(banner({ ...invite, recurring: true })).toContain('Invitation to a repeating event')
     const reply: Invite = { ...weekly, method: 'reply', reply: { email: 'bo@example.net', name: 'Bo', answer: 'declined', date: '2027-01-04T21:00:00Z' } }
     expect(replyWords(reply, 'Australia/Sydney')).toBe('Bo declined one date: Planning, Tue 5 Jan 2027 8:00')
+    expect(replyWords({ ...reply, reply: { ...reply.reply!, answer: 'tentative' } }, 'Australia/Sydney')).toBe('Bo said maybe to one date: Planning, Tue 5 Jan 2027 8:00')
     expect(replyWords({ ...reply, allDay: true, start: '2026-12-31', reply: { ...reply.reply!, date: '2027-01-28' } }, 'America/Los_Angeles')).toBe('Bo declined one date: Planning, Thu 28 Jan 2027')
   })
 

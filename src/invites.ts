@@ -315,7 +315,7 @@ export function replyWords(invite: Invite, timeZone?: string): string {
   const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
   const day = reply?.date ? dateWords(at, zone) : dayOf(start, zone)
   const when = allDay ? day : `${day} ${Number(part('hour'))}:${part('minute')}`
-  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}${reply?.date ? ' one date' : ''}`
+  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}${reply?.date ? (reply.answer === 'tentative' ? ' to one date' : ' one date') : ''}`
   return `${who} ${said}: ${what}, ${when}`
 }
 

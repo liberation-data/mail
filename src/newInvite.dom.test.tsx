@@ -142,6 +142,10 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     expect(within(form()).getByText('It stops before it starts. Choose a later day.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
+    // Chosen again, the day offered is never one before the meeting.
+    await choose(form(), 'Ends', 'Never')
+    await choose(form(), 'Ends', 'On a day')
+    expect(field(form(), 'Until').value).toBe('2027-03-29')
     await choose(form(), 'Ends', 'After a number of times')
     type(form(), 'Times in all', '1')
     expect(within(form()).getByText('Choose a number from 2 to 999.')).toBeTruthy()

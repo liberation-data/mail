@@ -383,7 +383,7 @@ export function NewInvitation() {
               <PopUpButton
                 label="Ends"
                 value={form.ends}
-                onChange={ends => setForm(f => ({ ...f, ends, until: ends === 'until' && !f.until && first ? untilFrom(first) : f.until }))}
+                onChange={ends => setForm(f => ({ ...f, ends, until: ends === 'until' && first && f.until < f.date ? untilFrom(first) : f.until }))}
                 options={[
                   { value: 'never', label: 'Never' },
                   { value: 'until', label: 'On a day' },

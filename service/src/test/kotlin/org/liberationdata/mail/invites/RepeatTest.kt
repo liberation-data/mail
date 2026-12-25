@@ -57,6 +57,11 @@ class RepeatTest {
         assertEquals("FREQ=WEEKLY;BYDAY=TU;UNTIL=20270323T125959Z", rrule(InviteRequest.request(planned(r), now)))
         assertEquals("FREQ=WEEKLY;BYDAY=TU;UNTIL=20270324T035959Z", rrule(InviteRequest.request(planned(r, ZoneId.of("America/New_York")), now)))
         assertEquals("FREQ=WEEKLY;BYDAY=TU;UNTIL=20270323T235959Z", rrule(InviteRequest.request(planned(r, ZoneId.of("UTC")), now)))
+        // Greenland's clocks go from 23:00 to midnight that Saturday: still that day's end, and read back as that day.
+        val nuuk = planned(Repeat(Repeat.WEEKLY, until = "2027-03-27"), ZoneId.of("America/Nuuk"), LocalDate.of(2027, 1, 2))
+        val text = InviteRequest.request(nuuk, now)
+        assertEquals("FREQ=WEEKLY;BYDAY=SA;UNTIL=20270328T005959Z", rrule(text))
+        assertEquals(nuuk.repeat, assertNotNull(Planned.of(text)).repeat)
     }
 
     @Test

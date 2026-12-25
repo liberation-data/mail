@@ -47,8 +47,9 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
             MONTHLY_LAST -> "FREQ=MONTHLY;BYDAY=-1$day"
             else -> "FREQ=YEARLY;BYMONTH=${first.monthValue};BYMONTHDAY=${first.dayOfMonth}"
         }
-        // In UTC for a meeting with times, whatever zone they are in: the end of that day there.
-        val end = until?.let(LocalDate::parse)?.let { if (zone == null) DATE.format(it) else UTC.format(it.atTime(23, 59, 59).atZone(zone)) }
+        // In UTC for a meeting with times, whatever zone they are in: the end of that day there, the second before the next
+        // (23:59:59 is skipped in Greenland the night its clocks go forward, and would be read back as the next day).
+        val end = until?.let(LocalDate::parse)?.let { if (zone == null) DATE.format(it) else UTC.format(it.plusDays(1).atStartOfDay(zone).minusSeconds(1)) }
         return rule + (end?.let { ";UNTIL=$it" } ?: times?.let { ";COUNT=$it" }).orEmpty()
     }
 
