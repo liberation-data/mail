@@ -221,13 +221,15 @@ class Invites(
         }
     }
 
-    /** The banner of a copy in Sent of one date's own change or cancellation (#567), [e]'s; null when it can't be told which date. */
+    /** The banner of a copy in Sent of one date's own change or cancellation (#567), [e]'s; null when it can't be told which date, or it isn't kept. */
     private fun sentDate(kept: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
         val e = organised.current(kept)
         val (key, own) = organised.dateOf(e, invite) ?: return null
         val copy = base(invite, event)
         return when {
             organised.cancelled(e) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
+            // One that may have gone, and did: not kept (#301), it is shown as it says.
+            own == null && invite.sequence > e.sequence -> null
             own == null -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
             invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
             else -> copy.copy(

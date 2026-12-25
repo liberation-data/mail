@@ -404,6 +404,75 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a moved date's answers are its own - one for all of the event, to a version before the move, leaves them, and to one since is for that date too (#567)`() {
+        val sushila = "sushila.rao@example.com"
+        val bo = "bo@example.net"
+        val sendId = "ownanswer-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        assertEquals(200, changeDate("ownanswer-0000-2", eventId, 0, "2027-01-05", moved).first)
+        val copy2 = message("s2", 2_000_000_100_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+        fun forDate(from: String, answer: String) = dated(uid, from, answer, "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:1")
+        // Bo: the date, then the first invitation. Sushila the same, hers read the other way about.
+        message("r1", 2_000_000_200_000, bo, forDate(bo, "ACCEPTED"))
+        waitFor { answers(copy2) == listOf(null, "accepted") }
+        message("r2", 2_000_000_300_000, bo, reply(uid, bo to "DECLINED"))
+        message("r3", 2_000_000_300_000, sushila, reply(uid, sushila to "ACCEPTED"))
+        waitFor { answers(copy) == listOf("accepted", "declined") }
+        assertEquals(listOf(null, "accepted"), answers(copy2))
+        message("r4", 2_000_000_200_000, sushila, forDate(sushila, "TENTATIVE"))
+        waitFor { answers(copy2) == listOf("tentative", "accepted") }
+        // All of it sent again, the date in it as it is: an answer to that is for the date too.
+        assertEquals(200, change("ownanswer-0000-3", eventId, 1, "Sushila Rao <$sushila>, $bo", weekly.replace("Bring the numbers.", "Bring lunch.")).first)
+        message("r5", 2_000_000_400_000, sushila, reply(uid, sushila to "DECLINED").replace("SEQUENCE:0", "SEQUENCE:2"))
+        waitFor { answers(copy2) == listOf("declined", "accepted") }
+    }
+
+    @Test
+    fun `a moved date cancelled - at the time the guests have it, and the same on a retry (#567)`() {
+        val sendId = "movedgone-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("movedgone-0000-2", eventId, 0, "2027-01-05", moved).first)
+        val tried = mutableListOf<SendRequest>()
+        lose = { tried += it; true }
+        assertEquals(true, cancelDate("movedgone-0000-3", eventId, 1, "2027-01-05").second["uncertain"])
+        lose = { false }
+        assertEquals(200, cancelDate("movedgone-0000-3", eventId, 1, "2027-01-05", ""","retry":true,"anyway":true""").first)
+        val gone = sent.last().second
+        assertEquals("Cancelled: Planning @ Wed 6 Jan 2027 10:00 - 11:00 (AEDT)", gone.subject)
+        assertTrue(events(gone.calendar!!).single().containsAll(listOf("RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000", "DTSTART;TZID=Australia/Sydney:20270106T100000", "STATUS:CANCELLED")), gone.calendar)
+        assertEquals(tried.single().let { listOf(it.subject, it.text, it.to, it.calendar) }, gone.let { listOf(it.subject, it.text, it.to, it.calendar) })
+    }
+
+    @Test
+    fun `one date's change that may have gone, found in Sent - it isn't said that the whole was changed since (#567)`() {
+        val sendId = "foundsent-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        var went: String? = null
+        lose = { went = it.calendar; true }
+        assertEquals(true, changeDate("foundsent-0000-2", eventId, 0, "2027-01-05", moved).second["uncertain"])
+        val copy = message("s2", 2_000_000_100_000, "Ada Lovelace <ada.lovelace@example.org>", went!!, listOf("SENT"))
+        assertEquals("You organised this event.", banner(copy)!!["why"])
+    }
+
+    @Test
+    fun `one taken off and not told yet is told after a change of one date (#567)`() {
+        val sendId = "stilltold-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, change("stilltold-0000-2", eventId, 0, "Sushila Rao <sushila.rao@example.com>", weekly).first)
+        refuse = { false }
+        assertEquals(200, changeDate("stilltold-0000-3", eventId, 1, "2027-01-05", moved).first)
+        assertEquals(listOf("REQUEST" to "\"Sushila Rao\" <sushila.rao@example.com>", "CANCEL" to "bo@example.net"), sent.takeLast(2).map { it.second.calendarMethod to it.second.to })
+        assertNull(store.organisedEvent(eventId)!!.untold)
+    }
+
+    @Test
     fun `one date after a move of the whole that may have gone - it is kept, all said as it is, and everyone asked again (#567)`() {
         val sendId = "maymove-000000-1"
         assertEquals(200, invite(sendId, event = weekly).first)

@@ -210,7 +210,8 @@ class Organised(
         val next = if (unsettled.isNotEmpty()) {
             update(asked, whole.copy(sequence = sequence), kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates).copy(about = day.toString())
         } else {
-            val date = (set ?: whole.on(day).copy(replaces = whole.on(day))).copy(sequence = sequence, answers = if (moved) emptyMap() else answers(guests, whole.on(day).dateKey, was))
+            // A cancelled one is said as the guests have it: moved before, at that time.
+            val date = (set ?: was?.event?.let { whole.on(day, it) } ?: whole.on(day).copy(replaces = whole.on(day))).copy(sequence = sequence, answers = if (moved) emptyMap() else answers(guests, whole.on(day).dateKey, was))
             kept.copy(
                 sequence = sequence,
                 calendar = InviteRequest.request(withDates(whole.copy(answers = answers(guests)), dates, guests), now()),
@@ -496,7 +497,7 @@ class Organised(
         val day = LocalDate.parse(next.about)
         val set = dates(next).first { it.day == next.about }.event
         // Sent as the whole event, a cancelled date is one it no longer has: a REQUEST.
-        return message(asked, set?.let { whole.on(day, it) } ?: whole.on(day), if (set == null) InviteRequest.Kind.DATE_CANCELLED else InviteRequest.Kind.DATE_CHANGED, next.oneDate ?: next.calendar, sendId, retry, cancel = set == null && next.oneDate != null)
+        return message(asked, set?.let { whole.on(day, it) } ?: next.oneDate?.let(Planned::of) ?: whole.on(day), if (set == null) InviteRequest.Kind.DATE_CANCELLED else InviteRequest.Kind.DATE_CHANGED, next.oneDate ?: next.calendar, sendId, retry, cancel = set == null && next.oneDate != null)
     }
 
     private fun addressed(guests: List<Party>): String = guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email }
@@ -647,7 +648,14 @@ class Organised(
             val h = heard(e, guests, r) ?: return Count(true, e)
             val g = guests[h.guest]
             val next = when (h.said) {
-                Said.ANSWER -> if (h.date != null) dated(g, DateAnswer(h.date, h.answer!!.json, r.at, m.id)) else if ((g.at != null && g.at > r.at) || (g.answer == h.answer!!.json && g.message == m.id)) g else g.copy(answer = h.answer.json, at = r.at, message = m.id, dates = g.dates.filter { it.at > r.at })
+                Said.ANSWER -> {
+                    val alone = askedAlone(e)
+                    if (h.date != null) dated(g, DateAnswer(h.date, h.answer!!.json, r.at, m.id), h.date in alone) else {
+                        val all = if ((g.at != null && g.at > r.at) || (g.answer == h.answer!!.json && g.message == m.id)) g else g.copy(answer = h.answer.json, at = r.at, message = m.id, dates = g.dates.filter { it.at > r.at || it.date in alone })
+                        // To a version that had such a date as it is, it answers that date too.
+                        alone.filterValues { it <= r.reply.sequence }.keys.fold(all) { had, date -> dated(had, DateAnswer(date, h.answer!!.json, r.at, m.id), alone = true) }
+                    }
+                }
                 else -> if ((g.delegatedAt != null && g.delegatedAt > r.at) || g.delegate == h.delegate) g else g.copy(delegate = h.delegate, delegatedAt = r.at)
             }
             if (next == g) return Count(true, e, h)
@@ -659,13 +667,20 @@ class Organised(
         }
     }
 
+    /** The dates of [e] its guests were asked for on their own (#567), as replies name them, and the SEQUENCE each was asked at. */
+    private fun askedAlone(e: OrganisedEventNode): Map<String, Long> {
+        val asked = dates(e).filter { it.event != null && it.askedAt != null }.ifEmpty { return emptyMap() }
+        val whole = whole(e) ?: return emptyMap()
+        return asked.associate { whole.on(LocalDate.parse(it.day)).dateKey to it.askedAt!! }
+    }
+
     /**
      * [g] with their answer for one date of a repeating event (#242): the newest for it, unless they have answered for all
-     * of it since. The [MOST_DATES] latest at most.
+     * of it since; [alone], asked for on its own ([askedAlone]), whatever they said of all of it. The [MOST_DATES] latest at most.
      */
-    private fun dated(g: Guest, a: DateAnswer): Guest {
+    private fun dated(g: Guest, a: DateAnswer, alone: Boolean): Guest {
         val was = g.dates.firstOrNull { it.date == a.date }
-        if ((g.at != null && g.at > a.at) || (was != null && (was.at > a.at || was == a))) return g
+        if ((!alone && g.at != null && g.at > a.at) || (was != null && (was.at > a.at || was == a))) return g
         return g.copy(dates = (g.dates.filter { it.date != a.date } + a).sortedByDescending { it.at }.take(MOST_DATES).sortedBy { it.date })
     }
 

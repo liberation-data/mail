@@ -311,7 +311,8 @@ export function NewInvitation() {
   const send = () => {
     if (waiting) return
     setPressed(true)
-    const problems = formProblems(form, own)
+    // One date's guests are the whole event's, not set here: nothing of them is wrong here either.
+    const problems = formProblems(form, day ? [] : own)
     setShown(problems)
     const { emails, bad } = readField(form.guests)
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
