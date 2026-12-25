@@ -238,7 +238,7 @@ class ImapDrafts(
         val hits = f.search(HeaderTerm("Message-ID", bare)).filter { !it.isExpunged }
         f.fetch(hits.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return hits.filter { !it.isSet(Flags.Flag.DELETED) }
-            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(ImapSync.utf8(it)) == bareMessageId(bare) } == true }
+            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(bare) } == true }
     }
 
     private fun live(f: IMAPFolder, m: jakarta.mail.Message): Boolean {
@@ -250,11 +250,10 @@ class ImapDrafts(
     /**
      * Whether [m], at the UID of copy [h], isn't another message: folders made in the same second can share a
      * UIDVALIDITY, so another one chosen as Drafts may have other mail at that UID. One with no Message-ID (adopted) is taken as it.
-     * [h]'s is as Mail wrote it, or as the sync read it, a character for each byte.
      */
     private fun carries(m: jakarta.mail.Message, h: CopyHandle): Boolean {
         val ids = m.getHeader("Message-ID") ?: return true
-        return h.messageId.isBlank() || ids.any { bareMessageId(ImapSync.utf8(it)) == bareMessageId(ImapSync.utf8(h.messageId)) }
+        return h.messageId.isBlank() || ids.any { bareMessageId(it) == bareMessageId(h.messageId) }
     }
 
     private fun bareOf(id: String) = id.trim().removePrefix("<").removeSuffix(">").trim()
