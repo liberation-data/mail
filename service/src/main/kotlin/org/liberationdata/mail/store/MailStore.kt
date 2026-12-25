@@ -2686,6 +2686,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             val bodies = contents.mapNotNull { it.body }
             if (bodies.isNotEmpty()) gom.saveAll(bodies)
             val files = contents.flatMap { it.attachments }
+            settleFiles(contents)
             if (files.isNotEmpty()) gom.saveAll(files)
             if (bodies.isNotEmpty()) exec(
                 "UNWIND \$ids AS id MATCH (m:Message {id: id}) MATCH (b:Body {id: id}) MERGE (m)-[:HAS_BODY]->(b)",
@@ -2707,6 +2708,33 @@ class MailStore(private val file: Path) : AutoCloseable {
             val threads = contents.map { it.threadId }.toSet()
             if (tell) refreshThreads(threads, Changes.Kind.CONTENT) else refresh(threads)
         }
+    }
+
+    /**
+     * A Microsoft message's files as they were stored, before [contents], read again, take their places: Outlook can remove
+     * one from a message whose id stays, and those after it move up (#600). What was fetched for a file isn't kept
+     * for another that has its id now, and one no longer in the message goes. No other provider's messages change.
+     */
+    private fun settleFiles(contents: List<Content>) {
+        val changing = contents.filter { Ids.accountOf(it.messageId)?.let(Ids::providerOf) == "microsoft" }
+        if (changing.isEmpty()) return
+        val were = attachmentsOf(changing.map { it.messageId }).values.flatten()
+        val now = changing.flatMap { it.attachments }.associateBy { it.id }
+        val (kept, gone) = were.partition { it.id in now }
+        // One just like one that went may be either.
+        val lost = gone.map { it.says() }.toSet()
+        val others = kept.filter { it.says() != now.getValue(it.id).says() || it.says() in lost }
+        if (others.isNotEmpty()) exec(
+            "UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.localPath = null, a.fetchedAt = null, a.thumbPath = null, a.noThumb = null, a.failed = null, a.replyRead = null",
+            mapOf("ids" to others.map { it.id }),
+        )
+        if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone.map { it.id }))
+    }
+
+    /** This message has changed at its provider: read again, what is stored of it kept until then. */
+    fun readAgain(id: String): Unit = transaction {
+        exec("MATCH (m:Message {id: \$id}) WHERE m.bodyFetched = true SET m.bodyFetched = null", mapOf("id" to id))
+        keepReadsOf(threadsOfMessages(listOf(id)))
     }
 
     /** Messages Gmail gives no body for (deleted since, or refused): not asked for again in the background. */

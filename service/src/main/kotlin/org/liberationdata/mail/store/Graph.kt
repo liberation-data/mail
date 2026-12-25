@@ -472,7 +472,10 @@ data class AttachmentNode(
     val replyRead: Boolean? = null,
     /** The span [at] is in, as [MessageNode.timeSpan]. */
     val timeSpan: Long? = at?.let(TimeSpans::of),
-)
+) {
+    /** What a file is told from another by, under the same id. */
+    fun says(): List<Any?> = listOf(name, mimeType, size, contentId)
+}
 
 /**
  * A message's body as text, for search and for a reader with no HTML: the text/plain part, or the words of the HTML.

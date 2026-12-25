@@ -110,6 +110,9 @@ interface ContentSource {
      */
     fun together(ms: List<MessageNode>): ContentSource? = null
 
+    /** Whether a message can have other files later, its id the same: one that no longer has a file is read again. */
+    val filesChange: Boolean get() = false
+
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
 }
@@ -660,15 +663,19 @@ class ContentFetcher(
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
-                writing { store.markFileFailed(a.id) }
+                writing {
+                    store.markFileFailed(a.id)
+                    // Its message has other files now: read again, so those listed are right.
+                    if (source.filesChange) store.readAgain(m.id)
+                }
                 putOff.worked(a.id)
                 return null
             }
             val rel = files.staging().use { staged ->
                 val rel = staged.file(a.id, bytes)
                 writing {
-                    // Its message deleted meanwhile: nothing would know of it.
-                    if (store.attachment(a.id) == null) null else rel.also { staged.keep { store.setFile(a.id, it, clock()) } }
+                    // Its message deleted meanwhile, or read again with another file here (#600): nothing would know of it.
+                    if (store.attachment(a.id)?.says() != current.says()) null else rel.also { staged.keep { store.setFile(a.id, it, clock()) } }
                 }
             }
             // Once it is kept: fetched and not kept, for want of room say, they would all be fetched again each minute.

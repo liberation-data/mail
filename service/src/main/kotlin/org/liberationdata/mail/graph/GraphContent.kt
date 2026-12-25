@@ -8,6 +8,7 @@ import org.liberationdata.mail.gmail.Mime
 import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.gmail.MimeParts
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentSource
 import java.io.ByteArrayInputStream
@@ -25,10 +26,13 @@ import java.util.Properties
  *   message or a signature in it, nor a draft (Compose goes by all its words), nor when anything about it is in doubt.
  *
  * [held]: the files stored of a message already, by its node id. Read again (its HTML gone from the disk), each file is
- * under the part it had, whichever way it is read then, so none is listed twice or takes another's place.
+ * under the part it had, whichever way it is read then, so none is listed twice. Read whole, one may be under another's
+ * part, as one before it was removed: what was fetched under that isn't taken for its ([MailStore.saveContent], #600).
  */
 class GraphContent(private val graph: GraphClient, private val held: (String) -> List<AttachmentNode> = { emptyList() }) : ContentSource {
     private val session = Session.getInstance(Properties())
+
+    override val filesChange get() = true
 
     override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
         val before = held(m.id)

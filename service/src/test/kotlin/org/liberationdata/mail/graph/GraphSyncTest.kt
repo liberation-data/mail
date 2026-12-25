@@ -727,6 +727,36 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a message read again after a file was removed has the files it has now, each opening as itself (#600)`() {
+        val nameless = { fill: Char -> part("Content-Type: image/png\r\nContent-Disposition: attachment", 900 + (fill - 'a') * 10, fill) }
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val parts = listOf(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'), nameless('c'), nameless('d'))
+        ms.deliver(msg("m1").copy(mime = mixed(html, *parts.toTypedArray()), hasAttachments = true))
+        sync()
+        val id = Ids.message(acct, "m1")
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed() = store.attachmentsOf(listOf(id))[id].orEmpty()
+            fun opened() = listed().map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf<Char?>('a', 'b', 'c', 'd'), opened())
+            // Removed in Outlook, and the message read again.
+            ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, *parts.drop(1).toTypedArray()))
+            store.forgetHtml(listOf(id))
+            content.bodiesNow(listOf(id))
+            assertEquals(3, listed().size)
+            assertEquals(listOf<Char?>('b', 'c', 'd'), opened())
+            // One removed before the others were fetched: the first that isn't there has the message read again.
+            listed().forEach { store.forgetFile(it.id) }
+            ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, parts[1], parts[3]))
+            assertEquals(null, content.fileNow(listed()[1].id))
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf<Char?>('b', 'd'), opened())
+        }
+    }
+
+    @Test
     fun `a message read again is read the way it was, its files where they were (#240)`() {
         ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b')), hasAttachments = true))
         sync()
