@@ -158,7 +158,7 @@ class ImapDrafts(
         connection.folder(folder()) { f ->
             if (f.uidValidity != validity) return@folder null
             val m = f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } ?: return@folder null
-            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(it) }
+            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(ImapSync.utf8(it)) }
         }
     }
 
@@ -238,7 +238,7 @@ class ImapDrafts(
         val hits = f.search(HeaderTerm("Message-ID", bare)).filter { !it.isExpunged }
         f.fetch(hits.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return hits.filter { !it.isSet(Flags.Flag.DELETED) }
-            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(bare) } == true }
+            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(ImapSync.utf8(it)) == bareMessageId(bare) } == true }
     }
 
     private fun live(f: IMAPFolder, m: jakarta.mail.Message): Boolean {
@@ -253,7 +253,7 @@ class ImapDrafts(
      */
     private fun carries(m: jakarta.mail.Message, h: CopyHandle): Boolean {
         val ids = m.getHeader("Message-ID") ?: return true
-        return h.messageId.isBlank() || ids.any { bareMessageId(it) == bareMessageId(h.messageId) }
+        return h.messageId.isBlank() || ids.any { bareMessageId(ImapSync.utf8(it)) == bareMessageId(h.messageId) }
     }
 
     private fun bareOf(id: String) = id.trim().removePrefix("<").removeSuffix(">").trim()

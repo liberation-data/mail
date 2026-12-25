@@ -970,6 +970,41 @@ class ImapOutboxTest {
         val got = green.managers.userManager.getUser("tess@xn--exmple-cua.org")!!.let { hosts.getInbox(it).messages.single().mimeMessage }
         assertContains(got.getHeader("To", null), "<tess@xn--exmple-cua.org>")
         assertContains(String(java.io.ByteArrayOutputStream().also { sent().single().mimeMessage.writeTo(it) }.toByteArray()), "<tess@exämple.org>")
+        // Read back so too: a reply to all of it goes there again.
+        assertEquals(listOf("tess@exämple.org"), store.threads(acct, Place.SENT, 10, null).single().let { store.messagesOf(listOf(it.id)) }.single().toEmails)
+    }
+
+    @Test
+    fun `an account whose domain has letters outside ASCII sends as DNS has it, and finds what it sent (#595)`() {
+        folder("Sent")
+        val (port, _) = smtpServer(afterData = "250 ok")
+        val own = Ids.account("ada@exämple.org", "imap")
+        val out = ImapOutbox(connection(settings.copy(smtpPort = port)), store, own, log = {}, sentChecks = listOf(Duration.ofMillis(50)))
+        val id = out.send(own, hello())
+        assertEquals("MAIL FROM:<ada@xn--exmple-cua.org>", senders.single())
+        assertEquals("<send-id-0123456789.mail@xn--exmple-cua.org>", sent().single().mimeMessage.getHeader("Message-ID").single())
+        assertEquals(id, out.findSent(own, "send-id-0123456789"))
+        // The envelope has the account's own address, whatever From says.
+        val zoe = Ids.account("zoë@example.org", "imap")
+        val e = assertFailsWith<SendRefusedException> { ImapOutbox(connection(settings.copy(smtpPort = port)), store, zoe, log = {}).send(zoe, hello().copy(fromAddress = "shop@example.net")) }
+        assertContains(e.message!!, "zoë@example.org")
+        assertEquals(1, senders.size)
+    }
+
+    @Test
+    fun `one address typed in two forms is asked for once, and one turned down is named as typed (#595)`() {
+        val (port, _) = smtpServer(afterData = "250 ok")
+        outbox(connection(settings.copy(smtpPort = port))).send(acct, hello().copy(to = "info@exämple.org", bcc = "info@xn--exmple-cua.org"))
+        assertEquals(listOf("info@xn--exmple-cua.org"), askedFor.toList())
+        val (no, _) = smtpServer(afterData = "250 ok", rcpt = "550 no such user")
+        val e = assertFailsWith<SendRefusedException> { outbox(connection(settings.copy(smtpPort = no))).send(acct, hello().copy(to = "info@exämple.org", sendId = "send-id-1111111111")) }
+        assertContains(e.message!!, "info@exämple.org")
+    }
+
+    @Test
+    fun `a header's UTF-8 is read as that, and any other as it was (#595)`() {
+        for (s in listOf("Tess <tess@example.com>", "田中@example.net", "zoë@exämple.org")) assertEquals(s, ImapSync.utf8(String(s.toByteArray(), Charsets.ISO_8859_1)))
+        for (s in listOf("Zoë", "田中@example.net")) assertEquals(s, ImapSync.utf8(s))
     }
 
     @Test

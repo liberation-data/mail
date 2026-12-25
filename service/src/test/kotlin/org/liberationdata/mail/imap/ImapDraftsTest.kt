@@ -376,6 +376,17 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere to addresses with letters outside ASCII is read as it says (#595)`() {
+        val m = MimeMessage(Session.getInstance(Properties()), ("From: $email\r\nTo: zoë@example.org\r\nBcc: 田中@example.net\r\nSubject: Plans\r\n" +
+            "Message-ID: <phone-utf8@exämple.org>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream())
+        folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+        sync()
+        val got = store.threads(acct, Place.DRAFTS, 10, null).single().let { store.messagesOf(listOf(it.id)) }.single()
+        assertEquals(listOf("zoë@example.org"), got.toEmails)
+        assertEquals(listOf(Address("田中@example.net", null)), uploader().bccOf(got))
+    }
+
+    @Test
     fun `a draft made elsewhere with a Bcc is read from the server as the page asks, and adopted by one still holding it, its copy keeping it (#254)`() {
         elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "The Boss <boss@example.com>, ana@example.com")
         sync()

@@ -24,6 +24,7 @@ import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
+import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.concurrent.withLock
 
@@ -264,7 +265,7 @@ class ImapSync(
                 val flags = m.flags
                 if (flags.contains(Flags.Flag.DELETED)) return@mapNotNull null
                 val id = ImapFolders.providerId(role, uidValidity, uid)
-                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it) } }.toMap()
+                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to utf8(unfold(it)) } }.toMap()
                 GmailMessage(
                     id = id,
                     threadId = id,
@@ -276,6 +277,15 @@ class ImapSync(
                     headers = headers,
                 )
             }
+        }
+
+        /**
+         * A header as Angus reads it, a character for each byte, with its UTF-8 read where it is that (RFC 6532: an address
+         * with letters outside ASCII, #595); any other as it is.
+         */
+        fun utf8(value: String): String {
+            if (value.all { it.code < 128 } || value.any { it.code > 255 }) return value
+            return runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(value.toByteArray(Charsets.ISO_8859_1))).toString() }.getOrDefault(value)
         }
 
         /** A folded header on one line. */
