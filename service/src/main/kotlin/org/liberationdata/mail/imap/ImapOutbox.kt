@@ -360,15 +360,18 @@ class ImapOutbox(
     }
 
     /** Whether a copy is on its way to Sent, or about to be: the next of several, or that of a message still being sent (#574). */
-    private fun busy() = outcomes.handing(account) > 0 || outcomes.isFiling(account) || filingWaiting?.isAlive == true
+    private fun busy() = outcomes.handing(account) > 0 || filing()
+
+    private fun filing() = outcomes.isFiling(account) || filingWaiting?.isAlive == true
 
     /**
-     * Waits, [millis] at most, for the copies on their way to Sent, and the messages still being sent, before [ImapConnection.end]: cut off between looking
-     * for it there and putting it there, the copy of a message from an account signed out of would never be made.
+     * Waits, [millis] at most, for the copies on their way to Sent, before [ImapConnection.end]: cut off between looking
+     * for it there and putting it there, the copy of a message from an account signed out of would never be made. [signedOut] of,
+     * the messages still being sent are waited for too (#574); signed in to again they aren't, as their copies are made after a round then ([fileWaiting]).
      */
-    fun finish(millis: Long) {
+    fun finish(millis: Long, signedOut: Boolean = false) {
         val until = System.nanoTime() + millis * 1_000_000
-        while (busy() && System.nanoTime() < until) Thread.sleep(20)
+        while ((if (signedOut) busy() else filing()) && System.nanoTime() < until) Thread.sleep(20)
     }
 
     private fun fileNow(sent: SendNode) {

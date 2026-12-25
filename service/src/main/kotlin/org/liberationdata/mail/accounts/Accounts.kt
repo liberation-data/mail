@@ -167,8 +167,8 @@ class AccountRun(
     private val syncNow: LinkedBlockingQueue<Unit>,
     private val everyMillis: Long,
     private val log: (String) -> Unit,
-    /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made. */
-    private val finish: (millis: Long) -> Unit = {},
+    /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made, those of messages still being sent too when it is [signedOut] of ([ImapOutbox.finish]). */
+    private val finish: (millis: Long, signedOut: Boolean) -> Unit = { _, _ -> },
     /** Before signing out: an IMAP account's copies in Sent left unmade are made, [millis] at most ([ImapOutbox.fileBefore]). */
     internal val fileCopies: (millis: Long) -> Unit = {},
     /** Run then: its connection closed, for good. */
@@ -395,9 +395,10 @@ class AccountRun(
      * answers or the connection closes, what it brings dropped; they are waited for [ENDING] at most, only to be gone.
      * Returns whether they are.
      *
-     * An IMAP account's copies on their way to Sent are made first, if they can be within [wait].
+     * An IMAP account's copies on their way to Sent are made first, if they can be within [wait]; when it is [signedOut] of,
+     * those of messages still being sent too (#574). Signed in to again, a round of the new work makes them.
      */
-    fun stop(wait: Long = 30_000): Boolean {
+    fun stop(wait: Long = 30_000, signedOut: Boolean = false): Boolean {
         stopped = true
         content.close()
         threads.forEach(Thread::interrupt)
@@ -408,7 +409,7 @@ class AccountRun(
         idle?.stop()
         fun waitFor(what: String, millis: Long, block: () -> Unit) =
             Thread({ runCatching(block) }, "$what $email").apply { isDaemon = true; start() }.join(maxOf(1, millis))
-        waitFor("finishing", wait) { finish(wait) }
+        waitFor("finishing", wait) { finish(wait, signedOut) }
         // On a thread of its own: a dead connection can keep it from closing for minutes.
         waitFor("closing", ENDING) { onStop() }
         val end = System.currentTimeMillis() + ENDING
@@ -1745,7 +1746,7 @@ class Accounts(
         val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
-        runs.remove(id)?.stop()
+        runs.remove(id)?.stop(signedOut = true)
         sendersOpened.remove(id)
         // Its work has been told to stop, so it isn't noted again ([learnAliases]).
         forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }

@@ -162,6 +162,51 @@ class SignOutCopiesTest {
         }
     }
 
+    /** A message being sent, by the account's work, to [slowSmtp]: [block] is run once that has it whole. */
+    private fun whileSending(block: (release: CountDownLatch, sending: CompletableFuture<String>) -> Unit) {
+        val taking = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        slowSmtp(taking, release).use { smtp ->
+            signIn(smtp.localPort)
+            val run = accounts.run(acct)!!
+            val request = SendRequest(to = "bo@example.net", subject = "Lunch", text = "Noon?", html = "<p>Noon?</p>", sendId = "sign-out-copy-00000001")
+            val sending = CompletableFuture.supplyAsync { run.outbox.send(acct, request) }
+            try {
+                assertTrue(taking.await(20, TimeUnit.SECONDS))
+                block(release, sending)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun `asked while a message is still being sent, waits for it (#574)`() = whileSending { release, sending ->
+        val asking = CompletableFuture.supplyAsync { ask("POST", "$mine/copies") }
+        Thread.sleep(500)
+        assertTrue(!asking.isDone)
+        release.countDown()
+        val (status, said) = asking.get(20, TimeUnit.SECONDS)
+        assertEquals(200, status)
+        assertTrue(""""sending":0""" in said, said)
+        sending.get(20, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun `signed in to again while a message is still being sent, doesn't wait for it, and the next round makes its copy`() = whileSending { release, sending ->
+        // The message isn't let go until this is over: waited for, it would take the 15 s Mail gives the server to answer.
+        CompletableFuture.supplyAsync { signIn() }.get(10, TimeUnit.SECONDS)
+        assertTrue(!sending.isDone)
+        release.countDown()
+        sending.get(20, TimeUnit.SECONDS)
+        accounts.run(acct)!!.let { run ->
+            run.engine.run()
+            run.afterSync!!.invoke { run.stopped }
+        }
+        assertEquals(listOf("Lunch"), sent())
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
     @Test
     fun `only the Mail app may ask, and of an account there is`() {
         unfiled("sign-out-copy-00000001")
