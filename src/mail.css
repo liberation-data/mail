@@ -2753,12 +2753,18 @@ button.attached-open:focus-visible {
     padding-block-end: var(--desk-space-1);
   }
 
-  /* A card narrower than a button (#626): its words wrap inside it, rather than run past the banner's edge. */
+  /* A card narrower than a button (#626): its words wrap inside it, rather than run past the banner's edge.
+     Desk's Button keeps one line until it decides otherwise (desk#446). */
   .invite-buttons .desk-button,
   .invite-add .desk-button {
     max-inline-size: 100%;
     padding-block: var(--desk-space-1);
     white-space: normal;
+  }
+
+  /* Beside words that wrap, the icon keeps its size. */
+  .invite-add .desk-button-icon {
+    flex: none;
   }
 }
 
