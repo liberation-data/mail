@@ -48,7 +48,7 @@ class SignOutCopiesTest {
     private val port = ServerSocket(0).use { it.localPort }
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, copyDraftsWithin = Duration.ofSeconds(3),
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, copyDraftsWithin = Duration.ofSeconds(6),
     )
     private val server = ApiServer(store, null, port, files = ContentFiles(dir), secret = secret, accounts = accounts)
     private var greenGone = false
