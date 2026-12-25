@@ -314,11 +314,11 @@ function withStarts(old: Thread, earlier: Thread): Thread {
   return { ...old, messages: old.messages.map(m => (m.first === undefined ? { ...m, first: starts.get(m.id) } : m)) }
 }
 
-/** Bodies (and the files of each message) come for a thread's messages: not a step. One that couldn't be fetched again takes none away (#600). */
+/** Bodies (and the files of each message) come for a thread's messages: not a step. */
 export function setBodies(threadId: string, bodies: ReadonlyMap<string, Partial<Message>>) {
   const t = threadById(threadId)
   if (!t) return
-  const messages = t.messages.map(m => (bodies.has(m.id) && !(m.loaded && bodies.get(m.id)!.loaded === false) ? { ...m, ...bodies.get(m.id) } : m))
+  const messages = t.messages.map(m => (bodies.has(m.id) ? { ...m, ...bodies.get(m.id) } : m))
   set({ ...state, threads: state.threads.map(x => (x.id === threadId ? { ...x, messages } : x)) })
 }
 

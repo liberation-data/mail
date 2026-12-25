@@ -515,33 +515,6 @@ class ApiServerTest {
     }
 
     @Test
-    fun `a Microsoft message's file is never shown from what was kept of another that had its id (#600)`() {
-        // Any other provider's never change.
-        assertEquals("private, max-age=86400", raw("/api/attachments/${enc("${Ids.message(acct, "m2")}:a:4")}/thumb").headers().firstValue("Cache-Control").get())
-        store.removeAccount(acct)
-        val ms = "microsoft:me@example.com"
-        store.saveAccount(AccountNode(id = ms, provider = "microsoft", email = "me@example.com", phase = "ready"))
-        store.saveFetched(ms, listOf(Mapping.parse(ms, GmailMessage("g1", "g1", listOf("INBOX"), "s", 9000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "subject" to "Plans")))))
-        val (m, id) = Ids.message(ms, "g1").let { it to "$it:a:2" }
-        fun save(name: String, pages: Int, fetchedAt: Long = 1) = store.saveContent(listOf(MailStore.Content(m, Ids.thread(ms, "g1"), null, listOf(
-            AttachmentNode(id, m, ms, Ids.thread(ms, "g1"), 9000, "2", null, name, "application/pdf", 3, inline = false, listed = true,
-                localPath = files.saveFile(id, Samples.pdf(pages = pages)), fetchedAt = fetchedAt, thumbPath = files.saveThumb(id, Samples.picture(10, 10))),
-        ))))
-        save("a.pdf", 2)
-        for (what in listOf("content", "thumb", "pages/1", "pages/1")) {
-            val r = raw("/api/attachments/${enc(id)}/$what")
-            assertEquals(200 to "private, no-cache", r.statusCode() to r.headers().firstValue("Cache-Control").get(), what)
-        }
-        save("b.pdf", 1)
-        assertEquals(404, raw("/api/attachments/${enc(id)}/pages/1").statusCode())
-        // One just like it, fetched later.
-        save("b.pdf", 2, fetchedAt = 2)
-        assertEquals(200, raw("/api/attachments/${enc(id)}/pages/1").statusCode())
-        save("b.pdf", 1, fetchedAt = 3)
-        assertEquals(404, raw("/api/attachments/${enc(id)}/pages/1").statusCode())
-    }
-
-    @Test
     fun `Quick Look's pages of a PDF, and nothing for what isn't one`() {
         val m2 = Ids.message(acct, "m2")
         assertEquals(200 to mapOf<String, Any?>("count" to 2, "of" to 2), get("/api/attachments/${enc("$m2:a:5")}/pages"))

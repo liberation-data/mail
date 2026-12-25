@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addPeople, ME } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { isDomainIcon, SOURCE, toAttachment, toThreads } from './source'
+import { isDomainIcon, SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -128,12 +128,6 @@ describe('files, places and bodies from the service', () => {
       [undefined, false],
       [undefined, false],
     ])
-    // A Microsoft message's file has another address once another has its id (#600): a page shows a picture it has by that alone.
-    const ms = (name: string) => toAttachment({ id: 'microsoft:me@example.com:m:1:a:1', name, mimeType: 'image/png', size: 900, inline: false, local: true, thumb: true, kind: 'photo' })
-    expect(ms('a.png')).toEqual(ms('a.png'))
-    expect(ms('a.png').url).toMatch(/^\/api\/attachments\/microsoft%3Ame%40example.com%3Am%3A1%3Aa%3A1\/content\?f=/)
-    expect(ms('b.png').url).not.toBe(ms('a.png').url)
-    expect(ms('b.png').thumbUrl).not.toBe(ms('a.png').thumbUrl)
     // The kind is the service's alone (its FileKind, tested there): never the app's own reading of the type or name.
     // One the app doesn't know, or none (a service from before), is a file: Save… and Open, nothing drawn.
     const said = [
@@ -1195,53 +1189,6 @@ describe('the service, live', () => {
     content()
     await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toHaveLength(2))
     expect(asked.filter(u => u.endsWith('/bodies'))).toHaveLength(2)
-    stop()
-  })
-
-  it('a Microsoft message whose files moved has its HTML asked for again, its pictures being by their ids (#600)', async () => {
-    const id = 'microsoft:me@example.com:m:1'
-    const file = (part: string, name: string) => ({ id: `${id}:a:${part}`, name, mimeType: 'application/pdf', size: 900, inline: false, local: true, thumb: false, kind: 'pdf' })
-    let files = [file('1', 'a.pdf'), file('2', 'b.pdf')]
-    let picture = '0.1'
-    let small = [{ ...file('0.2', 'logo.png'), mimeType: 'image/png', inline: true, kind: 'photo' }]
-    let fetched = true
-    const one = () => ({ ...page([], null), threads: [thread({ id: 'ms1', messages: [{ ...thread({}).messages![0]!, id, attachments: files }] })] })
-    const { f, asked } = fakeFetch({
-      '/api/threads?ids=': one,
-      '/api/threads?place=': one,
-      '/api/threads/ms1/bodies': () => ({ thread: 'ms1', messages: [fetched ? { id, text: 'Hi', html: `<img src="/api/attachments/${picture}/content">`, remoteImages: false, fetched, pictures: small } : { id, text: null, html: null, remoteImages: false, fetched }] }),
-    })
-    await source.loadFromService(f)
-    const listeners: Record<string, (e: unknown) => void> = {}
-    const stop = source.connectEvents(f, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }) as unknown as EventSource)
-    await source.loadBodies('ms1', f)
-    const content = () => listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['ms1'] }) })
-    const bodies = () => asked.filter(u => u.endsWith('/bodies')).length
-    files = [file('1', 'b.pdf')]
-    picture = '1'
-    content()
-    await vi.waitFor(() => expect(store.threadById('ms1')!.messages[0]!.html).toContain('/attachments/1/content'))
-    expect(bodies()).toBe(2)
-    // The same files: not again.
-    content()
-    await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toHaveLength(2))
-    await source.loadBodies('ms1', f)
-    expect(bodies()).toBe(2)
-    // Moved again, and the service can't fetch it now: what is here stays, a refresh later too, and it is asked for again.
-    files = [file('2', 'b.pdf')]
-    fetched = false
-    small = []
-    content()
-    await vi.waitFor(() => expect(bodies()).toBe(3))
-    await source.refreshThreads(['ms1'], f)
-    expect(store.threadById('ms1')!.messages[0]).toMatchObject({ body: 'Hi', loaded: true, pictures: [{ name: 'logo.png' }] })
-    expect(store.threadById('ms1')!.messages[0]!.html).toContain('/attachments/1/content')
-    // Its small picture gone: a forward offers none, as another file may have its id.
-    fetched = true
-    await source.loadBodies('ms1', f)
-    expect(store.threadById('ms1')!.messages[0]!.pictures).toBeUndefined()
-    await source.loadBodies('ms1', f)
-    expect(bodies()).toBe(4)
     stop()
   })
 

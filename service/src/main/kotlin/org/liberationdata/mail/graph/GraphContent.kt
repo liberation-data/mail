@@ -26,8 +26,8 @@ import java.util.Properties
  *   message or a signature in it, nor a draft (Compose goes by all its words), nor when anything about it is in doubt.
  *
  * [held]: the files stored of a message already, by its node id. Read again (its HTML gone from the disk), each file is
- * under the part it had, whichever way it is read then, so none is listed twice. Read whole, one may be under another's
- * part, as one before it was removed: what was fetched under that isn't taken for its ([MailStore.saveContent], #600).
+ * under the part it had, whichever way it is read then, so none is listed twice. Read whole, one may be
+ * under another part, as one before it was removed: [MailStore.saveContent] knows it all the same (#600).
  */
 class GraphContent(private val graph: GraphClient, private val held: (String) -> List<AttachmentNode> = { emptyList() }) : ContentSource {
     private val session = Session.getInstance(Properties())

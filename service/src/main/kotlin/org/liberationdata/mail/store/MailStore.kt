@@ -15,6 +15,7 @@ import java.nio.file.Path
 import java.util.Collections
 import java.util.EnumMap
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -2680,13 +2681,13 @@ class MailStore(private val file: Path) : AutoCloseable {
      * attachment saved again keeps the file already fetched for it. With [tell] false the caller publishes their threads
      * ([Changes.Kind.CONTENT]), a batch's together.
      */
-    fun saveContent(contents: List<Content>, tell: Boolean = true) {
-        if (contents.isEmpty()) return
-        transaction {
+    fun saveContent(read: List<Content>, tell: Boolean = true): List<Content> {
+        if (read.isEmpty()) return read
+        return transaction {
+            val contents = withKeptFiles(read)
             val bodies = contents.mapNotNull { it.body }
             if (bodies.isNotEmpty()) gom.saveAll(bodies)
             val files = contents.flatMap { it.attachments }
-            settleFiles(contents)
             if (files.isNotEmpty()) gom.saveAll(files)
             if (bodies.isNotEmpty()) exec(
                 "UNWIND \$ids AS id MATCH (m:Message {id: id}) MATCH (b:Body {id: id}) MERGE (m)-[:HAS_BODY]->(b)",
@@ -2707,29 +2708,33 @@ class MailStore(private val file: Path) : AutoCloseable {
             )
             val threads = contents.map { it.threadId }.toSet()
             if (tell) refreshThreads(threads, Changes.Kind.CONTENT) else refresh(threads)
+            contents
         }
     }
 
     /**
-     * A Microsoft message's files as they were stored, before [contents], read again, take their places: Outlook can remove
-     * one from a message whose id stays, and those after it move up (#600). What was fetched for a file isn't kept
-     * for another that has its id now, and one no longer in the message goes. No other provider's messages change.
+     * [read], each file of a Microsoft message read again under the id it has: Outlook can remove or add one, the message's
+     * id staying, and those after it move to other parts (#600). A new one has an id no file had, since all that is kept of a
+     * file, here and in the window, is by its id. One no longer in the message goes. No other provider's messages change.
      */
-    private fun settleFiles(contents: List<Content>) {
-        val changing = contents.filter { Ids.accountOf(it.messageId)?.let(Ids::providerOf) == "microsoft" }
-        if (changing.isEmpty()) return
-        val were = attachmentsOf(changing.map { it.messageId }).values.flatten()
-        val now = changing.flatMap { it.attachments }.associateBy { it.id }
-        val (kept, gone) = were.partition { it.id in now }
-        // One just like one that went, or moved, may be either.
-        val lost = were.filter { it.says() != now[it.id]?.says() }.map { it.says() }.toSet()
-        val others = kept.filter { it.says() in lost }
-        if (others.isNotEmpty()) exec(
-            "UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.localPath = null, a.fetchedAt = null, a.thumbPath = null, a.noThumb = null, a.failed = null, a.replyRead = null, a.contentId = null",
-            mapOf("ids" to others.map { it.id }),
-        )
-        if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone.map { it.id }))
+    private fun withKeptFiles(read: List<Content>): List<Content> {
+        val held = attachmentsOf(read.map { it.messageId }.filter { Ids.accountOf(it)?.let(Ids::providerOf) == "microsoft" })
+        if (held.isEmpty()) return read
+        val kept = read.map { c ->
+            val were = held[c.messageId]?.groupBy(::known) ?: return@map c
+            val now = c.attachments.groupBy(::known)
+            // Those just alike by their order, while there are as many: with one gone, which it was can't be told.
+            val ids = now.flatMap { (k, files) -> files.zip(were[k].orEmpty().takeIf { it.size == files.size }.orEmpty()) { f, was -> f.id to was.id } }.toMap()
+            c.copy(attachments = c.attachments.map { it.copy(id = ids[it.id] ?: "${it.id}~${UUID.randomUUID()}") })
+        }
+        val here = kept.flatMap { it.attachments }.mapTo(HashSet()) { it.id }
+        val gone = held.values.flatten().map { it.id }.filter { it !in here }
+        if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone))
+        return kept
     }
+
+    /** What a file of a message is known by when the message is read again. */
+    private fun known(a: AttachmentNode): List<Any?> = listOf(a.name, a.mimeType, a.size, a.contentId)
 
     /** This message has changed at its provider: read again, what is stored of it kept until then. */
     fun readAgain(id: String): Unit = transaction {

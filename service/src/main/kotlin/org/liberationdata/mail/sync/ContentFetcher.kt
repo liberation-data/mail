@@ -545,10 +545,11 @@ class ContentFetcher(
                 // Its conversation may have been split, or joined, meanwhile.
                 val thread = store.messages(listOf(m.id)).firstOrNull()?.threadId ?: return@writing
                 val c = if (thread == made.threadId) made else made.copy(threadId = thread, body = made.body?.copy(threadId = thread), attachments = made.attachments.map { it.copy(threadId = thread) })
-                staged.keep { store.saveContent(listOf(c), tell = false) }
+                var kept = c
+                staged.keep { kept = store.saveContent(listOf(c), tell = false).single() }
                 changed += thread
                 index?.index(listOfNotNull(c.body))
-                index?.indexFiles(fileDocs(c))
+                index?.indexFiles(fileDocs(kept))
             }
         }
     }
@@ -664,8 +665,7 @@ class ContentFetcher(
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
                 writing {
-                    // Not another that has its place by now.
-                    if (store.attachment(a.id)?.says() == current.says()) store.markFileFailed(a.id)
+                    store.markFileFailed(a.id)
                     // Its message has other files now: read again, so those listed are right.
                     if (source.filesChange) store.readAgain(m.id)
                 }
@@ -675,8 +675,8 @@ class ContentFetcher(
             val rel = files.staging().use { staged ->
                 val rel = staged.file(a.id, bytes)
                 writing {
-                    // Its message deleted meanwhile, or read again with another file here (#600): nothing would know of it.
-                    if (store.attachment(a.id)?.says() != current.says()) null else rel.also { staged.keep { store.setFile(a.id, it, clock()) } }
+                    // Its message deleted meanwhile: nothing would know of it.
+                    if (store.attachment(a.id) == null) null else rel.also { staged.keep { store.setFile(a.id, it, clock()) } }
                 }
             }
             // Once it is kept: fetched and not kept, for want of room say, they would all be fetched again each minute.

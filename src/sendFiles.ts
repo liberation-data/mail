@@ -565,7 +565,7 @@ function receivedShown(target: EventTarget | null): string | null {
   // By name: one in a message's frame is of another window's class.
   const img = target as HTMLImageElement | null
   if (img?.nodeName !== 'IMG' || img.closest('.compose')) return null
-  const id = /^\/api\/attachments\/([^/]+)\/(?:content|thumb)(?:\?.*)?$/.exec(img.getAttribute('src') ?? '')?.[1]
+  const id = /^\/api\/attachments\/([^/]+)\/(?:content|thumb)$/.exec(img.getAttribute('src') ?? '')?.[1]
   return id ? decoded(id) : null
 }
 
