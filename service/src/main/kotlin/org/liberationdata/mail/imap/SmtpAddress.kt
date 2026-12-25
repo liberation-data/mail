@@ -11,10 +11,16 @@ internal object SmtpAddress {
      * another domain. Such a one stays as it is, and so does all of an address with other letters before its @, which
      * has no form in ASCII.
      */
-    fun of(email: String): String {
+    fun of(email: String): String = if (needsUtf8(email.substringBeforeLast('@'))) email else compared(email)
+
+    /**
+     * [email] to compare: with its domain as DNS has it, whatever is before the @, as the same mailbox may be written
+     * either way (#603). For no server: [of] says what one is given.
+     */
+    fun compared(email: String): String {
         val local = email.substringBeforeLast('@')
         val domain = email.substringAfterLast('@')
-        if (needsUtf8(local) || !needsUtf8(domain)) return email
+        if ('@' !in email || !needsUtf8(domain)) return email
         val ascii = runCatching { IDN.toASCII(domain, IDN.USE_STD3_ASCII_RULES) }.getOrNull() ?: return email
         val same = IDN.toUnicode(ascii) == Normalizer.normalize(domain, Normalizer.Form.NFC).lowercase()
         return if (same) "$local@$ascii" else email

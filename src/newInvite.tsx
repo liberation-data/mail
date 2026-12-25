@@ -91,7 +91,7 @@ export const MAX_GUESTS = 100
 export const NO_GUESTS = 'Add someone to invite.'
 export const tooManyWords = (guests: number): string => `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out ${guests - MAX_GUESTS}.`
 
-/** An address to compare, as the service compares them (Invites.normal): lower case; at Gmail, dots and a +tag before the @ ignored. */
+/** An address to compare, as the service compares them (Invites.normal), which also takes a domain written with its letters and as DNS has it for one: lower case; at Gmail, dots and a +tag before the @ ignored. */
 export function sameAddress(email: string): string {
   const e = email.trim().toLowerCase()
   const at = e.lastIndexOf('@')

@@ -22,6 +22,13 @@ class SmtpAddressTest {
     }
 
     @Test
+    fun `compared, a domain is as DNS has it whatever is before the @ (#603)`() {
+        for (a in listOf("info@exämple.org", "info@xn--exmple-cua.org")) assertEquals("info@xn--exmple-cua.org", SmtpAddress.compared(a))
+        for (a in listOf("zoë@exämple.org", "zoë@xn--exmple-cua.org")) assertEquals("zoë@xn--exmple-cua.org", SmtpAddress.compared(a))
+        for (a in listOf("tess@example.com", "info@straße.de", "exämple", "")) assertEquals(a, SmtpAddress.compared(a))
+    }
+
+    @Test
     fun `half a letter or a control character can't go`() {
         assertTrue(SmtpAddress.whole("田中@example.net"))
         for (bad in listOf("\u0001tess@example.com", "te\u0085ss@example.com", "te\uD83Dss@example.com")) assertFalse(SmtpAddress.whole(bad))

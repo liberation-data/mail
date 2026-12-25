@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.addressed
+import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.EventTryNode
@@ -167,12 +168,15 @@ class Organised(
      */
     fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Plan {
         if (asked.change?.date != null) return planDate(asked, asked.change, e)
-        val planned = planned(asked, e, account, organizerName, own)
+        val typed = planned(asked, e, account, organizerName, own)
+        // One typed both ways, with the letters of their domain and as DNS has it, is one guest (#603).
+        val planned = typed.copy(guests = typed.guests.distinctBy { SmtpAddress.compared(it.email) })
         val id = OrganisedEventNode.idOf(account, planned.uid)
         val kept = asked.change?.let { changing(asked, it) } ?: store.organisedEvent(id)?.also { stillAsked(it, asked, null) }
         val tries = store.eventTries(id)
-        // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone.
-        val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
+        // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone. Their domains as
+        // written, and one typed both ways twice, as an older Mail's tries have them: another way would send one of those again (#603).
+        val guests = typed.guests.map { listOf(Invites.typed(it.email), it.name) }.sortedBy { it.first() }
         val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
         again(asked, planned, tries, said)?.let { return it }
         // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
@@ -402,8 +406,8 @@ class Organised(
     /** The dates of [e] changed or cancelled on their own (#567), in order. */
     fun dates(e: OrganisedEventNode): List<OneDate> = e.dates?.let { d -> runCatching { JSON.readValue<List<OneDate>>(d) }.getOrNull() }.orEmpty()
 
-    /** The meeting [e] is, its own dates left out ([withDates]); null when it can't be read. */
-    private fun whole(e: OrganisedEventNode): Planned? = Planned.of(e.calendar)
+    /** The meeting [e] is, its own dates left out ([withDates]) and each guest once, as [guests] has them; null when it can't be read. */
+    private fun whole(e: OrganisedEventNode): Planned? = Planned.of(e.calendar)?.let { p -> p.copy(guests = p.guests.distinctBy { SmtpAddress.compared(it.email) }) }
 
     /** [p], a repeating meeting, with [dates] changed or cancelled on their own, and what [guests] have answered for each. */
     private fun withDates(p: Planned, dates: List<OneDate>, guests: List<Guest> = emptyList()): Planned = if (dates.isEmpty() || p.repeat == null) p else p.copy(
@@ -578,7 +582,12 @@ class Organised(
         )
     }
 
+    /** [e]'s guests. One an older Mail kept twice, their domain written both ways, is one, as they answered last (#603). */
     fun guests(e: OrganisedEventNode): List<Guest> = runCatching { JSON.readValue<List<Guest>>(e.guests) }.getOrDefault(emptyList())
+        .groupingBy { SmtpAddress.compared(it.email) }.reduce { _, a, b -> if (answeredAt(b) > answeredAt(a)) b.copy(email = a.email, name = a.name ?: b.name) else a }.values.toList()
+
+    /** When [g] last answered, for all of it or one date; 0: not yet. */
+    private fun answeredAt(g: Guest): Long = maxOf(g.at ?: 0, g.dates.maxOfOrNull { it.at } ?: 0)
 
     /** A message's reply: its answers ([ReplyCalendar.read]), the address it came from, and its time; or null for none. */
     private data class SeenReply(val replies: List<ReplyCalendar>, val from: String?, val at: Long)

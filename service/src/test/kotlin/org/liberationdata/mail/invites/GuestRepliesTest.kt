@@ -172,6 +172,20 @@ class GuestRepliesTest {
     }
 
     @Test
+    fun `a guest whose domain has letters outside ASCII is known by it as DNS has it, and the other way round (#603)`() {
+        val both = listOf("info@exämple.org", "info@xn--exmple-cua.org")
+        for ((i, invited) in both.withIndex()) {
+            val acct = account(listOf("gmail", "imap")[i])
+            event(acct, json.writeValueAsString(listOf(Guest(invited, null), Guest("bo@example.net", null))))
+            val answers = both[1 - i]
+            stored(acct, "r1", sentAt + 60_000, answers, reply(attendee(answers, "ACCEPTED")))
+            Organised(store, { null }).countReplies(acct, ::onDisk)
+            assertEquals(listOf("accepted", null), answers(acct), invited)
+            assertEquals(invited, guests(acct).first().email, "as invited")
+        }
+    }
+
+    @Test
     fun `an answer counted in the background tells the window which event, so a banner already shown learns of it`() {
         val acct = account()
         event(acct)

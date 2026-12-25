@@ -21,6 +21,7 @@ import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
+import org.liberationdata.mail.invites.Guest
 import org.liberationdata.mail.invites.GuestJson
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
@@ -855,6 +856,63 @@ class ApiOrganisedTest {
         assertEquals("\"Bo\" <bo@example.net>, sushila.rao@example.com", request.to)
         val invite = assertNotNull(Invitation.read(request.calendar!!.toByteArray(), ZoneId.of("UTC")))
         assertEquals(listOf("ada.lovelace@example.org", "bo@example.net", "sushila.rao@example.com"), invite.attendees.map { it.party.email })
+    }
+
+    @Test
+    fun `a guest typed both with the letters of their domain and as DNS has it is invited once, their answer kept by a change (#603)`() {
+        val sendId = "letters-000000-1"
+        val both = "info@exämple.org, info@xn--exmple-cua.org, bo@example.net"
+        assertEquals(200, invite(sendId, to = both).first)
+        assertEquals("info@exämple.org, bo@example.net", sent.single().second.to)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        message("r1", 2_000_000_100_000, "info@xn--exmple-cua.org", reply("$sendId@example.org", "info@xn--exmple-cua.org" to "ACCEPTED"))
+        waitFor { answersOf(eventId).first().second == "accepted" }
+        assertEquals(200, change("letters-000000-2", eventId, 0, both, meeting.replace("Room 4", "Room 5")).first)
+        assertEquals(listOf("info@exämple.org" to "accepted", "bo@example.net" to null), answersOf(eventId))
+        assertEquals(2, sent.size, "nobody is told they are off it")
+    }
+
+    @Test
+    fun `an invitation to a domain with letters, tried by a Mail from before they were compared as DNS has them - asked again it is that one still (#603)`() {
+        val organised = Organised(store, { null })
+        fun asked() = organised.plan(SendRequest(to = "info@exämple.org, bo@example.net", subject = "", text = "", html = "", sendId = "letters-000001-1"), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        // As an older Mail kept it: the guests by their addresses as typed.
+        val before = asked().attempt.let { it.copy(said = it.said.replace("xn--exmple-cua", "exämple")) }
+        store.saveEventTry(before)
+        assertEquals(before to false, asked().let { it.attempt to it.fresh })
+    }
+
+    @Test
+    fun `a guest typed both ways to a Mail from before those were one - its try asked again is that one still (#603)`() {
+        val organised = Organised(store, { null })
+        fun asked() = organised.plan(SendRequest(to = "info@exämple.org, info@xn--exmple-cua.org, bo@example.net", subject = "", text = "", html = "", sendId = "letters-000003-1"), NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "Australia/Sydney"), acct, null, emptySet())
+        // As an older Mail kept it: each way a guest of its own.
+        val before = asked().attempt.let { it.copy(said = it.said.replace(Regex(""""to":\[.*?]],"""), """"to":[["bo@example.net",null],["info@exämple.org",null],["info@xn--exmple-cua.org",null]],""")) }
+        store.saveEventTry(before)
+        assertEquals(before to false, asked().let { it.attempt to it.fresh })
+        assertEquals("info@exämple.org, bo@example.net", asked().send.to)
+    }
+
+    @Test
+    fun `an event an older Mail kept with a guest typed both ways - they are one, their last answer kept by any change (#603)`() {
+        val both = listOf("info@exämple.org", "info@xn--exmple-cua.org")
+        for ((i, typed) in listOf(both, both.reversed()).withIndex()) for ((j, answered) in typed.withIndex()) {
+            val sendId = "older-00000-$i$j-1"
+            assertEquals(200, invite(sendId, to = "${typed[0]}, other@${typed[1].substringAfter('@')}, bo@example.net", event = weekly).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            val kept = store.organisedEvent(eventId)!!
+            val guests = (typed + "bo@example.net").map { if (it == answered) Guest(it, null, "accepted", 2_000_000_000_000, "r") else Guest(it, null) }
+            store.saveOrganisedEvent(kept.copy(calendar = kept.calendar.replace("\r\n ", "").replace("other@", "info@"), guests = json.writeValueAsString(guests)))
+            assertEquals(listOf(typed[0] to "accepted", "bo@example.net" to null), answersOf(eventId))
+            // One date's change goes to them once, with their answer.
+            assertEquals(200, changeDate("older-00000-$i$j-2", eventId, 0, "2027-01-05", moved.replace("2027-01-06", "2027-01-05").replace("10:00", "08:00").replace("11:00", "09:00").replace("Room 4", "Room 5")).first)
+            assertEquals("${typed[0]}, bo@example.net", sent.last().second.to)
+            assertEquals(listOf(mapOf(typed[0] to "ACCEPTED", "bo@example.net" to "NEEDS-ACTION")), partstats(sent.last().second.calendar!!))
+            val sends = sent.size
+            assertEquals(200, change("older-00000-$i$j-3", eventId, 1, "${both.joinToString()}, bo@example.net", weekly.replace("Room 4", "Room 6")).first)
+            assertEquals(listOf(both[0] to "accepted", "bo@example.net" to null), answersOf(eventId))
+            assertEquals(sends + 1, sent.size, "nobody is told they are off it")
+        }
     }
 
     private fun change(sendId: String, eventId: String, sequence: Long, to: String, event: String = meeting, extra: String = "") =
