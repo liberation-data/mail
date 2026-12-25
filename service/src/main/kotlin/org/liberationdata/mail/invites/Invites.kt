@@ -241,22 +241,32 @@ class Invites(
         val e = organised.current(kept)
         val (key, own) = organised.dateOf(e, invite) ?: return null
         val copy = base(invite, event)
-        return when {
-            // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
-            (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, invite))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
-            // One that may have gone, and did: not kept (#301), it is shown as it says.
-            own == null && invite.sequence > e.sequence -> null
-            // Cancelled with all after a date since (#617); as above.
-            organised.over(e, key) && (invite.cancelled || !organised.elsewhere(e, invite)) -> copy.copy(cancelled = true, organised = e.id)
-            // To those taken off that date alone (#619), which goes on; or whose date a change of the whole undid ([own] null).
-            invite.cancelled && takenOff(invite).none { p -> (own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)).any { normal(it.email) == normal(p.email) } } -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
-            // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
-            own == null || (invite.sequence in own.sequence + 1..e.sequence && !organised.stillSays(e, invite, own)) -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
-            invite.sequence < own.sequence && !organised.stillSays(e, invite, own) -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
-            else -> copy.copy(
-                organised = e.id, sequence = e.sequence, planned = organised.event(e), unsure = organised.unsure(e), dates = organised.seriesDates(e), day = own.day,
+        // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
+        val off = (organised.cancelled(e) || organised.over(e, key)) && (invite.cancelled || !organised.elsewhere(e, invite))
+        // For [own] null, a change of the whole undid it: that date's guests are the event's.
+        val guests = own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)
+        val says = DateCopy.says(
+            cancel = invite.cancelled,
+            date = if (off || (own != null && own.event == null)) DateCopy.Date.OFF else if (own == null) DateCopy.Date.OF_SERIES else DateCopy.Date.OWN,
+            version = when {
+                invite.sequence > e.sequence -> DateCopy.Version.UNKNOWN
+                own == null || invite.sequence > own.sequence -> DateCopy.Version.SINCE
+                invite.sequence == own.sequence -> DateCopy.Version.LAST
+                else -> DateCopy.Version.BEFORE
+            },
+            invited = takenOff(invite).any { p -> guests.any { normal(it.email) == normal(p.email) } },
+            same = own != null && organised.stillSays(e, invite, own),
+        )
+        return when (says) {
+            DateCopy.CANCELLED -> copy.copy(cancelled = true, organised = e.id)
+            DateCopy.AS_SENT -> null
+            DateCopy.TAKEN_OFF -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
+            DateCopy.DATE_CHANGED -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
+            DateCopy.WHOLE_CHANGED -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
+            DateCopy.CURRENT -> copy.copy(
+                organised = e.id, sequence = e.sequence, planned = organised.event(e), unsure = organised.unsure(e), dates = organised.seriesDates(e), day = own!!.day,
                 seriesGuests = organised.guests(e).map { PartyJson(it.email, it.name) },
-                guestAnswers = organised.guestsFor(e, key, own).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) },
+                guestAnswers = guests.map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) },
             )
         }
     }

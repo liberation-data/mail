@@ -783,7 +783,7 @@ class Organised(
      * taken off it since (#619), which sends the others nothing, or it went to one of them with a change of the whole. No newer copy says who is invited.
      */
     internal fun stillSays(e: OrganisedEventNode, invite: Invitation, own: OneDate): Boolean {
-        if (invite.cancelled || own.event == null || invite.sequence < (own.askedAt ?: 0)) return false
+        if (own.event == null || invite.sequence < (own.askedAt ?: 0)) return false
         val said = Planned.of(invite) ?: return false
         return said.event() == whole(e)?.on(LocalDate.parse(own.day), own.event)?.event() && invited(guests(e).map { it.party }, own).all { it.among(said.guests) }
     }

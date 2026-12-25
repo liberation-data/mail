@@ -51,11 +51,11 @@ export const fromDateWords = (day: string): string => `${dayWords(dayFrom(day)!)
 export const fromDateAgainWords = (day: string): string => `${dayWords(dayFrom(day)!)} and all dates after it change. Send sends guests what hasn’t gone yet.`
 /** Beside Send, once all of an event is given another time or repeat: its [n] dates changed on their own (#567) go by the new one, if they are still dates of it. */
 export const notKeptWords = (n: number): string => (n === 1 ? '1 date you changed or cancelled on its own won’t be kept.' : `${n} dates you changed or cancelled on their own won’t be kept.`)
-/** After it: [names], the first few of them, invited only to those [n] dates (#619). */
-export const aloneWords = (names: readonly string[], n: number): string => {
+/** After it: [names], the first few of them, invited only to [n] of those [of] dates (#619). */
+export const aloneWords = (names: readonly string[], n: number, of: number): string => {
   const said = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names
   const who = said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]
-  return ` ${who}, invited only to ${n === 1 ? 'that date' : 'those dates'}, will get a cancellation.`
+  return ` ${who}, invited only to ${of === 1 ? 'that date' : n === 1 ? 'one of them' : 'some of them'}, will get a cancellation.`
 }
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
@@ -337,7 +337,7 @@ export function NewInvitation() {
   // Those typed in Guests get the whole instead.
   const typed = new Set(readField(form.guests).emails.map(sameAddress))
   const alone = new Map(dropped.flatMap(d => d.alone).map(g => [sameAddress(g.email), g.name ?? g.email] as const).filter(([e]) => !typed.has(e)))
-  const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.length) : '') : null
+  const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.filter(d => d.alone.some(g => alone.has(sameAddress(g.email)))).length, dropped.length) : '') : null
   const send = () => {
     if (waiting) return
     setPressed(true)

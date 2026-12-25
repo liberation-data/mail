@@ -1086,6 +1086,38 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `taken off one date, then invited to the whole - the copy of that cancellation doesn't say the date is cancelled (#619)`() {
+        val id = weeklyEvent("alonewhole-00000-1")
+        assertEquals(200, guestsOn("alonewhole-00000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        assertEquals(200, guestsOn("alonewhole-00000-3", id, 1, "2027-01-05", "$sushila, bo@example.net").first)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.also { assertEquals("CANCEL", it.calendarMethod) }.calendar!!, listOf("SENT"))
+        fun said() = banner(copy)!!.let { it["cancelled"] to it["why"] }
+        assertEquals(false to "You took cy@example.net off this date.", said())
+        assertEquals(200, change("alonewhole-00000-4", id, 2, "$sushila, bo@example.net, cy@example.net", weekly).first)
+        assertEquals(false to "You’ve changed the whole event since. The newest invitation is in Sent.", said())
+    }
+
+    @Test
+    fun `off one date and not told yet, that date then reworded or cancelled - they are told they are off it, once (#619)`() {
+        for (cancelled in listOf(false, true)) {
+            val n = if (cancelled) 1 else 2
+            val id = weeklyEvent("aloneunsaid-000$n-1")
+            refuse = { it.to == "bo@example.net" }
+            assertEquals(502, guestsOn("aloneunsaid-000$n-2", id, 0, "2027-01-05", "$sushila, cy@example.net").first)
+            refuse = { false }
+            sent.clear()
+            val answer = if (cancelled) cancelDate("aloneunsaid-000$n-3", id, 1, "2027-01-05") else guestsOn("aloneunsaid-000$n-3", id, 1, "2027-01-05", "$sushila, cy@example.net", onDate("2027-01-05").replace("Room 4", "Room 9"))
+            assertEquals(200, answer.first, "${answer.second}")
+            val how = if (cancelled) "cancelled" else "changed"
+            assertEquals(
+                listOf(sushila to "has $how one date of: Planning", "cy@example.net" to "has $how: Planning", "bo@example.net" to "has taken you off the guest list for one date of: Planning"),
+                mails().map { it.first to it.third },
+            )
+            assertNull(store.organisedEvent(id)!!.dateMails)
+        }
+    }
+
+    @Test
     fun `the organiser's own copy says of one date with guests of its own who is invited to it (#619)`() {
         val id = weeklyEvent("alonecal-0000000-1")
         assertEquals(200, guestsOn("alonecal-0000000-2", id, 0, "2027-01-05", "$sushila, cy@example.net").first)

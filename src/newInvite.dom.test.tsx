@@ -264,8 +264,8 @@ describe('New Invitation, in its window', () => {
     expect(guests()).not.toContain('cy@example.net')
     type(form(), 'Start', '07:00')
     expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept. Cy Dale, invited only to that date, will get a cancellation.')).toBeTruthy()
-    expect(aloneWords(['Cy', 'Di'], 2)).toBe(' Cy and Di, invited only to those dates, will get a cancellation.')
-    expect(aloneWords(['Cy', 'Di', 'Ed', 'Flo', 'Gus'], 2)).toBe(' Cy, Di, Ed and 2 more, invited only to those dates, will get a cancellation.')
+    expect(aloneWords(['Cy', 'Di'], 1, 2)).toBe(' Cy and Di, invited only to one of them, will get a cancellation.')
+    expect(aloneWords(['Cy', 'Di', 'Ed', 'Flo', 'Gus'], 2, 2)).toBe(' Cy, Di, Ed and 2 more, invited only to some of them, will get a cancellation.')
     // Invited to the whole now: told nothing of the kind.
     type(form(), 'Guests', 'bo@example.net, cy@example.net')
     expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
@@ -309,7 +309,7 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Until', '2100-01-18')
     expect(kept()).toBe(di)
     type(form(), 'Start', '07:00')
-    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net and di@example.net, invited only to those dates, will get a cancellation.')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net and di@example.net, invited only to some of them, will get a cancellation.')
     press(form(), 'Cancel')
     await waitFor(() => expect(document.querySelector('form.new-invite')).toBeNull())
   })
@@ -385,7 +385,7 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Times in all', '9')
     expect(kept()).toBeNull()
     await choose(form(), 'Repeat', 'Every day')
-    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net, invited only to those dates, will get a cancellation.')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net, invited only to one of them, will get a cancellation.')
     press(form(), 'Cancel')
 
     act(() => changeInvite(series, '2100-01-19', true))
