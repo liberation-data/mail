@@ -39,6 +39,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
@@ -299,7 +300,7 @@ class ApiOrganisedTest {
         assertEquals("REQUEST", change.calendarMethod)
         assertEquals("\"Sushila Rao\" <$sushila>, $bo", change.to)
         assertEquals("Updated invitation: Planning @ Wed 6 Jan 2027 10:00 - 11:00 (AEDT)", change.subject)
-        assertEquals("ada.lovelace@example.org has changed one date of: Planning\n\nWas: Tue 5 Jan 2027 8:00 - 9:00 (AEDT)\n\nWhen: Wed 6 Jan 2027 10:00 - 11:00 (AEDT)\n\nThe other dates stay as they are.\n\nWhere: Room 4\n\nGuests: ada.lovelace@example.org, Sushila Rao, $bo\n\nBring the numbers.", change.text)
+        assertEquals("ada.lovelace@example.org has changed one date of: Planning\n\nInstead of: Tue 5 Jan 2027 8:00 - 9:00 (AEDT)\n\nWhen: Wed 6 Jan 2027 10:00 - 11:00 (AEDT)\n\nThe other dates stay as they are.\n\nWhere: Room 4\n\nGuests: ada.lovelace@example.org, Sushila Rao, $bo\n\nBring the numbers.", change.text)
         assertEquals(listOf(listOf("UID:$uid", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000", "SEQUENCE:1", "DTSTART;TZID=Australia/Sydney:20270106T100000", "DTEND;TZID=Australia/Sydney:20270106T110000",
             "SUMMARY:Planning", "LOCATION:Room 4", "DESCRIPTION:Bring the numbers.", "STATUS:CONFIRMED")), events(change.calendar!!))
         assertEquals(listOf(mapOf(sushila to "NEEDS-ACTION", bo to "NEEDS-ACTION")), partstats(change.calendar!!))
@@ -324,9 +325,11 @@ class ApiOrganisedTest {
         // An answer to it as it was doesn't count; one to it as it is does, for that date alone.
         val late = message("r3", 2_000_000_300_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"))
         assertNull(banner(late))
-        message("r4", 2_000_000_310_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:1"))
+        val maybe = message("r4", 2_000_000_310_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:1"))
         waitFor { answers(copy2) == listOf(null, "tentative") }
         assertEquals(listOf(null, "accepted"), answers(copy))
+        // Its own banner says when that date is now, not when the series has it.
+        assertEquals("2027-01-05T23:00:00Z", (banner(maybe)!!["reply"] as Map<*, *>)["date"])
 
         // Only its words changed: nobody is asked again, and each guest's line has their answer.
         assertEquals(200, changeDate("onedate-000000-3", eventId, 1, "2027-01-05", moved.replace("Room 4", "Room 9")).first)
@@ -394,7 +397,8 @@ class ApiOrganisedTest {
         assertEquals(200, cancelDate("unsure-0000000-3", eventId, 0, "2027-01-12").first)
         val whole = sent.last().second
         assertEquals("REQUEST", whole.calendarMethod)
-        assertTrue(whole.text.startsWith("ada.lovelace@example.org has cancelled one date of: Planning"), whole.text)
+        // Those who had the first have more than one date changed by this.
+        assertTrue(whole.text.startsWith("ada.lovelace@example.org has changed: Planning") && "\n\nExcept:\nTue 12 Jan 2027: cancelled\n\n" in whole.text, whole.text)
         val series = events(whole.calendar!!).single()
         assertTrue("SEQUENCE:2" in series && "EXDATE;TZID=Australia/Sydney:20270112T080000" in series && series.any { it.startsWith("RRULE:") }, "$series")
         assertEquals(2, store.organisedEvent(eventId)!!.sequence)
@@ -485,6 +489,77 @@ class ApiOrganisedTest {
         assertTrue("DTSTART;TZID=Australia/Sydney:20261222T080000" in series && "SEQUENCE:2" in series, "$series")
         assertTrue("RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000" in one && "DTSTART;TZID=Australia/Sydney:20270106T100000" in one, "$one")
         assertTrue(partstats(sent.last().second.calendar!!).all { it.values.toSet() == setOf("NEEDS-ACTION") })
+    }
+
+    @Test
+    fun `one date after a move or a cancellation of the whole that may have gone - the words say all of it, as everyone is asked again (#567)`() {
+        for ((n, press) in listOf<(String, String) -> Pair<Int, Map<String, Any?>>>(
+            { id, event -> change(id, event, 0, "Sushila Rao <sushila.rao@example.com>, bo@example.net", weekly.replace("08:00", "08:30")) },
+            { id, event -> cancel(id, event, 0) },
+        ).withIndex()) {
+            val sendId = "allwords-0000-$n-1"
+            assertEquals(200, invite(sendId, event = weekly).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            lose = { true }
+            assertEquals(true, press("allwords-0000-$n-2", eventId).second["uncertain"])
+            val tried = mutableListOf<SendRequest>()
+            lose = { tried += it; true }
+            assertEquals(true, cancelDate("allwords-0000-$n-3", eventId, 0, "2027-01-12").second["uncertain"])
+            lose = { false }
+            assertEquals(200, cancelDate("allwords-0000-$n-3", eventId, 0, "2027-01-12", ""","retry":true,"anyway":true""").first)
+            val whole = sent.last().second
+            assertEquals("REQUEST", whole.calendarMethod)
+            assertEquals("Updated invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (Sydney time), every week on Tuesday", whole.subject)
+            assertTrue(whole.text.startsWith("ada.lovelace@example.org has changed: Planning\n\nWhen: Tue 22 Dec 2026 8:00") && "\n\nExcept:\nTue 12 Jan 2027: cancelled\n\n" in whole.text, whole.text)
+            assertEquals(tried.single().let { listOf(it.subject, it.text, it.calendar) }, whole.let { listOf(it.subject, it.text, it.calendar) })
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `a date moved twice, and back - asked again each time, and never said to have been at the series' time (#567)`() {
+        val sendId = "movetwice-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("movetwice-0000-2", eventId, 0, "2027-01-05", moved).first)
+        assertEquals(200, changeDate("movetwice-0000-3", eventId, 1, "2027-01-05", moved.replace("10:00", "10:30")).first)
+        assertTrue("\n\nInstead of: Tue 5 Jan 2027 8:00 - 9:00 (AEDT)\n\nWhen: Wed 6 Jan 2027 10:30 - 11:00 (AEDT)\n\n" in sent.last().second.text && "Was:" !in sent.last().second.text, sent.last().second.text)
+        assertEquals(200, changeDate("movetwice-0000-4", eventId, 2, "2027-01-05", meeting.replace("2026-12-22", "2027-01-05")).first)
+        assertTrue("Instead of" !in sent.last().second.text, sent.last().second.text)
+        assertEquals(3, json.readValue<List<Map<String, Any?>>>(store.organisedEvent(eventId)!!.dates!!).single()["askedAt"])
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `the dates offered to change are the next to come, 52 at most (#567)`() {
+        fun offered(sendId: String, event: String): List<String> {
+            assertEquals(200, invite(sendId, event = event).first)
+            val copy = message(sendId, 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+            return (banner(copy)!!["dates"] as List<Map<String, Any?>>).map { it["day"] as String }
+        }
+        val ahead = offered("offered-000000-1", meeting.replace("2026-12-22", "2099-12-22").replace("}", ""","repeat":{"every":"weekly"}}"""))
+        assertEquals(52, ahead.size)
+        assertEquals(listOf("2099-12-22", "2099-12-29"), ahead.take(2))
+        // Begun years ago: none gone by.
+        val begun = offered("offered-000000-2", meeting.replace("2026-12-22", "2020-01-07").replace("}", ""","repeat":{"every":"daily"}}"""))
+        assertEquals(52, begun.size)
+        assertTrue(begun.first() >= LocalDate.now(ZoneId.of("Australia/Sydney")).minusDays(1).toString(), begun.first())
+    }
+
+    @Test
+    fun `the whole changed after one date's change that may have gone - everyone is asked again, for that date too (#567)`() {
+        val bo = "bo@example.net"
+        val sendId = "maydate-000000-1"
+        assertEquals(200, invite(sendId, to = bo, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        message("r1", 2_000_000_100_000, bo, reply("$sendId@example.org", bo to "ACCEPTED"))
+        waitFor { answersOf(eventId).single().second == "accepted" }
+        lose = { true }
+        assertEquals(true, cancelDate("maydate-000000-2", eventId, 0, "2027-01-05").second["uncertain"])
+        lose = { false }
+        assertEquals(200, change("maydate-000000-3", eventId, 0, bo, weekly.replace("Room 4", "Room 9")).first)
+        assertEquals(listOf(mapOf(bo to "NEEDS-ACTION")), partstats(sent.last().second.calendar!!))
+        assertEquals(listOf(bo to null), answersOf(eventId))
     }
 
     @Test

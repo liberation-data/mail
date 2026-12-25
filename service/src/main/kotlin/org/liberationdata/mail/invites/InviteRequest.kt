@@ -245,7 +245,8 @@ object InviteRequest {
     /** The invitation in words, for a person and for a mail app that shows no calendar part. */
     fun words(p: Planned, kind: Kind = Kind.NEW): List<String> = buildList {
         add("${p.organizer.name ?: p.organizer.email} ${kind.says}: ${p.summary}")
-        p.replaces?.takeIf { it.time != p.time }?.let { add("Was: ${whenWords(it)}") }
+        // As the series has it, not "Was": moved before, the guests had it at another time than that.
+        p.replaces?.takeIf { it.time != p.time }?.let { add("Instead of: ${whenWords(it)}") }
         add("When: ${whenWords(p)}")
         p.repeat?.let { add("Repeats: ${it.words(p.first).replaceFirstChar(Char::lowercase)}") }
         if (kind == Kind.NEW || kind == Kind.CHANGED) {

@@ -101,7 +101,7 @@ data class GuestJson(val email: String, val name: String?, val answer: String?, 
 /**
  * A reply to an event organised here, as its banner shows it: who, and what they answered. A guest passing it on:
  * [passedTo], no answer. A delegate answering for a guest: their own address and answer, [answeredFor] the guest; it
- * isn't counted. [date]: the one date of a repeating event it is about (#242); none, all of it.
+ * isn't counted. [date]: the one date of a repeating event it is about (#242), when it is now if it was moved (#567); none, all of it.
  */
 data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_NULL) val date: String? = null)
 
@@ -358,7 +358,8 @@ class Organised(
         val moved = (tries + listOfNotNull(was)).any { it.time != planned.time }
         // Moved, or repeating otherwise, from what it is, it has none of the dates changed on their own any more (#567). A try that may have gone doesn't count: this says all of it.
         val own = if (was?.time != planned.time) emptyList() else dates
-        val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && it.said == CANCELLING })
+        // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
+        val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
         val guests = planned.guests.map { p ->
             val g = before[Invites.normal(p.email)]?.takeIf { !askAgain }
@@ -487,7 +488,8 @@ class Organised(
      * always at GMT, a quote in a name, a time the clocks skip. Its calendar is [next]'s own, as it is kept (#328).
      */
     private fun message(asked: SendRequest, planned: Planned, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
-        if (next.about != null) return dateMessage(asked, planned, next, sendId, retry)
+        // Everyone asked again for all of it (after a move or a cancellation of the whole that may have gone): said as all of it, not as one date's.
+        if (next.about != null && next.askedAt != next.sequence) return dateMessage(asked, planned, next, sendId, retry)
         val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
         return message(asked, withDates(planned, dates(next)), kind, next.calendar, sendId, retry)
     }
@@ -616,7 +618,7 @@ class Organised(
         if (id != null && event?.recurring == true) {
             val date = dateOfSeries(id, r.reply.zones, event.start.zone ?: here(), event.allDay) ?: return null
             // Changed on its own since, an answer to it as it was doesn't count; nor any to one cancelled (#567).
-            val alone = dates(e).takeIf { it.isNotEmpty() }?.let { dates -> whole(e)?.let { w -> dates.firstOrNull { w.on(LocalDate.parse(it.day)).dateKey == date } } }
+            val alone = ownDate(e, date)
             if (alone != null && (alone.event == null || r.reply.sequence < (alone.askedAt ?: 0))) return null
             return Heard(own ?: return null, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
         }
@@ -666,6 +668,13 @@ class Organised(
             return Count(true, kept, h)
         }
     }
+
+    /** The date of [e] replies name [key], as it was changed or cancelled on its own (#567); null when it wasn't. */
+    private fun ownDate(e: OrganisedEventNode, key: String): OneDate? =
+        dates(e).takeIf { it.isNotEmpty() }?.let { dates -> whole(e)?.let { w -> dates.firstOrNull { w.on(LocalDate.parse(it.day)).dateKey == key } } }
+
+    /** When the date of [e] replies name [key] is now, as they name one: [key], unless it was moved on its own (#567). */
+    private fun dateNow(e: OrganisedEventNode, key: String): String = ownDate(e, key)?.let { d -> d.event?.let { whole(e)?.on(LocalDate.parse(d.day), it)?.dateKey } } ?: key
 
     /** The dates of [e] its guests were asked for on their own (#567), as replies name them, and the SEQUENCE each was asked at. */
     private fun askedAlone(e: OrganisedEventNode): Map<String, Long> {
@@ -736,7 +745,7 @@ class Organised(
         val g = guests(e)[h.guest]
         val name = h.line.party.name ?: m.fromName?.takeIf { it.isNotBlank() }
         return e to when (h.said) {
-            Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json, date = h.date)
+            Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json, date = h.date?.let { dateNow(e, it) })
             Said.PASSED_ON -> ReplyJson(g.email, name ?: g.name, null, passedTo = h.delegate!!.let { PartyJson(it.email, it.name) })
             Said.FOR_GUEST -> ReplyJson(h.line.party.email, name, h.answer?.json, answeredFor = PartyJson(g.email, g.name))
         }
