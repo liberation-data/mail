@@ -1426,8 +1426,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
     }
 
-    /** The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of. */
-    fun saveAddresses(account: String, read: Map<String, Map<String, String>>) {
+    /**
+     * The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of.
+     * Its body has its sender and subject too, for search: [searched] is given each body they changed in, for the index. Should that fail, nothing is stored, and the message is read again.
+     */
+    fun saveAddresses(account: String, read: Map<String, Map<String, String>>, searched: (List<BodyNode>) -> Unit = {}) {
         val held = messages(read.keys).filter { it.account == account && it.fetched == true }
         val again = held.map { m ->
             val p = Mapping.parse(account, GmailMessage(m.providerId, "", m.labelIds.orEmpty(), null, m.at, null, null, read.getValue(m.id)))
@@ -1448,6 +1451,10 @@ class MailStore(private val file: Path) : AutoCloseable {
         transaction {
             setOnMessages(none)
             saveFetched(account, changed)
+            val now = changed.associate { it.node.id to it.node }
+            val bodies = bodies(now.keys).values.mapNotNull { b -> b.copy(subject = now.getValue(b.id).subject, sender = now.getValue(b.id).sender()).takeIf { it != b } }
+            for (b in bodies) exec("MATCH (b:Body {id: \$id}) SET b.subject = \$subject, b.sender = \$sender", mapOf("id" to b.id, "subject" to b.subject, "sender" to b.sender))
+            if (bodies.isNotEmpty()) searched(bodies)
         }
     }
 

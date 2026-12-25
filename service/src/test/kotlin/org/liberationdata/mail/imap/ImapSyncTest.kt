@@ -777,6 +777,53 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `mail put right is searched by its sender and subject as they are now, its files too (#601)`() {
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        val raw = "From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: Grüße\r\nMessage-ID: <1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nSee you\r\n--b\r\nContent-Type: application/pdf; name=plan.pdf\r\nContent-Disposition: attachment\r\n\r\nx\r\n--b--\r\n"
+        append("INBOX", MimeMessage(session, raw.byteInputStream()), at = System.currentTimeMillis())
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        fun before() = store.execForTest(
+            "MATCH (m:Message {id: \$id}) SET m.fromEmail = \$f, m.fromName = \$n, m.subject = \$s",
+            mapOf("id" to right.id, "f" to misread("zoë@example.org").lowercase(), "n" to misread("Zoë"), "s" to misread("Grüße")),
+        )
+        before()
+        org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).use { index ->
+            var meanwhile = {}
+            val source = ImapContent(connection, store, acct)
+            val slow = object : org.liberationdata.mail.sync.ContentSource by source {
+                override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean) = source.fetch(m, urgent).also { meanwhile() }
+            }
+            org.liberationdata.mail.sync.ContentFetcher(slow, store, org.liberationdata.mail.store.ContentFiles(dir.resolve("data")), index, concurrency = 1, log = {}).use { content ->
+                fun again(searched: (List<org.liberationdata.mail.store.BodyNode>) -> Unit, log: (String) -> Unit = { error(it) }) =
+                    ImapAddressesAgain(store, acct, ImapNames(connection, store, acct), java.util.concurrent.LinkedBlockingQueue(), log = log, retryMillis = 1, searched = searched).run({ false }) {}
+                fun found() = listOf("Zoë", "Grüße").map { index.search(it, 5).size to index.searchFiles(it, 5, null, null).size }
+                content.bodiesNow(listOf(right.id))
+                assertEquals(listOf(0 to 0, 0 to 0), found())
+                // The index can't take it: nothing is stored, so it is read again.
+                again({ error("the disk is full") }, log = {})
+                assertTrue(held().misread())
+                again(content::searchedBy)
+                assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), held().let { listOf(it.subject, it.fromName, it.fromEmail) })
+                assertEquals(listOf(1 to 1, 1 to 1), found())
+                val body = store.bodies(listOf(right.id)).getValue(right.id)
+                assertEquals(listOf("Grüße", "Zoë zoë@example.org", "See you"), listOf(body.subject, body.sender, body.text?.trim()))
+                // Put right while its body was on its way.
+                before()
+                store.execForTest("MATCH (b:Body) DETACH DELETE b", emptyMap())
+                store.execForTest("MATCH (m:Message) SET m.bodyFetched = null", emptyMap())
+                index.removeMessages(listOf(right.id))
+                meanwhile = { again(content::searchedBy) }
+                content.bodiesNow(listOf(right.id))
+                assertEquals(listOf(1 to 1, 1 to 1), found())
+                assertEquals(body.copy(fetchedAt = null), store.bodies(listOf(right.id)).getValue(right.id).copy(fetchedAt = null))
+            }
+        }
+    }
+
+    @Test
     fun `names read for the addresses as they were misread aren't stored over those read again meanwhile (#599)`() {
         append("INBOX", MimeMessage(session, "From: tess@example.com\r\nTo: Zoë <zoë@exämple.org>, Ada <$email>\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n\r\nHi\r\n".byteInputStream()), at = System.currentTimeMillis())
         sync()
