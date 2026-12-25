@@ -105,6 +105,19 @@ class AccountsTest {
         assertNull(files.file(file))
         round()
         assertEquals(2, asked.size)
+
+        // Mail stopped as it was being turned off: what was left goes, though the person's other addresses aren't known.
+        accounts.setPictureLookups(true)
+        round()
+        assertEquals(1, kept().size)
+        accounts.preferences.update { it.copy(pictureServices = false, aliasesRead = emptySet()) }
+        round()
+        assertEquals(emptyList(), store.webPictures(ada))
+
+        // Signed in to again, its other addresses are to be read again first.
+        accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
+        accounts.remove(ada)
+        assertEquals(emptySet(), accounts.preferences.get().aliasesRead)
     }
 
     @Test
@@ -177,7 +190,12 @@ class AccountsTest {
             // Mail waiting to be fetched goes first.
             accounts.run(ada)!!.afterSync!!.invoke { true }
             assertEquals(0, asked)
+            // Asked to look for more while they are read (#556): read again after the next round, then not for an hour.
+            accounts.run(ada)!!.afterSync!!.invoke { asked > 0 }
+            assertEquals(1, asked)
+            assertEquals(emptySet(), accounts.preferences.get().aliasesRead)
             repeat(2) { accounts.run(ada)!!.afterSync!!.invoke { false } }
+            assertEquals(setOf(ada), accounts.preferences.get().aliasesRead)
             // Neither one not verified, nor one Gmail is told is someone else's.
             assertEquals(listOf("ada.l@example.net"), accounts.all().single().aliases, logged.toString())
             // Those are someone else's that Ada may send as: offered in From, and not under Ada's name.
@@ -187,7 +205,7 @@ class AccountsTest {
             assertEquals(listOf("Ada Lovelace", "Ada Lovelace", null), listOf("ada@example.org", "Ada.L@example.net", "team@example.org").map(accounts::nameOf))
             accounts.rename(ada, "Ada at work")
             assertEquals("Ada at work", accounts.nameOf("ada.l@example.net"))
-            assertEquals(1, asked)
+            assertEquals(2, asked)
             assertEquals(listOf(setOf(ada)), told)
             // Known at the next start before any sync, and kept when they can't be read.
             status = 403
@@ -196,7 +214,7 @@ class AccountsTest {
             next.startAll()
             assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
             next.run(ada)!!.afterSync!!.invoke { false }
-            assertEquals(2, asked)
+            assertEquals(3, asked)
             assertEquals(listOf("ada.l@example.net"), next.aliasesOf(ada))
             assertEquals(1, told.size)
             // Taken away at Gmail, it is no longer the person's own.

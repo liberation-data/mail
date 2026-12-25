@@ -35,7 +35,7 @@ data class PreferenceValues(
      */
     val pictureLookups: Boolean = true,
     /**
-     * Settings › Privacy › Ask Gravatar for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
+     * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
      * [pictureLookups] is on. Null: never set, so nothing is asked. It is on by default, but only once the app says that
      * first run's look at the settings is done ([Accounts.settingsSeen]), and the app doesn't when it was turned off there.
      */

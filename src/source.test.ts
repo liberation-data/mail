@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addPeople, ME } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { SOURCE, toThreads } from './source'
+import { isDomainIcon, SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -2211,6 +2211,13 @@ describe('sender pictures', () => {
     const t = thread({ messages: [{ ...m, photo, picture: logo }, { ...m, id: 'x2', photo: 'javascript:alert(1)' }, { ...m, id: 'x3', photo: null }] })
     const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
     expect(threads[0]!.messages.map(x => [x.photo, x.picture])).toEqual([[`/api/pictures/${photo}`, `/api/pictures/${logo}`], [undefined, undefined], [undefined, undefined]])
+  })
+
+  it('a domain\'s icon is marked as one, so it isn\'t drawn as a logo or a person', () => {
+    const hash = 'a'.repeat(64)
+    const m = thread({}).messages[0]!
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...m, picture: hash, icon: true }, { ...m, id: 'x2', picture: hash }] })], next: null }])
+    expect(threads[0]!.messages.map(x => isDomainIcon(x.picture!))).toEqual([true, false])
   })
 })
 

@@ -26,9 +26,9 @@ export function LoadPictures() {
 export const PICTURE_LOOKUPS_HELP =
   'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved pictures.'
 
-/** What Ask Gravatar for pictures does, and what turning it off protects. */
+/** What Ask Gravatar and DuckDuckGo for pictures does, and what turning it off protects. */
 export const PICTURE_SERVICES_HELP =
-  'For people without a verified logo. Gravatar learns who has written to you, but not when you read it. Turning it off keeps that from Gravatar, and deletes its pictures.'
+  'For senders without a verified logo: a person’s picture from Gravatar, or else the icon of their website from DuckDuckGo. They learn who has written to you, but not when you read it. Turning it off keeps that from them, and deletes their pictures.'
 
 // The avatars follow the switch at once: turned off, none is asked for, even of the service, from then on; refused, they
 // are back, the switch still shown or not.
@@ -36,9 +36,9 @@ watchPreferences(({ pictureLookups }) => {
   if (pictureLookups !== undefined) setPictureLookups(pictureLookups)
 })
 
-/** The switch for asking Gravatar: with no sender pictures looked up at all, there is nothing for it to change. */
+/** The switch for asking them: with no sender pictures looked up at all, there is nothing for it to change. */
 export function PictureServices({ checked, onChange, lookups }: { readonly checked: boolean; readonly onChange: (on: boolean) => void; readonly lookups: boolean }) {
-  return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar for pictures" description={PICTURE_SERVICES_HELP} />
+  return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar and DuckDuckGo for pictures" description={PICTURE_SERVICES_HELP} />
 }
 
 /** Kept in the page's storage on this computer once the switch is never to be turned on by itself: it was pressed, whatever came of it; or on first run it wasn't shown, or was shown off. */
@@ -63,7 +63,7 @@ function leaveOff(): void {
 }
 
 /**
- * On unless turned off, but only once there has been the chance to: the service asks Gravatar nothing before it is told
+ * On unless turned off, but only once there has been the chance to: the service asks them nothing before it is told
  * here that first run's look at the settings is behind ([seen]). Never after the switch was pressed: a press to turn it
  * off that wasn't saved must not end in its being on. Gives what to call at that look's Continue: pressed before the
  * service's settings came, there was no switch to see, so it stays off until it is turned on in Settings.

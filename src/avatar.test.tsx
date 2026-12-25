@@ -4,6 +4,7 @@ import { addPeople } from './data'
 import type { Message, Thread } from './data'
 import { pictureOf, picturesOf } from './store'
 import { Avatar, picturesInOrder, setPictureLookups } from './ui'
+import { senderPictureUrl } from './source'
 
 addPeople([
   { id: 'news@example.com', name: 'Example News', email: 'news@example.com', hue: 200 },
@@ -76,6 +77,12 @@ describe('avatars', () => {
     expect(html).toMatch(/<img[^>]*class="avatar-picture"[^>]*src="\/api\/pictures\/a{64}"/)
     expect(html).not.toContain('data-loaded')
     expect(html).toContain('alt=""')
+  })
+
+  it('draw the icon of a domain apart from a picture or logo', () => {
+    const drawn = (picture: string) => renderToStaticMarkup(<Avatar id="news@example.com" picture={picture} />)
+    expect(drawn(senderPictureUrl('a'.repeat(64), true))).toContain('data-icon')
+    expect(drawn(senderPictureUrl('a'.repeat(64)))).not.toContain('data-icon')
   })
 
   it('draw no picture once lookups are turned off, even one a thread loaded before names, so none is asked for', () => {

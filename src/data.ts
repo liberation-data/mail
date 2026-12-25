@@ -104,7 +104,7 @@ export interface Message {
   readonly messageId?: string
   /**
    * Real mail: where the service serves its sender's picture (a brand's logo, by BIMI), when it passed DMARC for its
-   * From domain and the domain has one. Shown in the avatar's circle instead of the initials.
+   * From domain and the domain has one; else theirs from the web, or their domain's icon (isDomainIcon). Shown in the avatar's circle instead of the initials.
    */
   readonly picture?: string
   /**

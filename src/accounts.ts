@@ -458,7 +458,7 @@ export interface Preferences {
   /** Settings › Privacy › Look up sender pictures: brands' logos (BIMI) looked up as mail syncs. A service from before gives none. */
   readonly pictureLookups?: boolean
   /**
-   * Settings › Privacy › Ask Gravatar for pictures. Null: never set, and the service asks nothing until
+   * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures. Null: never set, and the service asks nothing until
    * it is true: the page says it may be ([settingsSeen]), unless it is to be left off (settingsRows.tsx). A service from before gives none.
    */
   readonly pictureServices?: boolean | null

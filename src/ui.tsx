@@ -6,6 +6,7 @@ import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isDomainIcon } from './source'
 import { modelDoes } from './models'
 import type { ModelJob } from './models'
 import { plainPreview } from './plainPreview'
@@ -184,9 +185,9 @@ const subscribePictureLookups = (l: () => void) => {
 }
 
 /**
- * The pictures a circle may show, best first (#481): the person's photo from your contacts, then a brand's verified logo
- * (only while sender pictures are looked up: Settings › Privacy). Pictures from further sources (#482: Gravatar, a
- * domain's icon) go after those, here. With none that loads, the initials.
+ * The pictures a circle may show, best first (#481): the person's photo from your contacts, then what the service gave as
+ * their picture (a brand's verified logo, else theirs from Gravatar, else their domain's icon: #482), only while sender
+ * pictures are looked up (Settings › Privacy). With none that loads, the initials.
  */
 export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | undefined; readonly picture?: string | undefined }, lookups: boolean): readonly string[] =>
   [photo, lookups ? picture : undefined].filter((p): p is string => !!p)
@@ -195,7 +196,8 @@ export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | 
  * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
  * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none
  * loads; one that fails gives way to the next. A picture is only ever an <img>, which draws an SVG without running
- * anything in it. `name`: the name this message gives them, when it isn't their usual one.
+ * anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a verified logo, or for a
+ * picture of them. `name`: the name this message gives them, when it isn't their usual one.
  */
 export function Avatar({ id, size = 32, name, picture, photo }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined; readonly photo?: string | undefined }) {
   const p = usePerson(id)
@@ -215,6 +217,7 @@ export function Avatar({ id, size = 32, name, picture, photo }: { readonly id: s
           alt=""
           draggable={false}
           data-loaded={loaded === shown || undefined}
+          data-icon={isDomainIcon(shown) || undefined}
           onLoad={() => setLoaded(shown)}
           onError={() => {
             setLoaded(null)

@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -39,7 +40,6 @@ import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.Domains
-import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -237,6 +237,9 @@ data class MessageJson(
      * only on mail that passed DMARC for its From domain, when one is kept. Null: initials.
      */
     val picture: String? = null,
+    /** It is only the icon of their domain's website, which says nothing of who they are: drawn apart from the rest. Given only when so. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val icon: Boolean? = null,
     /**
      * Its sender's photo from the address books (#481), by hash, for GET /api/pictures/<hash>: only on mail that passed
      * DMARC for its From domain with From read strictly ([MessageNode.provenDomain]), as [picture], since anyone can
@@ -1460,6 +1463,7 @@ class ApiServer(
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
                         picture = pictures[m.id]?.picture,
+                        icon = pictures[m.id]?.icon?.takeIf { it },
                         photo = pictures[m.id]?.photo,
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
@@ -1491,10 +1495,13 @@ class ApiServer(
             val logo = logos[m.account to m.provenDomain()!!]
             if (photo != null || logo != null) found[m.id] = MessagePictures(photo, logo)
         }
-        if (this.accounts?.preferences?.get()?.asksPictureServices() != true) return found
-        val asked = proven.filter { found[it.id]?.picture == null && it.fromEmail != null }.associate { it.id to WebPictureNode.idOf(it.account, Gravatar.NAME, it.fromEmail!!) }
-        val given = store.webPictureHashes(asked.values)
-        for ((message, id) in asked) given[id]?.let { found[message] = MessagePictures(found[message]?.photo, it) }
+        val accounts = this.accounts?.takeIf { it.preferences.get().asksPictureServices() } ?: return found
+        for (source in accounts.pictureSources) {
+            val asked = proven.filter { found[it.id]?.picture == null && it.fromEmail != null }
+                .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.provenDomain()!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
+            val given = store.webPictureHashes(asked.map { it.second })
+            for ((message, id) in asked) given[id]?.let { found[message] = MessagePictures(found[message]?.photo, it, source.icon) }
+        }
         return found
     }
 
@@ -1833,5 +1840,8 @@ class ApiServer(
     }
 }
 
-/** A message's sender pictures ([ApiServer]'s picturesFor): the photo in the address books, then a logo or one from the web. */
-private data class MessagePictures(val photo: String?, val picture: String?)
+/**
+ * A message's sender pictures ([ApiServer]'s picturesFor): the photo in the address books, then a logo or one from the
+ * web, by hash; an [icon] [picture] is their domain's, not of them nor verified.
+ */
+private data class MessagePictures(val photo: String?, val picture: String?, val icon: Boolean = false)

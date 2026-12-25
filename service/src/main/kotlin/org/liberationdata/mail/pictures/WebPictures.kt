@@ -13,11 +13,17 @@ interface PictureSource {
     /** Its name in the store ([WebPictureNode.source]): never changed, nor used again for another. */
     val name: String
 
-    /** What it knows [sender] by. */
-    fun keyOf(sender: MailStore.Sender): String
+    /** Whether it gives an icon of the sender's domain, not a picture of them: drawn small in a plain circle. */
+    val icon: Boolean get() = false
+
+    /** What it knows [sender] by: their address, or a domain. Null: it isn't to be asked about them. */
+    fun keyOf(sender: MailStore.Sender): String?
 
     /** Its picture for [key], as it gives it; [Fetched.Refused] when it has none. */
     fun fetch(key: String): Fetched
+
+    /** What it gave, drawn again by Mail. */
+    fun draw(bytes: ByteArray): Drawn<ByteArray> = Thumbnailer.small(bytes, WebPictures.SIZE)
 }
 
 /**
@@ -27,7 +33,7 @@ interface PictureSource {
  * never gets the real one's picture), once a sender in [KEPT_MILLIS] whether it has one or not, and only by the sync,
  * never as mail is opened, so when mail is read isn't told either.
  *
- * What comes is drawn again, small, by Mail ([Thumbnailer.small]) and only that is kept, so nothing a stranger made is
+ * What comes is drawn again, small, by Mail ([PictureSource.draw]) and only that is kept, so nothing a stranger made is
  * shown as it was. A source that doesn't answer is left alone for [FAILED_MILLIS]: a sender without a picture has
  * their initials.
  */
@@ -38,6 +44,8 @@ class WebPictures(
     private val enabled: () -> Boolean,
     /** The user's own addresses: not asked about. */
     private val own: () -> Set<String> = { emptySet() },
+    /** Whose pictures are shown rather than these: this source is asked only about senders that one has none for. */
+    private val after: WebPictures? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     /** The most one round asks for: the rest wait for the next. */
     private val perRound: Int = 25,
@@ -48,6 +56,9 @@ class WebPictures(
 
     /** Those it didn't answer about, by key, and when: it may be them it can't answer about, so the rest go first for [KEY_FAILED_MILLIS]. */
     private val unanswered = ConcurrentHashMap<String, Long>()
+
+    /** Keys being asked about now: another account's round leaves those, and has the answer at its next. */
+    private val asking: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Whether what was kept while on is known to have gone. */
     @Volatile private var emptied = false
@@ -60,7 +71,7 @@ class WebPictures(
         val now = clock()
         if (!enabled()) {
             // Mail may have stopped between its being turned off and the pictures' going.
-            if (!emptied) forgetAll()
+            tidy()
             return 0
         }
         if (within(failedAt, now, FAILED_MILLIS)) return 0
@@ -68,12 +79,15 @@ class WebPictures(
         val logoless = store.pictures(account).filter { it.hash == null && it.failed != true }.mapTo(HashSet()) { it.domain }
         val mine = own()
         val fresh = store.webPictures(account, source.name).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.key }
+        // Of the senders the source before was asked about, whether it had a picture.
+        val before = after?.let { store.webPictures(account, it.source.name) }.orEmpty().associate { it.key to (it.hash != null) }
         // With nobody left, a round looks at the newest mail alone, and at all that is recent once in [SETTLED_MILLIS]:
         // a busy account's is tens of thousands of messages.
         val settled = within(settledAt[account], now, SETTLED_MILLIS)
         val todo = store.sendersProven(account, now - if (settled) NEWEST_MILLIS else RECENT_MILLIS).asSequence()
-            .filter { it.domain in logoless && it.email !in mine }.map(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
-        if (todo.isEmpty() && !settled) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
+            .filter { it.domain in logoless && it.email !in mine && after?.source?.keyOf(it)?.let { key -> before[key] == false } != false }.mapNotNull(source::keyOf).distinct().filter { it !in fresh && !within(unanswered[it], now, KEY_FAILED_MILLIS) }.take(perRound).toList()
+        // While the source before is still asking, there will be more to ask here.
+        if (todo.isEmpty() && !settled && after?.isAsking(account) != true) settledAt[account] = now else if (todo.isNotEmpty()) settledAt.remove(account)
         var done = 0
         var found = 0
         for (key in todo) {
@@ -81,11 +95,11 @@ class WebPictures(
             // Read and written under the lock [forgetAll] takes, and only while still on; the asking is outside it.
             val copied = synchronized(this) {
                 if (!enabled()) return done
-                fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first
+                fromOtherAccount(account, key, now)?.also { (node, picture) -> save(node, picture) }?.first.also { if (it == null && !asking.add(key)) continue }
             }
-            val node = copied ?: run {
+            val node = copied ?: try {
                 val picture = when (val got = source.fetch(key)) {
-                    is Fetched.Got -> when (val small = Thumbnailer.small(got.bytes, SIZE)) {
+                    is Fetched.Got -> when (val small = source.draw(got.bytes)) {
                         is Drawn.Made -> small.value
                         Drawn.None -> null
                         // No room to draw it now: asked for again next round.
@@ -111,6 +125,8 @@ class WebPictures(
                         }
                     }
                 }
+            } finally {
+                asking -= key
             }
             if (node.hash != null) found++
             done++
@@ -119,10 +135,19 @@ class WebPictures(
         return done
     }
 
+    /** Whether there are senders in [account] left to ask about, and it answers. */
+    private fun isAsking(account: String): Boolean = clock().let { now -> !within(settledAt[account], now, SETTLED_MILLIS) && !within(failedAt, now, FAILED_MILLIS) }
+
+    /** While it is off, removes what a stop of Mail left as it was turned off. */
+    @Synchronized
+    fun tidy() {
+        if (!emptied && !enabled()) forgetAll()
+    }
+
     /** Turned off: every picture kept is forgotten, files and all. */
     @Synchronized
     fun forgetAll() {
-        files.delete(store.removeWebPictures(source.name))
+        files.delete(store.removeWebPictures(source.name, ::threadsOf))
         settledAt.clear()
         emptied = true
     }
@@ -137,7 +162,14 @@ class WebPictures(
         if (store.account(node.account) == null) return@alone
         emptied = false
         picture?.let { files.saveWebPicture(node.id, it) }
-        store.saveWebPicture(node)?.let { files.delete(listOf(it)) }
+        store.saveWebPicture(node, ::threadsOf)?.let { files.delete(listOf(it)) }
+    }
+
+    /** All threads that show [nodes] are among these: those with mail from a key, an address, or from a domain one is the key of. */
+    private fun threadsOf(nodes: List<WebPictureNode>): Collection<String> = nodes.groupBy { it.account }.flatMapTo(HashSet()) { (account, its) ->
+        val keys = its.mapTo(HashSet()) { it.key }
+        if (source.icon) store.threadsPassing(account, store.dmarcDomains(account).filter { source.keyOf(MailStore.Sender("", it)) in keys })
+        else keys.flatMap { store.threadsProvenFrom(account, it) }
     }
 
     /** What another account keeps for [key], copied for [account]. */
