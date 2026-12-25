@@ -2752,6 +2752,14 @@ button.attached-open:focus-visible {
     padding-inline-start: var(--desk-space-3);
     padding-block-end: var(--desk-space-1);
   }
+
+  /* A card narrower than a button (#626): its words wrap inside it, rather than run past the banner's edge. */
+  .invite-buttons .desk-button,
+  .invite-add .desk-button {
+    max-inline-size: 100%;
+    padding-block: var(--desk-space-1);
+    white-space: normal;
+  }
 }
 
 .invite-reply {
