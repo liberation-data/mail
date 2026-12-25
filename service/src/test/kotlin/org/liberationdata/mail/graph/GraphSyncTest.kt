@@ -710,6 +710,23 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a file the only one of its name is still that file where the MIME is written a little differently the next time (#594)`() {
+        fun mime(more: Int, id: String) = mixed(
+            part("Content-Type: text/calendar; method=REQUEST", 900 + more, 'i'),
+            part("Content-Type: application/pdf; name=\"a.pdf\"\r\nContent-ID: <$id@x>\r\nContent-Disposition: attachment", 1000, 'a'),
+            part("Content-Type: image/png\r\nContent-ID: <c$id@x>\r\nContent-Disposition: attachment", 1000, 'c'),
+            part("Content-Type: image/png\r\nContent-ID: <d$id@x>\r\nContent-Disposition: attachment", 1000, 'd'),
+        )
+        ms.deliver(msg("m1").copy(mime = mime(0, "1"), hasAttachments = true))
+        sync()
+        val m = stored("m1")
+        val nodes = GraphContent(graph).fetch(m) { false }!!.attachments.map { node(m, it) }
+        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mime(60, "2"))
+        val content = GraphContent(graph) { nodes }
+        assertEquals(listOf('i', 'a', null, null), nodes.map { content.download(m, it) { true }?.first()?.toInt()?.toChar() }, "two of one name must be alike in all")
+    }
+
+    @Test
     fun `a message read again is read the way it was, its files where they were (#240)`() {
         ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b')), hasAttachments = true))
         sync()

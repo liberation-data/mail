@@ -63,8 +63,10 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         val whole = mime(m, urgent) ?: return null
         val files = MimeParts.walk(whole).attachments
         // Read from the MIME, it is at its part, if what is there is still it: Outlook can remove a file from a message,
-        // whose id stays, and those after it move up (#594).
-        val file = files.firstOrNull { it.partId == a.partId && it.name == a.name && it.mimeType == a.mimeType && it.size == a.size && it.contentId == a.contentId }
+        // whose id stays, and those after it move up (#594). Size and Content-ID only tell apart those of one name: nothing
+        // says the MIME is written the same each time (an invitation's calendar part, say).
+        val alone = held(m.id).none { it.id != a.id && it.name == a.name }
+        val file = files.firstOrNull { it.partId == a.partId && it.name == a.name && it.mimeType == a.mimeType && (alone || (it.size == a.size && it.contentId == a.contentId)) }
             // Else by what it is called. One named as those with no name are may be another, which Graph lists by a name of its own.
             ?: files.singleOrNull { f -> called(a, f.contentId, f.name.takeIf { it != Mime.defaultName(f.mimeType) }) }?.takeUnless { twin(a) }
         return file?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
