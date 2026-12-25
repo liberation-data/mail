@@ -1062,6 +1062,38 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `the copies in Sent of one date's own guests - one still says who is invited once others are only taken off, and a cancellation says whose (#619)`() {
+        fun copyOf(id: String, calendar: String) = message(id, 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", calendar, listOf("SENT"))
+        fun emails(copy: String) = (banner(copy)!!["guestAnswers"] as List<*>?)?.map { (it as Map<*, *>)["email"] }
+        val id = weeklyEvent("alonecopy-000000-1")
+        assertEquals(200, guestsOn("alonecopy-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        val first = copyOf("s1", sent.last().second.calendar!!)
+        assertEquals(200, guestsOn("alonecopy-000000-3", id, 1, "2027-01-05", "$sushila, bo@example.net, cy@example.net, di@example.net").first)
+        val second = copyOf("s2", sent.last().second.calendar!!)
+        assertEquals("You’ve changed this date since. The newest one is in Sent.", banner(first)!!["why"])
+        // Cy off it: only Cy is written to, so the last invitation to that date is still the one that shows who is.
+        assertEquals(200, guestsOn("alonecopy-000000-4", id, 2, "2027-01-05", "$sushila, bo@example.net, di@example.net").first)
+        assertEquals("CANCEL", sent.last().second.calendarMethod)
+        assertEquals(listOf("sushila.rao@example.com", "bo@example.net", "di@example.net"), emails(second))
+        assertEquals(3, (banner(second)!!["sequence"] as Number).toInt())
+        // In other words, that one has the date's guests, and those before it don't.
+        assertEquals(200, guestsOn("alonecopy-000000-5", id, 3, "2027-01-05", "$sushila, bo@example.net, di@example.net", onDate("2027-01-05").replace("Room 4", "Room 9")).first)
+        assertEquals("You’ve changed this date since. The newest one is in Sent.", banner(second)!!["why"])
+        // The whole at another time: Di's date is cancelled by that very change.
+        assertEquals(200, change("alonecopy-000000-6", id, 4, "$sushila, bo@example.net", weekly.replace("08:00", "08:30")).first)
+        assertEquals("di@example.net" to "CANCEL", sent.last().second.let { it.to to it.calendarMethod })
+        assertEquals(false to "You took di@example.net off this date.", banner(copyOf("s3", sent.last().second.calendar!!))!!.let { it["cancelled"] to it["why"] })
+    }
+
+    @Test
+    fun `the organiser's own copy says of one date with guests of its own who is invited to it (#619)`() {
+        val id = weeklyEvent("alonecal-0000000-1")
+        assertEquals(200, guestsOn("alonecal-0000000-2", id, 0, "2027-01-05", "$sushila, cy@example.net").first)
+        val said = events(Organised(store, { null }).publish(store.organisedEvent(id)!!)).map { e -> e.first { it.startsWith("DESCRIPTION:") }.substringAfter("Invited: ") }
+        assertEquals(listOf("Sushila Rao\\, bo@example.net", "Sushila Rao\\, cy@example.net"), said)
+    }
+
+    @Test
     fun `one date with guests of its own moved, cancelled, or cancelled with all of it (#619)`() {
         for ((n, how) in listOf("date", "whole", "from").withIndex()) {
             val id = weeklyEvent("alonegone-00000$n-1")
@@ -1163,7 +1195,11 @@ class ApiOrganisedTest {
             sent.clear()
             assertEquals(200, change("alonenew-000000$n-3", id, 1, "$sushila, ${if (whole) "cy@example.net" else "di@example.net"}", weekly).first)
             assertEquals(listOf("has changed: Planning", "has taken you off the guest list for: Planning") + if (whole) emptyList() else listOf("has invited you to: Planning"), mails().map { it.third })
-            if (!whole) assertEquals(setOf("sushila.rao@example.com", "di@example.net", "cy@example.net"), partstats(sent.last().second.calendar!!).single().keys)
+            if (!whole) {
+                assertEquals(setOf("sushila.rao@example.com", "di@example.net", "cy@example.net"), partstats(sent.last().second.calendar!!).single().keys)
+                // Its copy, sent after the whole's, is the newest of that date.
+                assertEquals(listOf("2027-01-05", null), banner(sentCopy("s1", 0))!!.let { listOf(it["day"], it["why"]) })
+            }
         }
     }
 

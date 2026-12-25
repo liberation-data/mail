@@ -778,6 +778,16 @@ class Organised(
         all.filter { Invites.normal(it.email) !in own.off }.map { it.copy(answer = answer(it, key, own), dates = emptyList()) } + own.extra.map { it.guest }.filter { !it.party.among(all.map { g -> g.party }) }
     }
 
+    /**
+     * Whether [invite], a copy of a REQUEST for the date [own] with another SEQUENCE than its last change, says all of it: guests were only
+     * taken off it since (#619), which sends the others nothing, or it went to one of them with a change of the whole. No newer copy says who is invited.
+     */
+    internal fun stillSays(e: OrganisedEventNode, invite: Invitation, own: OneDate): Boolean {
+        if (invite.cancelled || own.event == null || invite.sequence < (own.askedAt ?: 0)) return false
+        val said = Planned.of(invite) ?: return false
+        return said.event() == whole(e)?.on(LocalDate.parse(own.day), own.event)?.event() && invited(guests(e).map { it.party }, own).all { it.among(said.guests) }
+    }
+
     /** The SEQUENCE of [e]'s last version that was sent as a whole: its newest invitation's, whatever dates were changed since (#567). */
     fun wholeSequence(e: OrganisedEventNode): Long = whole(e)?.sequence ?: e.sequence
 
@@ -1153,12 +1163,17 @@ class Organised(
 
     /**
      * The organiser's own copy of [e], for the desktop's calendar app: the REQUEST as sent, as PUBLISH ([Publish]); who
-     * was invited is said in its description.
+     * was invited is said in its description, and in that of a date changed on its own, who was to that date (#619).
      */
     fun publish(e: OrganisedEventNode): String {
         val cal = ICalendar.parse(e.calendar.toByteArray(StandardCharsets.UTF_8)) ?: throw IllegalStateException("not a calendar")
-        val invited = guests(e).joinToString(", ") { it.name ?: it.email }
-        return Publish.of(cal, "Invited: $invited".takeIf { invited.isNotEmpty() }, now())
+        fun note(guests: List<Party>) = guests.joinToString(", ") { it.name ?: it.email }.takeIf { it.isNotEmpty() }?.let { "Invited: $it" }
+        val people = guests(e).map { it.party }
+        val zones = Invitation.zonesOf(cal)
+        return Publish.of(cal, note(people), now()) { c ->
+            val date = c.first("RECURRENCE-ID")?.let { id -> whole(e)?.let { dateOfSeries(id, zones, it.zone, it.allDay) } }
+            note(invited(people, date?.let { ownDate(e, it) }))
+        }
     }
 
     private fun day(s: String?): LocalDate? = s?.trim()?.let { runCatching { LocalDate.parse(it) }.getOrNull() }?.takeIf { it.year in 1900..2999 }

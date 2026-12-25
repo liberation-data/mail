@@ -244,15 +244,15 @@ class Invites(
         return when {
             // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
             (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, invite))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
-            // To those taken off that date alone (#619), which goes on.
-            invite.cancelled && own != null && takenOff(invite).none { p -> organised.guestsFor(e, key, own).any { normal(it.email) == normal(p.email) } } -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
             // One that may have gone, and did: not kept (#301), it is shown as it says.
             own == null && invite.sequence > e.sequence -> null
             // Cancelled with all after a date since (#617); as above.
             organised.over(e, key) && (invite.cancelled || !organised.elsewhere(e, invite)) -> copy.copy(cancelled = true, organised = e.id)
+            // To those taken off that date alone (#619), which goes on; or whose date a change of the whole undid ([own] null).
+            invite.cancelled && takenOff(invite).none { p -> (own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)).any { normal(it.email) == normal(p.email) } } -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
             // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
-            own == null || invite.sequence in own.sequence + 1..e.sequence -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
-            invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
+            own == null || (invite.sequence in own.sequence + 1..e.sequence && !organised.stillSays(e, invite, own)) -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
+            invite.sequence < own.sequence && !organised.stillSays(e, invite, own) -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
             else -> copy.copy(
                 organised = e.id, sequence = e.sequence, planned = organised.event(e), unsure = organised.unsure(e), dates = organised.seriesDates(e), day = own.day,
                 seriesGuests = organised.guests(e).map { PartyJson(it.email, it.name) },
