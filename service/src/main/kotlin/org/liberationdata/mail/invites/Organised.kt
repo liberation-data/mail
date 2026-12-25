@@ -283,6 +283,17 @@ class Organised(
         invite.recurrenceId?.value?.trim()?.take(8)?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }?.let { it >= LocalDate.parse(from) }
     } == true
 
+    /**
+     * The guests now of the date that [invite], a cancellation of one date of [e], is about, in the new invitation that went on from [e] and has
+     * it still (#618): it may have been one guest's alone (#619), the date going on for the others. Null when none has, or it is off there too.
+     */
+    internal fun guestsElsewhere(e: OrganisedEventNode, invite: Invitation): List<Guest>? {
+        val next = e.goesOnIn?.takeIf { elsewhere(e, invite) }?.let { runCatching { JSON.readValue<LinkedEvent>(it).event }.getOrNull() }?.let(store::organisedEvent) ?: return null
+        val (key, own) = dateOf(next, invite) ?: return null
+        if (cancelled(next) || over(next, key)) return guestsElsewhere(next, invite)
+        return if (own == null) guests(next) else if (own.event == null) null else guestsFor(next, key, own)
+    }
+
     /** The day [json], a [LinkedEvent], says. */
     fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
 

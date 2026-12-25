@@ -1448,6 +1448,33 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed from a date on, one guest's cancellation of a date after it - its copy says that date is off only where the new invitation doesn't have it (#619)`() {
+        val id = weeklyEvent("alonesaidoff-000-1")
+        fun copyOf(name: String, calendar: String) = message(name, 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", calendar, listOf("SENT"))
+        fun said(copy: String) = banner(copy)!!.let { it["cancelled"] to it["why"] }
+        val whole = "You’ve changed the whole event since. The newest invitation is in Sent."
+        assertEquals(200, guestsOn("alonesaidoff-000-2", id, 0, "2027-01-26", "$sushila, cy@example.net").first)
+        val bo = copyOf("s1", sent.last().second.calendar!!)
+        assertEquals(200, cancelDate("alonesaidoff-000-3", id, 1, "2027-02-02").first)
+        val all = copyOf("s2", sent.last().second.calendar!!)
+        sent.clear()
+        // The new invitation not gone: nobody has those dates.
+        refuse = { it.subject.startsWith("Invitation: ") }
+        assertEquals(502, changeFrom("alonesaidoff-000-4", id, 2, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        refuse = { false }
+        val cy = copyOf("s3", sent.first { it.second.to == "cy@example.net" }.second.calendar!!)
+        assertEquals(List(3) { true to null }, listOf(bo, all, cy).map(::said))
+        assertEquals(200, changeFrom("alonesaidoff-000-4", id, 2, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""").first)
+        assertEquals(listOf(false to "You took bo@example.net off this date.", true to null, false to whole), listOf(bo, all, cy).map(::said))
+        // The new one changed from a later date on in its turn, then that one cancelled.
+        val new = OrganisedEventNode.idOf(acct, "alonesaidoff-000-4@example.org")
+        assertEquals(200, changeFrom("alonesaidoff-000-5", new, 0, "2027-01-26", weeklyFrom("2027-01-26")).first)
+        assertEquals(listOf(false to "You took bo@example.net off this date.", true to null, false to whole), listOf(bo, all, cy).map(::said))
+        assertEquals(200, cancel("alonesaidoff-000-6", OrganisedEventNode.idOf(acct, "alonesaidoff-000-5@example.org"), 0).first)
+        assertEquals(List(3) { true to null }, listOf(bo, all, cy).map(::said))
+    }
+
+    @Test
     fun `guests of one date by a version that may have gone - told of what it is now (#619)`() {
         val id = weeklyEvent("alonelost-000000-1")
         lose = { true }

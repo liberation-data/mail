@@ -242,9 +242,12 @@ class Invites(
         val (key, own) = organised.dateOf(e, invite) ?: return null
         val copy = base(invite, event)
         // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
-        val off = (organised.cancelled(e) || organised.over(e, key)) && (invite.cancelled || !organised.elsewhere(e, invite))
+        // A cancellation, which may be one guest's alone, goes by that one as it is now.
+        val gone = organised.cancelled(e) || organised.over(e, key)
+        val there = if (gone && invite.cancelled) organised.guestsElsewhere(e, invite) else null
+        val off = gone && there == null && (invite.cancelled || !organised.elsewhere(e, invite))
         // For [own] null, a change of the whole undid it: that date's guests are the event's.
-        val guests = own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)
+        val guests = there ?: own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)
         val says = DateCopy.says(
             cancel = invite.cancelled,
             date = if (off || (own != null && own.event == null)) DateCopy.Date.OFF else if (own == null) DateCopy.Date.OF_SERIES else DateCopy.Date.OWN,
