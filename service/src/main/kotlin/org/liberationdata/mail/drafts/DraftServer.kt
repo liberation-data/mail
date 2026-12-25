@@ -26,7 +26,7 @@ enum class CopyState {
     /** The copy as Mail last made it. */
     SAME,
 
-    /** Another version is in its place: Gmail's draft has another message; IMAP's UID is gone (same UIDVALIDITY), and a message with its Message-ID is at another. */
+    /** Another version is in its place: Gmail's draft has another message; IMAP's UID is gone (same UIDVALIDITY), and a message with its Message-ID is at a higher one. */
     CHANGED,
 
     /** Gone, and sent elsewhere: a message carrying its Message-ID is in Sent (Gmail: the draft is gone; IMAP: its UID, under the same UIDVALIDITY). */

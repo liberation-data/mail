@@ -23,6 +23,7 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.NotSentException
@@ -233,6 +234,24 @@ class ImapOutboxTest {
         val got = received()[n]
         assertEquals("<lunch@example.com>", got.getHeader("In-Reply-To").single())
         assertEquals("<plans@example.com> <lunch@example.com>", got.getHeader("References").single().replace(Regex("\\s+"), " "))
+    }
+
+    @Test
+    fun `a reply to a message whose Message-ID is outside ASCII names it as it is (#604)`() {
+        folder("Sent")
+        for (theirId in listOf("plan@exämple.org", "voilà@example.org")) {
+            folder("INBOX").appendMessage(MimeMessage(Session.getInstance(Properties()), ("From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Plan $theirId\r\nMessage-ID: <$theirId>\r\n" +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream()), Flags(), java.util.Date())
+        }
+        ImapSync(connection(), store, email, log = {}).run()
+        for (m in store.messages(store.held(acct).map { it.id })) {
+            val sendId = "send-id-" + m.id.hashCode().toUInt().toString().padStart(10, '0')
+            outbox().send(acct, reply(m.id, sendId))
+            val went = java.io.ByteArrayOutputStream().also(received().last()::writeTo).toString(Charsets.UTF_8)
+            for (h in listOf("In-Reply-To", "References")) assertContains(went, "$h: <${m.subject!!.substringAfter("Plan ")}>\r\n")
+        }
+        ImapSync(connection(), store, email, log = {}).run()
+        assertEquals(2, store.threads(acct, Place.INBOX, 10, null).size, "each in its conversation")
     }
 
     @Test
@@ -1010,8 +1029,8 @@ class ImapOutboxTest {
 
     @Test
     fun `a header's UTF-8 is read as that, and any other as it was (#595)`() {
-        for (s in listOf("Tess <tess@example.com>", "田中@example.net", "zoë@exämple.org")) assertEquals(s, ImapSync.utf8(String(s.toByteArray(), Charsets.ISO_8859_1)))
-        for (s in listOf("Zoë", "田中@example.net")) assertEquals(s, ImapSync.utf8(s))
+        for (s in listOf("Tess <tess@example.com>", "田中@example.net", "zoë@exämple.org")) assertEquals(s, Headers.utf8(String(s.toByteArray(), Charsets.ISO_8859_1)))
+        for (s in listOf("Zoë", "田中@example.net")) assertEquals(s, Headers.utf8(s))
     }
 
     @Test

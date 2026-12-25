@@ -1,5 +1,6 @@
 package org.liberationdata.mail.gmail
 
+import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -30,6 +31,15 @@ object Headers {
         val bracketed = Regex("<([^<>\\s]+)>").findAll(value).map { it.groupValues[1] }.toList()
         val ids = bracketed.ifEmpty { value.trim().takeIf { '@' in it && it.none(Char::isWhitespace) }?.let(::listOf).orEmpty() }
         return ids.distinct()
+    }
+
+    /**
+     * A header as Angus reads it, a character for each byte, with its UTF-8 read where it is that (RFC 6532: an address
+     * with letters outside ASCII, #595); any other as it is.
+     */
+    fun utf8(value: String): String {
+        if (value.all { it.code < 128 } || value.any { it.code > 255 }) return value
+        return runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(value.toByteArray(Charsets.ISO_8859_1))).toString() }.getOrDefault(value)
     }
 
     /** The addresses of a From, To or Cc header, in order, each address once, lowercased. */

@@ -4,6 +4,7 @@ import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.FilesOf
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NO_FILES
 import org.liberationdata.mail.gmail.Outgoing
@@ -717,7 +718,7 @@ class DraftUploader(
     private fun answersSame(m: MessageNode, d: DraftNode): Boolean {
         if (m.inReplyTo == null && m.references.isNullOrEmpty()) return true
         val named = m.answersId ?: return false
-        return answered(d)?.messageId == named && Outgoing.messageId(named) == "<$named>"
+        return answered(d)?.messageId == named && Outgoing.messageId(named) == "<${Headers.utf8(named)}>"
     }
 
     /** What [d] says of the message it answers, if this account holds it, or did. */

@@ -36,6 +36,7 @@ import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.bareMessageId
 import org.liberationdata.mail.store.SendNode
 import java.io.ByteArrayInputStream
 import java.time.Duration
@@ -483,7 +484,7 @@ class ImapOutbox(
         // Servers match a HEADER search as a substring, so each hit's own Message-ID is checked.
         return f.search(HeaderTerm("Message-ID", bare))
             .filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) }
-            .filter { m -> m.getHeader("Message-ID")?.any { ImapSync.utf8(it).trim().removePrefix("<").removeSuffix(">").equals(bare, ignoreCase = true) } == true }
+            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(bare) } == true }
             .maxOfOrNull { f.getUID(it) }
     }
 

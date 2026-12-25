@@ -27,6 +27,7 @@ import java.util.Properties
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -337,6 +338,48 @@ class ImapDraftsTest {
         assertEquals(listOf("Edited on the phone"), drafts().map { it.mimeMessage.subject })
         sync()
         assertEquals(listOf("Edited on the phone"), store.threads(acct, Place.DRAFTS, 10, null).map { it.subject })
+    }
+
+    @Test
+    fun `a copy gone while an older message with its Message-ID is still there isn't changed elsewhere, so the draft is kept (#605)`() {
+        save(1, to = "tess@example.com")
+        val up = uploader()
+        up.round()
+        elsewhere("An older one", copy()!!.messageId!!)
+        save(2, to = "tess@example.com")
+        up.round()
+        expunge(ImapFolders.parse(copy()!!.serverId!!)!!.third)
+        up.round()
+        assertNotNull(store.draft(id))
+        assertNull(copy()!!.serverId)
+        assertEquals(listOf("An older one"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `a draft made elsewhere with a Message-ID outside ASCII is taken over, its copy keeping that, and stays the draft's (#605)`() {
+        for ((n, theirId) in listOf("phone@exämple.org", "voilà@example.org", "田中@example.org").withIndex()) {
+            val m = MimeMessage(Session.getInstance(Properties()), ("From: $email\r\nTo: tess@example.com\r\nSubject: Plans\r\n" +
+                "Message-ID: <$theirId>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream())
+            folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+            sync()
+            val theirs = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+            // Without UIDPLUS too, where a copy made is found by its Message-ID.
+            val up = uploader(if (n == 1) setOf("UIDPLUS") else emptySet())
+            val draft = "$id-$n"
+            for (rev in 1L..2L) {
+                store.saveDraftIfNewer(DraftNode(id = draft, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Edited $rev", html = "<p>edited</p>", open = false, modifiedAt = 0, adopt = theirs.id))
+                repeat(2) { up.round() }
+                assertNotNull(store.draft(draft), theirId)
+                assertNotNull(copy(draft)?.serverId, "known for Mail's own: $theirId")
+                val there = drafts().single().mimeMessage
+                assertEquals("Edited $rev", there.subject)
+                assertContains(java.io.ByteArrayOutputStream().also(there::writeTo).toString(Charsets.UTF_8), "Message-ID: <$theirId>\r\n")
+            }
+            store.removeDraft(draft, "discarded")
+            up.round()
+            assertEquals(0, drafts().size, theirId)
+            sync()
+        }
     }
 
     @Test

@@ -37,7 +37,7 @@ import kotlin.concurrent.withLock
  * files ([append]), hold [ImapConnection.changing], as [ImapChanges] do, so the sync never compares Drafts with the store halfway through one.
  *
  * A copy is still the one Mail made when its UID is in Drafts under the same UIDVALIDITY, not \Deleted. Under the
- * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at another UID,
+ * same UIDVALIDITY with that UID gone, it was changed elsewhere when a message with its Message-ID is at a higher UID,
  * and sent elsewhere when one is in Sent. Anything else (another UIDVALIDITY: the folder renamed, another one chosen as
  * Drafts, the server's UIDs reset; or the UID gone and its Message-ID found nowhere) is [CopyState.MISSING]: nothing
  * says why, so the draft here is kept.
@@ -62,7 +62,8 @@ class ImapDrafts(
             if (f.uidValidity != validity) return@folder CopyState.MISSING
             when {
                 f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } != null -> CopyState.SAME
-                h.messageId.isNotBlank() && find(f, h.messageId) != null -> CopyState.CHANGED
+                // A version made since has a higher UID. A lower one was beside the copy already (an older one of Mail's, left there): it says nothing.
+                h.messageId.isNotBlank() && find(f, h.messageId)?.let { it > uid } == true -> CopyState.CHANGED
                 else -> null
             }
         }
@@ -158,7 +159,7 @@ class ImapDrafts(
         connection.folder(folder()) { f ->
             if (f.uidValidity != validity) return@folder null
             val m = f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } ?: return@folder null
-            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(ImapSync.utf8(it)) }
+            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(Headers.utf8(it)) }
         }
     }
 
@@ -238,7 +239,7 @@ class ImapDrafts(
         val hits = f.search(HeaderTerm("Message-ID", bare)).filter { !it.isExpunged }
         f.fetch(hits.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return hits.filter { !it.isSet(Flags.Flag.DELETED) }
-            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(bare) } == true }
+            .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(messageId) } == true }
     }
 
     private fun live(f: IMAPFolder, m: jakarta.mail.Message): Boolean {
@@ -256,7 +257,7 @@ class ImapDrafts(
         return h.messageId.isBlank() || ids.any { bareMessageId(it) == bareMessageId(h.messageId) }
     }
 
-    private fun bareOf(id: String) = id.trim().removePrefix("<").removeSuffix(">").trim()
+    private fun bareOf(id: String) = Headers.utf8(id).trim().removePrefix("<").removeSuffix(">").trim()
 
     /** Asked on [f]'s own connection (open): the account's may be dropped or signed out of by now, and asking its store would make another. */
     private fun offers(f: IMAPFolder, extension: String) = extension !in lacking && f.doCommand { it.hasCapability(extension) } == true
