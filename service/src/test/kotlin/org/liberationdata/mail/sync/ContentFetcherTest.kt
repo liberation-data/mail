@@ -903,14 +903,17 @@ class ContentFetcherTest {
         payloads["m2"] = Parts.part("", "application/pdf", filename = "scan.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-m2", size = 3)
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)
-            SearchIndex(dir.resolve("search.db")).use { index ->
+            // By their name, and by their message's sender.
+            fun found(index: SearchIndex) = listOf("scan", "ada").map { q -> index.searchFiles(q, 10, null, null).map { it.copy(score = 0.0) }.toSet() }
+            val fetched = SearchIndex(dir.resolve("search.db")).use { index ->
                 fetcher(store, index, batch = 10).use { it.runOnce(acct) }
-                assertEquals(1, index.searchFiles("scan", 5, null, null).size)
+                found(index)
             }
+            assertEquals(listOf(1, 5), fetched.map { it.size })
             assertTrue(store.bodies(listOf(Ids.message(acct, "m2"))).isEmpty())
             SearchIndex(dir.resolve("fresh.db")).use { index ->
                 fetcher(store, index).use { it.runOnce(acct) }
-                assertEquals(listOf(Ids.message(acct, "m2")), index.searchFiles("scan", 5, null, null).map { it.messageId })
+                assertEquals(fetched, found(index))
                 assertEquals(6, index.fileCount())
             }
         }
