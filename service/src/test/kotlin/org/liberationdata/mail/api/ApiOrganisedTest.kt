@@ -1637,6 +1637,25 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a guest whose address was read wrongly - a change to them is refused, but they can be taken off, and the event cancelled (#599)`() {
+        val wrong = String("bo@exämple.net".toByteArray(), Charsets.ISO_8859_1)
+        fun invited(sendId: String): String {
+            assertEquals(200, invite(sendId).first)
+            val e = store.organisedEvent(OrganisedEventNode.idOf(acct, "$sendId@example.org"))!!
+            store.saveOrganisedEvent(e.copy(calendar = e.calendar.replace("bo@example.net", wrong), guests = e.guests.replace("bo@example.net", wrong)))
+            return e.id
+        }
+        val changed = invited("wrong-00000000-1")
+        val (status, refused) = change("wrong-00000000-2", changed, 0, "sushila.rao@example.com, $wrong")
+        assertEquals(400, status)
+        assertTrue("Guests has an address whose letters Mail read wrongly" in refused["error"] as String, "$refused")
+        assertEquals(200, change("wrong-00000000-3", changed, 0, "sushila.rao@example.com").first)
+        assertEquals("REQUEST" to "sushila.rao@example.com", sent.last().second.let { it.calendarMethod to it.to.substringAfter('<').removeSuffix(">") }, "nothing goes to them")
+        assertEquals(200, cancel("wrong-00000000-5", invited("wrong-00000000-4"), 0).first)
+        assertEquals("CANCEL" to "\"Sushila Rao\" <sushila.rao@example.com>", sent.last().second.let { it.calendarMethod to it.to }, "the others are told")
+    }
+
+    @Test
     fun `changed back to what the first try said, a later one having gone - it follows too, and a guest put back isn't told they are off (#241)`() {
         val sendId = "back-000000000-1"
         assertEquals(200, invite(sendId).first)

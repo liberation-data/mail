@@ -1408,7 +1408,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     // ---- addresses read again (#599) -----------------------------------------------------------------------------
 
     /**
-     * Messages of [account], newest first, with an address, a name or a subject that looks misread ([MessageNode.misread]):
+     * Messages of [account], newest first, with an address, a name or a subject that looks misread, or no sender ([MessageNode.misread]):
      * those from [since] on, and any from or to someone the suggestions offer ([correspondents]) by such an address.
      */
     fun misread(account: String, since: Long): List<MessageNode> {
@@ -1438,7 +1438,15 @@ class MailStore(private val file: Path) : AutoCloseable {
             )
         }
         val before = held.toHashSet()
-        saveFetched(account, again.filter { it.node !in before })
+        val changed = again.filter { it.node !in before }
+        // What there is none of now is taken off first, as [saveFetched] leaves what was there for a null.
+        val none = changed.associate { (m) ->
+            m.id to mapOf("fromEmail" to m.fromEmail, "fromName" to m.fromName, "replyToEmails" to m.replyToEmails, "subject" to m.subject, "subjectKey" to m.subjectKey).filterValues { it == null }
+        }.filterValues { it.isNotEmpty() }
+        transaction {
+            setOnMessages(none)
+            saveFetched(account, changed)
+        }
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------

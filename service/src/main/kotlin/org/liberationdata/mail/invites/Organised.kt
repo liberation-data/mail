@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Misread
 import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
@@ -331,7 +332,7 @@ class Organised(
 
     /** The CANCEL [e] still owes the guests its last change took off it; null for none. Always the same send, so it goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): SendRequest? {
-        val planned = e.untold?.let(Planned::of) ?: return null
+        val planned = e.untold?.let(Planned::of)?.takeIf { told(it.guests).isNotEmpty() } ?: return null
         return message(asked, planned, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false)
     }
 
@@ -506,10 +507,14 @@ class Organised(
 
     private fun addressed(guests: List<Party>): String = guests.joinToString(", ") { a -> a.name?.let { "\"${it.replace("\\", "").replace("\"", "")}\" <${a.email}>" } ?: a.email }
 
+    /** Those of [guests] a cancellation goes to: not one whose address was read wrongly (#599), which nothing is sent to, and which can't be typed again there. */
+    private fun told(guests: List<Party>) = guests.filterNot { Misread.looksSo(it.email) }
+
     /** [p] as the message [kind] says, with [calendar], to its guests, sent as [sendId]. */
     private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, calendar: String, sendId: String, retry: Boolean, cancel: Boolean = kind.cancels): SendRequest {
+        val to = if (cancel) told(p.guests).ifEmpty { throw SendRefusedException("Mail read the letters of every guest's address wrongly, so there is no one to tell and nothing was sent.") } else p.guests
         return asked.copy(
-            to = addressed(p.guests),
+            to = addressed(to),
             cc = null,
             bcc = null,
             subject = InviteRequest.subject(p, kind),

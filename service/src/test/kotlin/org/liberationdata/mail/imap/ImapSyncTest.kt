@@ -755,6 +755,28 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a name or a Reply-To that read rightly is none doesn't stay as it was misread (#599)`() {
+        val now = System.currentTimeMillis()
+        // A name that is the address is none; nor can an address have a space in it, whichever of Unicode's.
+        val raw = "From: \"INFO@EXÄMPLE.ORG\" <info@exämple.org>\r\nTo: $email\r\nReply-To: kim\u3000lee@example.org\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n" +
+            "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n"
+        append("INBOX", MimeMessage(session, raw.byteInputStream()), at = now)
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("info@exämple.org", null, null), listOf(right.fromEmail, right.fromName, right.replyToEmails))
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        store.execForTest(
+            "MATCH (m:Message {id: \$id}) SET m.fromEmail = \$f, m.fromName = \$n, m.replyToEmails = \$r",
+            mapOf("id" to right.id, "f" to misread("info@exämple.org").lowercase(), "n" to misread("INFO@EXÄMPLE.ORG"), "r" to listOf(misread("kim\u3000lee@example.org"))),
+        )
+        assertTrue(held().misread())
+        ImapAddressesAgain(store, acct, ImapNames(connection, store, acct), java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
+        assertEquals(null, inbox().single().latestFromName)
+    }
+
+    @Test
     fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
         append("INBOX", message("In", to = "Ada at work <$email>"))
         sync()
