@@ -16,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -96,7 +97,7 @@ class AddressBooksTest {
         val round = AtomicInteger()
         val contacts = object : AccountContacts {
             override val name = "a made-up one"
-            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> {
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper): Map<String, KeptBook> {
                 if (round.incrementAndGet() > 1) {
                     more.await()
                     return mapOf("book" to KeptBook(token = "t2", cards = cards + ("2" to KeptCard("e2", Card("Bo", emails = listOf("bo@example.org"))))))
@@ -281,4 +282,102 @@ class AddressBooksTest {
         refused = false
         until("it to go on") { b.names() == listOf("Ada") }
     }
+
+    @Test
+    fun `photos are kept for the user alone, made safe, and go with the cards that name them and with the account`() {
+        val face = org.liberationdata.mail.store.Samples.picture(300, 200)
+        val b64 = java.util.Base64.getEncoder().encodeToString(face)
+        server.put("1.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL:ada@home.example\r\nPHOTO;ENCODING=b;TYPE=JPEG:$b64\r\nEND:VCARD\r\n")
+        val b = books(every = 30)
+        b.begin()
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val hash = b.photos(setOf(id)).getValue("ada@home.example")
+        assertEquals(hash, b.people(setOf(id)).single().photo)
+        // What is kept is Mail's own JPEG, not what the card held, and only one of the account's people's is served.
+        val kept = assertNotNull(b.photo(hash, setOf(id)))
+        assertFalse(kept.contentEquals(face))
+        assertEquals(hash, photoHash(kept))
+        assertNull(b.photo(hash, setOf("imap:other@example.org")))
+        val photos = folder.resolve("photos")
+        val file = Files.walk(photos).use { all -> all.filter { it.fileName.toString() == "$hash.jpg" }.toList() }.single()
+        if (OwnerOnly.posix(file)) {
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.parent)))
+        }
+        assertFalse("ada" in file.toString().substringAfter(dir.toString()))
+        // Another photo in the card: the old one goes once the reading is over.
+        server.put("1.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL:ada@home.example\r\nPHOTO;ENCODING=b;TYPE=PNG:${java.util.Base64.getEncoder().encodeToString(org.liberationdata.mail.store.Samples.picture(90, 90, "png"))}\r\nEND:VCARD\r\n")
+        until("the new photo") { b.photos(setOf(id))["ada@home.example"].let { it != null && it != hash } }
+        until("the old one gone") { !Files.exists(file) }
+        assertNull(b.photo(hash, setOf(id)))
+        // Signed out, or the contacts turned off: none of them.
+        b.forget(id)
+        assertEquals(emptyMap(), b.photos(setOf(id)))
+        Thread.sleep(100)
+        assertEquals(emptyList(), Files.walk(photos).use { all -> all.filter(Files::isRegularFile).toList() })
+    }
+
+    @Test
+    fun `photos that can't be removed don't keep the people read on disk`() {
+        val b64 = java.util.Base64.getEncoder().encodeToString(org.liberationdata.mail.store.Samples.picture(60, 60))
+        server.put("1.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEMAIL:ada@home.example\r\nPHOTO;ENCODING=b;TYPE=JPEG:$b64\r\nEND:VCARD\r\n")
+        val b = books(every = 600_000)
+        b.begin()
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val people = folder.resolve(AddressBooks.hashOf(id) + ".json")
+        until("the people kept") { Files.exists(people) }
+        val photos = folder.resolve("photos").resolve(AddressBooks.hashOf(id))
+        if (!OwnerOnly.posix(photos)) return
+        Files.setPosixFilePermissions(photos, PosixFilePermissions.fromString("r-x------"))
+        try {
+            runCatching { b.forget(id) }
+            assertFalse(Files.exists(people))
+        } finally {
+            Files.setPosixFilePermissions(photos, PosixFilePermissions.fromString("rwx------"))
+        }
+    }
+
+    @Test
+    fun `a permission taken back takes the photos with the people`() {
+        val face = org.liberationdata.mail.store.Samples.picture(60, 60)
+        val contacts = object : AccountContacts {
+            override val name = "a made-up one"
+            override val ownPermission = true
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper): Map<String, KeptBook> {
+                val hash = (photos.keep(face) as PhotoKept.As).hash
+                return mapOf("book" to KeptBook(cards = mapOf("1" to KeptCard(card = Card("Ada", emails = listOf("ada@home.example"), photo = hash)))))
+            }
+        }
+        val b = books(every = 600_000)
+        b.start(id, contacts)
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        b.notAllowed(id)
+        assertEquals(emptyMap(), b.photos(setOf(id)))
+        assertEquals(emptyList(), Files.walk(folder).use { all -> all.filter { it.toString().endsWith(".jpg") }.toList() })
+    }
+
+    @Test
+    fun `a permission found taken back as they are read takes the photos too`() {
+        val face = org.liberationdata.mail.store.Samples.picture(60, 60)
+        val refusing = java.util.concurrent.atomic.AtomicBoolean()
+        val contacts = object : AccountContacts {
+            override val name = "a made-up one"
+            override val ownPermission = true
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper): Map<String, KeptBook> {
+                if (refusing.get()) throw ContactsException(ContactsException.Kind.REFUSED, "no permission")
+                val hash = (photos.keep(face) as PhotoKept.As).hash
+                return mapOf("book" to KeptBook(cards = mapOf("1" to KeptCard(card = Card("Ada", emails = listOf("ada@home.example"), photo = hash)))))
+            }
+        }
+        val b = books(every = 20, firstWait = 20)
+        b.start(id, contacts)
+        until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val jpgs = { Files.walk(folder).use { all -> all.filter { it.toString().endsWith(".jpg") }.toList() } }
+        assertEquals(1, jpgs().size)
+        refusing.set(true)
+        until("refused") { b.problem(id) == "refused" }
+        assertEquals(emptyMap(), b.photos(setOf(id)))
+        until("the photo gone") { jpgs().isEmpty() }
+    }
 }
+

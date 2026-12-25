@@ -167,8 +167,9 @@ const pictureListeners = new Set<() => void>()
 const pictureLookupsOn = () => pictureLookups
 
 /**
- * Settings › Privacy › Look up sender pictures, as the app last set it: turned off, avatars draw no picture at once,
- * not even one a thread loaded before names, so nothing is asked for afterwards (the service forgets them as well).
+ * Settings › Privacy › Look up sender pictures, as the app last set it: turned off, avatars draw no logo at once, not
+ * even one a thread loaded before names, so nothing is asked for afterwards (the service forgets them as well). Photos
+ * from your contacts aren't looked up: they come with the contacts, and go with them.
  */
 export function setPictureLookups(on: boolean): void {
   if (on === pictureLookups) return
@@ -184,17 +185,27 @@ const subscribePictureLookups = (l: () => void) => {
 }
 
 /**
- * A person's initials on their colour, or their picture (a sender's logo, from the service) in the same circle once it
- * has loaded: the initials stay until then, and if it never loads. The picture is only ever an <img>, which draws an SVG
- * without running anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a
- * verified logo, or for a picture of them. `name`: the name this message gives them, when it isn't their usual one.
+ * The pictures a circle may show, best first (#481): the person's photo from your contacts, then what the service gave as
+ * their picture (a brand's verified logo, else theirs from Gravatar, else their domain's icon: #482), only while sender
+ * pictures are looked up (Settings › Privacy). With none that loads, the initials.
  */
-export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
+export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | undefined; readonly picture?: string | undefined }, lookups: boolean): readonly string[] =>
+  [photo, lookups ? picture : undefined].filter((p): p is string => !!p)
+
+/**
+ * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
+ * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none
+ * loads; one that fails gives way to the next. A picture is only ever an <img>, which draws an SVG without running
+ * anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a verified logo, or for a
+ * picture of them. `name`: the name this message gives them, when it isn't their usual one.
+ */
+export function Avatar({ id, size = 32, name, picture, photo }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined; readonly photo?: string | undefined }) {
   const p = usePerson(id)
   const initials = avatarInitials(name ?? p.name, p.email)
   const [loaded, setLoaded] = useState<string | null>(null)
+  const [failed, setFailed] = useState<readonly string[]>([])
   const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
-  const shown = lookups ? picture : undefined
+  const shown = picturesInOrder({ photo, picture }, lookups).find(url => !failed.includes(url))
   return (
     <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
       {initials || <Icon name="person" size={Math.round(size * 0.6)} />}
@@ -208,7 +219,10 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
           data-loaded={loaded === shown || undefined}
           data-icon={isDomainIcon(shown) || undefined}
           onLoad={() => setLoaded(shown)}
-          onError={() => setLoaded(null)}
+          onError={() => {
+            setLoaded(null)
+            setFailed(f => [...f, shown])
+          }}
         />
       )}
     </span>

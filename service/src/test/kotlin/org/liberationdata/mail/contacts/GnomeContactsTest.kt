@@ -12,6 +12,7 @@ import org.junit.jupiter.api.condition.EnabledIf
 import org.junit.jupiter.api.io.TempDir
 import org.liberationdata.mail.accounts.FakeSecretService
 import org.liberationdata.mail.contacts.FakeAddressBooks.Companion.card
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -35,7 +36,7 @@ class GnomeContactsTest {
         bus.close()
     }
 
-    private fun read(before: Map<String, List<Card>> = emptyMap()) = gnome.read(before) { false }
+    private fun read(before: Map<String, List<Card>> = emptyMap()) = gnome.read(before, { false })
 
     @Test
     fun `reads the names and addresses in each address book, and closes it`() {
@@ -104,7 +105,7 @@ class GnomeContactsTest {
         books.close()
         assertFalse(gnome.available())
         assertThrows(Exception::class.java) { read() }
-        assertFalse(GnomeContacts { throw java.io.IOException("no bus") }.available())
+        assertFalse(GnomeContacts({ throw java.io.IOException("no bus") }).available())
     }
 
     @Test
@@ -123,7 +124,7 @@ class GnomeContactsTest {
         val go = CountDownLatch(1)
         books.answering = { asked.countDown(); go.await(20, TimeUnit.SECONDS) }
         val made = CopyOnWriteArrayList<DBusConnection>()
-        val contacts = ComputerContacts(GnomeContacts { bus.connect().also { made += it } })
+        val contacts = ComputerContacts(GnomeContacts({ bus.connect().also { made += it } }))
         val before = Thread.getAllStackTraces().keys
         try {
             contacts.start()
@@ -148,5 +149,38 @@ class GnomeContactsTest {
 
     companion object {
         @JvmStatic fun canRun() = FakeSecretService.canRun
+    }
+
+    @Test
+    fun `photos in the cards, and in Evolution Data Server's own files, but never a file anywhere else or anything on the network`() {
+        val evolution = Files.createDirectories(dir.resolve("share/evolution/addressbook/system/photos"))
+        val face = org.liberationdata.mail.store.Samples.picture(64, 64)
+        val other = org.liberationdata.mail.store.Samples.picture(32, 32, "png")
+        Files.write(evolution.resolve("pas-id-1"), face)
+        Files.write(dir.resolve("secret.jpg"), other)
+        Files.createSymbolicLink(evolution.resolve("pas-id-out"), dir.resolve("secret.jpg"))
+        fun with(name: String, photo: String) = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:$name\r\nEMAIL:${name.lowercase()}@example.org\r\n$photo\r\nEND:VCARD"
+        books.add(
+            "personal",
+            with("Ada", "PHOTO;ENCODING=b;TYPE=PNG:" + java.util.Base64.getEncoder().encodeToString(other)),
+            with("Bo", "PHOTO;VALUE=uri:${evolution.resolve("pas-id-1").toUri()}"),
+            with("Cy", "PHOTO;VALUE=uri:${dir.resolve("secret.jpg").toUri()}"),
+            with("Di", "PHOTO;VALUE=uri:${evolution.resolve("pas-id-out").toUri()}"),
+            with("Ed", "PHOTO;VALUE=uri:file://${evolution}/../../../../secret.jpg"),
+            with("Fy", "PHOTO;VALUE=uri:https://example.org/fy.jpg"),
+        )
+        val given = CopyOnWriteArrayList<ByteArray>()
+        val keeper = object : PhotoKeeper {
+            override fun keep(bytes: ByteArray): PhotoKept = PhotoKept.As(photoHash(bytes)).also { given += bytes }
+        }
+        val read = GnomeContacts(bus::connect, listOf(dir.resolve("share/evolution"))).read(emptyMap(), { false }, keeper)
+        assertEquals(
+            mapOf("Ada" to photoHash(other), "Bo" to photoHash(face), "Cy" to null, "Di" to null, "Ed" to null, "Fy" to null),
+            read.books.getValue("personal").associate { it.name to it.photo },
+        )
+        assertEquals(2, given.size)
+        // Where GLib finds Evolution Data Server's folders.
+        assertEquals(listOf(Path.of("/d/evolution"), Path.of("/c/evolution")), GnomeContacts.evolutionFolders(mapOf("XDG_DATA_HOME" to "/d", "XDG_CACHE_HOME" to "/c"), "/home/ada"))
+        assertEquals(listOf(Path.of("/home/ada/.local/share/evolution"), Path.of("/home/ada/.cache/evolution")), GnomeContacts.evolutionFolders(mapOf("XDG_DATA_HOME" to "relative"), "/home/ada"))
     }
 }

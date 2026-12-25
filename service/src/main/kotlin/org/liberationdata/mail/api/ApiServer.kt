@@ -39,6 +39,7 @@ import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.pictures.Domains
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -124,12 +125,13 @@ import java.util.concurrent.TimeUnit
  *                                       among its thread's messages, however far back.
  *   GET /api/people?q=<typed>&not=<address>,…
  *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email,
- *                                       saved, foundBy, foundBySaved}]}, the best six first; `not`: those in the field already; `saved`:
+ *                                       saved, foundBy, foundBySaved, photo}]}, the best six first; `not`: those in the field already; `saved`:
  *                                       the name is from the person's address book; `foundBy`: what was typed starts this
  *                                       other name, nickname or organisation of theirs, not the name shown;
  *                                       `foundBySaved`: that is from the address book too
- *   GET /api/contacts                   {people: [{name, also, addresses}]}: everyone in the address books, by the name they
- *                                       have there; `also`: their other names, nickname and organisation (#499)
+ *   GET /api/contacts                   {people: [{name, also, addresses, photo}]}: everyone in the address books, by the name they
+ *                                       have there; `also`: their other names, nickname and organisation (#499); `photo`: their
+ *                                       photo there, by hash, when they have one (#481)
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
@@ -161,9 +163,11 @@ import java.util.concurrent.TimeUnit
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
- *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety, as image/svg+xml; or one from
- *                                       the web, drawn again by Mail, as image/jpeg), under a
- *                                       CSP that allows no script and no fetch; a message names its own by `picture`
+ *   GET /api/pictures/<hash>            a sender's picture: a BIMI logo, made safe (SvgSafety), as image/svg+xml; or one
+ *                                       from the web, drawn again by Mail, as image/jpeg; both under a CSP that allows no
+ *                                       script and no fetch; or a photo from the address books (#481, made safe:
+ *                                       Thumbnailer.photo) as image/jpeg. A message names its own by `picture` and `photo`;
+ *                                       a person suggested or in the address books by `photo`
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
@@ -236,6 +240,13 @@ data class MessageJson(
     /** It is only the icon of their domain's website, which says nothing of who they are: drawn apart from the rest. Given only when so. */
     @get:JsonInclude(JsonInclude.Include.NON_NULL)
     val icon: Boolean? = null,
+    /**
+     * Its sender's photo from the address books (#481), by hash, for GET /api/pictures/<hash>: only on mail that passed
+     * DMARC for its From domain with From read strictly ([MessageNode.provenDomain]), as [picture], since anyone can
+     * write an address in From. Shown before [picture]. Null: none.
+     */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val photo: String? = null,
     /**
      * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
      * offered for it, as the service would refuse. Only on threads fetched by id or alone (it costs a look at their
@@ -1451,8 +1462,9 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = pictures[m.id]?.hash,
+                        picture = pictures[m.id]?.picture,
                         icon = pictures[m.id]?.icon?.takeIf { it },
+                        photo = pictures[m.id]?.photo,
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1464,28 +1476,34 @@ class ApiServer(
     }
 
     /**
-     * The pictures of [messages]' senders, by message id to hash: only of mail proven for them
-     * ([MessageNode.provenDomain]), its domain's logo or else what the first of the sources on the web gave, as far as
-     * each is on.
+     * The pictures of [messages]' senders, by message id: only of mail proven for them ([MessageNode.provenDomain]), in
+     * the one order they are shown in: the photo in the address books for the From address (only when its own domain is
+     * the one proven: a From anyone could have written gets none, as the photo would vouch for a message it never came
+     * with), then its domain's logo, then what the first of the sources on the web gave, as far as each is on. The
+     * photo is given apart ([MessagePictures.photo]), as it follows the contacts' switches rather than Look up sender
+     * pictures, so the app can drop either at once; the app draws the first it has ([picturesInOrder] in ui.tsx).
      */
-    private fun picturesFor(messages: List<MessageNode>): Map<String, SenderPicture> {
+    private fun picturesFor(messages: List<MessageNode>): Map<String, MessagePictures> {
         val proven = messages.filter { it.provenDomain() != null }
         if (proven.isEmpty()) return emptyMap()
+        val photos = contacts.photos(shown())
         val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
-        val found = HashMap<String, SenderPicture>()
-        for (m in proven) logos[m.account to m.provenDomain()!!]?.let { found[m.id] = SenderPicture(it) }
+        val found = HashMap<String, MessagePictures>()
+        for (m in proven) {
+            val from = m.fromEmail?.lowercase()
+            val photo = from?.takeIf { Domains.of(it) == m.provenDomain() }?.let(photos::get)
+            val logo = logos[m.account to m.provenDomain()!!]
+            if (photo != null || logo != null) found[m.id] = MessagePictures(photo, logo)
+        }
         val accounts = this.accounts?.takeIf { it.preferences.get().asksPictureServices() } ?: return found
         for (source in accounts.pictureSources) {
-            val asked = proven.filter { it.id !in found && it.fromEmail != null }
+            val asked = proven.filter { found[it.id]?.picture == null && it.fromEmail != null }
                 .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.provenDomain()!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
             val given = store.webPictureHashes(asked.map { it.second })
-            for ((message, id) in asked) given[id]?.let { found[message] = SenderPicture(it, source.icon) }
+            for ((message, id) in asked) given[id]?.let { found[message] = MessagePictures(found[message]?.photo, it, source.icon) }
         }
         return found
     }
-
-    /** A sender's picture, by [hash]; an [icon]: their domain's, not of them nor verified. */
-    private class SenderPicture(val hash: String, val icon: Boolean = false)
 
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
     private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {
@@ -1494,18 +1512,24 @@ class ApiServer(
     }
 
     /**
-     * A sender's picture, served so it can do nothing but be drawn: made safe again as it is read ([SvgSafety]), as
+     * A sender's picture, served so it can do nothing but be drawn: a logo made safe again as it is read ([SvgSafety]), as
      * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
-     * `<img>`, which runs no script in an SVG anyway. One from the web ([WebPictureNode]) is the JPEG Mail drew of it.
-     * Named by its hash, so it never changes: cached a week.
+     * `<img>`, which runs no script in an SVG anyway. One from the web ([WebPictureNode]) is the JPEG Mail drew of it. Or
+     * a photo from the address books ([ContactBook.photo]), a JPEG made by Mail, served as a thumbnail is. Named by its
+     * hash, so it never changes: cached a week. Logos while picture lookups are on, those from the web while their
+     * sources are asked too; photos while the contacts they are of are kept, whatever those switches say.
      */
     private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
-        if (!Regex("^[0-9a-f]{64}$").matches(hash) || this.accounts?.preferences?.get()?.pictureLookups == false) return send(ex, 404, mapOf("error" to "no such picture"))
+        if (!Regex("^[0-9a-f]{64}$").matches(hash)) return send(ex, 404, mapOf("error" to "no such picture"))
+        val prefs = this.accounts?.preferences?.get()
         fun kept(file: String?) = file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }
-        val logo = store.pictureByHash(hash, shown)
-        val bytes = (if (logo != null) kept(logo.file)?.let(SvgSafety::sanitise)
-        else if (this.accounts?.preferences?.get()?.asksPictureServices() == true) kept(store.webPictureByHash(hash, shown)?.file)
-        else null) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+        val logo = store.pictureByHash(hash, shown)?.takeIf { prefs?.pictureLookups != false }
+        val bytes = if (logo != null) kept(logo.file)?.let(SvgSafety::sanitise)
+        else store.webPictureByHash(hash, shown)?.takeIf { prefs?.asksPictureServices() == true }?.let { kept(it.file) }
+        if (bytes == null) {
+            val photo = contacts.photo(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+            return sendJpeg(ex, photo, "private, max-age=604800, immutable")
+        }
         ex.responseHeaders.set("Content-Type", if (logo != null) "image/svg+xml" else "image/jpeg")
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
         ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
@@ -1815,3 +1839,9 @@ class ApiServer(
         ex.responseBody.use { it.write(bytes) }
     }
 }
+
+/**
+ * A message's sender pictures ([ApiServer]'s picturesFor): the photo in the address books, then a logo or one from the
+ * web, by hash; an [icon] [picture] is their domain's, not of them nor verified.
+ */
+private data class MessagePictures(val photo: String?, val picture: String?, val icon: Boolean = false)

@@ -28,7 +28,7 @@ function Form({ start = '' }) {
 }
 const field = () => screen.getByLabelText<HTMLInputElement>('To')
 const options = () => screen.queryAllByRole('option')
-const chosen = () => options().find(o => o.getAttribute('aria-selected') === 'true')?.textContent
+const chosen = () => options().find(o => o.getAttribute('aria-selected') === 'true')?.querySelector('.people-text')?.textContent
 const type = async (value: string, caret = value.length) => {
   await act(async () => {
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
@@ -69,11 +69,23 @@ describe('people suggested as an address is typed', () => {
     expect(screen.getByRole('status').textContent).toBe('')
   })
 
+  it('shows each one’s photo in your contacts (#481), else their initials', async () => {
+    const photo = `/api/pictures/${'f'.repeat(64)}`
+    suggest.mockResolvedValueOnce([{ ...ADA, photo }, ADAM])
+    render(<Form />)
+    await type('ad')
+    expect(options()[0]!.querySelector('img.avatar-picture')!.getAttribute('src')).toBe(photo)
+    expect(options()[1]!.querySelector('img')).toBeNull()
+    expect(options()[1]!.querySelector('.avatar')!.textContent).not.toBe('')
+    // A picture, hidden from screen readers: the row says who it is in words.
+    expect(options()[0]!.querySelector('.avatar')!.getAttribute('aria-hidden')).toBe('true')
+  })
+
   it('says what someone was found by, when their name isn’t it, and takes them by their name', async () => {
     suggest.mockResolvedValueOnce([{ name: 'Mum', email: 'mum@example.org', unshown: 'Anna Berg', foundBy: 'Anna Berg' }])
     render(<Form />)
     await type('anna')
-    expect(options()[0]!.textContent).toBe('Mum (Anna Berg)mum@example.org')
+    expect(options()[0]!.querySelector('.people-text')!.textContent).toBe('Mum (Anna Berg)mum@example.org')
     expect(options()[0]!.getAttribute('aria-label')).toBe('Mum, Anna Berg, mum@example.org')
     // The name is the row's own text, so the row runs its way: a <bdi> takes no direction from one within it.
     expect(options()[0]!.querySelector('bdi.people-name')!.firstChild!.textContent).toBe('Mum')
@@ -365,7 +377,7 @@ describe('people suggested as an address is typed', () => {
     expect(chosen()).toContain('ada@example.org')
     suggest.mockReturnValueOnce(new Promise(() => {}))
     await type('ada@example.or')
-    expect(options().map(o => o.textContent)).toEqual(['Ada Lindqvistada@example.org'])
+    expect(options().map(o => o.querySelector('.people-text')?.textContent)).toEqual(['Ada Lindqvistada@example.org'])
     expect(chosen()).toBeUndefined()
     expect(key('Enter')).toBe(false)
     expect(field().value).toBe('ada@example.or')

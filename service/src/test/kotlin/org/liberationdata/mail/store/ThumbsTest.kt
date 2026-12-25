@@ -328,4 +328,35 @@ class ThumbsTest {
         assertTrue(thumb in store.removeAccount(acct))
         assertFalse(store.thumbsToMake().any())
     }
+
+    @Test
+    fun `a person's photo is made again - square, small, a JPEG with nothing of the file it came in`() {
+        // Wide, with a comment in it (as a camera's maker notes or place would be): what is kept is drawn afresh.
+        val wide = Samples.picture(900, 300)
+        val tagged = wide.copyOfRange(0, 2) + byteArrayOf(0xFF.toByte(), 0xFE.toByte(), 0, 14) + "Taken at home".toByteArray() + byteArrayOf(0) + wide.copyOfRange(2, wide.size)
+        val photo = made(Thumbnailer.photo(tagged))
+        assertEquals(Thumbnailer.PHOTO_SIZE, photo.width)
+        assertEquals(Thumbnailer.PHOTO_SIZE, photo.height)
+        val bytes = (Thumbnailer.photo(tagged) as Drawn.Made).value
+        assertFalse(String(bytes, Charsets.ISO_8859_1).contains("Taken at home"))
+        // Its middle: red and blue halves of the wide one, so both are in the square.
+        assertTrue(java.awt.Color(photo.getRGB(10, 64)).red > 200 && java.awt.Color(photo.getRGB(118, 64)).blue > 200)
+        // A small one isn't made larger; PNG and GIF too.
+        assertEquals(40, made(Thumbnailer.photo(Samples.picture(40, 60, "png", alpha = true))).width)
+        assertEquals(Thumbnailer.PHOTO_SIZE, made(Thumbnailer.photo(Samples.picture(300, 300, "gif"))).height)
+        // Not a picture, half of one, none at all, or more than is read: no photo.
+        assertEquals(Drawn.None, Thumbnailer.photo("BEGIN:VCARD".toByteArray()))
+        assertEquals(Drawn.None, Thumbnailer.photo(ByteArray(0)))
+        assertEquals(Drawn.None, Thumbnailer.photo(ByteArray(Thumbnailer.PHOTO_BYTES + 1)))
+        assertEquals(Drawn.None, Thumbnailer.photo(Samples.picture(400, 400, "png").copyOf(100)))
+    }
+
+    @Test
+    fun `a photo's long thin picture is read only in its middle square - a strip under the pixel limit isn't held whole`() {
+        // 6000 × 100: within MAX_PIXELS, and too short to be read at a step. Held whole, a longer one would be hundreds of MB.
+        val strip = Samples.picture(6000, 100, "png")
+        val read = Thumbnailer.read({ ImageIO.createImageInputStream(ByteArrayInputStream(strip)) }, Thumbnailer.PHOTO_SIZE, cover = true)!!
+        assertEquals(100 to 100, read.width to read.height)
+        assertEquals(100, made(Thumbnailer.photo(strip)).width)
+    }
 }

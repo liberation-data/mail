@@ -2,6 +2,7 @@ package org.liberationdata.mail.contacts
 
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.imap.Presets
+import org.liberationdata.mail.store.Thumbnailer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -49,7 +50,7 @@ internal class NotThere(status: Int) : ContactsException(Kind.TROUBLE, "HTTP $st
 
 /** HTTP for [CardDav]. [route]: where a request really goes, for the tests' own server; it is asked only for what is allowed. */
 class DavHttp(private val within: Duration = Duration.ofSeconds(60), private val route: (URI) -> URI = { it }) {
-    /** The only two there are, and both only read: nothing here can change an address book. */
+    /** The only two there are, and both only read: nothing here can change an address book. A photo's GET ([photo]) is the one other request. */
     enum class Method { PROPFIND, REPORT }
 
     class Answer(val status: Int, val location: String?, val retryAfter: String?, val body: ByteArray)
@@ -62,6 +63,13 @@ class DavHttp(private val within: Duration = Duration.ofSeconds(60), private val
             .header("Accept", "application/xml, text/xml").header("User-Agent", "Liberation Mail")
             .method(method.name, HttpRequest.BodyPublishers.ofString(body)).build()
         return Bounded.ask(client, request, within) { Answer(it.statusCode(), it.headers().firstValue("Location").orElse(null), it.headers().firstValue("Retry-After").orElse(null), it.body()) }
+    }
+
+    /** A photo a card says is at [url], on the account's own server: [Thumbnailer.PHOTO_BYTES] at most, else [BadAnswer]. */
+    fun photo(url: URI, authorization: String): Answer {
+        val request = HttpRequest.newBuilder(route(url)).timeout(within)
+            .header("Authorization", authorization).header("Accept", "image/*").header("User-Agent", "Liberation Mail").GET().build()
+        return Bounded.ask(client, request, within, most = Thumbnailer.PHOTO_BYTES) { Answer(it.statusCode(), it.headers().firstValue("Location").orElse(null), it.headers().firstValue("Retry-After").orElse(null), it.body()) }
     }
 }
 
@@ -141,16 +149,25 @@ private object Dav {
 class CardDavContacts(private val place: CardDavPlace, private val user: String, private val password: () -> String?, private val http: DavHttp) : AccountContacts {
     override val name get() = place.name
 
-    override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit): Map<String, KeptBook> =
-        password()?.let { CardDav(place, user, it, http, stop).read(kept, save) } ?: kept
+    override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper): Map<String, KeptBook> =
+        password()?.let { CardDav(place, user, it, http, stop, photos = photos).read(kept, save) } ?: kept
 }
 
 /**
  * One reading of an account's address books: [read] finds them (RFC 6764's way: who is signed in, then their address
  * books' home) and brings what was kept up to date. [place] says where the password may go; a redirect or an address
- * anywhere else is refused and nothing sent there. [stop] ends it between requests.
+ * anywhere else is refused and nothing sent there. [stop] ends it between requests. Each card's photo goes to [photos]
+ * ([withPhoto]): one in the card itself, or one fetched from the address book's own server.
  */
-class CardDav(private val place: CardDavPlace, user: String, password: String, private val http: DavHttp, private val stop: () -> Boolean = { false }, private val clock: () -> Long = System::currentTimeMillis) {
+class CardDav(
+    private val place: CardDavPlace,
+    user: String,
+    password: String,
+    private val http: DavHttp,
+    private val stop: () -> Boolean = { false },
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val photos: PhotoKeeper = PhotoKeeper.NONE,
+) {
     private val authorization = "Basic " + Base64.getEncoder().encodeToString("$user:$password".toByteArray())
     private val until = clock() + LONGEST.toMillis()
     /** Whole cards are asked for, as the server gives nothing for only the lines Mail reads. */
@@ -160,11 +177,18 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     private var bad = 0
     /** Requests made so far. */
     private var asked = 0
+    /** Photos that may still be fetched in this reading ([MOST_PHOTOS]): the rest are fetched at the next ([KeptCard.photoLater]). */
+    private var photosLeft = MOST_PHOTOS
+    /** The cards whose photos were tried in this reading: not again in it ([photosAgain]). */
+    private val photosTried = HashSet<String>()
 
     /** A `response`: the resource, how it went, and the properties it has. */
     private class Item(val url: URI, val status: Int?, val props: Map<String, Element>)
-    /** What was said of a card asked for. [given]: false when it wasn't given, so what was kept of it stands. Its [card]: null when it is no more. */
-    private class Got(val item: Item, val card: KeptCard?, val given: Boolean = true)
+    /**
+     * What was said of a card asked for. [given]: false when it wasn't given, so what was kept of it stands. Its [card]:
+     * null when it is no more. [photo]: the photo it gives, not yet kept ([withPhoto]).
+     */
+    private class Got(val item: Item, val card: KeptCard?, val given: Boolean = true, val photo: CardPhoto? = null)
     /** [missing]: not every card asked for was given, so it isn't yet the address book its marks stand for. */
     private class Fetched(val book: KeptBook, val missing: Boolean)
     private class Answer(val url: URI, val items: List<Item>, val token: String?, /** The server left some out (507). */ val more: Boolean)
@@ -232,7 +256,29 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         return at(Dav.HOME) to at(Dav.PRINCIPAL)
     }
 
-    private fun book(b: Item, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
+    private fun book(b: Item, kept: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
+        // Kept from before photos were asked for: every card is read again, once, and who was read stays meanwhile.
+        val before = if (kept.asked >= ASKED) kept else kept.copy(ctag = null, token = null, cards = kept.cards.mapValues { it.value.copy(etag = null) }, asked = ASKED)
+        return photosAgain(b.url, changes(b, before, room, save), save)
+    }
+
+    /**
+     * The cards whose photos couldn't be had last time ([KeptCard.photoLater]) read again, as many as may be fetched now:
+     * they haven't changed, so nothing else would read them. One that can't be read now waits for the next reading.
+     */
+    private fun photosAgain(url: URI, book: KeptBook, save: (KeptBook) -> Unit): KeptBook {
+        val later = book.cards.filter { (place, card) -> card.photoLater && place !in photosTried }.keys.take(maxOf(0, photosLeft)).mapNotNull { p -> at(url, p)?.let { Item(it, null, emptyMap()) } }
+        if (later.isEmpty()) return book
+        return try {
+            fetched(url, book, later, save).book
+        } catch (e: ContactsException) {
+            if (e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null) throw e
+            book
+        }
+    }
+
+    /** [before], with what changed on the server since it was read. */
+    private fun changes(b: Item, before: KeptBook, room: Int, save: (KeptBook) -> Unit): KeptBook {
         val ctag = mark(b.props[Dav.CTAG])
         val token = mark(b.props[Dav.TOKEN])
         if (token != null && token == before.token || token == null && ctag != null && ctag == before.ctag) return before
@@ -257,7 +303,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         // Cards kept and not listed are gone, or the list was cut short: they are asked for, to know which.
         val unlisted = before.cards.keys.filter { it !in places }.mapNotNull { p -> at(b.url, p)?.let { Item(it, null, emptyMap()) } }
         val there = (cards + unlisted).mapTo(HashSet()) { key(it.url) }
-        val read = fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }), changed, save)
+        val read = fetched(b.url, KeptBook(cards = before.cards.filterKeys { it in there }, asked = before.asked), changed, save)
         val all = fetched(b.url, read.book, unlisted, save, listed = false)
         if (read.missing && all.book.cards.values.none { it.etag != null || it.card != null }) throw trouble("none of its cards")
         // The marks from before the list was made: a change meanwhile is seen next time. Not all there: none, so it is listed
@@ -355,11 +401,62 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
                 if (e.kind != ContactsException.Kind.TROUBLE || e.retryAfterMillis != null || (e as? BadAnswer)?.tooLarge == true) throw e
                 null
             }
-            if (asked != null && (some(asked) || asked.size == of.size && asked.all { it.card == null })) return asked
+            if (asked != null && (some(asked) || asked.size == of.size && asked.all { it.card == null })) return asked.map(::withPhoto)
         }
         // A server may not know how to give some of a card's lines (RFC 6352 §10.4 has them all): asked for whole, then,
         // from here on if that is what it takes.
-        return cards(book, of, "<C:address-data/>").also { if (some(it)) whole = true }
+        return cards(book, of, "<C:address-data/>").also { if (some(it)) whole = true }.map(::withPhoto)
+    }
+
+    /**
+     * [got] with its photo kept ([photos]): one in the card as it is, one elsewhere fetched only from the very server the
+     * card is on, with the account's password, as the card itself was (a photo anywhere else is passed over: nothing is
+     * fetched from a place a card names). One that can't be had now is tried again at the next reading.
+     */
+    private fun withPhoto(got: Got): Got {
+        val kept = got.card ?: return got
+        val card = kept.card ?: return got
+        val photo = got.photo ?: return got
+        photosTried += key(got.item.url)
+        val kind = when (photo) {
+            is CardPhoto.Inline -> photos.keep(photo.bytes)
+            is CardPhoto.At -> fetchPhoto(got.item.url, photo.uri)
+        }
+        return when (kind) {
+            is PhotoKept.As -> Got(got.item, kept.copy(card = card.copy(photo = kind.hash)), got.given)
+            PhotoKept.None -> got
+            PhotoKept.Later -> Got(got.item, kept.copy(photoLater = true), got.given)
+        }
+    }
+
+    /** The photo a card on [card] says is at [uri]: only from that server. */
+    private fun fetchPhoto(card: URI, uri: String): PhotoKept {
+        var at = runCatching { card.resolve(uri.trim()) }.getOrNull() ?: return PhotoKept.None
+        val own = card.host?.lowercase() ?: return PhotoKept.None
+        repeat(MOST_REDIRECTS + 1) {
+            if (stop()) throw InterruptedException()
+            if (!place.allowed(at) || at.host.lowercase() != own) return PhotoKept.None
+            if (photosLeft <= 0 || clock() > until) return PhotoKept.Later
+            photosLeft--
+            val a = try {
+                http.photo(at, authorization)
+            } catch (e: BadAnswer) {
+                return if (e.tooLarge) PhotoKept.None else PhotoKept.Later
+            } catch (_: ContactsException) {
+                return PhotoKept.Later
+            }
+            // Told to wait: none more in this reading, as each would be told the same.
+            if (a.status == 429 || a.retryAfter != null) photosLeft = 0
+            when (a.status) {
+                200 -> return photos.keep(a.body)
+                301, 302, 303, 307, 308 -> at = runCatching { resolve(at, a.location ?: return PhotoKept.None) }.getOrNull() ?: return PhotoKept.None
+                // The server's own trouble, or asked to wait: next time.
+                408, 429, in 500..599 -> return PhotoKept.Later
+                // Not there, or not for Mail: no photo, until the card changes.
+                else -> return PhotoKept.None
+            }
+        }
+        return PhotoKept.None
     }
 
     /** What the server says of each of [of]; those it says nothing of aren't among them. */
@@ -369,11 +466,12 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         return of.mapNotNull { i ->
             val got = found[key(i.url)] ?: return@mapNotNull null
             val text = got.props[Dav.DATA]?.text
-            val card = text?.let { VCards.parse(it.toString()) }
+            val read = text?.let { VCards.withPhoto(it.toString()) }
+            val card = read?.first
             when {
                 got.status == 404 -> Got(i, null)
                 // Whole, but no person's: a group.
-                card != null || text != null && text.contains("END:VCARD", ignoreCase = true) -> Got(i, KeptCard(etag(got) ?: etag(i), card))
+                card != null || text != null && text.contains("END:VCARD", ignoreCase = true) -> Got(i, KeptCard(etag(got) ?: etag(i), card), photo = read?.second)
                 got.status == null && got.props.isEmpty() -> null
                 // Refused for this one alone, or cut off: looked at again when it changes; a server's own failure, next time.
                 else -> Got(i, KeptCard(etag(i).takeIf { got.status == null || got.status < 500 }), given = false)
@@ -434,6 +532,10 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
     companion object {
         /** Cards asked for at once: with a photo in each (iCloud's most: 256 KB a card), they fit an answer. */
         const val BATCH = 50
+        /** What is asked for a card's lines now: its photo too (#481). An address book kept from before is read again once. */
+        const val ASKED = 1
+        /** Photos fetched in one reading, apart from the cards: the rest wait for the next, an hour later. */
+        internal const val MOST_PHOTOS = 500
         /** iCloud's own most. */
         const val MOST_CARDS = 50_000
         /** Places in one answer: every card there can be, and as many gone. */
@@ -449,7 +551,7 @@ class CardDav(private val place: CardDavPlace, user: String, password: String, p
         private const val MOST_BAD = 4 * BATCH
         private const val ABOUT_BOOK = """<D:propfind ${Dav.NS}><D:prop><D:resourcetype/><S:getctag/><D:sync-token/></D:prop></D:propfind>"""
         private val LONGEST = Duration.ofMinutes(30)
-        private val LINES = listOf("VERSION", "KIND", "X-ADDRESSBOOKSERVER-KIND", "FN", "N", "NICKNAME", "ORG", "EMAIL").joinToString("", "<C:address-data>", "</C:address-data>") { """<C:prop name="$it"/>""" }
+        private val LINES = listOf("VERSION", "KIND", "X-ADDRESSBOOKSERVER-KIND", "FN", "N", "NICKNAME", "ORG", "EMAIL", "PHOTO").joinToString("", "<C:address-data>", "</C:address-data>") { """<C:prop name="$it"/>""" }
 
         private fun trouble(what: String) = ContactsException(ContactsException.Kind.TROUBLE, what)
         /** A place on the server, however it was written: one server writes `%40` where another, or itself next time, writes `@`. */

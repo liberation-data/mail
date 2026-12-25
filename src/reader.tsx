@@ -13,7 +13,7 @@ import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, pictureOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -243,7 +243,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     ids.map((id, i) => (
       <span key={id}>
         {i > 0 && ', '}
-        <SenderName id={id} name={calledIn(m, id)} actions={here} />
+        <SenderName id={id} name={calledIn(m, id)} ofPerson actions={here} />
       </span>
     ))
   const to = m.to.filter(id => !cc.has(id))
@@ -251,10 +251,10 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     <div className="message-head" data-open={isOpen || undefined}>
       {/* The whole head opens and folds the message; the names on it open their cards, above it. */}
       <button type="button" className="message-toggle" aria-expanded={isOpen} aria-label={`${fromName}, ${fullDate(m.at)}`} onClick={toggle} />
-      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
+      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} photo={m.photo} />
       <span className="message-who">
         <span className="message-from">
-          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
+          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} photo={m.photo} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
           {claim && <SentFrom address={person(m.from).email} />}
         </span>
         {isOpen ? (
@@ -483,7 +483,7 @@ export function Reader({
           {people.map((id, i) => (
             <span key={id}>
               {i > 0 && ', '}
-              <SenderName id={id} picture={pictureOf([thread], id)} actions={actions} />
+              <SenderName id={id} {...picturesOf([thread], id)} actions={actions} />
             </span>
           ))}
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
