@@ -61,6 +61,19 @@ describe('when, in words', () => {
 })
 
 describe('the banner', () => {
+  it('an event in the first or the last year the service reads, wherever the reader is', () => {
+    const times = [
+      { start: '0001-01-01T00:00:00Z', end: '0001-01-01T00:00:00Z', startLocal: '0000-12-31T19:00', endLocal: '0000-12-31T19:00' },
+      { start: '9998-12-31T23:59:59Z', end: '9998-12-31T23:59:59Z', startLocal: '9999-01-01T13:59:59', endLocal: '9999-01-01T13:59:59' },
+      { allDay: true, start: '0001-01-01', end: '0001-01-01', startLocal: null, endLocal: null, zone: null },
+      { allDay: true, start: '9998-12-30', end: '9998-12-31', startLocal: null, endLocal: null, zone: null },
+    ]
+    for (const t of times) {
+      expect(banner({ ...invite, ...t })).toContain('Planning')
+      for (const zone of ['Pacific/Kiritimati', 'Etc/GMT+12', 'UTC']) expect(inviteWhen({ ...invite, ...t }, zone).here).toMatch(/^\w{3} \d+ \w{3,4}, /)
+    }
+  })
+
   it('one sent from Mail that repeats (#242): how, on every copy, and a guest’s answers for single dates under theirs', () => {
     const weekly: Invite = {
       ...invite, recurring: true, organised: 'o1', repeat: { every: 'weekly', until: '2027-06-29' },
@@ -148,7 +161,12 @@ describe('the banner', () => {
   it('names the meeting service, not the address', () => {
     expect(meetingName('https://us02web.zoom.us/j/123')).toBe('Join with Zoom')
     expect(meetingName('https://teams.microsoft.com/l/meetup-join/x')).toBe('Join with Microsoft Teams')
+    expect(meetingName('https://zoom.us/j/123')).toBe('Join with Zoom')
+    expect(meetingName('https://made-up.webex.com/meet/x')).toBe('Join with Webex')
     expect(meetingName('https://video.example/room')).toBe('Join at video.example')
+    // Another site's, though its name ends the same.
+    expect(meetingName('https://roomzoom.us/j/123')).toBe('Join at roomzoom.us')
+    expect(meetingName('https://mywebex.com/meet/x')).toBe('Join at mywebex.com')
   })
 })
 
