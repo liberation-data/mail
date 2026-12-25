@@ -333,11 +333,8 @@ async function askSetting<T>(path: string): Promise<T | null> {
   throw new Error(`HTTP ${res.status}`)
 }
 
-/** Whether this computer's contacts were on, as the service last said; undefined until it has. */
-let contactsOn: boolean | undefined
-/** They were turned on or off: what is held of them goes. */
-const contactsTurned = (on: boolean) => {
-  contactsOn = on
+/** This computer's contacts were turned on or off: what the page holds of them goes. */
+const contactsTurned = (on?: boolean) => {
   forgetSavedPeople()
   if (!on) dropPhotos()
 }
@@ -345,17 +342,18 @@ const contactsTurned = (on: boolean) => {
 const computerContacts = serviceSetting<ComputerContacts>(
   async () => {
     const contacts = await askSetting<ComputerContacts>('/api/contacts/computer')
-    // Turned, though the answer to that was lost (#561).
-    if (contacts && contactsOn !== undefined && contacts.on !== contactsOn) contactsTurned(contacts.on)
-    contactsOn = contacts?.on
     return contacts?.available ? contacts : null
   },
   async ({ on }) => {
     const res = await write(fetch, 'PUT', '/api/contacts/computer', { on })
     if (typeof res === 'string') return res
-    contactsTurned(on!)
+    contactsTurned(on)
     const contacts = (await res.json().catch(() => 'Mail couldn’t reach its service.')) as ComputerContacts | string
     return typeof contacts === 'string' || contacts.available ? contacts : null
+  },
+  // Turned, though the answer to that was lost (#561), or in another window.
+  (before, now) => {
+    if (before.on !== now.on) contactsTurned(now.on)
   },
 )
 

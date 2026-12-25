@@ -105,6 +105,37 @@ describe('who is in the address books (#499)', () => {
     expect([savedPeople(), photos()]).toEqual([[], []])
   })
 
+  it('is kept when the desktop has no contacts to read for now, or says late how they were before they were turned on (#561)', async () => {
+    let answer = { available: true, on: false, failing: false }
+    let late: Promise<void> | undefined
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') answer = { ...answer, on: true }
+      const said = Response.json(answer)
+      if (init?.method !== 'PUT') await late
+      return said
+    }))
+    let now: ReturnType<typeof useComputerContacts> | undefined
+    const Setting = () => ((now = useComputerContacts()), null)
+    render(<Setting />)
+    await waitFor(() => expect(now![0]?.on).toBe(false))
+    let come = () => {}
+    late = new Promise(done => (come = done))
+    render(<Setting />)
+    expect(await now![1](true)).toBeNull()
+    const photo = `/api/pictures/${'e'.repeat(64)}`
+    const photos = () => allThreads().flatMap(t => t.messages).filter(m => m.photo)
+    setSavedPeople([TESS])
+    replaceThreads([{ ...THREADS[0]!, messages: THREADS[0]!.messages.map(m => ({ ...m, photo })) }])
+    come()
+    await new Promise(done => setTimeout(done))
+    expect([now![0]?.on, savedPeople(), photos().length > 0]).toEqual([true, [TESS], true])
+    // As the service answers then: `on` false, whatever is kept.
+    answer = { available: false, on: false, failing: false }
+    render(<Setting />)
+    await waitFor(() => expect(now![0]).toBeNull())
+    expect([savedPeople(), photos().length > 0]).toEqual([[TESS], true])
+  })
+
   it('gives the photo someone has there, by any of their addresses, only as a picture the service serves (#481)', async () => {
     const { contactPhoto } = await import('./savedPeople')
     setSavedPeople([{ ...TESS, photo: 'd'.repeat(64) }, { name: 'Bo', also: [], addresses: ['bo@example.org'], photo: '../api/send' }, { name: 'Cy', also: [], addresses: ['cy@example.org'] }])
