@@ -233,37 +233,40 @@ object InviteRequest {
         /** One date of a repeating event (#567). */
         DATE_CHANGED("Updated invitation", "has changed one date of"),
         DATE_CANCELLED("Cancelled", "has cancelled one date of"),
+        /** A repeating one cancelled from a date on (#617): sent as a change, the dates before it staying. */
+        ENDED("Cancelled from", "has cancelled, from"),
         ;
 
         val cancels: Boolean get() = this == CANCELLED || this == REMOVED || this == DATE_CANCELLED
     }
 
     /** "Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", as Google's own begin. */
-    fun subject(p: Planned, kind: Kind = Kind.NEW): String =
-        "${kind.subject}: ${p.summary} @ ${whenWords(p)}" + p.repeat?.let { ", ${it.rule(p.first).replaceFirstChar(Char::lowercase)}" }.orEmpty()
+    fun subject(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): String =
+        "${kind.subject}${from?.let { " ${DAY.format(it)}" }.orEmpty()}: ${p.summary} @ ${whenWords(p)}" + p.repeat?.let { ", ${it.rule(p.first).replaceFirstChar(Char::lowercase)}" }.orEmpty()
 
-    /** The invitation in words, for a person and for a mail app that shows no calendar part. */
-    fun words(p: Planned, kind: Kind = Kind.NEW): List<String> = buildList {
-        add("${p.organizer.name ?: p.organizer.email} ${kind.says}: ${p.summary}")
+    /** The invitation in words, for a person and for a mail app that shows no calendar part. [from]: the date [Kind.ENDED] cancels it from. */
+    fun words(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): List<String> = buildList {
+        add("${p.organizer.name ?: p.organizer.email} ${kind.says}${from?.let { " ${DAY.format(it)} on" }.orEmpty()}: ${p.summary}")
         // As the series has it, not "Was": moved before, the guests had it at another time than that.
         p.replaces?.takeIf { it.time != p.time }?.let { add("Instead of: ${whenWords(it)}") }
         add("When: ${whenWords(p)}")
         p.repeat?.let { add("Repeats: ${it.words(p.first).replaceFirstChar(Char::lowercase)}") }
-        if (kind == Kind.NEW || kind == Kind.CHANGED) {
+        if (kind == Kind.NEW || kind == Kind.CHANGED || kind == Kind.ENDED) {
             // Its dates changed on their own, in order: said for a mail app that shows no calendar part.
             val own = p.changed.map { it.replaces!!.first to if (it.time == it.replaces.time) "changed" else "now ${whenWords(it)}" } + p.without.map { it to "cancelled" }
             if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
         }
         if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
+        if (kind == Kind.ENDED) add("The dates before that stay as they are.")
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
         if (kind.cancels) return@buildList
         add("Guests: " + (listOf(p.organizer) + p.guests).joinToString(", ") { it.name ?: it.email })
         p.note?.let { add(it) }
     }
 
-    fun text(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("\n\n")
+    fun text(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): String = words(p, kind, from).joinToString("\n\n")
 
-    fun html(p: Planned, kind: Kind = Kind.NEW): String = words(p, kind).joinToString("") { para ->
+    fun html(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): String = words(p, kind, from).joinToString("") { para ->
         "<p>" + para.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("\n", "<br>") + "</p>"
     }
 }

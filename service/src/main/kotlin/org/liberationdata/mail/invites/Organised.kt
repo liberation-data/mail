@@ -61,6 +61,8 @@ data class EventVersion(
     val sequence: Long,
     /** One date of a repeating event alone (#567), by the day the series has it on, `2027-01-05`; null: all of it. */
     val date: String? = null,
+    /** With [date], to cancel: that date and all after it (#617). */
+    val after: Boolean = false,
 )
 
 /**
@@ -205,15 +207,11 @@ class Organised(
         val said = if (e == null) "$CANCELLING ${version.date}" else JSON.writeValueAsString(mapOf("date" to version.date, "event" to e))
         again(asked, null, tries, said)?.let { return it }
         val whole = whole(kept) ?: throw SendRefusedException(UNREADABLE)
-        val day = day(version.date)?.takeIf { d -> whole.repeat?.days(whole.first)?.takeWhile { it <= d }?.lastOrNull() == d }
-            ?: throw SendRefusedException("That isn’t a date of this event any more, so nothing was sent.")
+        val day = dayOf(whole, version)
         val before = dates(kept)
         val was = before.firstOrNull { it.day == day.toString() }
         if (was != null && was.event == null) throw SendRefusedException("That date was cancelled, so nothing was sent.")
-        // A REQUEST goes to every guest, and one date's window has no Guests to type an address read wrongly again in (#599).
-        if (e != null || tries.any { it.sequence > kept.sequence }) whole.guests.firstOrNull { Misread.looksSo(it.email) }?.let {
-            throw SendRefusedException("Mail read the letters of a guest's address wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Choose Change… and All dates, type it again and send that first.")
-        }
+        if (e != null || tries.any { it.sequence > kept.sequence }) misread(whole)
         val set = e?.let { dateSet(asked, whole, day, it, kept.account) }
         if (set != null) withLength(set, kept.sendId == asked.sendId || tries.any { it.press == asked.sendId })
         val unsettled = tries.filter { it.sequence > kept.sequence }.map(::next)
@@ -238,6 +236,7 @@ class Organised(
                 dates = JSON.writeValueAsString(dates),
                 about = day.toString(),
                 oneDate = if (set == null) InviteRequest.cancel(date, now()) else InviteRequest.request(date, now()),
+                endedFrom = null,
             )
         }
         return fresh(asked, whole, next, kept, tries, said)
@@ -255,6 +254,7 @@ class Organised(
      * and any only a version that may have gone invited (#301); of those, whom it can go to ([told]).
      */
     fun cancel(asked: SendRequest, version: EventVersion): Plan {
+        if (version.after) return ending(asked, version)
         if (version.date != null) return planDate(asked, version, null)
         val e = changing(asked, version, cancelling = true)
         val tries = store.eventTries(e.id)
@@ -263,9 +263,53 @@ class Organised(
         val guests = (guests(e).map { Party(it.email, it.name) } + untold(e) + unsettled(e, tries).flatMap { it.guests }).distinctBy { Invites.normal(it.email) }
         val planned = was.copy(sequence = above(e, tries), guests = guests)
         // Nobody is asked anything by it: a reply to what they were last asked still says who answered what.
-        val next = e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId!!, askedAt = e.askedAt ?: e.sequence, untold = null, dates = null, about = null, oneDate = null)
+        val next = e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId!!, askedAt = e.askedAt ?: e.sequence, untold = null, dates = null, about = null, oneDate = null, endedFrom = null)
         return fresh(asked, planned, next, e, tries, CANCELLING)
     }
+
+    /**
+     * The send that cancels a repeating event from one of its dates on (#617): the whole event to every guest, its repeat now ending
+     * at the date before, as every calendar reads (RANGE=THISANDFUTURE isn't one Outlook knows). The dates left are as they
+     * were, so nobody is asked again, but after a version that may have gone. With none left, it is the whole that is cancelled.
+     */
+    private fun ending(asked: SendRequest, version: EventVersion): Plan {
+        val kept = changing(asked, version, cancelling = true)
+        val all = version.copy(date = null, after = false)
+        // The same press, once all of it was cancelled by it.
+        if (cancelled(kept)) return cancel(asked, all)
+        val tries = store.eventTries(kept.id)
+        val said = "$CANCELLING from ${version.date}"
+        again(asked, null, tries, said)?.let { return it }
+        val whole = whole(kept) ?: throw SendRefusedException(UNREADABLE)
+        val day = dayOf(whole, version)
+        val own = dates(kept)
+        val left = whole.repeat!!.days(whole.first).takeWhile { it < day }.toList()
+        if (left.all { d -> own.any { it.day == d.toString() && it.event == null } }) return cancel(asked, all)
+        misread(whole)
+        val ended = whole.copy(sequence = above(kept, tries), repeat = Repeat(whole.repeat.every, until = left.last().toString()))
+        val dates = own.filter { LocalDate.parse(it.day) < day }
+        // What they said of the dates that are gone goes with them.
+        val guests = guests(kept).map { g -> g.copy(dates = g.dates.filterNot { over(ended, it.date) }) }
+        val next = update(asked, ended, kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates, timed = whole)
+        return fresh(asked, ended, if (next.askedAt == next.sequence) next else next.copy(endedFrom = day.toString()), kept, tries, said)
+    }
+
+    /** The day of [whole] that [version] names, refused when it has no such date. */
+    private fun dayOf(whole: Planned, version: EventVersion): LocalDate = day(version.date)?.takeIf { d -> whole.repeat?.days(whole.first)?.takeWhile { it <= d }?.lastOrNull() == d }
+        ?: throw SendRefusedException("That isn’t a date of this event any more, so nothing was sent.")
+
+    /** Refuses a REQUEST to [whole]'s guests made where there is no Guests to type an address read wrongly again in (#599). */
+    private fun misread(whole: Planned) {
+        whole.guests.firstOrNull { Misread.looksSo(it.email) }?.let {
+            throw SendRefusedException("Mail read the letters of a guest's address wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Choose Change… and All dates, type it again and send that first.")
+        }
+    }
+
+    /** Whether [e] ends before the date replies name [key] (#617). */
+    internal fun over(e: OrganisedEventNode, key: String): Boolean = whole(e)?.let { over(it, key) } == true
+
+    /** Whether the date replies name [key] is after the last of [whole], a series that ends on a day. */
+    private fun over(whole: Planned, key: String): Boolean = whole.repeat?.until?.let { key >= whole.on(LocalDate.parse(it).plusDays(1)).dateKey } == true
 
     /** Whether a version of [e] later than it was handed over and may have gone (#301): its guests may have that one. */
     fun unsure(e: OrganisedEventNode): Boolean = store.eventTries(e.id).any { it.sequence > e.sequence }
@@ -368,13 +412,13 @@ class Organised(
     /**
      * [planned] as the next version of [kept] (null: none has gone that Mail knows of), [tries] being versions that may
      * have gone since. The answers so far stay, unless the time isn't what every one of those had, or one cancelled it:
-     * then everyone is asked again, as Google does.
+     * then everyone is asked again, as Google does. [timed] is [planned], or, when that only ends sooner than [kept] (#617), as it was.
      */
-    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate> = kept?.let(::dates).orEmpty()): OrganisedEventNode {
+    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate> = kept?.let(::dates).orEmpty(), timed: Planned = planned): OrganisedEventNode {
         val was = kept?.let { Planned.of(it.calendar) ?: throw SendRefusedException(UNREADABLE) }
-        val moved = (tries + listOfNotNull(was)).any { it.time != planned.time }
+        val moved = (tries + listOfNotNull(was)).any { it.time != timed.time }
         // Moved, or repeating otherwise, from what it is, it has none of the dates changed on their own any more (#567). A try that may have gone doesn't count: this says all of it.
-        val own = if (was?.time != planned.time) emptyList() else dates
+        val own = if (was?.time != timed.time) emptyList() else dates
         // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
         val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
@@ -473,7 +517,8 @@ class Organised(
             val counted = guests(now).associateBy { Invites.normal(it.email) }
             // A date cancelled, or asked for again, by this version: what was said of it before doesn't count (#567).
             val again = dates(e).firstOrNull { it.day == e.about && (it.event == null || it.askedAt == e.sequence) }?.let { whole(e)?.on(LocalDate.parse(it.day))?.dateKey }
-            e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.let { c -> c.copy(email = g.email, name = g.name, dates = c.dates.filter { it.date != again }) } ?: g }))
+            val whole = whole(e)
+            e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.let { c -> c.copy(email = g.email, name = g.name, dates = c.dates.filter { it.date != again && !(whole != null && over(whole, it.date)) }) } ?: g }))
         }
         // Until it is kept: the disk may be full.
         maybeGone[p.attempt.id] = p.attempt
@@ -507,8 +552,9 @@ class Organised(
     private fun message(asked: SendRequest, planned: Planned, next: OrganisedEventNode, sendId: String, retry: Boolean): SendRequest {
         // Everyone asked again for all of it (after a move or a cancellation of the whole, or a change of one date, that may have gone): said as all of it, not as one date's.
         if (next.about != null && next.askedAt != next.sequence) return dateMessage(asked, planned, next, sendId, retry)
-        val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
-        return message(asked, withDates(planned, dates(next)), kind, next.calendar, sendId, retry)
+        val ended = next.endedFrom?.let(LocalDate::parse)
+        val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (ended != null) InviteRequest.Kind.ENDED else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
+        return message(asked, withDates(planned, dates(next)), kind, next.calendar, sendId, retry, from = ended)
     }
 
     /** The version [next] of [whole], about one date alone (#567), as its message. */
@@ -525,15 +571,15 @@ class Organised(
     private fun told(guests: List<Party>) = guests.filterNot { Misread.looksSo(it.email) }
 
     /** [p] as the message [kind] says, with [calendar], to its guests, sent as [sendId]. */
-    private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, calendar: String, sendId: String, retry: Boolean, cancel: Boolean = kind.cancels): SendRequest {
+    private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, calendar: String, sendId: String, retry: Boolean, cancel: Boolean = kind.cancels, from: LocalDate? = null): SendRequest {
         val to = if (cancel) told(p.guests).ifEmpty { throw SendRefusedException("Mail read the letters of every guest's address wrongly, so there is no one to tell and nothing was sent. Change the event and type them again, then cancel it.") } else p.guests
         return asked.copy(
             to = addressed(to),
             cc = null,
             bcc = null,
-            subject = InviteRequest.subject(p, kind),
-            text = InviteRequest.text(p, kind),
-            html = InviteRequest.html(p, kind),
+            subject = InviteRequest.subject(p, kind, from),
+            text = InviteRequest.text(p, kind, from),
+            html = InviteRequest.html(p, kind, from),
             inReplyTo = null,
             account = p.organizer.email,
             draft = null,
@@ -647,6 +693,8 @@ class Organised(
             // Changed on its own since, an answer to it as it was doesn't count; nor any to one cancelled (#567).
             val alone = ownDate(e, date)
             if (alone != null && (alone.event == null || reply.sequence < (alone.askedAt ?: 0))) return null
+            // Nor to one it no longer has, cancelled with all after a date (#617).
+            if (over(e, date)) return null
             return Heard(own ?: return null, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
         }
         if (own != null) {

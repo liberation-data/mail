@@ -188,11 +188,11 @@ describe('New Invitation, in its window', () => {
     } as unknown as Invite
     const m = { id: 'm-weekly' } as Message
     const show = (invite: Invite) => render(<ToastProvider><InviteBanner m={m} invite={invite} items={[]} /></ToastProvider>)
-    const sheet = () => screen.getByRole('dialog', { name: /all dates, or one/ })
+    const sheet = () => screen.getByRole('dialog', { name: /all dates, or one|which dates/ })
     let shown = show(weekly)
     fireEvent.click(shown.getByRole('button', { name: 'Change…' }))
     expect(within(sheet()).getByRole<HTMLInputElement>('radio', { name: /All dates/ }).checked).toBe(true)
-    fireEvent.click(within(sheet()).getByRole('radio', { name: /One date/ }))
+    fireEvent.click(within(sheet()).getByRole('radio', { name: 'One date' }))
     // The next to come, not the one gone by.
     expect(within(sheet()).getByLabelText('Date').textContent).toContain('Tue 22 Dec 2099')
     await choose(sheet(), 'Date', 'Tue 29 Dec 2099')
@@ -218,9 +218,24 @@ describe('New Invitation, in its window', () => {
     // From the copy of one date's own change: that date, chosen already.
     shown = show({ ...weekly, day: '2020-01-07' })
     fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
-    expect(within(sheet()).getByRole<HTMLInputElement>('radio', { name: /One date/ }).checked).toBe(true)
+    expect(within(sheet()).getByRole<HTMLInputElement>('radio', { name: 'One date' }).checked).toBe(true)
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel this date' }))
     await waitFor(() => expect(outbox.items.at(-1)?.message.cancel).toEqual({ event: sentInvite.organised, sequence: 1, date: '2020-01-07' }))
+    act(() => void outbox.takeBack(outbox.items.at(-1)!.message.sendId))
+    shown.unmount()
+
+    // One and all after it (#617): to cancel only.
+    shown = show(weekly)
+    fireEvent.click(shown.getByRole('button', { name: 'Change…' }))
+    expect(within(sheet()).queryByRole('radio', { name: /all after it/ })).toBeNull()
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /One date and all after it/ }))
+    await choose(sheet(), 'From', 'Tue 29 Dec 2099')
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel these dates' }))
+    await waitFor(() => expect(outbox.items.at(-1)?.message.cancel).toEqual({ event: sentInvite.organised, sequence: 1, date: '2099-12-29', after: true }))
+    act(() => void outbox.takeBack(outbox.items.at(-1)!.message.sendId))
     shown.unmount()
   })
 
@@ -245,6 +260,11 @@ describe('New Invitation, in its window', () => {
     shown = show({ planned, day: '2099-12-29', dates: [{ day: '2099-12-29', date: 'x', start: '2099-12-29T08:00:00Z', end: '2099-12-29T09:00:00Z' }], guestAnswers: [wrong, right, { ...wrong, email: 'kai@exã¤mple.net', name: null }] })
     fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
     expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\), kai@exã¤mple\.net won’t be told\. .* these addresses wrongly, .* type them again/)).toBeTruthy()
+    // From a date on is a change, which every guest is sent (#617): not until they are corrected.
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /all after it/ }))
+    expect(within(sheet()).getByText(/^Mail read the letters of these addresses wrongly, so nothing can be sent to them: Bo Lind \(bo@exã¤mple\.net\), kai@exã¤mple\.net\. To cancel from a date on, choose Change guests/)).toBeTruthy()
+    expect(within(sheet()).getByRole<HTMLButtonElement>('button', { name: 'Cancel these dates' }).disabled).toBe(true)
+    fireEvent.click(within(sheet()).getByRole('radio', { name: 'One date' }))
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel this date' }))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>', cancel: { date: '2099-12-29' } })
