@@ -619,7 +619,7 @@ class Organised(
         val id = reply.recurrenceId
         val event = id?.let { Invitation.read(e.calendar.toByteArray(), here()) }
         if (id != null && event?.recurring == true) {
-            val date = dateOfSeries(id, reply.zones, Planned.of(event)?.zone ?: here(), event.allDay) ?: return null
+            val date = dateOfSeries(id, reply.zones, Planned.of(event)?.zone ?: event.start.zone ?: here(), event.allDay) ?: return null
             // Changed on its own since, an answer to it as it was doesn't count; nor any to one cancelled (#567).
             val alone = ownDate(e, date)
             if (alone != null && (alone.event == null || reply.sequence < (alone.askedAt ?: 0))) return null
