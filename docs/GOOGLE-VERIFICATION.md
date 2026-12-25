@@ -94,8 +94,11 @@ Paste into the verification form's "What does your app do?":
 
 > Liberation Mail is an open-source desktop mail client for Linux, macOS and Windows. It shows, searches, sends and
 > organises the user's own Gmail. It copies the user's mail onto their own computer and does its work there. There is no
-> Liberation Mail server: Gmail data goes from Google's API to the user's computer and nowhere else. Signing out deletes
-> that account's mail from the computer and revokes the app's access at Google.
+> Liberation Mail server: Gmail data goes from Google's API to the user's computer. It goes nowhere else, but
+> for senders' pictures. Senders' domains are looked up in DNS for their verified logos, which the user can turn off. Only
+> if the user turns it on, Gravatar and DuckDuckGo are asked for more pictures: Gravatar is sent a hash of the sender's
+> email address, DuckDuckGo the sender's domain. Signing out deletes that account's mail from the computer and revokes the
+> app's access at Google.
 >
 > The user signs in with Google from the app. Liberation Mail then reads their mail to show and search it, keeps Gmail in
 > step with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates tabs),
@@ -204,9 +207,20 @@ Paste into the justification box for `contacts.readonly`:
 Paste where the verification form asks how the app stores, transmits and protects Google user data:
 
 > Liberation Mail has no server. Google user data (Gmail and, if the user turns it on, Google contacts) travels only from
-> Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer, and is never
-> sent to the developer or to any third party. The developer runs no server that stores, receives or relays it.
+> Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer. It is never sent
+> to the developer, who runs no server that stores, receives or relays it. Third parties are sent only
+> what finding senders' pictures takes: what the first feature below sends, which is off until the user turns it on, and
+> the sender domains looked up for verified logos (under Other network requests).
 >
+> - **Ask Gravatar and DuckDuckGo for pictures** (on the settings screen of the first run, and in Settings › Privacy;
+>   off by default) shows pictures for senders who have no verified logo. Beside the switch it says: "Shows more
+>   senders’ pictures. Gravatar learns who has written to you; DuckDuckGo learns only the domains they write from.
+>   Turning it off deletes the pictures they gave." Turning it on is the user's consent, and neither is sent anything
+>   before that. For senders of Gmail mail from the last 90 days that passed DMARC, Gravatar is sent the SHA-256 hash of
+>   the sender's email address; if it has no picture, DuckDuckGo is sent the sender's domain (not a known mail
+>   provider's, such as gmail.com). Neither is sent the user's address or name, or anything else from a message. As with
+>   any request, they see the computer's IP address. They are asked as mail syncs, not when it is opened. Turning it off
+>   stops this and deletes the pictures they gave.
 > - **Where it is kept**: in the app's data folder on the user's computer (a SQLite database plus message bodies and
 >   attachment files). The folder is readable only by the user: mode 0700 (files 0600) on Linux and macOS; on Windows an
 >   access list that gives the user alone access, closed to inheritance from the folders above it.
@@ -217,20 +231,21 @@ Paste where the verification form asks how the app stores, transmits and protect
 > - **Signing out** deletes the account's mail, files, contacts and search index from the computer and revokes the
 >   refresh token at Google (`oauth2.googleapis.com/revoke`).
 > - **AI**: this release sends no Google user data to any AI model, local or remote. AI features are planned; see below.
-> - **Other network requests**, none of which carry Google user data:
+> - **Other network requests**, none of which carry the content of the user's Google mail or anyone's address from it
+>   (but for whatever its sender put in the web address of a picture or link the user loads or clicks):
 >   - Mail servers of non-Google accounts the user adds themselves (Outlook through Microsoft's API, Zoho Mail, iCloud
 >     Mail, or an IMAP server they name), with that account's own mail, and iCloud's and Zoho's contacts servers
 >     (CardDAV, read only) for those accounts.
 >   - Sender pictures (BIMI; Settings › Privacy › Look up sender pictures, on by default, off stops them all): for sender
->     domains whose Gmail mail passed DMARC, a DNS TXT lookup of `default._bimi.<domain>` through the system's own
->     resolver, an HTTPS fetch of the mark certificate the record names, and plain-HTTP fetches of the certificate
+>     domains whose Gmail mail passed DMARC, DNS TXT lookups of `_dmarc.<domain>` and `default._bimi.<domain>` through the
+>     system's own resolver, an HTTPS fetch of the mark certificate the record names, and plain-HTTP fetches of the certificate
 >     authorities' revocation lists. These run during sync, not when mail is opened, and send a domain name or a URL and
 >     nothing else.
 >   - New versions (Settings › Updates › Check for new versions every day, on by default): once a day, a request to
 >     GitHub for the latest release's version; on macOS and Windows a new version is downloaded from GitHub. Nothing about
 >     the user or their mail is sent.
 >   - Pictures from the web inside an HTML email, only when the user clicks Load images on that message (or turns on
->     Load pictures from the web in Settings › Reading).
+>     Load pictures from the web in Settings › Privacy).
 >   - Links the user clicks open in their own browser.
 >
 > **Planned, not shipped yet.** AI features (search by meaning, asking about one's inbox, using contacts for it) and a
@@ -251,11 +266,17 @@ It shouldn't, and the submission should say why. Google's pages tie the assessme
 - Google's Gmail scopes page says the same: storing or transmitting restricted-scope data on servers requires a security
   assessment ([Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes)).
 
-Mail has no server, and no server of anyone's stores, receives or relays Google user data: it goes from Google's API to
-the user's computer and stays there. So by those pages the assessment is not triggered.
+Mail has no server: Google user data goes from Google's API to the user's computer and stays there, but for the sender
+domains looked up in DNS for verified logos (on by default), and the hashed sender addresses and the sender domains that go
+to Gravatar and DuckDuckGo if the user turns that on. So by those pages we
+read the assessment as not triggered.
 
-Two cautions:
+Three cautions:
 
+- **Senders' pictures.** A sender's hashed address and domain come from Gmail mail, and Google's rules also cover data
+  derived from it. Google may count sending them as transmitting restricted-scope data to a third party's server, and
+  the same goes for the sender domains in the logo lookups, which are on by default. The submission says plainly what is
+  sent, so that its reviewers can decide.
 - Google's [Security Assessment](https://support.google.com/cloud/answer/13465431) page and the
   [Workspace API user data policy](https://developers.google.com/workspace/workspace-api-user-data-developer-policy) state
   it without that condition ("applications requesting access to restricted scopes must undergo an annual security
@@ -274,8 +295,8 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 | Rule | Mail |
 |---|---|
 | Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail; nothing else. |
-| Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | No transfer: no server, no third party. |
-| No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: it never leaves the user's computer. |
+| Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
+| No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
 | No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. The planned AI uses models as they are, to answer the user; it trains nothing. |
 
@@ -321,5 +342,8 @@ repository, with a new "last updated" date:
    step) and, if turned on, your Google contacts.
 8. **"moves mail in or out of Gmail's Promotions and Updates tabs"**: moving out puts it in Gmail's Primary tab; say so.
 9. **"Signing out deletes that account's mail, files and search index"**: add its contacts.
-10. **"never read by people"** is right; add "never transferred to anyone", which Limited Use asks about, and "never used
-    to train AI models".
+10. **"never read by people"** is right; add "never used to train AI models". "Never transferred to anyone", which
+    Limited Use asks about, isn't quite so: sender domains are looked up in DNS for verified logos, unless you turn off Look
+    up sender pictures. From the release with Gravatar and DuckDuckGo (#482) on, say too that only if you turn on Ask
+    Gravatar and DuckDuckGo for pictures, Gravatar gets the hash of a sender's address and DuckDuckGo a sender's domain.
+    Nothing else is transferred. "Your mail goes nowhere else" needs the same.

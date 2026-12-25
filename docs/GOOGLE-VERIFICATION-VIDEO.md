@@ -79,7 +79,7 @@ Test account B: a second Gmail account to reply from, also signed in to Mail lat
 | # | Show | Say |
 |---|------|-----|
 | 21 | The HTML message: pictures held back; **Load images** | "Pictures from the web wait for me, since loading them tells the sender I opened it." |
-| 22 | Settings › Privacy › **Look up sender pictures**; Settings › Updates › **Check for new versions every day** | "The only other lookups Mail makes, which carry none of my mail, and the switches for them." |
+| 22 | Settings › Privacy › **Look up sender pictures** and **Ask Gravatar and DuckDuckGo for pictures**, which is off; Settings › Updates › **Check for new versions every day** | "Mail looks up senders' domains for verified logos, and I can turn that off. It asks Gravatar and DuckDuckGo for more pictures only if I turn that on: Gravatar gets a hash of the sender's address, DuckDuckGo the sender's domain. And once a day it checks for a new version." |
 | 23 | Settings › Accounts › test account A › **Sign out**; its mail gone; then Google Account › Security › Your connections to third-party apps: Liberation Mail no longer listed | "Signing out deletes this account's mail and contacts from the computer and ends Mail's access at Google." |
 
 ## After recording
