@@ -805,7 +805,7 @@ data class DraftTombstoneNode(
 
 /**
  * How far a send got ([org.liberationdata.mail.gmail.OnceOutbox]), kept so a restart knows it: ids, a state
- * and a hash, nothing of the message. Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
+ * and a hash, nothing of the message but, until its copy is in Sent, an invitation's calendar ([calendar]). Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
  */
 @NodeFragment(labels = ["Send"])
 data class SendNode(
@@ -833,6 +833,9 @@ data class SendNode(
     val since: Long? = null,
     /** The account it went, or may have gone, from, when that isn't [account]: signed out of since ([org.liberationdata.mail.gmail.OnceOutbox.Outcomes.forget]). */
     val wentFrom: String? = null,
+    /** For [SENT]: the calendar part of an invitation or an answer to one, and its METHOD ([org.liberationdata.mail.gmail.SendRequest.calendarMethod]), which the copy in Sent has too (#569). */
+    val calendar: String? = null,
+    val calendarMethod: String? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED

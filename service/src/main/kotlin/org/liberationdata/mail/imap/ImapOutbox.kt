@@ -347,6 +347,8 @@ class ImapOutbox(
                 to = draft?.to.orEmpty(), cc = draft?.cc, bcc = draft?.bcc, subject = draft?.subject.orEmpty(), text = HtmlSafety.text(draft?.html.orEmpty()), html = draft?.html.orEmpty(),
                 inReplyTo = draft?.inReplyTo, sendId = sent.sendId, draft = sent.draft, fromAddress = draft?.fromAddress,
                 attachments = draft?.attachments.orEmpty(),
+                // As the invitation went (#569): the organiser's own has invite.ics too, an answer hasn't.
+                calendar = sent.calendar, calendarMethod = sent.calendarMethod, calendarFile = sent.calendarMethod != null,
             )
             val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
                 log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")

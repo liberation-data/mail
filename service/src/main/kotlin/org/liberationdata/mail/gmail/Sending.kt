@@ -437,7 +437,8 @@ class OnceOutbox(
 
         private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null, wentFrom: String? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since, wentFrom)
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since, wentFrom,
+                calendar = request.calendar.takeIf { state == SendNode.SENT }, calendarMethod = request.calendarMethod.takeIf { state == SendNode.SENT })
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
                 store?.saveSend(node, message)
@@ -532,7 +533,7 @@ class OnceOutbox(
                 val kept = store.sends(s.sendId).associateBy { it.account }
                 for (other in kept.keys + setOfNotNull(s.draft?.let(store::draft)?.account) - account) {
                     if ((kept[other]?.state ?: SendNode.BEGUN) != SendNode.BEGUN) continue
-                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT, wentFrom = s.wentFrom ?: account))
+                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT, wentFrom = s.wentFrom ?: account, calendar = null, calendarMethod = null))
                 }
             }
         }
