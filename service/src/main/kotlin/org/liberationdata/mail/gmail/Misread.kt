@@ -7,7 +7,7 @@ object Misread {
     // hold, or the · of Catalan, which is only between two l's.
     private val PAIR = Regex("[\u00C2-\u00FE][\u0080-\u00BF]")
 
-    // All the bytes of a letter: in French, "Qualité »" has a pair. An "à" at the end has lost its second, a space as a character.
+    // All the bytes of a letter: in French, "Qualité :" has a pair, its space a no-break one. An "à" at the end has lost its second, a space as a character.
     private val LETTER = Regex("[\u00C2-\u00DF][\u0080-\u00BF]|[\u00E0-\u00EF][\u0080-\u00BF]{2}|[\u00F0-\u00F4][\u0080-\u00BF]{3}|\u00C3$")
 
     /** Whether [email], an address in lower case, looks so. */

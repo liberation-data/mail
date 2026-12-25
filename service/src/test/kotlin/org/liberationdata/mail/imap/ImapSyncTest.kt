@@ -777,6 +777,24 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `names read for the addresses as they were misread aren't stored over those read again meanwhile (#599)`() {
+        append("INBOX", MimeMessage(session, "From: tess@example.com\r\nTo: Zoë <zoë@exämple.org>, Ada <$email>\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n\r\nHi\r\n".byteInputStream()), at = System.currentTimeMillis())
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("Zoë", "Ada"), right.toNames)
+        store.execForTest("MATCH (m:Message) SET m.toEmails = \$t, m.toNames = null, m.ccNames = null", mapOf("t" to listOf(String("zoë@exämple.org".toByteArray(), Charsets.ISO_8859_1).lowercase(), email)))
+        val names = ImapNames(connection, store, acct)
+        val meanwhile = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = names.headers(messages).also {
+                ImapAddressesAgain(store, acct, names, java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+            }
+        }
+        NamesAgain(store, acct, meanwhile, log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
+    }
+
+    @Test
     fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
         append("INBOX", message("In", to = "Ada at work <$email>"))
         sync()

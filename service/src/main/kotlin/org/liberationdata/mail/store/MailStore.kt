@@ -1378,13 +1378,14 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Stores what each of [named] calls those it went to: its To names, then its Cc names. Sets only those, on messages
-     * still held as they were: one moved meanwhile has another provider id, and is asked for again under it.
+     * still held as they were: one moved meanwhile has another provider id, and is asked for again under it; one
+     * whose addresses were read again meanwhile ([saveAddresses]) has its names.
      */
     fun saveNames(named: List<Triple<Unnamed, List<String>, List<String>>>) {
         if (named.isEmpty()) return
         transaction {
             exec(
-                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) WHERE m.providerId = r.p SET m.toNames = r.t, m.ccNames = r.c",
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) WHERE m.providerId = r.p AND m.toNames IS NULL SET m.toNames = r.t, m.ccNames = r.c",
                 mapOf("rows" to named.map { (m, to, cc) -> mapOf("m" to m.id, "p" to m.providerId, "t" to to, "c" to cc) }),
             )
         }
