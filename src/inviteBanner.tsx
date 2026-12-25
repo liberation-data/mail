@@ -19,7 +19,7 @@ import { useState } from 'react'
 import { Button, PopUpButton, RadioGroup, Sheet, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, dateSaid, datesOf, datesSaid, guestSays, inviteRepeats, inviteWhen, ownDates, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, dateSaid, datesOf, datesSaid, guestSays, inviteRepeats, inviteWhen, notTold, notToldWords, ownDates, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -100,7 +100,8 @@ function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[];
 
 /**
  * Change… and Cancel event on one sent from Mail; on a repeating one each asks first whether it is for all its dates or
- * one (#567), that one chosen already on the copy of one date's own change.
+ * one (#567), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
+ * be sent to, and why, with a way to correct their addresses (#599).
  */
 function ChangeButtons({ invite, title, held }: { readonly invite: Invite; readonly title: string; readonly held: boolean }) {
   const dates = datesOf(invite)
@@ -109,12 +110,14 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
   const [verb, setVerb] = useState<'change' | 'cancel'>('change')
   const [which, setWhich] = useState<'all' | 'one'>('all')
   const [day, setDay] = useState<string | null>(null)
+  const untold = notToldWords(invite)
+  const warned = verb === 'cancel' ? untold : null
   const press = (what: 'change' | 'cancel') => {
-    if (!dates.length) return what === 'change' ? changeInvite(invite) : cancelEvent(invite)
+    if (!dates.length && !(what === 'cancel' && untold)) return what === 'change' ? changeInvite(invite) : cancelEvent(invite)
     const own = dates.find(d => d.day === invite.day)
     setWhich(own ? 'one' : 'all')
     // The next to come: one changed on its own may be past.
-    setDay((own ?? dates.find(d => Date.parse(d.end) > Date.now()) ?? dates[0]!).day)
+    setDay((own ?? dates.find(d => Date.parse(d.end) > Date.now()) ?? dates[0])?.day ?? null)
     setVerb(what)
     setAsking(what)
   }
@@ -129,33 +132,47 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
       <div className="invite-buttons" role="group" aria-label={`Your invitation to ${title}`}>
         {/* One at a time: what is in the Outbox goes, or is undone, first. */}
         <Button size="small" disabled={held} onClick={() => press('change')}>Change…</Button>
-        <Button size="small" disabled={held} onClick={() => press('cancel')}>{dates.length ? 'Cancel event…' : 'Cancel event'}</Button>
+        <Button size="small" disabled={held} onClick={() => press('cancel')}>{dates.length || untold ? 'Cancel event…' : 'Cancel event'}</Button>
       </div>
       <Sheet
         open={asking !== null}
         onDismiss={() => setAsking(null)}
-        title={verb === 'change' ? 'Change all dates, or one?' : 'Cancel all dates, or one?'}
+        title={verb === 'change' ? 'Change all dates, or one?' : dates.length ? 'Cancel all dates, or one?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
         actions={
           <>
             <Button onClick={() => setAsking(null)}>{verb === 'change' ? 'Cancel' : 'Don’t cancel'}</Button>
+            {warned && (
+              <Button
+                disabled={held}
+                onClick={() => {
+                  setAsking(null)
+                  changeInvite(invite)
+                }}
+              >
+                Change guests…
+              </Button>
+            )}
             {/* A cancellation goes to everyone: Return doesn't press it (HIG §6). */}
-            <Button intent={verb === 'change' ? 'default' : undefined} disabled={held} onClick={go}>
-              {verb === 'change' ? 'Change…' : which === 'one' ? 'Cancel this date' : 'Cancel all dates'}
+            <Button intent={verb === 'change' ? 'default' : undefined} disabled={held || (warned !== null && notTold(invite).all)} onClick={go}>
+              {verb === 'change' ? 'Change…' : !dates.length ? 'Cancel event' : which === 'one' ? 'Cancel this date' : 'Cancel all dates'}
             </Button>
           </>
         }
       >
         <div className="invite-which">
-          <RadioGroup
-            label="Which dates"
-            labelHidden
-            value={which}
-            onChange={setWhich}
-            options={[
-              { value: 'all', label: 'All dates' },
-              { value: 'one', label: 'One date', description: 'The others stay as they are.' },
-            ]}
-          />
+          {warned && <p>{warned}</p>}
+          {dates.length > 0 && (
+            <RadioGroup
+              label="Which dates"
+              labelHidden
+              value={which}
+              onChange={setWhich}
+              options={[
+                { value: 'all', label: 'All dates' },
+                { value: 'one', label: 'One date', description: 'The others stay as they are.' },
+              ]}
+            />
+          )}
           {which === 'one' && <PopUpButton label="Date" value={day} onChange={setDay} options={dates.map(d => ({ value: d.day, label: dateSaid(invite, d) }))} />}
         </div>
       </Sheet>

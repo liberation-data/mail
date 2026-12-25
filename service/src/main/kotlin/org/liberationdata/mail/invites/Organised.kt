@@ -96,8 +96,14 @@ data class DateAnswer(val date: String, val answer: String, val at: Long, val me
 /** [DateAnswer] as the banner shows it. */
 data class DateAnswerJson(val date: String, val answer: String)
 
-/** A guest as the banner shows them: [passedTo], who they passed the invitation on to, if they did; [dates], what they said of single dates (#242). */
-data class GuestJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val dates: List<DateAnswerJson> = emptyList())
+/**
+ * A guest as the banner shows them: [passedTo], who they passed the invitation on to, if they did; [dates], what they said
+ * of single dates (#242); [misread], their address was read wrongly, so a cancellation leaves them out (#599).
+ */
+data class GuestJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val dates: List<DateAnswerJson> = emptyList()) {
+    @get:JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    val misread: Boolean = Misread.looksSo(email)
+}
 
 /**
  * A reply to an event organised here, as its banner shows it: who, and what they answered. A guest passing it on:
@@ -238,7 +244,7 @@ class Organised(
 
     /**
      * The send that cancels the event [asked] names (#241): to every guest, any still not told they were taken off it,
-     * and any only a version that may have gone invited (#301).
+     * and any only a version that may have gone invited (#301); of those, whom it can go to ([told]).
      */
     fun cancel(asked: SendRequest, version: EventVersion): Plan {
         if (version.date != null) return planDate(asked, version, null)
@@ -330,7 +336,7 @@ class Organised(
         }
     }
 
-    /** The CANCEL [e] still owes the guests its last change took off it; null for none. Always the same send, so it goes once. */
+    /** The CANCEL [e] still owes the guests its last change took off it; null for none it can go to. Always the same send, so it goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): SendRequest? {
         val planned = e.untold?.let(Planned::of)?.takeIf { told(it.guests).isNotEmpty() } ?: return null
         return message(asked, planned, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false)
@@ -512,7 +518,7 @@ class Organised(
 
     /** [p] as the message [kind] says, with [calendar], to its guests, sent as [sendId]. */
     private fun message(asked: SendRequest, p: Planned, kind: InviteRequest.Kind, calendar: String, sendId: String, retry: Boolean, cancel: Boolean = kind.cancels): SendRequest {
-        val to = if (cancel) told(p.guests).ifEmpty { throw SendRefusedException("Mail read the letters of every guest's address wrongly, so there is no one to tell and nothing was sent.") } else p.guests
+        val to = if (cancel) told(p.guests).ifEmpty { throw SendRefusedException("Mail read the letters of every guest's address wrongly, so there is no one to tell and nothing was sent. Change the event and type them again, then cancel it.") } else p.guests
         return asked.copy(
             to = addressed(to),
             cc = null,
