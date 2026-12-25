@@ -189,10 +189,12 @@ Paste into the justification box for `contacts.readonly`:
 > from this account's contacts; off by default). Only then does Mail ask for this scope, and the app works fully without
 > it.
 >
-> Mail calls one method: `people.connections.list` on `people/me`, with `personFields=metadata,names,emailAddresses,organizations`,
-> `sources=READ_SOURCE_TYPE_CONTACT` and a sync token, so later reads fetch only changes. It reads names, organisations
-> and email addresses, and nothing else (no phone numbers, addresses, photos, birthdays or notes). It never creates,
-> changes or deletes a contact.
+> Mail calls one method: `people.connections.list` on `people/me`, with `personFields=metadata,names,emailAddresses,organizations,photos`,
+> `sources=READ_SOURCE_TYPE_CONTACT` and a sync token, so later reads fetch only changes. It reads names, organisations,
+> email addresses and photos, and nothing else (no phone numbers, addresses, birthdays or notes). A photo is fetched
+> once from Google's own photo host, made small and kept on the user's computer, to show beside that person's mail and in
+> suggestions; it is deleted when the contacts are turned off or the account is signed out. It never creates, changes or
+> deletes a contact.
 >
 > **Why narrower scopes don't do:** `contacts.readonly` is the narrowest scope that reads the user's own contacts.
 > `contacts.other.readonly` covers only "Other contacts" (people Gmail added automatically), not the contacts the user
@@ -320,8 +322,8 @@ repository, with a new "last updated" date:
 
 1. **Google contacts (#178)** are missing. Add: if you turn on Suggest people from this account's contacts (Settings ›
    Accounts) for a Google account, Mail asks Google for permission to read that account's contacts, and reads their
-   names, organisations and email addresses (never phone numbers, addresses, photos or notes), keeps them on your
-   computer to suggest people as you write, and never changes them. Turning it off deletes the copy; signing out deletes
+   names, organisations, email addresses and photos (never phone numbers, addresses or notes), keeps them on your
+   computer to suggest people as you write and to show beside their mail, and never changes them. Turning it off deletes the copy; signing out deletes
    it and ends the permission.
 2. **iCloud's and Zoho's contacts (#163)** are missing: the same, for those accounts, over CardDAV with the app password
    you gave Mail.
