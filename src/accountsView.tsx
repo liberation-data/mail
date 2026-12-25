@@ -23,6 +23,8 @@ import {
   contactsHelp,
   contactsPlace,
   contactsProblem,
+  copiesLost,
+  copiesNotInSent,
   draftsLost,
   draftsNotCopied,
   emptyImapForm,
@@ -401,7 +403,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     return change === null ? null : renameAccount(account.id, change)
   }, `The name for ${account.email} wasn’t saved.`, () => signedOut(account.id))
   const [asking, setAsking] = useState(false)
-  /** What signing out would lose of its drafts, in words, once looked at; `looking` until then. */
+  /** What signing out would lose of its drafts and its Sent, in words, once looked at; `looking` until then. */
   const [lost, setLost] = useState('')
   const [looking, setLooking] = useState(false)
   const askToLeave = async () => {
@@ -417,7 +419,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     // A file on its way is given a moment, as when Mail quits: its draft isn't copied without it, so it would count as lost (#450).
     if (sendFiles.coming) await sendFiles.settled(1500)
     const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === account.email.toLowerCase())
-    setLost(draftsLost(await draftsNotCopied(account.id, saveAll, tooLarge)))
+    // Only an IMAP account's copies in Sent are Mail's to make.
+    const [left, unsent] = await Promise.all([draftsNotCopied(account.id, saveAll, tooLarge), account.provider === 'imap' ? copiesNotInSent(account.id) : 0])
+    setLost(draftsLost(left) + copiesLost(unsent))
     setLooking(false)
     setAsking(true)
   }
@@ -509,7 +513,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           )}
           {/* Plain, not destructive: the mail stays at the provider. The Alert keeps Return on Cancel. */}
           <Button disabled={leaving} onClick={() => void askToLeave()}>
-            {leaving ? 'Signing out…' : looking ? 'Checking drafts…' : 'Sign out…'}
+            {leaving ? 'Signing out…' : looking ? (account.provider === 'imap' ? 'Checking drafts and Sent…' : 'Checking drafts…') : 'Sign out…'}
           </Button>
         </div>
       </div>

@@ -172,6 +172,8 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/accounts/gnome`, { method: 'POST', body: '{"id":"account_1"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     // Asked before signing out: its drafts copied to its own Drafts (#66).
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}/drafts`, { method: 'POST' }))).status).toBe(200)
+    // And the copies missing from its Sent made (#571).
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}/copies`, { method: 'POST' }))).status).toBe(200)
     for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
       `PUT http://127.0.0.1:6123/api/accounts/${id}`,
@@ -179,11 +181,12 @@ describe('appHandler', () => {
       'POST http://127.0.0.1:6123/api/accounts/imap',
       'POST http://127.0.0.1:6123/api/accounts/gnome',
       `POST http://127.0.0.1:6123/api/accounts/${id}/drafts`,
+      `POST http://127.0.0.1:6123/api/accounts/${id}/copies`,
     ])
-    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST'], [`/api/accounts/${id}/drafts`, 'DELETE'], [`/api/accounts/${id}/drafts`, 'PUT'], [`/api/accounts/${id}/drafts/x`, 'POST']]) {
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST'], [`/api/accounts/${id}/drafts`, 'DELETE'], [`/api/accounts/${id}/drafts`, 'PUT'], [`/api/accounts/${id}/drafts/x`, 'POST'], [`/api/accounts/${id}/copies`, 'PUT'], [`/api/accounts/${id}/copies/x`, 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(fetcher).toHaveBeenCalledTimes(6)
   })
 
   it('saves and deletes a draft with the secret, and makes no other change to drafts', async () => {

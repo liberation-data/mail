@@ -8,6 +8,9 @@ describe('signing out of an account with drafts', () => {
   const ID = 'gmail:ada@example.org'
   let asked: string[]
   let answer: (init?: RequestInit) => Response | Promise<Response>
+  let provider: string
+  /** What it says of an IMAP account's copies in Sent. */
+  let copies: () => Response | Promise<Response>
   /** What the service says of a draft saved; null: as it does when it takes it. */
   let saves: ((body: string) => Response | Promise<Response>) | null
   /** What it says of a file to send. */
@@ -19,12 +22,15 @@ describe('signing out of an account with drafts', () => {
     saves = null
     outgoing = () => Response.json({}, { status: 500 })
     answer = () => Response.json({ notCopied: 0 })
+    provider = 'gmail'
+    copies = () => Response.json({ notInSent: 0 })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method) asked.push(`${init.method} ${decodeURIComponent(url)}`)
       if (url.endsWith('/drafts') && init?.method === 'POST') return answer(init)
+      if (url.endsWith('/copies')) return copies()
       if (url.startsWith('/api/drafts/')) return saves ? saves(init!.body as string) : Response.json({ ...JSON.parse(init!.body as string), modifiedAt: 1 })
       if (url.startsWith('/api/outgoing?name=')) return outgoing()
-      if (url === '/api/accounts') return Response.json({ accounts: [{ id: ID, email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail', contacts: null }], canSignIn: true, signIn: null })
+      if (url === '/api/accounts') return Response.json({ accounts: [{ id: ID, email: 'ada@example.org', name: null, state: 'signed-in', provider, contacts: null }], canSignIn: true, signIn: null })
       return Response.json({ ownRepliesRead: true, name: null })
     }))
   })
@@ -58,6 +64,23 @@ describe('signing out of an account with drafts', () => {
     expect(asked).toEqual([`POST /api/accounts/${ID}/drafts`])
     fireEvent.click(within(box).getByRole('button', { name: 'Sign out' }))
     await waitFor(() => expect(asked.at(-1)).toBe(`DELETE /api/accounts/${ID}`))
+  })
+
+  it.each([
+    ['none', () => Response.json({ notInSent: 0 }), ''],
+    ['one', () => Response.json({ notInSent: 1 }), '1 message you sent isn’t in the account’s Sent yet. It was sent, but its copy will be lost. '],
+    ['two', () => Response.json({ notInSent: 2 }), '2 messages you sent aren’t in the account’s Sent yet. They were sent, but their copies will be lost. '],
+    ['not known', () => Response.json({ error: 'no' }, { status: 500 }), 'Mail couldn’t check whether every message you sent is in the account’s Sent. Any copy that isn’t will be lost. '],
+  ])('an IMAP account: the copies of sent messages that would be lost, after the drafts (#571) - %s', async (_, said, words) => {
+    provider = 'imap'
+    copies = said
+    answer = () => Response.json({ notCopied: 1 })
+    const button = await open()
+    fireEvent.click(button)
+    expect(button.textContent).toBe('Checking drafts and Sent…')
+    const text = (await question()).textContent
+    expect(text).toContain(`1 draft isn’t in the account’s Drafts yet, and will be deleted. ${words}The account’s mail on this computer is removed`)
+    expect(asked).toContain(`POST /api/accounts/${ID}/copies`)
   })
 
   it('says it is looking, asks once however often it is pressed, and what is being written is saved first', async () => {
@@ -223,5 +246,16 @@ describe('signing out of an account with drafts', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     await vi.advanceTimersByTimeAsync(15_000)
     expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  it('an IMAP account’s copies never answered of, the same (#571)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    provider = 'imap'
+    copies = () => new Promise(() => {})
+    fireEvent.click(await open())
+    await waitFor(() => expect(asked).toHaveLength(2))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect((await question()).textContent).toContain('Any copy that isn’t will be lost. The account’s mail on this computer')
   })
 })

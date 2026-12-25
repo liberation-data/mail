@@ -663,6 +663,79 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `before signing out, a copy with files is tried whenever it was last (#571)`() {
+        folder("Sent")
+        val (a, _) = attach("a.bin", 300_000)
+        val lost = java.util.concurrent.atomic.AtomicInteger()
+        val port = slowToAppend(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(0), lost)
+        val out = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = unfiled(hello(a)), filesOf = files::forSending)
+        repeat(2) { out.fileWaiting { false } }
+        out.fileBefore(60_000)
+        assertEquals(2, lost.get())
+        assertEquals(1, store.sendsToFile().size)
+    }
+
+    @Test
+    fun `before signing out, a copy the sync is making is waited for, then those it left are made (#571)`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (a, _) = attach("a.bin", 300_000)
+        for (n in 1..2) unfiled(hello(a).copy(sendId = "send-id-left-unmade-$n"))
+        val out = ImapOutbox(connection(settings.copy(imapPort = slowToAppend(appending, release))), store, acct, log = { logged += it }, outcomes = OnceOutbox.Outcomes(store), filesOf = files::forSending)
+        try {
+            // Its round stops after the first, as new mail is asked for.
+            out.fileWaiting { appending.count == 0L }
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            val before = aside { out.fileBefore(60_000) }
+            Thread.sleep(200)
+            assertFalse(before.isDone)
+            release.countDown()
+            before.get(60, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(2, sent().size)
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
+    fun `before signing out, a copy left unmade doesn't wait for the one a send is making, which is made too should the send give up (#571)`() {
+        folder("Sent")
+        val outcomes = unfiled(hello().copy(sendId = "send-id-left-unmade-1"))
+        // As a send still looking in Sent for the server's own copy has it.
+        val going = hello().copy(sendId = "send-id-just-sent-01")
+        outcomes.taken(acct, going, filed = false)
+        val out = ImapOutbox(connection(), store, acct, log = { logged += it }, outcomes = outcomes)
+        val before = aside { out.fileBefore(60_000) }
+        eventually("the older copy wasn't made: $logged") { store.sendsToFile().map { it.sendId } == listOf(going.sendId) }
+        assertEquals(1, sent().size)
+        assertFalse(before.isDone)
+        outcomes.stoppedFiling(acct, going)
+        before.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(2, sent().size)
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
+    fun `before signing out, a server that doesn't answer is waited for no longer than said, and not asked again for each copy after (#571)`() {
+        val socket = ServerSocket(0)
+        closers += { socket.close() }
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val held = java.util.concurrent.CopyOnWriteArrayList<java.net.Socket>()
+        Thread { while (true) { held += runCatching { socket.accept() }.getOrNull() ?: break; asked.incrementAndGet() } }.apply { isDaemon = true; start() }
+        for (n in 1..3) unfiled(hello().copy(sendId = "send-id-left-unmade-$n"))
+        val c = ImapConnection(settings.copy(imapPort = socket.localPort), { password }, readTimeoutMillis = 5_000).also { connections += it }
+        val out = ImapOutbox(c, store, acct, log = { logged += it }, outcomes = OnceOutbox.Outcomes(store))
+        out.fileBefore(500)
+        // Still at the first: it wasn't waited for to its end.
+        assertTrue(logged.isEmpty(), "$logged")
+        out.finish(60_000)
+        assertEquals(1, asked.get())
+        assertEquals(3, store.sendsToFile().size)
+    }
+
+    @Test
     fun `a line that dies as a copy with files goes to Sent leaves the message sent, and the copy is made once after (#146)`() {
         folder("Sent")
         store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))
