@@ -217,11 +217,6 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
   }
 })
 
-/*
- * Focus in a text field (search, a compose field, a message's body). Electron gives the page a key first and the menu
- * only what the page leaves unhandled (render_widget_host_view_cocoa.mm performKeyEquivalent:, then
- * electron_api_web_contents_mac.mm PlatformHandleKeyboardEvent): a key the field doesn't take reaches the bar.
- */
 it('in first run, with only the page’s app menu and Window, keeps the system’s Edit and View, and ⌘W in Window (#564)', () => {
   const item = (label, shortcut) => ({ type: 'item', id: label, label, enabled: true, ...(shortcut ? { shortcut } : {}) })
   const menus = mailMenus(false).filter(m => ['app', 'window'].includes(m.id)).map(m => (m.id === 'window' ? { ...m, items: [item('Close window', 'mod+w'), ...m.items] } : m))
@@ -236,6 +231,11 @@ it('in first run, with only the page’s app menu and Window, keeps the system�
   }
 })
 
+/*
+ * Focus in a text field (search, a compose field, a message's body). Electron gives the page a key first and the menu
+ * only what the page leaves unhandled (render_widget_host_view_cocoa.mm performKeyEquivalent:, then
+ * electron_api_web_contents_mac.mm PlatformHandleKeyboardEvent): a key the field doesn't take reaches the bar.
+ */
 describe('the menu bar while typing in a text field', () => {
   const bar = (menus, inTextField = true) => menuTemplate({ platform: 'darwin', name: 'Liberation Mail', menus, items: list => pageItems(list, () => {}), showLog: () => {}, inTextField })
   const all = b => b.flatMap(m => m.submenu.map(item => ({ menu: m.label, item })))
