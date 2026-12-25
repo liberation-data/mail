@@ -278,13 +278,27 @@ describe('the first look at what Mail does by default', () => {
       expect(on(await gravatar())).toBe('true')
     })
 
-    it('someone who saw the screen without it, in 0.1.2, sees the screen once more', async () => {
+    it('turned on here and refused, it is off again, and says why', async () => {
       pictureServices = false
-      localStorage.setItem(KEY, 'seen')
+      changes.push(Promise.resolve(refused()))
       await start()
+      fireEvent.click(await gravatar())
+      expect((await screen.findByRole('alert')).textContent).toContain('It couldn’t be saved.')
+      expect(on(await gravatar())).toBe('false')
+    })
+
+    // `due`: signed in with 0.1.2, and Continue never pressed.
+    it.each(['seen', 'due'])('someone who comes from 0.1.2, which kept “%s”, sees the screen once more, in its small window', async was => {
+      pictureServices = false
+      localStorage.setItem(KEY, was)
+      const told: boolean[] = []
+      Object.assign(globalThis, { mailNative: { firstRun: (first: boolean) => void told.push(first) } })
+      await start()
+      expect(told).toEqual([true])
       expect(on(await gravatar())).toBe('false')
       fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
       await mail()
+      expect(told.at(-1)).toBe(false)
       cleanup()
       vi.resetModules()
       await start()
@@ -340,7 +354,7 @@ describe('the first look at what Mail does by default', () => {
   })
 
   it('Download attachments, changed twice and both refused, goes back to what is kept', async () => {
-    localStorage.setItem(KEY, 'seen')
+    localStorage.setItem(KEY, 'seen 2')
     const well = fetch
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) =>
       url === '/api/preferences' && !init?.method ? Response.json({ ownRepliesRead: true, name: null, downloadAttachments: 'recent' }) : well(url, init)))
