@@ -147,7 +147,7 @@ class OutgoingTest {
     }
 
     @Test
-    fun `Bcc is a header for Gmail and Outlook to send to and take out, and never over SMTP (#254)`() {
+    fun `Bcc is a header for Gmail to send to and take out, and never over SMTP (#254)`() {
         val m = message().copy(bcc = listOf(Address("boss@example.com", "The Boss"), Address("ana@example.com", null)))
         assertTrue("Bcc: \"The Boss\" <boss@example.com>, ana@example.com" in headers(Outgoing.rfc5322(m, date)))
         val smtp = Outgoing.rfc5322(m, date, boundary = "b", bcc = false)
