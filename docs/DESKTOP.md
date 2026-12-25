@@ -138,7 +138,7 @@ On Fedora, electron-builder's own fpm (which makes the rpm) needs `libcrypt.so.1
 
 ### The service's libraries
 
-`service/gradle/verification-metadata.xml` pins every file Gradle downloads for the service, its tests and its plugins by SHA-256 (#616), and any build stops on another sum, or on a file it doesn't list. (Sources and Javadoc, which only an editor fetches, are let through.) npm's packages are pinned by `package-lock.json`.
+`service/gradle/verification-metadata.xml` pins every file Gradle downloads for the service, its tests and its plugins by SHA-256 (#616), and any build stops on another sum, or on a file it doesn't list. (Not listed: sources and Javadoc, which only an editor fetches and are let through, and a POM that only sends Gradle on to the library's `.module` file, which is listed.) npm's packages are pinned by `package-lock.json`.
 
 To add or update a library or plugin, change its version in `build.gradle.kts`, then in `service/`:
 

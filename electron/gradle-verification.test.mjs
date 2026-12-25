@@ -18,7 +18,8 @@ it('never turns that check off or down', () => {
   const workflows = readdirSync(new URL('../.github/workflows/', import.meta.url)).map(f => `.github/workflows/${f}`)
   const builds = ['service/gradle.properties', 'service/build.gradle.kts', 'service/settings.gradle.kts', 'service/gradlew',
     'service/gradlew.bat', 'electron/build-service.sh', 'package.json', ...workflows]
-  // --dependency-verification or -F, org.gradle.dependency.verification, disableDependencyVerification().
-  const off = /dependency[.-]?verification|gradlew.*\s-F\b/i
+  // --dependency-verification or -F, org.gradle.dependency.verification, disableDependencyVerification(); and
+  // --write-verification-metadata or -M, which lists what it downloads instead of checking it.
+  const off = /([Dd]ependency[.-]?|write-)[Vv]erification|gradlew.*\s-[FM]/
   expect(builds.filter(f => off.test(read(f)))).toEqual([])
 })
