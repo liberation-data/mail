@@ -17,7 +17,7 @@ import java.util.zip.GZIPOutputStream
  * temp name and moved into place, so a reader never sees half of one. Paths kept in the graph are relative to [root].
  *
  * A file is put in its place and recorded in the store with nothing else written between ([MailStore.alone]), so none is
- * there that the store doesn't know, but for one a crash left ([FileSweep]). What takes long, writing the bytes and
+ * there that the store doesn't know, but for one a crash left, or whose message no longer has it (#600) ([FileSweep]). What takes long, writing the bytes and
  * drawing a thumbnail, is done before, under the temp name: [staging].
  */
 class ContentFiles(val root: Path) {

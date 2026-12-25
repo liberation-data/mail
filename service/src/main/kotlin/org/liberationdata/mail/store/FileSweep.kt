@@ -8,7 +8,7 @@ import java.time.Duration
 
 /**
  * Removes received mail's files that the store doesn't know: what a crash, or a disk that failed, left in `bodies/`,
- * `files/` and `pictures/`. Run a while after the start, and on signing out ([org.liberationdata.mail.accounts.Accounts]).
+ * `files/` and `pictures/`, and files no longer in their message ([MailStore.saveContent]). Run a while after the start, and on signing out ([org.liberationdata.mail.accounts.Accounts]).
  *
  * It may remove only what Mail can fetch again: those three folders hold received messages' HTML, attachments and
  * thumbnails ([ContentFiles]), and senders' logos. What a person made is elsewhere and never looked at: a draft's and an
