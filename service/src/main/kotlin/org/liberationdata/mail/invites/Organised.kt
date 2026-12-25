@@ -10,6 +10,7 @@ import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.addressed
+import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.EventTryNode
@@ -171,8 +172,9 @@ class Organised(
         val id = OrganisedEventNode.idOf(account, planned.uid)
         val kept = asked.change?.let { changing(asked, it) } ?: store.organisedEvent(id)?.also { stillAsked(it, asked, null) }
         val tries = store.eventTries(id)
-        // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone.
-        val guests = planned.guests.map { listOf(Invites.normal(it.email), it.name) }.sortedBy { it.first() }
+        // The guests as read, not as typed: a comma or a space more, or another order, is no change to send anyone. Their domains as
+        // written, as an older Mail's tries have them: another way would send one of those again (#603).
+        val guests = planned.guests.map { listOf(Invites.typed(it.email), it.name) }.sortedBy { it.first() }
         val said = JSON.writeValueAsString(mapOf("to" to guests, "event" to e))
         again(asked, planned, tries, said)?.let { return it }
         // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
@@ -557,7 +559,7 @@ class Organised(
         }
         if (e.allDay && last < first) throw SendRefusedException("The last day is before the first, so nothing was sent.")
         if (!e.allDay && !end!!.isAfter(start)) throw SendRefusedException("The meeting ends before it starts, so nothing was sent.")
-        val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }
+        val guests = asked.addressed(toNamed = "Guests").let { it.to + it.cc }.filter { Invites.normal(it.email) !in own }.distinctBy { SmtpAddress.compared(it.email) }
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")
         return Planned(

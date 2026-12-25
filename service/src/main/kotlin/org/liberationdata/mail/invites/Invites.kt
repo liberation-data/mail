@@ -366,11 +366,14 @@ class Invites(
         }
 
         /** An address to compare: lower case, its domain as DNS has it ([SmtpAddress.compared]); at Gmail, without dots or a +tag before the @, which Gmail ignores. */
-        internal fun normal(email: String): String {
+        internal fun normal(email: String): String = SmtpAddress.compared(typed(email))
+
+        /** [normal], its domain left as it is written: what a try says of its guests, compared with those older Mails kept ([Organised.plan]). */
+        internal fun typed(email: String): String {
             val e = email.trim().lowercase(Locale.ROOT)
             val local = e.substringBeforeLast('@')
             val domain = e.substringAfterLast('@')
-            if (domain != "gmail.com" && domain != "googlemail.com") return SmtpAddress.compared(e)
+            if (domain != "gmail.com" && domain != "googlemail.com") return e
             return local.substringBefore('+').replace(".", "") + "@gmail.com"
         }
     }

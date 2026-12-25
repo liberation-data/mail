@@ -72,6 +72,15 @@ class ContactBookTest {
     }
 
     @Test
+    fun `oneself, when no one else matches, once however one's domain is written, and not when in the field either way (#603)`() {
+        val both = listOf("me@exämple.org", "me@xn--exmple-cua.org")
+        for (book in listOf(ContactBook(listOf(source())), ContactBook(listOf(source(who("Me", both[1]), who("Me", both[0])))))) {
+            assertEquals(listOf(both[0]), book.suggest("me", all, own = both.toSet(), now = now).map { it.email })
+            for (mine in both) for (there in both) assertEquals(emptyList(), book.suggest("me", all, own = setOf(mine), not = setOf(there), now = now))
+        }
+    }
+
+    @Test
     fun `not who is in the field already, and oneself only when no one else matches`() {
         val book = ContactBook(listOf(source(who("Mel", "mel@example.org"), who("Me", "me@example.com", written = 50))))
         assertEquals(listOf("mel@example.org"), book.emails("me"))
