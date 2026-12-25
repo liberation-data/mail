@@ -15,6 +15,8 @@ describe('the first look at what Mail does by default', () => {
   let changes: Promise<Response>[]
   /** Whether Gravatar may be asked, as the service has it; undefined: one from before there was the setting. */
   let pictureServices: boolean | undefined
+  /** Whether this computer's contacts are read, as the service has it. */
+  let contactsOn = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
   const imap = { id: 'imap:bo@example.net', email: 'bo@example.net', name: null, state: 'signed-in', provider: 'imap' }
 
@@ -26,6 +28,7 @@ describe('the first look at what Mail does by default', () => {
     answered = Promise.resolve()
     changes = []
     pictureServices = undefined
+    contactsOn = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -37,7 +40,7 @@ describe('the first look at what Mail does by default', () => {
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
       if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }) })
-      if (url === '/api/contacts/computer') return Response.json({ available: true, on: true, failing: false })
+      if (url === '/api/contacts/computer') return Response.json({ available: true, on: contactsOn, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
     }))
@@ -239,6 +242,7 @@ describe('the first look at what Mail does by default', () => {
     expect(on(here)).toBe('true')
     await waitFor(() => expect(puts.map(p => p.body)).toEqual([{ on: false }, { on: true }]))
     // The second refused: the first is what is kept.
+    contactsOn = false
     await second(refused())
     expect([here, there].map(on)).toEqual(['false', 'false'])
   })
@@ -283,6 +287,17 @@ describe('the first look at what Mail does by default', () => {
       fireEvent.click(await gravatar())
       expect((await screen.findByRole('alert')).textContent).toContain('It couldn’t be saved.')
       expect(on(await gravatar())).toBe('false')
+    })
+
+    it('turned on here and kept, but the answer lost, it shows on (#561)', async () => {
+      pictureServices = false
+      await start()
+      const it = await gravatar()
+      changes.push(Promise.reject(new TypeError('Failed to fetch')))
+      pictureServices = true
+      fireEvent.click(it)
+      expect((await screen.findByRole('alert')).textContent).toContain('Mail couldn’t reach its service.')
+      await waitFor(() => expect(on(it)).toBe('true'))
     })
 
     // `due`: signed in with 0.1.2, and Continue never pressed.
