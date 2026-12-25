@@ -341,7 +341,7 @@ describe('New Invitation, in its window', () => {
     const own = { ...sentInvite.planned!, date: '2100-01-20', location: 'Room 9' }
     const series = {
       ...sentInvite, planned,
-      dates: [day('2099-12-22', { times: 5, cancelled: true }), day('2099-12-29', { times: 4, first: true }), day('2100-01-05', { times: 3 }), day('2100-01-12', { times: 2, cancelled: true }), day('2100-01-19', { times: 1, event: own })],
+      dates: [day('2099-12-22', { times: 5, cancelled: true }), day('2099-12-29', { times: 4, first: true }), day('2100-01-05', { times: 3 }), day('2100-01-12', { times: 2, cancelled: true }), day('2100-01-19', { times: 1, event: own, guests: [{ email: 'cy@example.net', name: null }] })],
     } as unknown as Invite
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
     const kept = () => within(form()).queryByText(/won’t be kept/)?.textContent ?? null
@@ -350,10 +350,12 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Times in all', '9')
     expect(kept()).toBeNull()
     await choose(form(), 'Repeat', 'Every day')
-    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept.')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net, invited only to those dates, will get a cancellation.')
     press(form(), 'Cancel')
 
     act(() => changeInvite(series, '2100-01-19', true))
+    // With its own guests (#619).
+    expect(field(form(), 'Guests').value).toBe('cy@example.net')
     expect([field(form(), 'Date').value, field(form(), 'Where').value]).toEqual(['2100-01-20', 'Room 9'])
     type(form(), 'Start', '10:00')
     expect(kept()).toBeNull()

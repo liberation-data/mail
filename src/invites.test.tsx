@@ -304,6 +304,14 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(changeKey({ event: 'e', sequence: 3, date: '2026-12-22' })).toBe('2026-12-22/e')
   })
 
+  it('one date cancelled is to its own guests (#619)', () => {
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    const alone = { ...weekly, dates: weekly.dates!.map(d => (d.day === '2026-12-29' ? { ...d, guests: [{ email: 'cy@example.net', name: 'Cy Dale' }] } : d)) }
+    cancelEvent(alone, '2026-12-29', false, box, 'cancel-alone')
+    expect(box.items[0]!.message.to).toContain('cy@example.net')
+    expect(box.items[0]!.toShown).toBe('Cy Dale')
+  })
+
   const native = (globalThis as { mailNative?: unknown })
   afterEach(() => void delete native.mailNative)
 

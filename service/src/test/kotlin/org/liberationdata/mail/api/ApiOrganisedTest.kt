@@ -1046,7 +1046,7 @@ class ApiOrganisedTest {
         val dates = banner(copy)!!["dates"] as List<Map<String, Any?>>
         assertEquals(listOf("sushila.rao@example.com", "cy@example.net"), (dates.first { it["day"] == "2027-01-05" }["guests"] as List<Map<String, *>>).map { it["email"] })
         val offCopy = message("s2", 2_000_000_000_001, "Ada Lovelace <ada.lovelace@example.org>", off.calendar!!, listOf("SENT"))
-        assertEquals(true, banner(offCopy)!!["cancelled"])
+        assertEquals(false to "You took bo@example.net off this date.", banner(offCopy)!!.let { it["cancelled"] to it["why"] })
 
         // The whole in other words: they keep their date, and hear nothing; Bo's own invitation has it without Bo.
         sent.clear()
@@ -1122,6 +1122,133 @@ class ApiOrganisedTest {
         assertEquals(listOf("has changed one date of: Planning", "has invited you to: Planning"), mails().map { it.third })
         assertTrue("LOCATION:Room 2" in events(sent.last().second.calendar!!).single())
         assertNull(store.organisedEvent(id)!!.dateMails)
+    }
+
+    @Test
+    fun `guests of one date not told yet, then the whole event changed - each hears once what is so now (#619)`() {
+        val rid = "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"
+        fun off(n: Int, to: String, failing: String): String {
+            val id = weeklyEvent("alonestale-0000$n-1")
+            if ("bo@" in to) assertEquals(200, guestsOn("alonestale-0000$n-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net, di@example.net").first)
+            refuse = { failing in it.to && it.calendarMethod == "CANCEL" }
+            assertEquals(502, guestsOn("alonestale-0000$n-3", id, store.organisedEvent(id)!!.sequence, "2027-01-05", to.replace(", nobody", "") + ", ed@example.net").first)
+            refuse = { false }
+            sent.clear()
+            return id
+        }
+        // Bo, off it, is sent the whole: the cancellation of that date is above it, not below.
+        val one = off(1, sushila, "bo@")
+        assertEquals(200, change("alonestale-00001-4", one, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9")).first)
+        assertEquals(listOf("$sushila, bo@example.net" to "REQUEST", "bo@example.net" to "CANCEL"), mails().map { it.first to it.second })
+        assertTrue(rid in events(sent.last().second.calendar!!).single() && "SEQUENCE:2" in events(sent.last().second.calendar!!).single(), sent.last().second.calendar)
+        // Bo off all of it: the one cancellation says so.
+        val two = off(2, sushila, "bo@")
+        assertEquals(200, change("alonestale-00002-4", two, 1, sushila, weekly).first)
+        assertEquals(listOf(sushila to "has changed: Planning", "bo@example.net" to "has taken you off the guest list for: Planning"), mails().map { it.first to it.third })
+        // Cy and Di, off it: Cy is invited to the whole, that date too, and only Di is told he is off.
+        val three = off(3, "$sushila, bo@example.net", "cy@")
+        assertEquals(200, change("alonestale-00003-4", three, 2, "$sushila, bo@example.net, cy@example.net", weekly).first)
+        assertEquals(listOf("$sushila, bo@example.net, cy@example.net" to "has changed: Planning", "di@example.net" to "has taken you off the guest list for: Planning"), mails().map { it.first to it.third })
+        for (id in listOf(one, two, three)) assertNull(store.organisedEvent(id)!!.dateMails)
+    }
+
+    @Test
+    fun `an invitation to one date that didn't go, then the whole changed - it goes as the event is now, or not at all to one invited to the whole (#619)`() {
+        for (whole in listOf(false, true)) {
+            val n = if (whole) 1 else 2
+            val id = weeklyEvent("alonenew-000000$n-1")
+            refuse = { it.to == "cy@example.net" }
+            assertEquals(502, guestsOn("alonenew-000000$n-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net", moved).first)
+            refuse = { false }
+            sent.clear()
+            assertEquals(200, change("alonenew-000000$n-3", id, 1, "$sushila, ${if (whole) "cy@example.net" else "di@example.net"}", weekly).first)
+            assertEquals(listOf("has changed: Planning", "has taken you off the guest list for: Planning") + if (whole) emptyList() else listOf("has invited you to: Planning"), mails().map { it.third })
+            if (!whole) assertEquals(setOf("sushila.rao@example.com", "di@example.net", "cy@example.net"), partstats(sent.last().second.calendar!!).single().keys)
+        }
+    }
+
+    @Test
+    fun `told of a change of one date that didn't go - the next one says it changed, not that they are invited (#619)`() {
+        val id = weeklyEvent("aloneowed-000000-1")
+        assertEquals(200, guestsOn("aloneowed-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        refuse = { it.to == "cy@example.net" }
+        assertEquals(502, guestsOn("aloneowed-000000-3", id, 1, "2027-01-05", "$sushila, bo@example.net, cy@example.net", moved).first)
+        refuse = { false }
+        sent.clear()
+        assertEquals(200, guestsOn("aloneowed-000000-4", id, 2, "2027-01-05", "$sushila, bo@example.net, cy@example.net, di@example.net", moved).first)
+        assertEquals(listOf(Triple("cy@example.net", "REQUEST", "has changed: Planning"), Triple("di@example.net", "REQUEST", "has invited you to: Planning")), mails())
+    }
+
+    @Test
+    fun `a guest of one date alone invited to the whole, then taken off it - their answer kept, and nothing left of that date (#619)`() {
+        val id = weeklyEvent("alonejoin-000000-1")
+        assertEquals(200, guestsOn("alonejoin-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        message("r1", 2_000_000_100_000, "cy@example.net", dated("alonejoin-000000-1@example.org", "cy@example.net", "ACCEPTED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:1"))
+        waitFor { "accepted" in store.organisedEvent(id)!!.dates!! }
+        sent.clear()
+        assertEquals(200, change("alonejoin-000000-3", id, 1, "$sushila, bo@example.net, cy@example.net", weekly).first)
+        assertEquals(listOf("$sushila, bo@example.net, cy@example.net"), mails().map { it.first })
+        assertEquals(listOf("NEEDS-ACTION", "ACCEPTED"), partstats(sent.single().second.calendar!!).map { it["cy@example.net"] })
+        val copy = sentCopy("s1", 0)
+        assertEquals(listOf("2027-01-04T21:00:00Z" to "accepted"), dates(copy).last())
+        sent.clear()
+        assertEquals(200, change("alonejoin-000000-4", id, 2, "$sushila, bo@example.net", weekly).first)
+        assertEquals(listOf("$sushila, bo@example.net" to "REQUEST", "cy@example.net" to "CANCEL"), mails().map { it.first to it.second })
+        assertTrue("cy@example.net" !in store.organisedEvent(id)!!.calendar && "cy@example.net" !in store.organisedEvent(id)!!.dates!!)
+    }
+
+    @Test
+    fun `taken off one date, then off the whole - no one is left to tell of that date, and invited again they are its guest (#619)`() {
+        val id = weeklyEvent("aloneback-000000-1")
+        assertEquals(200, guestsOn("aloneback-000000-2", id, 0, "2027-01-05", "bo@example.net").first)
+        assertEquals(200, change("aloneback-000000-3", id, 1, sushila, weekly).first)
+        sent.clear()
+        val (status, body) = cancelDate("aloneback-000000-4", id, 2, "2027-01-05")
+        assertEquals(400 to "No one is invited to that date, so there is no one to tell and nothing was sent.", status to body["error"])
+        assertEquals(200, change("aloneback-000000-5", id, 2, "$sushila, bo@example.net", weekly).first)
+        assertEquals(setOf("bo@example.net"), partstats(sent.first().second.calendar!!).last().keys)
+        assertEquals(listOf("$sushila, bo@example.net"), mails().map { it.first })
+    }
+
+    @Test
+    fun `off the whole and not told yet, then invited to one date - told that first, so it doesn't cancel the date (#619)`() {
+        val id = weeklyEvent("aloneorder-00000-1")
+        refuse = { it.calendarMethod == "CANCEL" }
+        assertEquals(502, change("aloneorder-00000-2", id, 0, sushila, weekly).first)
+        refuse = { false }
+        sent.clear()
+        assertEquals(200, guestsOn("aloneorder-00000-3", id, 1, "2027-01-05", "$sushila, bo@example.net").first)
+        assertEquals(listOf(Triple("bo@example.net", "CANCEL", "has taken you off the guest list for: Planning"), Triple("bo@example.net", "REQUEST", "has invited you to: Planning")), mails())
+        assertTrue(store.organisedEvent(id)!!.let { it.untold == null && it.dateMails == null })
+    }
+
+    @Test
+    fun `an answer for all of it from someone off one date doesn't count for that date (#619)`() {
+        val id = weeklyEvent("aloneoff-0000000-1")
+        val uid = "aloneoff-0000000-1@example.org"
+        fun bo() = Organised(store, { null }).guests(store.organisedEvent(id)!!).first { it.email == "bo@example.net" }
+        message("r1", 2_000_000_100_000, "bo@example.net", dated(uid, "bo@example.net", "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"))
+        waitFor { bo().dates.isNotEmpty() }
+        assertEquals(200, guestsOn("aloneoff-0000000-2", id, 0, "2027-01-05", sushila, moved).first)
+        assertEquals(emptyList(), bo().dates)
+        message("r2", 2_000_000_200_000, "bo@example.net", reply(uid, "bo@example.net" to "ACCEPTED").replace("SEQUENCE:0", "SEQUENCE:1"))
+        waitFor { bo().answer == "accepted" }
+        assertEquals(emptyList(), bo().dates)
+    }
+
+    @Test
+    fun `guests of one date after a version that may have gone - one who had it is told it changed, a new one invited, each once (#619)`() {
+        val id = weeklyEvent("alonemix-0000000-1")
+        assertEquals(200, guestsOn("alonemix-0000000-2", id, 0, "2027-01-05", "$sushila, cy@example.net").first)
+        lose = { true }
+        assertEquals(true, guestsOn("alonemix-0000000-3", id, 1, "2027-01-05", "$sushila, cy@example.net", moved).second["uncertain"])
+        lose = { false }
+        sent.clear()
+        assertEquals(200, guestsOn("alonemix-0000000-4", id, 1, "2027-01-05", "$sushila, cy@example.net, di@example.net").first)
+        assertEquals(
+            listOf("cy@example.net" to "has changed: Planning", "di@example.net" to "has invited you to: Planning", "bo@example.net" to "has taken you off the guest list for one date of: Planning"),
+            mails().drop(1).map { it.first to it.third },
+        )
     }
 
     @Test
@@ -2483,6 +2610,13 @@ class ApiOrganisedTest {
         assertEquals(true, cancelDate("wrong-0000000-14", series, 0, "2026-12-29").second["uncertain"])
         lose = { false }
         refusedDate(cancelDate("wrong-0000000-15", series, 0, "2027-01-12"))
+        // One with a guest of its own, and no other of the series' (#619): that one is told all the same.
+        val alone = OrganisedEventNode.idOf(acct, "wrong-0000000-17@example.org")
+        assertEquals(200, invite("wrong-0000000-17", "bo@example.net", weekly).first)
+        assertEquals(200, guestsOn("wrong-0000000-18", alone, 0, "2027-01-05", "bo@example.net, cy@example.net").first)
+        store.organisedEvent(alone)!!.let { e -> store.saveOrganisedEvent(e.copy(calendar = e.calendar.replace("bo@example.net", wrong), guests = e.guests.replace("bo@example.net", wrong))) }
+        assertEquals(200, cancelDate("wrong-0000000-19", alone, 1, "2027-01-05").first)
+        assertEquals("CANCEL" to "cy@example.net", sent.last().second.let { it.calendarMethod to it.to })
         // With no other guest nothing goes, nor is anything kept of it; their address typed again, it can be cancelled.
         val only = invited("wrong-00000000-8", "bo@example.net")
         val before = store.organisedEvent(only)

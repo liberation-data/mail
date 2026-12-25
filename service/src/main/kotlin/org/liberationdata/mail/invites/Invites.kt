@@ -226,11 +226,15 @@ class Invites(
         val copy = base(invite, event).copy(repeat = repeatOf(invite))
         return when {
             organised.cancelled(e) -> copy.copy(cancelled = true, organised = e.id)
-            invite.cancelled -> copy.copy(cancelled = false, why = "You took ${invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }.joinToString(", ") { it.name ?: it.email }} off this invitation.")
+            invite.cancelled -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this invitation.")
             invite.sequence < organised.wholeSequence(e) -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
             else -> null
         }
     }
+
+    /** Those [invite], the cancellation for only some of its guests, went to. */
+    private fun takenOff(invite: Invitation) = invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }
+    private fun named(those: List<Party>) = those.joinToString(", ") { it.name ?: it.email }
 
     /** The banner of a copy in Sent of one date's own change or cancellation (#567), [e]'s; null when it can't be told which date, or it isn't kept. */
     private fun sentDate(kept: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
@@ -241,7 +245,7 @@ class Invites(
             // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
             (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, invite))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
             // To those taken off that date alone (#619), which goes on.
-            invite.cancelled && invite.sequence == own?.sequence -> copy.copy(cancelled = true)
+            invite.cancelled && own != null && takenOff(invite).none { p -> organised.guestsFor(e, key, own).any { normal(it.email) == normal(p.email) } } -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
             // One that may have gone, and did: not kept (#301), it is shown as it says.
             own == null && invite.sequence > e.sequence -> null
             // Cancelled with all after a date since (#617); as above.

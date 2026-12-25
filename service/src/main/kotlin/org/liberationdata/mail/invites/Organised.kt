@@ -1,5 +1,6 @@
 package org.liberationdata.mail.invites
 
+import com.fasterxml.jackson.annotation.JsonIgnore
 import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
@@ -81,8 +82,12 @@ data class OneDate(
 /** A guest of one date alone (#619), their answer for it ([Guest.answer]), and the SEQUENCE they were last asked at. */
 data class Extra(val guest: Guest, val askedAt: Long)
 
-/** A mail to [guests] about the date on [day] alone (#619), as it goes: kept until it has. [cancel]: a CANCEL, else a REQUEST. */
-data class DateMail(val day: String, val cancel: Boolean, val guests: List<Party>, val calendar: String, val subject: String, val text: String, val html: String)
+/** A mail to [guests] about the date on [day] alone (#619), as it goes: kept until it has. [kind]: what it says to them, which one that never went still owes. */
+data class DateMail(val day: String, val kind: InviteRequest.Kind, val guests: List<Party>, val calendar: String, val subject: String, val text: String, val html: String) {
+    /** A CANCEL, else a REQUEST. */
+    @get:JsonIgnore
+    val cancel: Boolean get() = kind.cancels
+}
 
 /** The other half of a repeating event changed from the date on [day] on (#618): its id. Kept as JSON ([OrganisedEventNode.goesOnFrom], [OrganisedEventNode.goesOnIn]). */
 data class LinkedEvent(val event: String, val day: String)
@@ -325,7 +330,7 @@ class Organised(
         val off = if (set == null) emptyList() else people.filter { !it.among(set.guests) }.map { Invites.normal(it.email) }
         val dates = (before.filter { it.day != day.toString() } + OneDate(day.toString(), sequence, if (moved) sequence else was?.askedAt, set?.event(), extra, off)).sortedBy { it.day }
         // What they said of the date as it was is no answer to it as it is.
-        val guests = guests(kept).map { g -> if (moved || set == null) g.copy(dates = g.dates.filter { it.date != whole.on(day).dateKey }) else g }
+        val guests = guests(kept).map { g -> if (moved || set == null || Invites.normal(g.email) in off) g.copy(dates = g.dates.filter { it.date != whole.on(day).dateKey }) else g }
         val next = if (unsettled.isNotEmpty()) {
             update(asked, whole.copy(sequence = sequence), kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates).copy(about = day.toString())
         } else {
@@ -333,6 +338,9 @@ class Organised(
             val as0 = was?.event?.let { whole.on(day, it) } ?: whole.on(day).copy(replaces = whole.on(day))
             val date = (set ?: as0).copy(sequence = sequence, answers = if (moved) emptyMap() else answers(guests, whole.on(day).dateKey, was) + answers(extra.map { it.guest }))
             val mails = dateMails(day, date.takeIf { set != null }, as0.copy(sequence = sequence), people, had, pending(kept, day), changed = set == null || moved || set.event() != as0.event())
+                .ifEmpty { throw SendRefusedException(if (had.isEmpty()) "No one is invited to that date, so there is no one to tell and nothing was sent." else NO_ONE) }
+            // Invited to it before being told they are off the whole (#241): that goes first, or it would cancel this too.
+            val first = kept.untold?.takeIf { set != null && untold(kept).any { p -> p.among(set.guests) } }?.let { listOf(untoldMail(day, it)) }.orEmpty()
             kept.copy(
                 sequence = sequence,
                 calendar = InviteRequest.request(withDates(whole.copy(answers = answers(guests)), dates, guests), now()),
@@ -341,9 +349,10 @@ class Organised(
                 askedAt = kept.askedAt ?: kept.sequence,
                 dates = JSON.writeValueAsString(dates),
                 about = day.toString(),
-                oneDate = mails.first().calendar,
-                dateMail = JSON.writeValueAsString(mails.first()),
-                dateMails = mailsJson(dateMailsOf(kept).filter { m -> m.day != day.toString() } + mails.drop(1)),
+                oneDate = (first + mails).first().calendar,
+                dateMail = JSON.writeValueAsString((first + mails).first()),
+                dateMails = mailsJson(dateMailsOf(kept).filter { m -> m.day != day.toString() } + (first + mails).drop(1)),
+                untold = kept.untold.takeIf { first.isEmpty() },
                 endedFrom = null,
                 endedMoved = null,
                 splitAt = null,
@@ -376,62 +385,82 @@ class Organised(
         val day = p.replaces!!.first.toString()
         // The REQUEST lists everyone invited to it; the CANCEL those it goes to.
         val calendar = if (kind.cancels) InviteRequest.cancel(p.copy(guests = guests, answers = emptyMap()), now()) else InviteRequest.request(p, now())
-        return DateMail(day, kind.cancels, guests, calendar, InviteRequest.subject(words, kind), InviteRequest.text(words, kind), InviteRequest.html(words, kind))
+        return DateMail(day, kind, guests, calendar, InviteRequest.subject(words, kind), InviteRequest.text(words, kind), InviteRequest.html(words, kind))
     }
+
+    /** [untold], the CANCEL of the whole event to those taken off it, as a mail of the change that invites one of them to [day]. */
+    private fun untoldMail(day: LocalDate, untold: String): DateMail {
+        val p = Planned.of(untold) ?: throw SendRefusedException(UNREADABLE)
+        val kind = InviteRequest.Kind.REMOVED
+        return DateMail(day.toString(), kind, p.guests, untold, InviteRequest.subject(p, kind), InviteRequest.text(p, kind), InviteRequest.html(p, kind))
+    }
+
+    /** The cancellations among [pending] still owed, as they were written, each by the date as those guests knew it; not to those [but] says hear otherwise. */
+    private fun stillOff(pending: List<DateMail>, but: (Party) -> Boolean): List<DateMail> =
+        pending.filter { it.cancel }.map { m -> m.copy(guests = m.guests.filterNot(but)) }.filter { it.guests.isNotEmpty() }
+
+    /** Those of [pending] not invited yet, as far as Mail knows. */
+    private fun uninvited(pending: List<DateMail>): List<Party> = pending.filter { it.kind == InviteRequest.Kind.NEW }.flatMap { it.guests }
 
     /**
      * The mails that make the date on [day] what [set] says (null: cancelled), [was] being what it was, for guests who [had] it, of a series
      * with the guests [people]. Those who stay hear of it only when it [changed] in more than its guests; one added is invited, one taken off told so.
-     * [pending]: those of an earlier version that haven't gone. In order, the first one the send itself.
+     * [pending]: those of an earlier version that haven't gone. In order, the first one the send itself; none that can go to no one.
      */
     private fun dateMails(day: LocalDate, set: Planned?, was: Planned, people: List<Party>, had: List<Party>, pending: List<DateMail>, changed: Boolean): List<DateMail> {
-        // Not invited yet, as far as Mail knows: as if added now.
-        val waiting = pending.filter { !it.cancel }.flatMap { it.guests }
-        val knew = had.filter { !it.among(waiting) }
-        // Those off it who may not know: taken off now, or before and not told, or invited by a mail that may have gone.
-        val gone = (knew + waiting + pending.filter { it.cancel }.flatMap { it.guests }).distinctBy { Invites.normal(it.email) }.filter { set == null || !it.among(set.guests) }
+        // Not invited yet: as if added now.
+        val knew = had.filter { !it.among(uninvited(pending)) }
+        // Nor told yet of an earlier change.
+        val owed = pending.filter { !it.cancel }.flatMap { it.guests }.filter { it.among(knew) }
+        // An invitation that didn't go, as far as Mail knows, may have all the same.
+        val gone = had.filter { set == null || !it.among(set.guests) }
+        val off = stillOff(pending) { it.among(gone) || (set != null && it.among(set.guests)) }
         fun mails(p: Planned, to: List<Party>, series: InviteRequest.Kind, single: InviteRequest.Kind): List<DateMail> {
             val (all, one) = to.partition { it.among(people) }
             return listOfNotNull(all.takeIf { it.isNotEmpty() }?.let { dateMail(p, series, it, false) }, one.takeIf { it.isNotEmpty() }?.let { dateMail(p, single, it, true) })
         }
-        if (set == null) return mails(was, gone, InviteRequest.Kind.DATE_CANCELLED, InviteRequest.Kind.CANCELLED)
-        val added = set.guests.filter { !it.among(knew) }
-        val stay = set.guests.filter { it.among(knew) }
-        return (if (changed || (added.isEmpty() && gone.isEmpty())) mails(set, stay, InviteRequest.Kind.DATE_CHANGED, InviteRequest.Kind.CHANGED) else emptyList()) +
-            listOfNotNull(added.takeIf { it.isNotEmpty() }?.let { dateMail(set, InviteRequest.Kind.NEW, it, true) }) +
-            mails(was, gone, InviteRequest.Kind.DATE_REMOVED, InviteRequest.Kind.REMOVED)
+        val all = if (set == null) mails(was, gone, InviteRequest.Kind.DATE_CANCELLED, InviteRequest.Kind.CANCELLED) + off else {
+            val added = set.guests.filter { !it.among(knew) }
+            val stay = set.guests.filter { it.among(knew) }
+            val everyone = changed || (added.isEmpty() && gone.isEmpty() && off.isEmpty() && owed.isEmpty())
+            mails(set, if (everyone) stay else stay.filter { it.among(owed) }, InviteRequest.Kind.DATE_CHANGED, InviteRequest.Kind.CHANGED) +
+                listOfNotNull(added.takeIf { it.isNotEmpty() }?.let { dateMail(set, InviteRequest.Kind.NEW, it, true) }) +
+                mails(was, gone, InviteRequest.Kind.DATE_REMOVED, InviteRequest.Kind.REMOVED) + off
+        }
+        return all.filter { !it.cancel || told(it.guests).isNotEmpty() }
     }
 
     /**
      * The mails to guests of single dates that a version of the whole event takes with it: [base] as it is now, with [dates] (null: cancelled), [was] what
-     * it was, [kept] and [later] the versions before it. A date kept as it was says nothing to them: they have it. One gone, by another time or repeat, or
-     * with the whole, is cancelled for those invited to it alone, who aren't sent the whole.
+     * it was, [kept] and [later] the versions before it. A date kept as it was says nothing to them, but what they weren't told yet: they have it. One gone,
+     * by another time or repeat, or with the whole, is cancelled for those invited to it alone, who aren't sent the whole.
      */
     private fun mailsWith(base: Planned, was: Planned, dates: List<OneDate>?, kept: OrganisedEventNode?, later: List<OrganisedEventNode>): List<DateMail> {
         val versions = listOfNotNull(kept) + later
         val before = versions.map { v -> dates(v).associateBy { it.day } }
         val now = dates.orEmpty().associateBy { it.day }
-        val sequence = base.sequence
+        // Sent the whole, or the cancellation of all of it.
+        val whole = base.guests + kept?.let { k -> guests(k).map { it.party } + untold(k) }.orEmpty()
         return (before.flatMap { it.keys } + now.keys + dateMailsOf(kept).map { it.day }).distinct().sorted().flatMap { d ->
             val day = LocalDate.parse(d)
             val new = now[d]
             val pending = dateMailsOf(kept).filter { it.day == d }
-            // As every version before had it, and nothing waiting to go: nothing to say.
-            if (new != null && versions.isNotEmpty() && before.all { it[d] == new }) return@flatMap pending
-            val extras = new?.extra?.map { it.guest.party }.orEmpty().filter { !it.among(base.guests) }
+            // As every version before had it: news only to those not told of it yet.
+            val same = versions.isNotEmpty() && before.all { it[d]?.sequence == new?.sequence && it[d]?.event == new?.event }
+            val set = base.changed.firstOrNull { it.replaces!!.first == day }?.copy(sequence = base.sequence)
+            val extras = new?.extra?.map { it.guest.party }.orEmpty()
             val knew = before.mapNotNull { it[d] }.flatMap { it.extra }.map { it.guest.party }.distinctBy { Invites.normal(it.email) }
-            val gone = (knew + pending.filter { it.cancel }.flatMap { it.guests }).distinctBy { Invites.normal(it.email) }.filter { !it.among(extras) && !it.among(base.guests) }
-            val off = if (new?.event == null) emptyList() else base.guests.filter { Invites.normal(it.email) in new.off }
+            val gone = knew.filter { !it.among(extras) && !it.among(whole) }
+            val (invited, uninvited) = extras.filter { p -> !same || pending.any { !it.cancel && p.among(it.guests) } }.partition { it.among(knew) && !it.among(uninvited(pending)) }
+            // They are sent the whole: that this date isn't theirs is said after.
+            val off = if (new?.event == null) emptyList() else base.guests.filter { p -> Invites.normal(p.email) in new.off && (!same || pending.any { it.cancel && p.among(it.guests) }) }
             val last = before.mapNotNull { it[d]?.event }.lastOrNull()?.let { was.on(day, it) } ?: was.on(day).copy(replaces = was.on(day))
-            val set = new?.event?.let { base.on(day, it).copy(guests = invited(base.guests, new), answers = base.answers + answers(new.extra.map { it.guest })) }
             listOfNotNull(
-                set?.takeIf { extras.isNotEmpty() }?.let { p ->
-                    dateMail(p.copy(sequence = sequence), if (extras.all { it.among(knew) }) InviteRequest.Kind.CHANGED else InviteRequest.Kind.NEW, extras, true)
-                },
-                // They are sent the whole: that this date isn't theirs is said after.
-                set?.takeIf { off.isNotEmpty() }?.let { p -> dateMail(p.copy(sequence = sequence), InviteRequest.Kind.DATE_REMOVED, off, false) },
-                gone.takeIf { it.isNotEmpty() }?.let { dateMail(last.copy(sequence = sequence), if (dates == null) InviteRequest.Kind.CANCELLED else if (new?.event == null) InviteRequest.Kind.CANCELLED else InviteRequest.Kind.REMOVED, it, true) },
-            )
+                invited.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.CHANGED, it, true) },
+                uninvited.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.NEW, it, true) },
+                off.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.DATE_REMOVED, it, false) },
+                gone.takeIf { it.isNotEmpty() }?.let { dateMail(last.copy(sequence = base.sequence), if (new?.event == null) InviteRequest.Kind.CANCELLED else InviteRequest.Kind.REMOVED, it, true) },
+            ) + stillOff(pending) { it.among(whole) || it.among(extras) || it.among(gone) }
         }
     }
 
@@ -640,24 +669,30 @@ class Organised(
         val was = kept?.let { Planned.of(it.calendar) ?: throw SendRefusedException(UNREADABLE) }
         val moved = (tries + listOfNotNull(was)).any { it.time != timed.time }
         // Moved, or repeating otherwise, from what it is, it has none of the dates changed on their own any more (#567). A try that may have gone doesn't count: this says all of it.
-        val own = dates ?: kept?.takeIf { was?.time == timed.time }?.let(::dates).orEmpty()
+        val had = dates ?: kept?.takeIf { was?.time == timed.time }?.let(::dates).orEmpty()
+        // Invited to the whole now, a guest of one date alone is one of the series' (#619); and one taken off a date, then off the whole, is a guest of that date if invited again.
+        val people = planned.guests.map { Invites.normal(it.email) }.toSet()
+        val own = had.map { d -> d.copy(extra = d.extra.filter { Invites.normal(it.guest.email) !in people }, off = d.off.filter { it in people }) }
         // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
         val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
         val guests = planned.guests.map { p ->
             val g = before[Invites.normal(p.email)]?.takeIf { !askAgain }
-            g?.copy(email = p.email, name = p.name ?: g.name) ?: Guest(p.email, p.name)
+            g?.copy(email = p.email, name = p.name ?: g.name) ?: Guest(p.email, p.name, dates = if (askAgain) emptyList() else had.mapNotNull { d ->
+                // What they answered while invited to that date alone.
+                d.extra.firstOrNull { it.guest.party.same(p) }?.guest?.takeIf { it.answer != null }?.let { DateAnswer(planned.on(LocalDate.parse(d.day)).dateKey, it.answer!!, it.at ?: 0, it.message.orEmpty()) }
+            })
         }
         val update = planned.copy(answers = answers(guests))
-        val invited = planned.guests.map { Invites.normal(it.email) }.toSet()
         val removed = (before.values.map { Party(it.email, it.name) } + kept?.let(::untold).orEmpty() + tries.flatMap { it.guests })
-            .distinctBy { Invites.normal(it.email) }.filter { Invites.normal(it.email) !in invited }
+            .distinctBy { Invites.normal(it.email) }.filter { Invites.normal(it.email) !in people }
+        val all = withDates(update, own, guests)
         return OrganisedEventNode(
             id = OrganisedEventNode.idOf(account, planned.uid),
             account = account,
             uid = planned.uid,
             sequence = planned.sequence,
-            calendar = InviteRequest.request(withDates(update, own, guests), now()),
+            calendar = InviteRequest.request(all, now()),
             guests = JSON.writeValueAsString(guests),
             sendId = asked.sendId!!,
             sentAt = kept?.sentAt ?: now().toEpochMilli(),
@@ -666,7 +701,7 @@ class Organised(
             // The meeting as those guests knew it.
             untold = removed.takeIf { it.isNotEmpty() }?.let { InviteRequest.cancel((was ?: tries.last()).copy(sequence = planned.sequence, guests = it), now()) },
             dates = own.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
-            dateMails = mailsJson(mailsWith(update, was ?: planned, own, kept, laterThan(kept, store.eventTries(OrganisedEventNode.idOf(account, planned.uid))))),
+            dateMails = mailsJson(mailsWith(all, was ?: planned, own, kept, laterThan(kept, store.eventTries(OrganisedEventNode.idOf(account, planned.uid))))),
             goesOnFrom = kept?.goesOnFrom,
             goesOnIn = kept?.goesOnIn,
             splitFrom = kept?.splitFrom,
@@ -983,7 +1018,7 @@ class Organised(
             // Those after the first are for single dates; where the event has none (it doesn't repeat), the first is the answer.
             val all = r.replies.mapNotNull { reply -> heard(e, guests, r, reply)?.takeIf { it.date != null || reply === r.replies.first() }?.also { h ->
                 val g = guests[h.guest]
-                guests[h.guest] = if (h.guest < series) said(g, h, alone, r, reply, m) else if (g.at != null && g.at > r.at) g else g.copy(answer = h.answer!!.json, at = r.at, message = m.id)
+                guests[h.guest] = if (h.guest < series) said(g, h, alone - offDates(e, g), r, reply, m) else if (g.at != null && g.at > r.at) g else g.copy(answer = h.answer!!.json, at = r.at, message = m.id)
             } }
             if (guests == was) return Count(true, e, all)
             val alones = guests.drop(series).iterator()
@@ -993,6 +1028,10 @@ class Organised(
             return Count(true, kept, all)
         }
     }
+
+    /** The dates of [e] that [g], a guest of the series, was taken off (#619), as replies name them. */
+    private fun offDates(e: OrganisedEventNode, g: Guest): Set<String> =
+        dates(e).filter { Invites.normal(g.email) in it.off }.ifEmpty { return emptySet() }.let { off -> whole(e)?.let { w -> off.map { w.on(LocalDate.parse(it.day)).dateKey }.toSet() }.orEmpty() }
 
     /** [g] once [h], heard in [reply] on [m], is counted; [alone], the dates asked for on their own ([askedAlone]). */
     private fun said(g: Guest, h: Heard, alone: Map<String, Long>, r: SeenReply, reply: ReplyCalendar, m: MessageNode): Guest {
