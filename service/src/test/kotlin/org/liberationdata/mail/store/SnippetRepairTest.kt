@@ -166,4 +166,17 @@ class SnippetRepairTest {
         assertEquals("Shipped today", store.bodies(listOf(mid("m1"))).values.single().text)
         assertEquals(listOf(mid("m1")), index.search("shipped", 10).map { it.messageId })
     }
+
+    @Test
+    fun `a body whose message's sender and subject are put right as its words are made keeps those (#601)`() {
+        stored("m1", "x", 1000)
+        store.saveContent(listOf(body("m1", 1000, "<div class=\"a\"><p>Shipped today</p></div>", true, null)))
+        store.arriving = {
+            store.arriving = null
+            store.saveAddresses(acct, mapOf(mid("m1") to mapOf("from" to "Zoë <zoe@example.org>", "subject" to "Grüße")), index::index)
+        }
+        assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
+        assertEquals(listOf("Grüße", "Zoë zoe@example.org", "Shipped today"), store.bodies(listOf(mid("m1"))).values.single().let { listOf(it.subject, it.sender, it.text) })
+        assertEquals(listOf(1, 1, 1, 0), listOf("Grüße", "Zoë", "shipped", "Ada").map { index.search(it, 10).size })
+    }
 }

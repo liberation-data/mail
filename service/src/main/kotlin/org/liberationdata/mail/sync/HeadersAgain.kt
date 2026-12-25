@@ -104,7 +104,7 @@ abstract class HeadersAgain<T : Any>(
     } catch (e: SyncStoppedException) {
         throw e
     } catch (e: Exception) {
-        // The store's.
+        // The store's, or the search index's.
         if (stop()) throw SyncStoppedException()
         failed(e, then)
         ids.toList()

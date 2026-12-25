@@ -19,6 +19,7 @@ import java.nio.file.Path
 import java.util.Collections
 import java.util.EnumMap
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -1426,8 +1427,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
     }
 
-    /** The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of. */
-    fun saveAddresses(account: String, read: Map<String, Map<String, String>>) {
+    /**
+     * The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of.
+     * Its body has its sender and subject too, for search: [searched] is given each body they changed in, for the index. Should that fail, nothing is stored, and the message is read again.
+     */
+    fun saveAddresses(account: String, read: Map<String, Map<String, String>>, searched: (List<BodyNode>) -> Unit = {}) {
         val held = messages(read.keys).filter { it.account == account && it.fetched == true }
         val again = held.map { m ->
             val p = Mapping.parse(account, GmailMessage(m.providerId, "", m.labelIds.orEmpty(), null, m.at, null, null, read.getValue(m.id)))
@@ -1448,6 +1452,10 @@ class MailStore(private val file: Path) : AutoCloseable {
         transaction {
             setOnMessages(none)
             saveFetched(account, changed)
+            val now = changed.associate { it.node.id to it.node }
+            val bodies = bodies(now.keys).values.mapNotNull { b -> b.copy(subject = now.getValue(b.id).subject, sender = now.getValue(b.id).sender()).takeIf { it != b } }
+            for (b in bodies) exec("MATCH (b:Body {id: \$id}) SET b.subject = \$subject, b.sender = \$sender", mapOf("id" to b.id, "subject" to b.subject, "sender" to b.sender))
+            if (bodies.isNotEmpty()) searched(bodies)
         }
     }
 
@@ -2729,9 +2737,10 @@ class MailStore(private val file: Path) : AutoCloseable {
      * attachment saved again keeps the file already fetched for it. With [tell] false the caller publishes their threads
      * ([Changes.Kind.CONTENT]), a batch's together.
      */
-    fun saveContent(contents: List<Content>, tell: Boolean = true) {
-        if (contents.isEmpty()) return
-        transaction {
+    fun saveContent(read: List<Content>, tell: Boolean = true): List<Content> {
+        if (read.isEmpty()) return read
+        return transaction {
+            val contents = withKeptFiles(read)
             val bodies = contents.mapNotNull { it.body }
             if (bodies.isNotEmpty()) gom.saveAll(bodies)
             val files = contents.flatMap { it.attachments }
@@ -2755,7 +2764,51 @@ class MailStore(private val file: Path) : AutoCloseable {
             )
             val threads = contents.map { it.threadId }.toSet()
             if (tell) refreshThreads(threads, Changes.Kind.CONTENT) else refresh(threads)
+            contents
         }
+    }
+
+    /**
+     * [read], each file of a Microsoft message read again under the id it has: Outlook can remove or add one, the message's
+     * id staying, and those after it move to other parts (#600). A new one has an id no file had, since all that is kept of a
+     * file, here and in the window, is by its id: at the first reading too, as the message may have been here before, or had
+     * files that all went. One no longer in the message goes. No other provider's messages change.
+     */
+    private fun withKeptFiles(read: List<Content>): List<Content> {
+        val theirs = read.map { it.messageId }.filterTo(HashSet()) { Ids.accountOf(it)?.let(Ids::providerOf) == "microsoft" }
+        if (theirs.isEmpty()) return read
+        val held = attachmentsOf(theirs)
+        val again = mutableListOf<String>()
+        val kept = read.map { c ->
+            if (c.messageId !in theirs) return@map c
+            val had = held[c.messageId].orEmpty()
+            val were = had.groupBy(::known)
+            val now = c.attachments.groupBy(::known)
+            // Those just alike by their order, while there are as many: with one gone, which it was can't be told.
+            val ids = now.flatMap { (k, files) -> files.zip(were[k].orEmpty().takeIf { it.size == files.size }.orEmpty()) { f, was -> f.id to was } }.toMap()
+            c.copy(attachments = c.attachments.map { f ->
+                val was = ids[f.id]
+                // Not to be had where it was: tried again where it is.
+                if (was?.failed == true && was.partId != f.partId) again += was.id
+                // One new only as it is written differently each time isn't fetched ahead, found gone and read again for ever.
+                val failed = if (was == null && had.any { it.failed == true && it.name == f.name && it.mimeType == f.mimeType }) true else null
+                f.copy(id = was?.id ?: "${f.id}~${UUID.randomUUID()}", failed = failed)
+            })
+        }
+        if (again.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.failed = null", mapOf("ids" to again))
+        val here = kept.flatMap { it.attachments }.mapTo(HashSet()) { it.id }
+        val gone = held.values.flatten().map { it.id }.filter { it !in here }
+        if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone))
+        return kept
+    }
+
+    /** What a file of a message is known by when the message is read again. */
+    private fun known(a: AttachmentNode): List<Any?> = listOf(a.name, a.mimeType, a.size, a.contentId)
+
+    /** This message has changed at its provider: read again, what is stored of it kept until then. */
+    fun readAgain(id: String): Unit = transaction {
+        exec("MATCH (m:Message {id: \$id}) WHERE m.bodyFetched = true SET m.bodyFetched = null", mapOf("id" to id))
+        keepReadsOf(threadsOfMessages(listOf(id)))
     }
 
     /** Messages Gmail gives no body for (deleted since, or refused): not asked for again in the background. */
