@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
 import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
-import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
+import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, ownZone, startingForm, tooManyWords } from './newInvite'
 import { setOwnAddresses, THREADS } from './data'
 import type { Message } from './data'
 import { drafts } from './drafts'
@@ -743,4 +743,29 @@ it('Cancel event on the made-up invitation (#241): held while it waits, and once
     vi.useRealTimers()
     cleanup()
   }
+})
+
+describe("the computer's own zone (#585)", () => {
+  const was = process.env.TZ
+  afterEach(() => {
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  })
+
+  it('is its name, or where that is no place, what its clock runs at: the name may have the sign the other way round', () => {
+    const at = (tz: string) => {
+      process.env.TZ = tz
+      const f = { ...startingForm(), summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }
+      return [eventOf(f).zone, new Date(2026, 11, 22, 8).toISOString()]
+    }
+    expect(at('Australia/Sydney')).toEqual(['Australia/Sydney', '2026-12-21T21:00:00.000Z'])
+    expect(at('UTC')).toEqual(['UTC', '2026-12-22T08:00:00.000Z'])
+    // POSIX: ten hours behind UTC, whatever it looks like.
+    expect(at('GMT+10')).toEqual(['UTC-10:00', '2026-12-22T18:00:00.000Z'])
+    expect(at('GMT-10')).toEqual(['UTC+10:00', '2026-12-21T22:00:00.000Z'])
+    expect(at('AEST-10')).toEqual(['UTC+10:00', '2026-12-21T22:00:00.000Z'])
+    expect(at('UTC-3')).toEqual(['UTC+03:00', '2026-12-22T05:00:00.000Z'])
+    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValueOnce(210)
+    expect(ownZone()).toBe('UTC-03:30')
+  })
 })

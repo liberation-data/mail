@@ -270,7 +270,7 @@ object InviteRequest {
 
 /**
  * A VTIMEZONE (RFC 5545 §3.6.5) made from Java's zone rules: the IANA name as TZID and X-LIC-LOCATION (as Google writes
- * it), standard and daylight time each a yearly rule from 1970, the shape Google's, Apple's and Outlook's have. A zone
+ * it; a bare offset is named by [tzid], with no X-LIC-LOCATION), standard and daylight time each a yearly rule from 1970, the shape Google's, Apple's and Outlook's have. A zone
  * whose rules a yearly RRULE can't say (none for the years ahead, a change at 24:00) gets instead each change from the
  * year before the event to two after it, or after a repeating one's last (#242); one with no changes, one STANDARD. What is made is read back with Mail's own
  * reader ([Invitation.offsetAt]) an hour each side of every change in those years, and the plain changes are written

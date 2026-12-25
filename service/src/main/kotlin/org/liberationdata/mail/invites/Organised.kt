@@ -33,7 +33,7 @@ import java.util.UUID
  * as they arrive ([countReplies], [GuestReplies]), changes or cancels it ([plan], [cancel], #241), and makes the organiser's own copy for their calendar app ([publish]).
  */
 
-/** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name). */
+/** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name, or an offset where their computer's zone is one). */
 data class NewEvent(
     val summary: String,
     /** The first day, `2026-12-22`. */
