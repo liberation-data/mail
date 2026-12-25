@@ -1472,6 +1472,30 @@ class SendOnceTest {
     }
 
     @Test
+    fun `an invitation's calendar is kept only while its copy in Sent is to be made, though the disk was full as it went, and not in another account's name (#569)`() {
+        val home = home()
+        MailStore(home.resolve("mail.db")).use { store ->
+            for (a in listOf("a", "b")) store.saveAccount(AccountNode(id = a, provider = "imap", email = "$a@example.com"))
+            val outcomes = OnceOutbox.Outcomes(store)
+            val request = SendRequest(to = "tess@example.com", subject = "Invitation: Lunch", text = "Friday.", html = "<p>Friday.</p>", sendId = sendId, calendar = "BEGIN:VCALENDAR", calendarMethod = "REQUEST", calendarFile = true)
+            fun kept(account: String) = store.sends(sendId).single { it.account == account }.let { Triple(it.state, it.calendar, it.calendarMethod) }
+            // Turned down from B first, which signing out of A then keeps it in the name of.
+            assertFalse(outcomes.mayHaveGone("b", request))
+            outcomes.leaving("a", request)
+            assertEquals(Triple(SendNode.LEFT, null, null), kept("a"))
+            diskFull(home, true)
+            outcomes.taken("a", request, filed = false)
+            diskFull(home, false)
+            store.writeUnwritten()
+            assertEquals(Triple(SendNode.SENT, "BEGIN:VCALENDAR", "REQUEST"), kept("a"))
+            outcomes.forget("a")
+            assertEquals(Triple(SendNode.FILED, null, null), kept("b"))
+            outcomes.taken("a", request, "sent.1.1")
+            assertEquals(Triple(SendNode.FILED, null, null), kept("a"))
+        }
+    }
+
+    @Test
     fun `an invitation refused from one account, then perhaps gone from another signed out of since, is asked about after a restart (#516)`() {
         val home = home()
         val request = SendRequest(to = "tess@example.com", subject = "Invitation: Lunch", text = "Friday.", html = "<p>Friday.</p>", sendId = sendId)
