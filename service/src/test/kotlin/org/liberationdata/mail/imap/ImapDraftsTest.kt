@@ -426,6 +426,22 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere, put back from Trash in Mail after an older version was, is gone, not changed (#611)`() {
+        folder("Trash")
+        for (words in listOf("Hi", "Hi, again")) elsewhere(words, "<phone@example.com>")
+        sync()
+        val (older, opened) = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).sortedBy { ImapFolders.parse(it.providerId)!!.third }
+        for (m in listOf(older, opened)) for (to in listOf("trash", "archive")) ImapChanges(connection, store, acct).apply(m.threadId, ThreadChange(mailbox = to))
+        // The older one's UID is now above the one in the opened one's own id, and below where that is.
+        val (first, second) = listOf(older, opened).map { ImapFolders.parse(store.messages(listOf(it.id)).single().providerId)!! }
+        assertEquals(listOf(FolderRole.DRAFTS, FolderRole.DRAFTS), listOf(first.first, second.first))
+        assertTrue(first.third > ImapFolders.parse(opened.providerId)!!.third && second.third > first.third)
+        assertTrue(uploader().asOpened(id, opened.id, opened.messageId).same)
+        expunge(second.third)
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
     fun `a UID says which version is newer only in the same folder, under the same UIDVALIDITY (#611)`() {
         val server = ImapDrafts(connection, store, acct)
         fun after(than: String) = server.after(CopyHandle("drafts.7.10", null, "<phone@example.com>"), than)
