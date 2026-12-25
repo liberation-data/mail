@@ -676,6 +676,30 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `before signing out, a copy the sync is making is waited for, then those it left are made (#571)`() {
+        folder("Sent")
+        val appending = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (a, _) = attach("a.bin", 300_000)
+        for (n in 1..2) unfiled(hello(a).copy(sendId = "send-id-left-unmade-$n"))
+        val out = ImapOutbox(connection(settings.copy(imapPort = slowToAppend(appending, release))), store, acct, log = { logged += it }, outcomes = OnceOutbox.Outcomes(store), filesOf = files::forSending)
+        try {
+            // Its round stops after the first, as new mail is asked for.
+            out.fileWaiting { appending.count == 0L }
+            assertTrue(appending.await(20, java.util.concurrent.TimeUnit.SECONDS))
+            val before = aside { out.fileBefore(60_000) }
+            Thread.sleep(200)
+            assertFalse(before.isDone)
+            release.countDown()
+            before.get(60, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(2, sent().size)
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
     fun `before signing out, a server that doesn't answer is waited for no longer than said, and not asked again for each copy after (#571)`() {
         val socket = ServerSocket(0)
         closers += { socket.close() }

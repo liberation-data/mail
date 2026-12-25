@@ -11,6 +11,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -107,12 +108,14 @@ class SignOutCopiesTest {
     fun `with its server away, says how many would be lost, this account's only, and still signs out`() {
         unfiled("sign-out-copy-00000001")
         unfiled("sign-out-copy-00000002")
+        // Kept only for an account the store has.
+        store.saveAccount(AccountNode(id = "imap:bob@example.org", provider = "imap", email = "bob@example.org"))
         unfiled("sign-out-copy-00000003", "imap:bob@example.org")
         green.stop()
         greenGone = true
         assertEquals(200 to """{"notInSent":2}""", ask("POST", "$mine/copies"))
         assertEquals(200, ask("DELETE", mine).first)
-        assertTrue(store.sendsToFile().none { it.account == acct })
+        assertEquals(listOf("imap:bob@example.org"), store.sendsToFile().map { it.account })
     }
 
     @Test
