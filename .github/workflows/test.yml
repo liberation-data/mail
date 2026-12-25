@@ -53,18 +53,27 @@ jobs:
           persist-credentials: false
       # The wrapper jar, against Gradle's published checksums, before it runs.
       - uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # For the next step, and Node's own SQLite (node:sqlite) for SharedStoreTest: another program reading the live store as Drivine Studio does (#297).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      # The JDK release.yml builds with, by its SHA-256 (#558), and never one from a cache.
+      - name: Download the pinned JDK
+        id: jdk
+        run: |
+          file="$(node electron/pinned-java.mjs "$RUNNER_TEMP")"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: jdkfile
+          jdk-file: ${{ steps.jdk.outputs.file }}
           java-version: 25
+          force-download: true
+          cache-jdk: false
           cache: gradle
           cache-dependency-path: |
             service/*.gradle.kts
             service/gradle/wrapper/gradle-wrapper.properties
-      # Node's own SQLite (node:sqlite), for SharedStoreTest: another program reading the live store as Drivine Studio does (#297).
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
       - working-directory: service
         run: ./gradlew --no-daemon test
       - name: Keep the test report when one fails

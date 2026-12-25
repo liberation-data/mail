@@ -202,11 +202,21 @@ jobs:
           cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
           package-manager-cache: false
 
-      # The service's JDK, and the one its runtime is jlinked from: 25, the version the app's runtime is measured on.
+      # The service's JDK, and the one its runtime is jlinked from: Temurin 25, the version the app's runtime is measured
+      # on, from its GitHub release and by the SHA-256 in electron/pinned-java.json (#558). Another file stops the build.
+      - name: Download the pinned JDK
+        id: jdk
+        run: |
+          file="$(node electron/pinned-java.mjs "$RUNNER_TEMP")"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      # That very file: never one the runner has already, nor one from a cache.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: jdkfile
+          jdk-file: ${{ steps.jdk.outputs.file }}
           java-version: 25
+          force-download: true
+          cache-jdk: false
           cache: ${{ github.ref_type != 'tag' && 'gradle' || '' }}
           cache-dependency-path: |
             service/*.gradle.kts
