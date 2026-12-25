@@ -118,6 +118,15 @@ class GraphDraftsTest {
     }
 
     @Test
+    fun `a draft's copy has every address as it was typed, in any script (#592)`() {
+        save(1, subject = "Grüße", to = "Zoë “Zo” <zoë@exämple.org>, a..b@example.com, 田中@example.net")
+        uploader().round()
+        val made = drafts().single()
+        assertEquals(listOf("zoë@exämple.org" to "Zoë “Zo”", "a..b@example.com" to null, "田中@example.net" to null), made.to)
+        assertEquals("Grüße", made.subjectNow)
+    }
+
+    @Test
     fun `a copy whose making's answer was lost is found by its Message-ID, not made twice`() {
         save(1)
         ms.fail = FakeMicrosoft.Fail.DROP
