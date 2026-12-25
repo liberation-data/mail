@@ -87,12 +87,13 @@ class ContentProgress {
 }
 
 /**
- * Where a message's body and files come from: Gmail's API ([GmailContent]) or an IMAP server
- * ([org.liberationdata.mail.imap.ImapContent]). [ContentFetcher] stores what either gives the same way.
+ * Where a message's body and files come from: Gmail's API ([GmailContent]), an IMAP server
+ * ([org.liberationdata.mail.imap.ImapContent]) or Microsoft Graph ([org.liberationdata.mail.graph.GraphContent]).
+ * [ContentFetcher] stores what any of them gives the same way.
  */
 interface ContentSource {
     /**
-     * [m]'s body and files from its MIME tree, as [Mime.walk] gives Gmail's (with no [MessageContent.pending] left:
+     * [m]'s body and files as [Mime.walk] gives Gmail's from its MIME tree (with no [MessageContent.pending] left:
      * every text part read), inline pictures marked. A file may come without its data, to fetch by [download]. Null
      * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one. [urgent]:
      * whether someone is waiting for it, asked as it goes, since they may come to while it waits its turn.
