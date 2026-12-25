@@ -652,7 +652,8 @@ class Organised(
             val guests = guests(e).toMutableList()
             val was = guests.toList()
             val alone = askedAlone(e)
-            val all = r.replies.mapNotNull { reply -> heard(e, guests, r, reply)?.also { guests[it.guest] = said(guests[it.guest], it, alone, r, reply, m) } }
+            // Those after the first are for single dates; where the event has none (it doesn't repeat), the first is the answer.
+            val all = r.replies.mapNotNull { reply -> heard(e, guests, r, reply)?.takeIf { it.date != null || reply === r.replies.first() }?.also { guests[it.guest] = said(guests[it.guest], it, alone, r, reply, m) } }
             if (guests == was) return Count(true, e, all)
             val kept = e.copy(guests = JSON.writeValueAsString(guests))
             // The window told, so a banner on its Sent copy shows it without being opened again.
