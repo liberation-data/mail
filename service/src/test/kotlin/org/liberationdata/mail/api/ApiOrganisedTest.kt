@@ -26,6 +26,7 @@ import org.liberationdata.mail.invites.Invitation
 import org.liberationdata.mail.invites.EventVersion
 import org.liberationdata.mail.invites.NewEvent
 import org.liberationdata.mail.invites.Organised
+import org.liberationdata.mail.invites.Repeat
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.ContentFiles
@@ -1259,6 +1260,30 @@ class ApiOrganisedTest {
         // Changed to others like it, it is refused, never as though the first surely hadn't gone.
         val why = assertFailsWith<SendRefusedException> { asked("03:15", "Australia/Sydney") }.message!!
         assertTrue("so nothing more was sent" in why, why)
+    }
+
+    @Test
+    fun `made in a zone whose name has no slash, changed on a computer in another - its times are still in its own (#577)`() {
+        fun at(here: String) = Organised(store, { null }, here = { ZoneId.of(here) })
+        fun send(id: String, change: EventVersion? = null) = SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = id, change = change)
+        val weekly = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "CET", repeat = Repeat("weekly"))
+        val first = at("CET").plan(send("slashless-00001-1"), weekly, acct, null, emptySet())
+        at("CET").begin(first)
+        at("CET").keep(first)
+        val eventId = first.event.id
+        fun start(p: Organised.Plan) = events(p.send.calendar!!).first().first { it.startsWith("DTSTART") }
+        assertEquals("DTSTART;TZID=CET:20261222T080000", start(first))
+        // As the page gives it back: its own zone, whatever the computer's is now.
+        val moved = at("Australia/Sydney")
+        val all = moved.plan(send("slashless-00002-1", EventVersion(eventId, 0)), weekly.copy(location = "Room 9"), acct, null, emptySet())
+        assertEquals("DTSTART;TZID=CET:20261222T080000", start(all))
+        val one = moved.plan(send("slashless-00003-1", EventVersion(eventId, 0, date = "2026-12-29")), weekly.copy(date = "2026-12-29", start = "10:00", end = "11:00", repeat = null), acct, null, emptySet())
+        assertEquals("DTSTART;TZID=CET:20261229T100000", start(one))
+        // No zone at all, or a name that is none: the computer's.
+        for (zone in listOf(null, "Nowhere", "+10:00")) {
+            val here = moved.plan(send("slashless-1000${zone?.length ?: 0}-1"), weekly.copy(zone = zone), acct, null, emptySet())
+            assertEquals("DTSTART;TZID=Australia/Sydney:20261222T080000", start(here), zone)
+        }
     }
 
     @Test
