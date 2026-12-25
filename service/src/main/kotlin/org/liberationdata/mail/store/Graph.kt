@@ -187,7 +187,9 @@ data class MessageNode(
     /** Whether an address, a name or the subject looks misread ([Misread]), IMAP mail's only: read again when opened ([org.liberationdata.mail.imap.ImapAddressesAgain]). */
     fun misread(): Boolean = Ids.providerOf(account) == "imap" &&
         ((listOf(fromEmail) + toEmails.orEmpty() + ccEmails.orEmpty() + replyToEmails.orEmpty()).any(Misread::looksSo) ||
-            (listOf(fromName, subject) + toNames.orEmpty() + ccNames.orEmpty()).any(Misread::textLooksSo))
+            (listOf(fromName, subject) + toNames.orEmpty() + ccNames.orEmpty()).any(Misread::textLooksSo) ||
+            // An "à" in an address made a space of its second byte, and the address was taken for none.
+            (fromEmail == null && "DRAFT" !in labelIds.orEmpty()))
 
     /** Whether [dmarcDomain] waits for From to be read again. */
     fun senderToRead(): Boolean = dmarcDomain != null && senderRead != SENDER_STRICTLY

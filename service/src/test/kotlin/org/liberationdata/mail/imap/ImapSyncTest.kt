@@ -276,6 +276,23 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a Message-ID outside ASCII is kept as mail stored before has it, so replies still join it, and the rest is read as UTF-8 (#595)`() {
+        fun raw(subject: String, id: String, inReplyTo: String? = null) = MimeMessage(
+            session,
+            ("From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: $subject\r\nMessage-ID: <$id>\r\n" + inReplyTo?.let { "In-Reply-To: <$it>\r\n" }.orEmpty() +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Grüße", "plan@exämple.org"))
+        append("INBOX", raw("Antwort", "answer@example.com", inReplyTo = "plan@exämple.org"), at = 1_700_000_001_000)
+        sync()
+        val (plan, answer) = store.messages(store.held(acct).map { it.id }).sortedBy { it.at }
+        assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), listOf(plan.subject, plan.fromName, plan.fromEmail))
+        val before = String("plan@exämple.org".toByteArray(), Charsets.ISO_8859_1)
+        assertEquals(listOf(before, before), listOf(plan.messageId, answer.inReplyTo))
+        assertEquals(store.thread(plan.threadId)!!.conversationOf, store.thread(answer.threadId)!!.conversationOf)
+    }
+
+    @Test
     fun `a split stays when its message is found only a round after it left (#35)`() {
         val uid = splitPlan()
         expunge(uid)
@@ -673,21 +690,23 @@ class ImapSyncTest {
         append("INBOX", raw("Recent", from = "Zoë <Info@Exämple.org>", at = now - day), at = now - day)
         append("INBOX", raw("Reply", replyTo = "田中@example.net", at = now - 2 * day), at = now - 2 * day)
         append("INBOX", raw("Grüße", at = now - 3 * day), at = now - 3 * day)
+        append("INBOX", raw("No sender", from = "Al <voilà@example.org>", at = now - 84 * 3600_000L), at = now - 84 * 3600_000L)
         append("INBOX", raw("Fine", from = "Zoë <zoë@example.org>", at = now - 4 * day), at = now - 4 * day)
         append("Sent", raw("Written", from = email, to = "Bo <bo@exämple.org>", at = now - 400 * day), Flags.Flag.SEEN, at = now - 400 * day)
         append("INBOX", raw("Older", to = "$email, Kim <kim@exämple.org>", at = now - 500 * day), at = now - 500 * day)
         sync()
         fun all() = store.messages(store.held(acct).map { it.id }).associateBy { it.providerId }
         val right = all()
-        assertEquals(6, right.size)
+        assertEquals(7, right.size)
         assertEquals(emptyList(), right.values.filter { it.misread() }.map { listOf(it.subject, it.fromName, it.fromEmail, it.toEmails, it.toNames, it.replyToEmails) }, "read right by the sync")
         // As a Mail from before stored them.
         fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
         val before = right.values.filter { it.subject != "Fine" }.map { m ->
             fun some(emails: List<String>?, names: List<String>?) = emails.orEmpty().zip(names.orEmpty()) { e, n -> org.liberationdata.mail.gmail.Address(misread(e).lowercase(), misread(n).ifEmpty { null }) }
-            val from = org.liberationdata.mail.gmail.Address(misread(m.fromEmail!!).lowercase(), m.fromName?.let(::misread))
+            // An "à" had a space in it, and its address was taken for none.
+            val from = misread(m.fromEmail!!).lowercase().takeIf { "\u00A0" !in it }?.let { org.liberationdata.mail.gmail.Address(it, m.fromName?.let(::misread)) }
             val to = some(m.toEmails, m.toNames)
-            org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from.email, fromName = from.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
+            org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from?.email, fromName = from?.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
         }
         store.saveFetched(acct, before)
         assertEquals(before.map { it.node.id }.toSet(), all().values.filter { it.misread() }.map { it.id }.toSet())
@@ -699,7 +718,7 @@ class ImapSyncTest {
         val opened = java.util.concurrent.LinkedBlockingQueue<String>()
         val again = ImapAddressesAgain(store, acct, source, opened, log = { error(it) })
         again.run({ false }) {}
-        assertEquals(listOf<String?>("Recent", "Reply", "Grüße", "Written"), asked, "newest first, none that is right")
+        assertEquals(listOf<String?>("Recent", "Reply", "Grüße", "No sender", "Written"), asked, "newest first, none that is right")
         assertEquals(right.filterValues { it.subject != "Older" }, all().filterValues { it.subject != "Older" }, "all as it would be stored now")
         val (heard, written) = store.correspondents(acct)
         assertEquals(listOf("bo@exämple.org"), written.map { it.email })
@@ -714,7 +733,7 @@ class ImapSyncTest {
             worker.interrupt(); worker.join(20_000)
         }
         again.run({ false }) {}
-        assertEquals(5, asked.size, "once each")
+        assertEquals(6, asked.size, "once each")
         // One whose sender wrote it so: asked for once a run, and not told of as changed. Nor are headers that didn't come taken for none.
         val fine = right.values.single { it.subject == "Fine" }
         append("INBOX", raw(misread("Grüße"), at = now - 5 * day), at = now - 5 * day)

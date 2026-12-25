@@ -368,8 +368,7 @@ class ImapChanges(
             out
         }
 
-    /** Read as UTF-8 where it is that, on the server and in the store alike: one stored before #595 has it a character for each byte. */
-    private fun bare(messageId: String) = ImapSync.utf8(messageId).trim().removePrefix("<").removeSuffix(">").lowercase()
+    private fun bare(messageId: String) = messageId.trim().removePrefix("<").removeSuffix(">").lowercase()
 
     /** After COPY and \Deleted: UID EXPUNGE of just [msgs]; without UIDPLUS, EXPUNGE only if nothing else is \Deleted. */
     private fun expunge(f: IMAPFolder, msgs: Array<Message>, uidPlus: Boolean) {

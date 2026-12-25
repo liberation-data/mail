@@ -1420,7 +1420,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         val texts = if (timeSpansKept) TimeSpans.newestFirst(since, null, System.currentTimeMillis()).flatMap { rows(TEXTS_IN_SPANS, mapOf("a" to account, "since" to since, "spans" to it)) }
         else rows(TEXTS_SINCE, mapOf("a" to account, "since" to since)).asSequence()
         fun looksSo(k: Any?, text: String?) = if (k in ADDRESSES_OF_TEXTS) Misread.looksSo(text) else Misread.textLooksSo(text)
-        val recent = texts.filter { r -> r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { looksSo(k, it as String?) } else looksSo(k, v as String?)) } }.map { it["id"] as String }
+        val recent = texts.filter { r -> r["f"] == null || r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { looksSo(k, it as String?) } else looksSo(k, v as String?)) } }.map { it["id"] as String }
         return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
     }
 
