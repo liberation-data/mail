@@ -1198,6 +1198,36 @@ describe('the service, live', () => {
     stop()
   })
 
+  it('a Microsoft message whose files moved has its HTML asked for again, its pictures being by their ids (#600)', async () => {
+    const id = 'microsoft:me@example.com:m:1'
+    const file = (part: string, name: string) => ({ id: `${id}:a:${part}`, name, mimeType: 'application/pdf', size: 900, inline: false, local: true, thumb: false, kind: 'pdf' })
+    let files = [file('1', 'a.pdf'), file('2', 'b.pdf')]
+    let picture = '0.1'
+    const one = () => ({ ...page([], null), threads: [thread({ id: 'ms1', messages: [{ ...thread({}).messages![0]!, id, attachments: files }] })] })
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': one,
+      '/api/threads?place=': one,
+      '/api/threads/ms1/bodies': () => ({ thread: 'ms1', messages: [{ id, text: 'Hi', html: `<img src="/api/attachments/${picture}/content">`, remoteImages: false, fetched: true }] }),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const stop = source.connectEvents(f, () => ({ addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }) as unknown as EventSource)
+    await source.loadBodies('ms1', f)
+    const content = () => listeners.threads!({ data: JSON.stringify({ kind: 'content', ids: ['ms1'] }) })
+    const bodies = () => asked.filter(u => u.endsWith('/bodies')).length
+    files = [file('1', 'b.pdf')]
+    picture = '1'
+    content()
+    await vi.waitFor(() => expect(store.threadById('ms1')!.messages[0]!.html).toContain('/attachments/1/content'))
+    expect(bodies()).toBe(2)
+    // The same files: not again.
+    content()
+    await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toHaveLength(2))
+    await source.loadBodies('ms1', f)
+    expect(bodies()).toBe(2)
+    stop()
+  })
+
   it('mail from you: asked for by your addresses, as "from me" or by one of them (#133)', async () => {
     const sent = (id: string, email: string): HitJson => {
       const t = thread({ id })

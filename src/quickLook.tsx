@@ -96,7 +96,7 @@ export function QuickLook() {
         )}
       </Toolbar>
       {error && <p className="quicklook-error" role="alert">{error}</p>}
-      <div className="quicklook-body">{file ? <Preview key={file.id} file={file} /> : <Missing />}</div>
+      <div className="quicklook-body">{file ? <Preview key={file.url ?? file.id} file={file} /> : <Missing />}</div>
     </div>
   )
 }

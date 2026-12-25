@@ -10,6 +10,7 @@ import type { Attachment, Thread } from './data'
 import { fileBackend, NotAttached } from './sendFiles'
 import type { Kept } from './sendFiles'
 import { mergeThreads } from './store'
+import { lookAt } from './attachments'
 import { attachKey } from './ui'
 
 /* Attaching files in Compose (#137) and forwarding a message's (#94): a person in a window of the app, over made-up mail. */
@@ -187,6 +188,10 @@ describe('attaching', () => {
     press(form(), 'Quick Look lease.pdf')
     await waitFor(() => expect([...look().querySelectorAll('img')].map(i => i.getAttribute('src'))).toEqual(['/api/outgoing/p1/pages/0', '/api/outgoing/p1/pages/1']))
     expect(asked).toHaveBeenCalledWith('/api/outgoing/p1/pages')
+    // Another file with its id, opened there: that one's pages (#600).
+    lookAt([{ id: 'outgoing:p1', name: 'b.pdf', kind: 'pdf', size: '', tags: [], url: '/api/outgoing/p1/content?f=b.pdf' }], 'outgoing:p1')
+    act(() => mergeThreads([THREADS[0]!]))
+    await waitFor(() => expect(look().querySelector('img')?.getAttribute('src')).toBe('/api/outgoing/p1/pages/0?f=b.pdf'))
   })
 
   it('a long name is cut in its middle, its ending and its whole name still there', async () => {

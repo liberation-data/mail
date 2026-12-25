@@ -328,11 +328,22 @@ const filledElsewhere = (ids: readonly string[]) => {
 /** Asks again for threads that came as they were before they were filled in: `connectEvents` sets it, as it is told of both. */
 let askFilled: (ids: readonly string[]) => void = () => {}
 
+/**
+ * Whether a Microsoft message of [was], its body here, has other files in [now]: read again after one was removed (#600), its
+ * HTML has its pictures by the ids they have now, so the HTML here may show another file in a picture's place, or none.
+ */
+const filesMoved = (was: Thread, now: Thread | undefined): boolean => {
+  const urls = (m: Message | undefined) => m?.attachments?.map(a => a.url).join(' ')
+  return was.messages.some(m => m.loaded !== false && m.attachments && m.id.startsWith('microsoft:') && now?.messages.some(n => n.id === m.id && urls(n) !== urls(m)))
+}
+
 /** The threads of [pages], asked for at [asked] (`asking`), into the store, beside those it has; [removed] leave it. Gives them. */
 const take = (pages: readonly ThreadsJson[], asked: number, removed: readonly string[] = []): readonly Thread[] => {
   const { threads, people } = toThreads(pages)
   addPeople(people)
+  const before = threads.map(t => threadById(t.id))
   mergeThreads(threads, removed, asked)
+  for (const t of before) if (t && filesMoved(t, threadById(t.id))) unfetched.add(t.id)
   // One not here still was too old to be taken (the store's `known`): another answer on its way may yet bring it.
   const here = threads.map(t => t.id).filter(id => filledIn.has(id) && threadById(id))
   const late = here.filter(id => filledIn.get(id)! > asked)
@@ -636,15 +647,15 @@ export function connectEvents(
 // ---- bodies ----------------------------------------------------------------------------------------------------
 
 const bodiesLoading = new Map<string, Promise<void>>()
-/** Threads opened with a body the service couldn't fetch then: asked for again once it says content came (`connectEvents`). */
+/** Threads opened with a body the service couldn't fetch then, or whose files moved since ([filesMoved]): asked for again once it says content came (`connectEvents`), or when next opened. */
 const unfetched = new Set<string>()
 /** Threads with a body read here, not told again by the service since: it only knows a message's files once it has read it. */
 const filesUntold = new Set<string>()
 
-/** The bodies of a thread's messages, once: the service fetches any it hasn't yet, ahead of its background work. */
+/** The bodies of a thread's messages, once (again if in [unfetched]): the service fetches any it hasn't yet, ahead of its background work. */
 export function loadBodies(threadId: string, fetcher: typeof fetch = fetch): Promise<void> {
   const t = threadById(threadId)
-  if (!t || t.messages.every(m => m.loaded !== false)) return Promise.resolve()
+  if (!t || (!unfetched.has(threadId) && t.messages.every(m => m.loaded !== false))) return Promise.resolve()
   const running = bodiesLoading.get(threadId)
   if (running) return running
   const p = getJson<{ messages: readonly BodyJson[] }>(fetcher, `/api/threads/${encodeURIComponent(threadId)}/bodies`)
