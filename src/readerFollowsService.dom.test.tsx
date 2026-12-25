@@ -44,7 +44,7 @@ describe('a conversation chosen, with the service', () => {
   beforeEach(() => {
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     localStorage.clear()
-    localStorage.setItem('mail.firstLook', 'seen')
+    localStorage.setItem('mail.firstLook', 'seen 2')
     asked = []
     drawn.length = 0
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })

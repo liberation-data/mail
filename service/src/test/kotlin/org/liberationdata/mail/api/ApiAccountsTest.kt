@@ -439,14 +439,14 @@ class ApiAccountsTest {
 
     @Test
     fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to null), call("GET", "/api/preferences", withSecret = false))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false), call("GET", "/api/preferences", withSecret = false))
         assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)
         for (bad in listOf("""{"ownRepliesRead":"false"}""", """{"ownRepliesRead":null}""", "{oops")) {
             assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         }
         assertEquals(true, accounts.preferences.get().ownRepliesRead)
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to null), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to null), call("PUT", "/api/preferences", "{}"))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false), call("PUT", "/api/preferences", "{}"))
         assertEquals(false, accounts.preferences.get().ownRepliesRead)
     }
 
@@ -455,7 +455,7 @@ class ApiAccountsTest {
         assertEquals(403, call("PUT", "/api/preferences", """{"name":"Robin"}""", withSecret = false).first)
         for (bad in listOf("""{"name":1}""", """{"name":["Robin"]}""")) assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         assertNull(accounts.nameOf("ada@example.org"))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to null), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
         assertEquals("Robin Example", call("GET", "/api/preferences", withSecret = false).second["name"])
         call("PUT", "/api/accounts/$ada", """{"name":"Robin at work"}""")
         assertEquals("Robin at work", accounts.nameOf("ada@example.org"))
@@ -463,7 +463,7 @@ class ApiAccountsTest {
         // The account list shows each account's own name only.
         @Suppress("UNCHECKED_CAST") val list = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
         assertEquals(listOf("Robin at work", null), list.map { it["name"] })
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to null), call("PUT", "/api/preferences", """{"name":null}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false), call("PUT", "/api/preferences", """{"name":null}"""))
         assertNull(accounts.nameOf("bob@example.org"))
     }
 
@@ -554,14 +554,13 @@ class ApiAccountsTest {
         fun served() = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/pictures/$hash")).build(), HttpResponse.BodyHandlers.ofByteArray())
 
         // Not set yet: not used, though some are here.
-        assertNull(call("GET", "/api/preferences", withSecret = false).second["pictureServices"])
+        assertEquals(false, call("GET", "/api/preferences", withSecret = false).second["pictureServices"])
         assertNull(pictureOf("w1"))
         assertEquals(404, served().statusCode())
         assertEquals(403, call("PUT", "/api/preferences", """{"pictureServices":true}""", withSecret = false).first)
         assertEquals(400, call("PUT", "/api/preferences", """{"pictureServices":null}""").first)
 
-        assertEquals(400, call("PUT", "/api/preferences", """{"settingsSeen":false}""").first)
-        assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"])
+        assertEquals(true, call("PUT", "/api/preferences", """{"pictureServices":true}""").second["pictureServices"])
         assertEquals(hash, pictureOf("w1"))
         assertTrue("icon" !in shown("w1"))
         assertEquals("d".repeat(64) to true, shown("w4").let { it["picture"] to it["icon"] })
@@ -578,7 +577,6 @@ class ApiAccountsTest {
         assertEquals(listOf<Byte>(1, 2, 3), res.body().toList())
 
         assertEquals(false, call("PUT", "/api/preferences", """{"pictureServices":false}""").second["pictureServices"])
-        assertEquals(false, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"])
         assertNull(pictureOf("w1"))
         assertNull(pictureOf("w4"))
         assertEquals(logo, pictureOf("w3"))

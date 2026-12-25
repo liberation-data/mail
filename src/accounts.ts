@@ -458,12 +458,10 @@ export interface Preferences {
   /** Settings › Privacy › Look up sender pictures: brands' logos (BIMI) looked up as mail syncs. A service from before gives none. */
   readonly pictureLookups?: boolean
   /**
-   * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures. Null: never set, and the service asks nothing until
-   * it is true: the page says it may be ([settingsSeen]), unless it is to be left off (settingsRows.tsx). A service from before gives none.
+   * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures: off until someone turns it on, and nothing is asked
+   * before. A service from before gives none.
    */
-  readonly pictureServices?: boolean | null
-  /** Only ever sent: first run's look at the settings is done, so what is on unless turned off may start, where it wasn't set. */
-  readonly settingsSeen?: true
+  readonly pictureServices?: boolean
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */

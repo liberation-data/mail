@@ -146,7 +146,7 @@ class ApiPhotosTest {
         fun pictures(id: String) = messages().getValue(id).let { it.text("photo") to it.text("picture") }
         // Sources on the web not asked yet: the photo alone.
         assertEquals(hash to null, pictures("real"))
-        assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"].asBoolean())
+        assertEquals(true, call("PUT", "/api/preferences", """{"pictureServices":true}""").second["pictureServices"].asBoolean())
         // No logo: the photo, then the one from the web.
         assertEquals(hash to web["real"], pictures("real"))
         assertEquals(null to web["uma"], pictures("uma"))
@@ -175,7 +175,7 @@ class ApiPhotosTest {
         web(Gravatar.NAME, "uma@example.com", gravatar)
         web(DomainIcons.NAME, "example.com", icon)
         fun pictures(id: String) = messages().getValue(id).let { Triple(it.text("photo"), it.text("picture"), it.get("icon")?.asBoolean()) }
-        assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"].asBoolean())
+        assertEquals(true, call("PUT", "/api/preferences", """{"pictureServices":true}""").second["pictureServices"].asBoolean())
         // Tess has no Gravatar: her domain's icon, marked as one, after her photo. Uma's Gravatar comes before the icon.
         assertEquals(Triple(hash, icon, true), pictures("real"))
         assertEquals(Triple(null, gravatar, null), pictures("uma"))

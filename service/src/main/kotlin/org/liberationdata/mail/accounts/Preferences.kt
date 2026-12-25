@@ -36,8 +36,8 @@ data class PreferenceValues(
     val pictureLookups: Boolean = true,
     /**
      * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
-     * [pictureLookups] is on. Null: never set, so nothing is asked. It is on by default, but only once the app says that
-     * first run's look at the settings is done ([Accounts.settingsSeen]), and the app doesn't when it was turned off there.
+     * [pictureLookups] is on. Off until someone turns it on, which is their consent, as those learn who has written to
+     * them; null: never set.
      */
     val pictureServices: Boolean? = null,
     /**
@@ -59,7 +59,7 @@ data class PreferenceValues(
     fun wantsComputerContacts(): Boolean = computerContacts ?: COMPUTER_CONTACTS
 
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to pictureServices)
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true))
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT

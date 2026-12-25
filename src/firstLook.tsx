@@ -10,11 +10,13 @@ import { FirstRunPicture } from './firstRunPicture'
 import { LoadPictures, MailSounds, ServicePictureLookups } from './settingsRows'
 import { AutomaticUpdates } from './updatesView'
 
-/** Whether people who had accounts before there was this screen see it too, once: what Mail does by default has changed since they came. */
-const FOR_THOSE_BEFORE = true
-
-/** Kept in the page's storage on this computer: `due` once someone signs in for the first time, `seen` after Continue. */
+/** Kept in the page's storage on this computer after Continue. */
 const KEY = 'mail.firstLook'
+/**
+ * Which screen was seen. With a new number everyone sees it once more, for a setting that is theirs to decide: 2 has the
+ * switch for asking Gravatar and DuckDuckGo (#557). The first was kept as `seen`.
+ */
+const SEEN = 'seen 2'
 const listeners = new Set<() => void>()
 /** As this page knows it, for when storage is refused: then it is asked once each start, not each time the window opens. */
 let now: string | null = null
@@ -28,19 +30,14 @@ function state(): string | null {
   }
 }
 
-function keep(value: 'due' | 'seen'): void {
-  now = value
+function keepSeen(): void {
+  now = SEEN
   try {
-    localStorage.setItem(KEY, value)
+    localStorage.setItem(KEY, SEEN)
   } catch {
     // Storage refused: see [now].
   }
   for (const l of listeners) l()
-}
-
-/** No account is signed in: the first look is to come, unless it has been. */
-export function firstLookToCome(): void {
-  if (state() === null) keep('due')
 }
 
 /** Whether the screen is still to be seen, and what Continue does. */
@@ -51,12 +48,12 @@ export function useFirstLook(): { readonly due: boolean; readonly done: () => vo
       return () => listeners.delete(l)
     },
     state,
-    () => 'seen',
+    () => SEEN,
   )
-  return { due: isDue(kept), done: () => keep('seen') }
+  return { due: isDue(kept), done: keepSeen }
 }
 
-const isDue = (kept: string | null) => kept === 'due' || (kept === null && FOR_THOSE_BEFORE)
+const isDue = (kept: string | null) => kept !== SEEN
 
 /**
  * The desktop app's window is small, in the middle of the screen, while first run shows, and fills it as the mail comes

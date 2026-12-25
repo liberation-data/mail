@@ -72,9 +72,15 @@ class AccountsTest {
         fun round() = accounts.run(ada)!!.afterSync!!.invoke { false }
         fun kept() = store.webPictures(ada).mapNotNull { it.file }.filter { files.file(it) != null }
 
+        // The person's other addresses read, so that nothing but the switch keeps it from being asked.
+        accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
         round()
-        assertEquals(emptyList(), asked, "nobody has had the chance to turn it off")
-        accounts.settingsSeen()
+        assertEquals(emptyList(), asked, "nobody has turned it on")
+        accounts.setPictureLookups(true)
+        round()
+        assertEquals(emptyList(), asked, "nor does looking up logos")
+        accounts.preferences.update { it.copy(aliasesRead = emptySet()) }
+        accounts.setPictureServices(true)
         round()
         assertEquals(emptyList(), asked, "the person's other addresses couldn't be read yet, so one could be asked about")
         accounts.preferences.update { it.copy(aliasesRead = setOf(ada)) }
@@ -90,9 +96,6 @@ class AccountsTest {
         accounts.setPictureServices(false)
         assertEquals(emptyList(), store.webPictures(ada))
         assertNull(files.file(file))
-        // Off, it stays so, whatever is seen again.
-        accounts.settingsSeen()
-        assertEquals(false, accounts.preferences.get().pictureServices)
         round()
         assertEquals(1, asked.size)
 

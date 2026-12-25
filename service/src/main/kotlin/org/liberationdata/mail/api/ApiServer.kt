@@ -171,7 +171,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups, pictureServices: null until it is set, or the app has said {settingsSeen: true}}); PUT changes them
+ *                                       pictureLookups, pictureServices: false until it is turned on}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
@@ -836,12 +836,9 @@ class ApiServer(
         if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
         val services = body.path("pictureServices")
         if (!services.isMissingNode && !services.isBoolean) return send(ex, 400, mapOf("error" to "pictureServices is true or false."))
-        val seen = body.path("settingsSeen")
-        if (!seen.isMissingNode && !(seen.isBoolean && seen.asBoolean())) return send(ex, 400, mapOf("error" to "settingsSeen is true."))
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
         if (services.isBoolean) accounts.setPictureServices(services.asBoolean())
-        if (!seen.isMissingNode) accounts.settingsSeen()
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
