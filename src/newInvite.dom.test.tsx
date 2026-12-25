@@ -283,6 +283,37 @@ describe('New Invitation, in its window', () => {
     shown.unmount()
   })
 
+  it('a date and all after it, ended earlier: only the dates past the end are said not to be kept, and who was invited to them alone (#619)', async () => {
+    const day = (d: string, times: number, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, times, ...more })
+    const planned = { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly', times: 6 } }
+    const { repeat: _, ...once } = planned
+    const own = (d: string, email: string) => ({ event: { ...once, date: d }, guests: [...sentInvite.guestAnswers!, { email, name: null }] })
+    const invite = {
+      ...sentInvite, method: 'request', summary: 'Planning', start: '2099-12-22T08:00:00Z', end: '2099-12-22T09:00:00Z', recurring: true, planned,
+      dates: [day('2099-12-22', 6), day('2099-12-29', 5), day('2100-01-05', 4, own('2100-01-05', 'cy@example.net')), day('2100-01-12', 3), day('2100-01-19', 2, own('2100-01-19', 'di@example.net')), day('2100-01-26', 1)],
+    } as unknown as Invite
+    act(() => changeInvite(invite, '2099-12-29', true))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    await waitFor(() => expect(form()).toBeTruthy())
+    const kept = () => within(form()).queryByText(/won’t be kept/)?.textContent ?? null
+    const di = '1 date you changed or cancelled on its own won’t be kept. di@example.net, invited only to that date, will get a cancellation.'
+    expect(kept()).toBeNull()
+    // Tue 19 Jan is the fourth from Tue 29 Dec on.
+    type(form(), 'Times in all', '4')
+    expect(kept()).toBeNull()
+    type(form(), 'Times in all', '3')
+    expect(kept()).toBe(di)
+    await choose(form(), 'Ends', 'On a day')
+    type(form(), 'Until', '2100-01-19')
+    expect(kept()).toBeNull()
+    type(form(), 'Until', '2100-01-18')
+    expect(kept()).toBe(di)
+    type(form(), 'Start', '07:00')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net and di@example.net, invited only to those dates, will get a cancellation.')
+    press(form(), 'Cancel')
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeNull())
+  })
+
   it('one date of a repeating one and all after it (#618): a window of its own, everything in it, filled in from that date', async () => {
     const day = (d: string, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, ...more })
     const series = {

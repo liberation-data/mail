@@ -399,10 +399,14 @@ export interface ChangeStart {
   readonly account: string | undefined
   /** Its guests may have a later version (#301), so it is sent even if nothing here is changed. */
   readonly unsure: boolean
-  /** All of a repeating one, or a date and all after it (#618): how many of those dates were changed or cancelled on their own (#567), which another time undoes. */
-  readonly own?: number
-  /** Those invited to one of those dates and not the whole (#619): not kept with it, it is cancelled for them. */
-  readonly alone?: readonly InviteParty[]
+  /** All of a repeating one, or a date and all after it (#618): those of its dates changed or cancelled on their own (#567), which another time undoes. */
+  readonly own?: readonly OwnDate[]
+}
+/** One of those: its day in the series, which one of the dates changed it is (the first is 1), and those invited to it and not the whole (#619): not kept, it is cancelled for them. */
+export interface OwnDate {
+  readonly day: string
+  readonly nth: number
+  readonly alone: readonly InviteParty[]
 }
 /** What a Change window is known by: its event, and the day when it is for one date alone (#567), `+` after it with all after it (#618). */
 export const changeKey = ({ event, date, after }: EventVersion): string => (date ? `${date}${after ? '+' : ''}/${event}` : event)
@@ -485,14 +489,12 @@ export function changeInvite(invite: Invite, day?: string, after = false) {
   // From the first still on is all of it.
   if (after && invite.dates?.find(d => d.day === day)?.first) return changeInvite(invite)
   const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }
-  const changed = (invite.dates ?? []).filter(d => (d.event || d.cancelled) && (!day || d.day >= day))
-  const own = changed.length
   const series = seriesGuests(invite)
-  const alone = [...new Map(changed.flatMap(d => d.guests ?? []).filter(g => !series.some(s => sameAddress(s.email) === sameAddress(g.email))).map(g => [sameAddress(g.email), g])).values()]
+  const own = (invite.dates ?? []).filter(d => !day || d.day >= day).flatMap((d, i): OwnDate[] => (d.event || d.cancelled ? [{ day: d.day, nth: i + 1, alone: (d.guests ?? []).filter(g => !series.some(s => sameAddress(s.email) === sameAddress(g.email))) }] : []))
   const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
   // Of one date alone, or a series cut to its last, those invited to that date (#619).
   const guests = day && !event.repeat ? dayGuests(invite, day) : series
-  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own ? { own, ...(alone.length ? { alone } : {}) } : {}) })
+  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own } : {}) })
   openChange(changeKey(version))
 }
 

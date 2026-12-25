@@ -1252,6 +1252,82 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `invited to one date by a version whose first mail may have gone, theirs never sent - they are told only what is so now (#619)`() {
+        val words = onDate("2027-01-05").replace("Room 4", "Room 9")
+        fun tried(n: Int): String {
+            val id = weeklyEvent("alonenever-0000$n-1")
+            // Its words changed too: the series' guests are first, Cy and Bo after them.
+            lose = { true }
+            assertEquals(true, guestsOn("alonenever-0000$n-2", id, 0, "2027-01-05", "$sushila, cy@example.net", words).second["uncertain"])
+            lose = { false }
+            sent.clear()
+            return id
+        }
+        // Not invited after all: nothing to cancel.
+        assertEquals(200, change("alonenever-00001-3", tried(1), 0, "$sushila, bo@example.net", weekly).first)
+        assertEquals(listOf("$sushila, bo@example.net" to "has changed: Planning"), mails().map { it.first to it.third })
+        // Invited still: for the first time.
+        assertEquals(200, guestsOn("alonenever-00002-3", tried(2), 0, "2027-01-05", "$sushila, cy@example.net", words).first)
+        assertEquals(
+            listOf("$sushila, bo@example.net" to "has changed: Planning", "cy@example.net" to "has invited you to: Planning", "bo@example.net" to "has taken you off the guest list for one date of: Planning"),
+            mails().map { it.first to it.third },
+        )
+    }
+
+    @Test
+    fun `one date's guests after other words of the whole that may have gone - the mail to the series' guests names the date's (#619)`() {
+        val id = weeklyEvent("alonewords-00000-1")
+        lose = { true }
+        assertEquals(true, change("alonewords-00000-2", id, 0, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9")).second["uncertain"])
+        lose = { false }
+        assertEquals(200, guestsOn("alonewords-00000-3", id, 0, "2027-01-05", "$sushila, cy@example.net").first)
+        val first = sent.first().second
+        assertEquals("REQUEST" to "$sushila, bo@example.net", mails().first().let { it.second to it.first })
+        assertTrue("has changed one date of: Planning" in first.text && "Guests: ada.lovelace@example.org, Sushila Rao, cy@example.net" in first.text, first.text)
+        assertTrue("Guests: ada.lovelace@example.org, Sushila Rao, cy@example.net" in first.html!!, first.html)
+    }
+
+    @Test
+    fun `a change of one date tried by an older Mail, which kept no mail with it - Send again says the same (#619)`() {
+        val id = weeklyEvent("aloneolder-00000-1")
+        val tried = mutableListOf<SendRequest>()
+        lose = { tried += it; true }
+        assertEquals(true, changeDate("aloneolder-00000-2", id, 0, "2027-01-05", moved).second["uncertain"])
+        lose = { false }
+        val attempt = store.eventTries(id).last()
+        val next = json.readValue<Map<String, Any?>>(attempt.next)
+        assertNotNull(next["dateMail"])
+        store.saveEventTry(attempt.copy(next = json.writeValueAsString(next - "dateMail" - "dateMails")))
+        assertEquals(200, changeDate("aloneolder-00000-2", id, 0, "2027-01-05", moved, ""","retry":true,"anyway":true""").first)
+        assertEquals(tried.single().let { listOf(it.to, it.subject, it.text, it.html, it.calendar) }, sent.single().second.let { listOf(it.to, it.subject, it.text, it.html, it.calendar) })
+    }
+
+    @Test
+    fun `the account's own address among one date's guests isn't one of them (#262, #619)`() {
+        val id = weeklyEvent("aloneown-0000000-1")
+        assertEquals(400 to "Add someone to invite.", guestsOn("aloneown-0000000-2", id, 0, "2027-01-05", "ada.lovelace@example.org").let { it.first to it.second["error"] })
+        assertEquals(200, guestsOn("aloneown-0000000-3", id, 0, "2027-01-05", "$sushila, bo@example.net, ada.lovelace@example.org, cy@example.net").first)
+        assertEquals(listOf("cy@example.net"), mails().map { it.first })
+    }
+
+    @Test
+    fun `changed from a date on, the new invitation lost and then edited - guests of one date in it are invited, once (#619)`() {
+        val id = weeklyEvent("alonehalf-000000-1")
+        assertEquals(200, guestsOn("alonehalf-000000-2", id, 0, "2027-01-26", "$sushila, cy@example.net").first)
+        lose = { "has invited you to" in it.text }
+        assertEquals(true, changeFrom("alonehalf-000000-3", id, 1, "2027-01-19", weeklyFrom("2027-01-19").replace("Room 4", "Room 9")).second["uncertain"])
+        lose = { false }
+        sent.clear()
+        repeat(2) {
+            assertEquals(200, changeFrom("alonehalf-000000-3", id, 1, "2027-01-19", weeklyFrom("2027-01-19").replace("Room 4", "Room 2"), extra = ""","retry":true""").first)
+        }
+        assertEquals(
+            listOf("$sushila, bo@example.net" to "has changed: Planning", "cy@example.net" to "has invited you to: Planning", "bo@example.net" to "has taken you off the guest list for one date of: Planning"),
+            mails().map { it.first to it.third },
+        )
+    }
+
+    @Test
     fun `a repeating event changed from a date on, with guests of one date alone - they are invited to it in the new one (#619)`() {
         val id = weeklyEvent("alonesplit-00000-1")
         assertEquals(200, guestsOn("alonesplit-00000-2", id, 0, "2027-01-26", "$sushila, cy@example.net").first)
@@ -2605,6 +2681,8 @@ class ApiOrganisedTest {
         val series = invited("wrong-0000000-12", event = weekly)
         fun refusedDate(answer: Pair<Int, Map<String, Any?>>) = assertTrue(answer.first == 400 && "nothing was sent" in answer.second["error"] as String && "Choose Change… and All dates, type it again" in answer.second["error"] as String, "$answer")
         refusedDate(changeDate("wrong-0000000-13", series, 0, "2027-01-05", moved))
+        // As the window gives it, that guest in Guests (#619): typed again there, it would be refused for the whole event's.
+        refusedDate(guestsOn("wrong-0000000-20", series, 0, "2027-01-05", "$sushila, $wrong", moved))
         refusedDate(endFrom("wrong-0000000-16", series, 0, "2027-01-05"))
         lose = { true }
         assertEquals(true, cancelDate("wrong-0000000-14", series, 0, "2026-12-29").second["uncertain"])

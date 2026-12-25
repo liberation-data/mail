@@ -326,11 +326,15 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zoneSaid(zone)}.` : null
 
   const first = dayFrom(form.date)
-  // Of a date and all after it, another end alone keeps them (Organised.split).
-  const timed = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
+  // Those of its dates changed on their own that it won't have (#567): all, by another time or repeat; of a date and all after it, by another end alone only those past it (Organised.split).
+  const now = eventOf(form, zone)
+  const endless = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
+  const { until, times } = now.repeat ?? {}
+  const dropped = !change?.own ? [] : endless(now) !== endless(change.event) ? change.own : change.version.after ? change.own.filter(d => (until ? d.day > until : times ? d.nth > times : false)) : []
   // Those typed in Guests get the whole instead.
-  const alone = change?.alone?.filter(g => !readField(form.guests).emails.some(e => sameAddress(e) === sameAddress(g.email))) ?? []
-  const notKept = change?.own && timed(eventOf(form, zone)) !== timed(change.event) ? notKeptWords(change.own) + (alone.length ? aloneWords(alone.map(g => g.name ?? g.email), change.own) : '') : null
+  const typed = new Set(readField(form.guests).emails.map(sameAddress))
+  const alone = new Map(dropped.flatMap(d => d.alone).map(g => [sameAddress(g.email), g.name ?? g.email] as const).filter(([e]) => !typed.has(e)))
+  const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.length) : '') : null
   const send = () => {
     if (waiting) return
     setPressed(true)
