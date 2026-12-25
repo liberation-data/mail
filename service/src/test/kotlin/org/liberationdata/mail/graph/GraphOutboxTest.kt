@@ -157,7 +157,44 @@ class GraphOutboxTest {
         // Each quote is two characters in JSON: within the limit as MIME, over it so.
         val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, hello().copy(html = "\"".repeat(2_100_000), bcc = "boss@example.com")) }
         assertTrue("nothing was sent" in e.message!!)
+        assertTrue("can send 3.8 MB at most" in e.message!!, e.message)
         assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a message with Bcc goes as fields as it was written - any address To takes, names and a long subject in any script, no words (#255)`() {
+        sync()
+        val subject = "Zoë’s \"plans\" 計画 🎉 ".repeat(30).trim()
+        outbox().deliver(acct, hello().copy(
+            to = "\"Müller, \\\"Zoë\\\" 🎉\" <zoë@exämple.org>, a..b@example.com", cc = "bob@example.com", bcc = "dot.@example.net, bob@example.com",
+            subject = subject, text = "", html = "",
+        ))
+        val m = ms.sentFields.single()
+        assertEquals(listOf("zoë@exämple.org", "a..b@example.com"), people(m, "toRecipients"))
+        assertEquals("Müller, \"Zoë\" 🎉", m.path("toRecipients")[0].path("emailAddress").path("name").asText())
+        assertEquals(listOf("bob@example.com"), people(m, "ccRecipients"))
+        assertEquals(listOf("dot.@example.net", "bob@example.com"), people(m, "bccRecipients"))
+        assertEquals(subject, m.path("subject").asText())
+        assertEquals("", m.path("body").path("content").asText("none"))
+    }
+
+    @Test
+    fun `files of every kind go with Bcc whole and in order, an HTML one never taken for the body (#255)`() {
+        sync()
+        val given = listOf(
+            Triple("page.html", "<p>Not the body</p>".toByteArray(), "text/html"),
+            Triple("latin.txt", byteArrayOf(0x5a, 0x6f, 0xeb.toByte(), 0x0a), "application/octet-stream"),
+            Triple("kept.eml", "Subject: Kept\r\n\r\nHello\r\n".toByteArray(), "application/octet-stream"),
+            Triple("empty.txt", ByteArray(0), "text/plain"),
+            Triple("odd \"name\"; =?a?= 計画.bin", kotlin.random.Random(4).nextBytes(5000), "application/octet-stream"),
+        )
+        val ids = given.map { (name, bytes) -> files.keep(name, bytes.inputStream()).id }
+        outbox().deliver(acct, hello("send-id-0123456789", *ids.toTypedArray()).copy(html = "", bcc = "boss@example.com"))
+        val m = ms.sentFields.single()
+        assertEquals("", m.path("body").path("content").asText("none"))
+        val sent = m.path("attachments").toList()
+        assertEquals(given.map { it.first to it.third }, sent.map { it.path("name").asText() to it.path("contentType").asText() })
+        given.zip(sent).forEach { (g, s) -> assertTrue(g.second.contentEquals(s.path("contentBytes").binaryValue()), g.first) }
     }
 
     @Test

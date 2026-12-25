@@ -37,7 +37,7 @@ import java.time.Instant
 import java.util.Properties
 
 /*
- * Sending from a Microsoft account (#217): `POST /me/sendMail` with the message as MIME.
+ * Sending from a Microsoft account (#217): `POST /me/sendMail` with the message as MIME, or with Bcc as its fields.
  *
  * Why MIME through sendMail, not a draft then `/send`: the message is the one every outbox writes ([Outgoing.written]),
  * so its Message-ID (made from the send id), a reply's In-Reply-To and References and the `X-Send-ID` header go as Mail
@@ -48,7 +48,9 @@ import java.util.Properties
  * With Bcc (#255), the message goes to the same sendMail as its fields, not its MIME ([asFields]): Graph's documentation
  * doesn't say that a MIME message's Bcc header is sent to, and one report says it isn't, so its people could be left out
  * unseen; `bccRecipients` is Graph's own field for them. It is one call all the same, with the same Message-ID, threading
- * and `X-Send-ID`. Graph's body is one form, so it goes as HTML, without the text Mail writes beside it.
+ * and `X-Send-ID`. Graph's body is one form, so it goes as HTML, without the text Mail writes beside it. Its documentation
+ * shows sendMail with files and `x-` headers; it doesn't say that sendMail keeps an `internetMessageId`, or the MAPI
+ * properties a reply's threading goes in, and neither has been tried on a real account.
  *
  * Graph's sendMail answers 202 with no id, so the message is known by what Mail put in it: its Message-ID, which Graph
  * keeps as `internetMessageId`, and its `X-Send-ID`. After a send it is looked for in Sent Items by that Message-ID
@@ -64,7 +66,7 @@ import java.util.Properties
  * not found, the person is asked, as for Gmail and IMAP.
  *
  * Files: Graph takes at most 4 MB in one request, and sendMail has no upload session, so a message is at most
- * [MIME_LIMIT] as MIME (its base64 inside 4 MB): about 2 MB of files. A larger one is refused in words before anything
+ * [MIME_LIMIT] as MIME (its base64 inside 4 MB), and with Bcc [REQUEST_LIMIT] as fields too: about 2 MB of files. A larger one is refused in words before anything
  * goes, and the page says the limit as files are attached ([filesLimit]). Larger files would need a draft with an upload
  * session (up to 150 MB), not done here.
  */
@@ -116,11 +118,11 @@ class GraphOutbox(
             files = files,
         ).copy(sendId = request.sendId)
         val mail = Outgoing.written(message)
-        if (mail.size > MIME_LIMIT) throw tooLong(mail.size)
+        if (mail.size > MIME_LIMIT) throw tooLong(mail.size, MIME_LIMIT)
         // Read whole before it is handed over: a file not as it was stops it here, where nothing has gone.
         val bytes = mail.open(deadline).use { it.readAllBytes() }
         val fields = if (recipients.bcc.isEmpty()) null else asFields(bytes, message)
-        if (fields != null && fields.size > REQUEST_LIMIT) throw tooLong(fields.size.toLong())
+        if (fields != null && fields.size > REQUEST_LIMIT) throw tooLong(fields.size.toLong(), REQUEST_LIMIT.toLong())
         // From here it may go: kept first, so a stop from now on is never taken for a message not sent.
         outcomes.leaving(account, request)
         try {
@@ -152,7 +154,7 @@ class GraphOutbox(
      * Its files' bytes are [mime]'s, read as they were attached.
      */
     private fun asFields(mime: ByteArray, m: OutgoingMessage): ByteArray {
-        val read = MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(mime))
+        val read = MimeMessage(AS_WRITTEN, ByteArrayInputStream(mime))
         val message = GraphFields.of(read) + buildMap {
             put("internetMessageId", m.messageId)
             m.sendId?.let { put("internetMessageHeaders", listOf(mapOf("name" to Outgoing.SEND_ID, "value" to it))) }
@@ -170,8 +172,8 @@ class GraphOutbox(
         return json.writeValueAsBytes(mapOf("message" to message, "saveToSentItems" to true))
     }
 
-    private fun tooLong(size: Long) =
-        SendRefusedException("The message is ${megabytes(size)} as it would go, and Mail can send ${megabytes(MIME_LIMIT)} at most from an Outlook account, so nothing was sent. Make it shorter or remove a file, or send it from Outlook.")
+    private fun tooLong(size: Long, most: Long) =
+        SendRefusedException("The message is ${megabytes(size)} as it would go, and Mail can send ${megabytes(most)} at most from an Outlook account, so nothing was sent. Make it shorter or remove a file, or send it from Outlook.")
 
     /**
      * Graph's copy of the message sent as [messageId], looked for in Sent Items as [sentChecks] say (inside [deadline]),
@@ -244,6 +246,12 @@ class GraphOutbox(
         const val REQUEST_LIMIT = 4_000_000
 
         private val json = jacksonObjectMapper()
+
+        /** Reads a message's addresses as Mail wrote them: in UTF-8, and any that Mail takes (`a..b@example.com`), not only RFC 5322's. */
+        private val AS_WRITTEN = Session.getInstance(Properties().apply {
+            put("mail.mime.allowutf8", "true")
+            put("mail.mime.address.strict", "false")
+        })
 
         /** About how much of files fits [MIME_LIMIT] (its text and headers aside). */
         val FILES_LIMIT: Long = WrittenMail.filesWithin(MIME_LIMIT)

@@ -369,6 +369,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun write(ex: HttpExchange, parts: List<String>) {
         val body = ex.requestBody.readAllBytes()
         if (body.size > requestLimit) return send(ex, 413, error("RequestEntityTooLarge"))
+        // Graph reads sendMail's body as its Content-Type says: fields as JSON, MIME as text/plain (base64 has no brace).
+        if (parts.last() == "sendMail" && ex.requestHeaders.getFirst("Content-Type") != (if (body.firstOrNull() == '{'.code.toByte()) "application/json" else "text/plain")) {
+            return send(ex, 400, error("RequestBodyRead"))
+        }
         val failing = (failOnly == null || ex.requestURI.rawPath.endsWith(failOnly!!)) && failWrites.get() > 0 && failWrites.getAndDecrement() > 0
         if (failing && fail == Fail.THROTTLE) {
             retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
@@ -446,6 +450,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 // JSON: base64 has no brace.
                 if (body.firstOrNull() == '{'.code.toByte()) {
                     val m = tree().path("message")
+                    // Graph takes no header of an app's that isn't named x-….
+                    if (m.path("internetMessageHeaders").any { !it.path("name").asText().startsWith("x-", ignoreCase = true) }) return 400 to error("InvalidInternetMessageHeader")
                     sentFields.add(m)
                     val given = m.path("internetMessageId").asText("").ifEmpty { "<made-${sentFields.size}@outlook.example>" }
                     val inReplyTo = m.path("singleValueExtendedProperties").firstOrNull { it.path("id").asText() == "String 0x1042" }?.path("value")?.asText()
