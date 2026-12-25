@@ -748,24 +748,27 @@ it('Cancel event on the made-up invitation (#241): held while it waits, and once
 describe("the computer's own zone (#585)", () => {
   const was = process.env.TZ
   afterEach(() => {
+    vi.restoreAllMocks()
     if (was === undefined) delete process.env.TZ
     else process.env.TZ = was
   })
 
-  it('is its name, or where that is no place, what its clock runs at: the name may have the sign the other way round', () => {
+  it('is its name; a bare offset, with its sign put right; none, for the service to say, where it has no name', () => {
     const at = (tz: string) => {
       process.env.TZ = tz
-      const f = { ...startingForm(), summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }
-      return [eventOf(f).zone, new Date(2026, 11, 22, 8).toISOString()]
+      return eventOf({ ...startingForm(), summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }).zone
     }
-    expect(at('Australia/Sydney')).toEqual(['Australia/Sydney', '2026-12-21T21:00:00.000Z'])
-    expect(at('UTC')).toEqual(['UTC', '2026-12-22T08:00:00.000Z'])
+    expect(at('Australia/Sydney')).toBe('Australia/Sydney')
+    expect(at('UTC')).toBe('UTC')
     // POSIX: ten hours behind UTC, whatever it looks like.
-    expect(at('GMT+10')).toEqual(['UTC-10:00', '2026-12-22T18:00:00.000Z'])
-    expect(at('GMT-10')).toEqual(['UTC+10:00', '2026-12-21T22:00:00.000Z'])
-    expect(at('AEST-10')).toEqual(['UTC+10:00', '2026-12-21T22:00:00.000Z'])
-    expect(at('UTC-3')).toEqual(['UTC+03:00', '2026-12-22T05:00:00.000Z'])
-    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValueOnce(210)
-    expect(ownZone()).toBe('UTC-03:30')
+    expect(at('GMT+10')).toBe('UTC-10:00')
+    expect(at('GMT-10')).toBe('UTC+10:00')
+    // Never by the page's clock: in Mail's window it runs at UTC for these, and the wrong way round for those above.
+    const clock = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    expect(at('AEST-10')).toBeUndefined()
+    expect(at('UTC-3')).toBeUndefined()
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Etc/Unknown' } as Intl.ResolvedDateTimeFormatOptions)
+    expect(ownZone()).toBeUndefined()
+    expect(clock).not.toHaveBeenCalled()
   })
 })

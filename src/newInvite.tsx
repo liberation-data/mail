@@ -160,19 +160,18 @@ export function formProblems(f: InviteForm, own: readonly string[] = []): { read
 }
 
 /**
- * This computer's zone by its name. Set to a bare offset (`TZ=GMT+10`) it has none, or one with the sign the wrong way
- * round: then what its clock runs at, `UTC-10:00` (#585).
+ * This computer's zone by its name. Set to a bare offset (`TZ=GMT+10`) it is `+10:00`, the sign the wrong way round:
+ * `UTC-10:00`, then; or (`TZ=AEST-10`) it has none, and the service's is right. Never by this page's own clock, which in
+ * Mail's window runs at +10:00 for the first, and at UTC for the second (#585).
  */
-export function ownZone(): string {
+export function ownZone(): string | undefined {
   const name: string | undefined = Intl.DateTimeFormat().resolvedOptions().timeZone
-  if (name && !/^[+-]|^Etc\/Unknown$/.test(name)) return name
-  const ahead = -new Date().getTimezoneOffset()
-  const two = (n: number) => String(n).padStart(2, '0')
-  return `UTC${ahead < 0 ? '-' : '+'}${two(Math.floor(Math.abs(ahead) / 60))}:${two(Math.abs(ahead) % 60)}`
+  if (!name || name === 'Etc/Unknown') return undefined
+  return /^[+-]/.test(name) ? `UTC${name.startsWith('+') ? '-' : '+'}${name.slice(1)}` : name
 }
 
 /** The meeting as the service takes it ([NewEvent]), in [zone], the person's own. */
-export function eventOf(f: InviteForm, zone: string = ownZone()): NewEvent {
+export function eventOf(f: InviteForm, zone: string | undefined = ownZone()): NewEvent {
   const first = dayFrom(f.date)
   return {
     summary: f.summary.trim(),

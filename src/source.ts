@@ -1049,7 +1049,7 @@ export interface EventVersion {
 }
 
 /**
- * A meeting as New invitation sets it (#238): its first day, its wall times in the person's own zone (an IANA name, or `UTC-10:00`),
+ * A meeting as New invitation sets it (#238): its first day, its wall times in the person's own zone (an IANA name, or `UTC-10:00`; none: the service's),
  * or all day with a last day; where, as typed (a place or a meeting link); a note.
  */
 export interface NewEvent {
