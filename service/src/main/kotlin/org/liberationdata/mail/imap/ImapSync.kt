@@ -9,6 +9,9 @@ import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.StoreClosedException
 import jakarta.mail.UIDFolder
+import jakarta.mail.search.HeaderTerm
+import jakarta.mail.search.OrTerm
+import jakarta.mail.search.SearchTerm
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.GmailMessage
@@ -280,6 +283,16 @@ class ImapSync(
                     headers = headers,
                 )
             }
+        }
+
+        /**
+         * A search for mail with [messageId], from the server or the store: as it is and, outside ASCII, also a character for
+         * each byte: Angus compares with that itself where the server turns down such a search.
+         */
+        fun byMessageId(messageId: String): SearchTerm {
+            val bare = Headers.utf8(messageId).trim().removePrefix("<").removeSuffix(">").trim()
+            val read = String(bare.toByteArray(), Charsets.ISO_8859_1)
+            return HeaderTerm("Message-ID", bare).let { if (read == bare) it else OrTerm(it, HeaderTerm("Message-ID", read)) }
         }
 
         /** A folded header on one line. */

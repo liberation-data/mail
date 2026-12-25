@@ -10,7 +10,6 @@ import jakarta.mail.Message
 import jakarta.mail.MessagingException
 import jakarta.mail.UIDFolder
 import jakarta.mail.search.FlagTerm
-import jakarta.mail.search.HeaderTerm
 import org.eclipse.angus.mail.imap.AppendUID
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -211,7 +210,7 @@ class ImapChanges(
                 connection.folder(name) { f ->
                     left.mapNotNull { a ->
                         val id = a.node.messageId?.let(::bareMessageId) ?: return@mapNotNull null
-                        val hits = f.search(HeaderTerm("Message-ID", id)).filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) && (it as IMAPMessage).messageID?.let(::bareMessageId) == id }
+                        val hits = f.search(ImapSync.byMessageId(a.node.messageId)).filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) && (it as IMAPMessage).messageID?.let(::bareMessageId) == id }
                             .map { ImapFolders.providerId(to, f.uidValidity, f.getUID(it)) }
                         // Another copy of it, there before and stored as a message of its own, isn't this one.
                         hits.filter { store.heldAs(account, listOf(it)).isEmpty() }.singleOrNull()?.let { a to it }

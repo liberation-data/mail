@@ -8,7 +8,6 @@ import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.Session
 import jakarta.mail.search.FlagTerm
-import jakarta.mail.search.HeaderTerm
 import org.eclipse.angus.mail.iap.CommandFailedException
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.liberationdata.mail.drafts.CopyHandle
@@ -234,9 +233,8 @@ class ImapDrafts(
     /** The messages in [f] (open) carrying [messageId], not \Deleted. */
     private fun carrying(f: IMAPFolder, messageId: String): List<jakarta.mail.Message> {
         if (messageId.isBlank()) return emptyList()
-        val bare = bareOf(messageId)
         // Servers match a HEADER search as a substring, so each hit's own Message-ID is checked.
-        val hits = f.search(HeaderTerm("Message-ID", bare)).filter { !it.isExpunged }
+        val hits = f.search(ImapSync.byMessageId(messageId)).filter { !it.isExpunged }
         f.fetch(hits.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.FLAGS) })
         return hits.filter { !it.isSet(Flags.Flag.DELETED) }
             .filter { m -> m.getHeader("Message-ID")?.any { bareMessageId(it) == bareMessageId(messageId) } == true }

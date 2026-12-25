@@ -905,6 +905,25 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `Undo of a move whose answer was lost finds such a message where the server can't search outside ASCII too (#604)`() {
+        folder("Archive")
+        var refused = 0
+        // Asked in a charset it doesn't know, the server says no.
+        val between = Between(toServer = { l -> if (" CHARSET " in l) l.replace(Regex("CHARSET \\S+"), "CHARSET NONE").also { refused++ } else l })
+        fun mail() = message("Lunch", id = String("Élise@exämple.org".toByteArray(), Charsets.ISO_8859_1))
+        val uid = append("INBOX", mail())
+        sync()
+        val did = lost("Lunch")
+        expunge("INBOX", uid)
+        append("Archive", mail())
+        ImapChanges(between.connection, store, acct, log = { logged += it }, syncSoon = { syncAsked++ }).undo(did)
+        between.close()
+        assertTrue(refused > 0, "no search outside ASCII was refused")
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
     fun `Undo of a move whose answer was lost puts back those it finds, says one is missing, and the next sync agrees`() {
         folder("Archive")
         val uids = listOf("Lunch", "Dinner", "Supper").map { append("INBOX", message(it)) }

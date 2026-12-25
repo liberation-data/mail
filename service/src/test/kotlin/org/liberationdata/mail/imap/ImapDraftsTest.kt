@@ -384,11 +384,11 @@ class ImapDraftsTest {
 
     @Test
     fun `a draft made elsewhere and changed there is found by the Message-ID it was read with, ending in any letter (#605)`() {
-        for (theirId in listOf("phone@exämple", "phone@voilà")) {
+        for (theirId in listOf("phone@exämple", "phone@voilà")) for (reads in listOf("true", "false")) {
             // As Mail reads it, a character for each byte: the last of à is a no-break space.
             val read = String(theirId.toByteArray(), Charsets.ISO_8859_1)
-            // The test server reads it as UTF-8, so that its search matches it as it is.
-            val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", "true") })
+            // The test server reads it as UTF-8, so that its search matches it as it is; or as Mail does.
+            val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", reads) })
             val m = MimeMessage(utf8, "From: $email\r\nTo: tess@example.com\r\nSubject: Edited on the phone\r\nMessage-ID: <$theirId>\r\n\r\nHi\r\n".byteInputStream())
             folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
             sync()
