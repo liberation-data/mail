@@ -155,7 +155,13 @@ class GraphOutbox(
      */
     private fun asFields(mime: ByteArray, m: OutgoingMessage): ByteArray {
         val read = MimeMessage(AS_WRITTEN, ByteArrayInputStream(mime))
-        val message = GraphFields.of(read) + buildMap {
+        val fields = GraphFields.of(read)
+        // Everyone as they were typed, or it doesn't go: one left out, or changed as it was read back, would go unseen.
+        val people = json.valueToTree<JsonNode>(fields)
+        for ((field, typed) in listOf("toRecipients" to m.to, "ccRecipients" to m.cc, "bccRecipients" to m.bcc)) {
+            if (people.path(field).map { it.path("emailAddress").path("address").asText() } != typed.map { it.email }) throw SendRefusedException(NOT_AS_TYPED)
+        }
+        val message = fields + buildMap {
             put("internetMessageId", m.messageId)
             m.sendId?.let { put("internetMessageHeaders", listOf(mapOf("name" to Outgoing.SEND_ID, "value" to it))) }
             // After the body, the first part of a message with files ([Outgoing.written]).
@@ -244,6 +250,9 @@ class GraphOutbox(
 
         /** The most a message may be as fields: Graph's 4 MB for one request. */
         const val REQUEST_LIMIT = 4_000_000
+
+        /** Said when someone a message with Bcc goes to can't be given to Graph as typed: an unseen character in the address, say. */
+        const val NOT_AS_TYPED = "One of the addresses has a character Mail can't give to Outlook, so nothing was sent. Type the addresses in To, Cc and Bcc again, or send it from Outlook."
 
         private val json = jacksonObjectMapper()
 
