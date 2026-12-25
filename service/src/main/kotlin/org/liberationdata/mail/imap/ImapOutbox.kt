@@ -346,14 +346,13 @@ class ImapOutbox(
      */
     fun fileBefore(millis: Long) {
         val until = System.nanoTime() + millis * 1_000_000
-        var tried = false
+        val tried = HashSet<String>()
         while (System.nanoTime() < until && !connection.ended) {
-            if (!busy()) {
-                if (tried) return
-                if (startWaiting({ connection.ended || (noSignIn && System.nanoTime() >= until) }) { true } != null) tried = true
-                // Else none is left to make, or the sync began on them just now: waited for, then those it left are tried.
-                else if (!busy()) return
-            }
+            val going = busy()
+            // Each once. Beside one a send is still making, which can take all the time there is; that one too, should the send give up.
+            val began = startWaiting({ connection.ended || (noSignIn && System.nanoTime() >= until) }) { tried.add(it.id) } != null
+            // Looked at again: the sync may have begun on them just now. Waited for, then those it left are tried.
+            if (!began && !going && !busy()) return
             Thread.sleep(20)
         }
     }

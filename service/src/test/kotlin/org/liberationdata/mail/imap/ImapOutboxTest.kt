@@ -700,6 +700,24 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `before signing out, a copy left unmade doesn't wait for the one a send is making, which is made too should the send give up (#571)`() {
+        folder("Sent")
+        val outcomes = unfiled(hello().copy(sendId = "send-id-left-unmade-1"))
+        // As a send still looking in Sent for the server's own copy has it.
+        val going = hello().copy(sendId = "send-id-just-sent-01")
+        outcomes.taken(acct, going, filed = false)
+        val out = ImapOutbox(connection(), store, acct, log = { logged += it }, outcomes = outcomes)
+        val before = aside { out.fileBefore(60_000) }
+        eventually("the older copy wasn't made: $logged") { store.sendsToFile().map { it.sendId } == listOf(going.sendId) }
+        assertEquals(1, sent().size)
+        assertFalse(before.isDone)
+        outcomes.stoppedFiling(acct, going)
+        before.get(30, java.util.concurrent.TimeUnit.SECONDS)
+        assertEquals(2, sent().size)
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
     fun `before signing out, a server that doesn't answer is waited for no longer than said, and not asked again for each copy after (#571)`() {
         val socket = ServerSocket(0)
         closers += { socket.close() }
