@@ -193,7 +193,7 @@ export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | 
 
 /**
  * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
- * contacts, else a sender's logo (from the service; `picturesInOrder`). The initials stay until then, and if none
+ * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none
  * loads; one that fails gives way to the next. A picture is only ever an <img>, which draws an SVG without running
  * anything in it. `name`: the name this message gives them, when it isn't their usual one.
  */

@@ -21,6 +21,7 @@ import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.PictureNode
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.Samples
 import java.net.ServerSocket
 import java.net.URI
@@ -129,6 +130,48 @@ class ApiPhotosTest {
         assertEquals(null to null, all.getValue("forged").text("photo") to all.getValue("forged").text("picture"))
         // Her photo and her domain's logo are decided alike: on each of her messages, both or neither.
         for (id in listOf("real", "forged", "unsaid", "other", "lower")) assertEquals(all.getValue(id).text("picture") != null, all.getValue(id).text("photo") != null, id)
+    }
+
+    @Test
+    fun `one order on proven mail - the photo, then the logo, then one from the web - each given while its switch is on`() {
+        val web = mapOf("real" to "f".repeat(64), "uma" to "b".repeat(64))
+        for ((message, who) in mapOf("real" to "tess@example.com", "uma" to "uma@example.com")) {
+            val id = WebPictureNode.idOf(ada, "gravatar", who)
+            store.saveWebPicture(WebPictureNode(id, ada, "gravatar", who, web[message], files.saveWebPicture(id, byteArrayOf(1, 2, 3)), 1, Long.MAX_VALUE))
+        }
+        fun pictures(id: String) = messages().getValue(id).let { it.text("photo") to it.text("picture") }
+        // Sources on the web not asked yet: the photo alone.
+        assertEquals(hash to null, pictures("real"))
+        assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"].asBoolean())
+        // No logo: the photo, then the one from the web.
+        assertEquals(hash to web["real"], pictures("real"))
+        assertEquals(null to web["uma"], pictures("uma"))
+        for (id in listOf("forged", "unsaid", "other", "lower")) assertEquals(null to null, pictures(id), id)
+        // A logo comes before the one from the web, still after the photo.
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
+        val logo = SenderPictures.hash(svg)
+        store.savePicture(PictureNode("$ada|example.com", ada, "example.com", logo, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
+        assertEquals(hash to logo, pictures("real"))
+        assertEquals(null to logo, pictures("uma"))
+        // Lookups off: logos and the web's go, the photo stays, and is still served.
+        assertEquals(false, call("PUT", "/api/preferences", """{"pictureLookups":false}""").second["pictureLookups"].asBoolean())
+        assertEquals(hash to null, pictures("real"))
+        assertEquals(null to null, pictures("uma"))
+        assertEquals(200, raw("/api/pictures/$hash").statusCode())
+        assertEquals(404, raw("/api/pictures/${web["real"]}").statusCode())
+    }
+
+    @Test
+    fun `mail stored with a pass but its From not read strictly gets neither photo nor logo until it is read again (#551)`() {
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
+        val logo = SenderPictures.hash(svg)
+        store.savePicture(PictureNode("$ada|example.com", ada, "example.com", logo, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
+        fun read(how: String?) = store.execForTest("MATCH (m:Message {id: \$id}) SET m.senderRead = \$how", mapOf("id" to Ids.message(ada, "real"), "how" to how))
+        // The mark from before #546: a pass, but From read the old way.
+        read(null)
+        assertEquals(null to null, messages().getValue("real").let { it.text("photo") to it.text("picture") })
+        read("strictly")
+        assertEquals(hash to logo, messages().getValue("real").let { it.text("photo") to it.text("picture") })
     }
 
     @Test
