@@ -1200,11 +1200,11 @@ class ApiOrganisedTest {
             sent.clear()
             return id
         }
-        // Bo, off it, is sent the whole: the cancellation of that date is above it, not below.
+        // Bo, off it, is sent the whole: the cancellation of that date is above it (#631).
         val one = off(1, sushila, "bo@")
         assertEquals(200, change("alonestale-00001-4", one, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9")).first)
         assertEquals(listOf("$sushila, bo@example.net" to "REQUEST", "bo@example.net" to "CANCEL"), mails().map { it.first to it.second })
-        assertTrue(rid in events(sent.last().second.calendar!!).single() && "SEQUENCE:2" in events(sent.last().second.calendar!!).single(), sent.last().second.calendar)
+        assertTrue(rid in events(sent.last().second.calendar!!).single() && "SEQUENCE:3" in events(sent.last().second.calendar!!).single(), sent.last().second.calendar)
         // Bo off all of it: the one cancellation says so.
         val two = off(2, sushila, "bo@")
         assertEquals(200, change("alonestale-00002-4", two, 1, sushila, weekly).first)
@@ -1538,6 +1538,33 @@ class ApiOrganisedTest {
         assertEquals(off, said())
         assertEquals(200, cancelDate("alonetwice-0000-6", OrganisedEventNode.idOf(acct, "alonetwice-0000-3@example.org"), 0, "2027-03-02").first)
         assertEquals(true to null, said())
+    }
+
+    @Test
+    fun `off one date, sent the whole and then told of that date - above the whole, the next change above both, for everyone (#631)`() {
+        fun sequences() = sent.map { (_, m) -> m.to.replace("\"", "") to events(m.calendar!!).map { e -> e.single { it.startsWith("SEQUENCE:") }.substringAfter(":").toInt() }.max() }
+        val id = weeklyEvent("abovewhole-000-1")
+        assertEquals(200, guestsOn("abovewhole-000-2", id, 0, "2027-01-26", "$sushila, cy@example.net").first)
+        sent.clear()
+        // A new invitation from the date before: nothing has been sent of it yet.
+        assertEquals(200, changeFrom("abovewhole-000-3", id, 1, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        assertEquals(listOf("$sushila, bo@example.net" to 0, "cy@example.net" to 0, "bo@example.net" to 1), sequences().takeLast(3))
+        val off = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+        assertEquals(false to "You took bo@example.net off this date.", banner(off)!!.let { it["cancelled"] to it["why"] })
+        val new = OrganisedEventNode.idOf(acct, "abovewhole-000-3@example.org")
+        sent.clear()
+        // Above what Bo has: a change that may have gone counts the same.
+        lose = { true }
+        assertEquals(502, change("abovewhole-000-4", new, 0, "$sushila, bo@example.net", weeklyFrom("2027-01-19").replace("Room 4", "Room 8")).first)
+        lose = { false }
+        assertEquals(200, change("abovewhole-000-5", new, 0, "$sushila, bo@example.net", weeklyFrom("2027-01-19").replace("Room 4", "Room 9")).first)
+        assertEquals("$sushila, bo@example.net" to 4, sequences().last { it.first == "$sushila, bo@example.net" })
+        assertEquals(false to "You took bo@example.net off this date.", banner(off)!!.let { it["cancelled"] to it["why"] })
+        // One date's own change tells nobody else: it takes the next number, and so does the one after it.
+        val at = store.organisedEvent(new)!!.sequence
+        assertEquals(200, guestsOn("abovewhole-000-6", new, at, "2027-02-02", "$sushila, bo@example.net, cy@example.net").first)
+        assertEquals(200, guestsOn("abovewhole-000-7", new, store.organisedEvent(new)!!.sequence, "2027-02-02", sushila).first)
+        assertEquals(1, store.organisedEvent(new)!!.sequence - sent.first { it.second.to == "cy@example.net" }.second.let { m -> events(m.calendar!!).single().single { it.startsWith("SEQUENCE:") }.substringAfter(":").toLong() })
     }
 
     @Test
