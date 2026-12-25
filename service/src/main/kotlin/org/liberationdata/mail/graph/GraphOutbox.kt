@@ -3,8 +3,6 @@ package org.liberationdata.mail.graph
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import jakarta.mail.Multipart
-import jakarta.mail.Session
-import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.GmailMessage
@@ -31,10 +29,8 @@ import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.SyncProblem
-import java.io.ByteArrayInputStream
 import java.time.Duration
 import java.time.Instant
-import java.util.Properties
 
 /*
  * Sending from a Microsoft account (#217): `POST /me/sendMail` with the message as MIME, or with Bcc as its fields.
@@ -154,7 +150,7 @@ class GraphOutbox(
      * Its files' bytes are [mime]'s, read as they were attached.
      */
     private fun asFields(mime: ByteArray, m: OutgoingMessage): ByteArray {
-        val read = MimeMessage(AS_WRITTEN, ByteArrayInputStream(mime))
+        val read = GraphFields.read(mime)
         val fields = GraphFields.of(read)
         // Everyone as they were typed, or it doesn't go: one left out, or changed as it was read back, would go unseen.
         val people = json.valueToTree<JsonNode>(fields)
@@ -255,12 +251,6 @@ class GraphOutbox(
         const val NOT_AS_TYPED = "One of the addresses has a character Mail can't give to Outlook, so nothing was sent. Type the addresses in To, Cc and Bcc again, or send it from Outlook."
 
         private val json = jacksonObjectMapper()
-
-        /** Reads a message's addresses as Mail wrote them: in UTF-8, and any that Mail takes (`a..b@example.com`), not only RFC 5322's. */
-        private val AS_WRITTEN = Session.getInstance(Properties().apply {
-            put("mail.mime.allowutf8", "true")
-            put("mail.mime.address.strict", "false")
-        })
 
         /** About how much of files fits [MIME_LIMIT] (its text and headers aside). */
         val FILES_LIMIT: Long = WrittenMail.filesWithin(MIME_LIMIT)

@@ -3,15 +3,27 @@ package org.liberationdata.mail.graph
 import jakarta.mail.Message
 import jakarta.mail.Multipart
 import jakarta.mail.Part
+import jakarta.mail.Session
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.gmail.Headers
+import java.io.ByteArrayInputStream
+import java.util.Properties
 
 /** A message Mail wrote, as the fields of Graph's message resource: for a draft's copy ([GraphDrafts]) and one sent with Bcc ([GraphOutbox]). */
 internal object GraphFields {
     /** PidTagInReplyToId and PidTagInternetReferences, as Graph names a MAPI string property. */
     private const val IN_REPLY_TO = "String 0x1042"
     private const val REFERENCES = "String 0x1039"
+
+    /** Reads a message's addresses as Mail wrote them: in UTF-8, and any that Mail takes (`a..b@example.com`), not only RFC 5322's. */
+    private val AS_WRITTEN = Session.getInstance(Properties().apply {
+        put("mail.mime.allowutf8", "true")
+        put("mail.mime.address.strict", "false")
+    })
+
+    /** [written], a message Mail wrote, read back for [of]. */
+    fun read(written: ByteArray) = MimeMessage(AS_WRITTEN, ByteArrayInputStream(written))
 
     /** [mime]'s subject, HTML body, To, Cc, Bcc, and a reply's threading; not its files. */
     fun of(mime: MimeMessage): Map<String, Any?> {

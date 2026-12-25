@@ -989,7 +989,7 @@ class Accounts(
         val newMail = NewMail(store.changes, ::ownAddresses)
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
-        val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
+        val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }

@@ -13,7 +13,7 @@ import java.util.Locale
  * A message's MIME tree as Jakarta Mail gives it, walked into what Mime.walk gives for Gmail: the text and HTML of
  * the body, and every file with its name, type and size. The rules for which part is which are Mime.kt's.
  *
- * Shared by IMAP (ImapContent) and Microsoft Graph (GraphContent, from the message's MIME). On an IMAP message the
+ * Shared by IMAP (ImapContent) and Microsoft Graph (GraphContent, where it reads the message's MIME). On an IMAP message the
  * tree is the server's BODYSTRUCTURE, and each part's data is fetched only when it is read:
  * the text parts are read here, the files are left on the server until they are wanted (the 14-day preload, or when
  * opened) and then fetched by their part ([download]). Part ids are Gmail's shape: "" for a message of one part,

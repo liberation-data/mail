@@ -133,6 +133,25 @@ class MicrosoftAccountsTest {
     }
 
     @Test
+    fun `a message with large pictures in its words has each once, its HTML fetched again (#240)`() {
+        val pictures = (0..3).joinToString("") { "--b\r\nContent-Type: image/png; name=\"p$it.png\"\r\nContent-ID: <p$it@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n${java.util.Base64.getMimeEncoder().encodeToString(ByteArray(80_000))}\r\n" }
+        val html = (0..3).joinToString("") { "<img src=\"cid:p$it@x\">" }
+        val mime = "Subject: Plans\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n$html\r\n$pictures--b--\r\n"
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Plans", Instant.parse("2026-12-01T00:00:00Z"), mime = mime.toByteArray(), hasAttachments = true))
+        val accounts = accounts()
+        signIn(accounts)
+        val id = Ids.account(ms.email, "microsoft")
+        val m1 = Ids.message(id, "m1")
+        fun parts() = store.attachmentsOf(listOf(m1))[m1].orEmpty().map { it.partId }
+        eventually("its body") { store.messages(listOf(m1)).singleOrNull()?.bodyFetched == true }
+        assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), parts())
+        store.forgetHtml(listOf(m1))
+        accounts.run(id)!!.content.bodiesNow(listOf(m1))
+        assertEquals(true, store.messages(listOf(m1)).single().bodyFetched)
+        assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), parts())
+    }
+
+    @Test
     fun `signing out forgets the sign-in and the mail here, and says Microsoft still lists Mail's access`() {
         ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Hello", Instant.parse("2026-12-01T00:00:00Z")))
         val accounts = accounts()

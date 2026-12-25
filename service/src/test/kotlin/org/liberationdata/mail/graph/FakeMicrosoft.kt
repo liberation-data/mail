@@ -44,6 +44,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val headers: List<Pair<String, String>> = emptyList(),
         /** `singleValueExtendedProperties` given when it was made or changed, by id. */
         val extended: MutableMap<String, String> = mutableMapOf(),
+        /** A meeting request: Graph calls it an eventMessageRequest. */
+        val meeting: Boolean = false,
     )
 
     /** What sendMail was given as fields: each message's JSON. */
@@ -280,19 +282,68 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
                 val select = q["\$select"]?.split(',')?.toSet()
-                val read = fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } }
+                val read = fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } }.toMutableMap()
+                if (select != null && "body" in select) {
+                    val c = org.liberationdata.mail.gmail.MimeParts.walk(mimeOf(m))
+                    // Graph takes scripts out of it unless told not to.
+                    val whole = "outlook.allow-unsafe-html" in ex.requestHeaders.getFirst("Prefer").orEmpty()
+                    read["body"] = mapOf("contentType" to if (c.html != null) "html" else "text", "content" to (c.html?.let { if (whole) it else it.replace(Regex("<script.*?</script>"), "") } ?: c.text.orEmpty()))
+                    if (m.meeting) read["@odata.type"] = "#microsoft.graph.eventMessageRequest"
+                }
                 afterRead(m.id)
                 send(ex, 200, read)
             } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
+                served.addAndGet((m.mime?.size ?: 0).toLong())
                 val bytes = m.mime ?: "Subject: ${m.subject}\r\nFrom: ${m.from}\r\nContent-Type: text/plain\r\n\r\nHello from ${m.subject}\r\n".toByteArray()
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            parts.size == 4 && parts[1] == "messages" && parts[3] == "attachments" -> {
+                val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
+                if (refuseAttachments != 0) return send(ex, refuseAttachments, error("RequestBroker--ParseUri"))
+                val select = q["\$select"].orEmpty().split(',').map { it.substringAfterLast('/') }.toSet()
+                val all = attached(m)
+                val from = q["\$skip"]?.toInt() ?: 0
+                send(ex, 200, buildMap {
+                    put("value", all.drop(from).take(attachmentPage).map { a -> a.filterKeys { it in select || it == "@odata.type" } })
+                    if (all.size > from + attachmentPage) put("@odata.nextLink", "$base/me/messages/${m.id}/attachments?${ex.requestURI.rawQuery.substringBefore("&\$skip")}&\$skip=${from + attachmentPage}")
+                })
+            }
+            parts.size == 6 && parts[1] == "messages" && parts[3] == "attachments" && parts[5] == "\$value" -> {
+                if (refuseFiles != 0) return send(ex, refuseFiles, error("ErrorAccessDenied"))
+                val part = messages[parts[2]]?.let { m -> attached(m).firstOrNull { it["id"] == parts[4] }?.let { org.liberationdata.mail.gmail.MimeParts.find(mimeOf(m), parts[4].removePrefix("att/")) } }
+                    ?: return send(ex, 404, error("ErrorItemNotFound"))
+                val bytes = org.liberationdata.mail.gmail.MimeParts.bytes(part)
+                served.addAndGet(bytes.size.toLong())
                 ex.sendResponseHeaders(200, bytes.size.toLong())
                 ex.responseBody.use { it.write(bytes) }
             }
             else -> send(ex, 404, error("ErrorInvalidUrl"))
         }
     }
+
+    /** The status the list of a message's attachments is refused with; 0: it isn't. */
+    @Volatile var refuseAttachments = 0
+    /** The status a file asked for by its id is refused with; 0: it isn't. */
+    @Volatile var refuseFiles = 0
+    @Volatile var attachmentPage = 10
+    /** Bytes given of messages' MIME and of files. */
+    val served = java.util.concurrent.atomic.AtomicLong()
+
+    private fun mimeOf(m: Msg) = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), (m.mime ?: ByteArray(0)).inputStream())
+
+    /** What is attached to [m], from its MIME, as Graph lists it: a calendar part of its body isn't there; its id has a slash in it. */
+    private fun attached(m: Msg): List<Map<String, Any?>> = if (m.mime == null) emptyList() else org.liberationdata.mail.gmail.MimeParts.walk(mimeOf(m)).attachments
+        .filter { it.mimeType != "text/calendar" || it.name != "invite.ics" }.map { a ->
+            mapOf(
+                "@odata.type" to if (a.mimeType == "message/rfc822") "#microsoft.graph.itemAttachment" else "#microsoft.graph.fileAttachment",
+                "id" to "att/${a.partId}", "name" to a.name, "contentType" to a.mimeType, "size" to a.size, "isInline" to (a.contentId != null), "contentId" to a.contentId.takeIf { !hideContentIds },
+            )
+        }
+    /** Files are listed without their Content-ID. */
+    @Volatile var hideContentIds = false
 
     private fun delta(ex: HttpExchange, folder: String, q: Map<String, String>) {
         val pageSize = Regex("odata.maxpagesize=(\\d+)").find(ex.requestHeaders.getFirst("Prefer").orEmpty())?.groupValues?.get(1)?.toInt() ?: 10
