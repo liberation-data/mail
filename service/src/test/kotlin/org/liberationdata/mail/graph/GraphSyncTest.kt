@@ -601,6 +601,9 @@ class GraphSyncTest {
             assertEquals(status, assertFailsWith<GraphException> { quick.fetch(m1) { false } }.status)
         }
         assertEquals(before, ms.requests.count { it.endsWith("m1/\$value") })
+        // Failing at the list alone, it is read whole.
+        ms.refuseAttachments = 500
+        assertEquals("a.pdf", quick.fetch(m1) { false }!!.attachments.single().name)
     }
 
     @Test
