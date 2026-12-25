@@ -475,9 +475,9 @@ function MailMenuBar() {
       id: 'window',
       label: 'Window',
       items: () => [
-        // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
         // File's, while there is no File menu.
         ...(bare ? [closeItem] : []),
+        // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
         ...(nativeWindow && isMainWindow(front ?? '')
           ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [

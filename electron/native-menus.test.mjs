@@ -222,6 +222,20 @@ describe('the menu bar on each platform (#29: one Edit, one View)', () => {
  * only what the page leaves unhandled (render_widget_host_view_cocoa.mm performKeyEquivalent:, then
  * electron_api_web_contents_mac.mm PlatformHandleKeyboardEvent): a key the field doesn't take reaches the bar.
  */
+it('in first run, with only the page’s app menu and Window, keeps the system’s Edit and View, and ⌘W in Window (#564)', () => {
+  const item = (label, shortcut) => ({ type: 'item', id: label, label, enabled: true, ...(shortcut ? { shortcut } : {}) })
+  const menus = mailMenus(false).filter(m => ['app', 'window'].includes(m.id)).map(m => (m.id === 'window' ? { ...m, items: [item('Close window', 'mod+w'), ...m.items] } : m))
+  for (const inTextField of [false, true]) {
+    const bar = menuTemplate({ platform: 'darwin', name: 'Liberation Mail', menus, items: list => pageItems(list, () => {}), showLog: () => {}, inTextField })
+    expect(bar.map(m => m.label)).toEqual(['Liberation Mail', 'Edit', 'View', 'Window'])
+    const names = label => bar.find(m => m.label === label).submenu.map(i => i.role ?? i.label ?? '|')
+    expect(names('Edit')).toEqual(['undo', 'redo', '|', 'cut', 'copy', 'paste', 'pasteAndMatchStyle', 'delete', 'selectAll'])
+    expect(names('View')).toEqual(['toggleDevTools', '|', 'togglefullscreen'])
+    expect(names('Window')).toEqual(['minimize', 'zoom', 'Close window', 'Arrange', '|', 'Liberation Mail', '|', 'front', '|', 'window'])
+    expect(bar.at(-1).submenu.find(i => i.label === 'Close window')).toMatchObject({ accelerator: 'CmdOrCtrl+W' })
+  }
+})
+
 describe('the menu bar while typing in a text field', () => {
   const bar = (menus, inTextField = true) => menuTemplate({ platform: 'darwin', name: 'Liberation Mail', menus, items: list => pageItems(list, () => {}), showLog: () => {}, inTextField })
   const all = b => b.flatMap(m => m.submenu.map(item => ({ menu: m.label, item })))
