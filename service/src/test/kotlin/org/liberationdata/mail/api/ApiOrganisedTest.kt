@@ -602,6 +602,40 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `an answer for one date of an event in a zone whose name has no slash, the zone's rules left out, or no zone named (#586)`() {
+        val sendId = "slashless-date-1"
+        assertEquals(200, invite(sendId, event = weekly.replace("Australia/Sydney", "CET")).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val bo = "bo@example.net"
+        message("r1", 2_000_000_100_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=CET:20270105T080000"))
+        message("r2", 2_000_000_200_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270112T080000"))
+        message("r3", 2_000_000_300_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270119T070000Z"))
+        waitFor { dates(copy).last().any { it.second == "accepted" } }
+        assertEquals(listOf("2027-01-05T07:00:00Z" to "declined", "2027-01-12T07:00:00Z" to "tentative", "2027-01-19T07:00:00Z" to "accepted"), dates(copy).last())
+    }
+
+    @Test
+    fun `an answer for one date that names no zone is for the event's own, wherever the computer is (#586)`() {
+        /** The date kept of an answer to [event] with [id], counted in New York; [kept], its calendar as it is kept. */
+        fun date(n: Int, event: NewEvent, id: String, kept: (String) -> String = { it }): String? {
+            val organised = Organised(store, { null }, here = { ZoneId.of("America/New_York") })
+            val plan = organised.plan(SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = "zoneless-0000$n-1"), event.copy(repeat = Repeat("weekly")), acct, null, emptySet())
+            store.saveOrganisedEvent(plan.event.copy(calendar = kept(plan.event.calendar)))
+            val m = message("z$n", 2_000_000_100_000L + n, "bo@example.net", dated(plan.event.uid, "bo@example.net", "DECLINED", id), tell = false)
+            organised.count(store.messages(listOf(m)).single(), store.attachmentsOf(listOf(m))[m].orEmpty()) { files.file(it.localPath!!) }
+            return organised.guests(store.organisedEvent(plan.event.id)!!).single().dates.singleOrNull()?.date
+        }
+        val at = NewEvent("Planning", "2026-12-22", "08:00", "09:00", zone = "UTC")
+        assertEquals("2027-01-05T08:00:00Z", date(1, at, "RECURRENCE-ID:20270105T080000"))
+        assertEquals("2027-01-05T07:00:00Z", date(2, at.copy(zone = "CET"), "RECURRENCE-ID:20270105T080000"))
+        assertEquals("2027-01-04T21:00:00Z", date(3, at.copy(zone = "Australia/Sydney"), "RECURRENCE-ID:20270105T080000"))
+        assertEquals("2027-01-05", date(4, NewEvent("Planning", "2026-12-22", allDay = true), "RECURRENCE-ID:20270105T000000"))
+        // One that repeats in a way Mail can't say: its zone is known all the same.
+        assertEquals("2027-01-04T21:00:00Z", date(5, at.copy(zone = "Australia/Sydney"), "RECURRENCE-ID:20270105T080000") { it.replace("FREQ=WEEKLY", "FREQ=WEEKLY;INTERVAL=2") })
+    }
+
+    @Test
     fun `an answer for one date of a repeating event counts for that date only, until all of it is answered (#242)`() {
         val sendId = "dates-00000000-1"
         assertEquals(200, invite(sendId, event = weekly).first)

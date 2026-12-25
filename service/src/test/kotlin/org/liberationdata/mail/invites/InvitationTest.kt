@@ -161,6 +161,16 @@ class InvitationTest {
     }
 
     @Test
+    fun `a zone whose name has no slash is Java's own, unless the file says its rules (#586)`() {
+        val bare = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u1\r\nDTSTART;TZID=CET:20260715T140000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        assertEquals(Instant.parse("2026-07-15T12:00:00Z"), read(bare)?.start?.instant)
+        assertEquals(Instant.parse("2026-07-15T18:00:00Z"), read(bare.replace("=CET", "=EST5EDT"))?.start?.instant)
+        // One with rules of its own, whatever its name is elsewhere: an hour ahead, summer too. Rules Mail can't read: not guessed at.
+        assertEquals(Instant.parse("2026-07-15T13:00:00Z"), read(atZone("CET"))?.start?.instant)
+        assertNull(read(atZone("CET", "RRULE:FREQ=DAILY\r\n")))
+    }
+
+    @Test
     fun `what isn't an invitation Mail can read is none`() {
         fun event(method: String, lines: String) = "BEGIN:VCALENDAR\r\n${method}BEGIN:VEVENT\r\nUID:u1\r\n$lines\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         val start = "DTSTART:20261222T080000Z"

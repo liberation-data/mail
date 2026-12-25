@@ -97,7 +97,7 @@ data class Planned(
         /** As above, of one read already. */
         fun of(i: Invitation): Planned? {
             val organizer = i.organizerParty ?: return null
-            // Mail wrote the TZID, a zone Java knows; [Invitation] names none for one with no slash in it (EST5EDT, CET).
+            // Mail wrote the TZID, a zone Java knows; [Invitation] goes by the rules beside one with no slash in it (EST5EDT, CET), and names none.
             val zone = i.start.zone ?: i.start.tzid?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
             val first = i.start.date ?: i.start.local?.toLocalDate() ?: i.start.instant!!.atZone(zone).toLocalDate()
             // One Mail can't say as it is: never read as a single meeting.
