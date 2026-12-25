@@ -319,15 +319,41 @@ class ImapOutbox(
      * only [ASIDE], and not once [stop] says so: with files it can take minutes, and new mail doesn't wait for it.
      */
     fun fileWaiting(stop: () -> Boolean) {
-        if (filingWaiting?.isAlive == true) return
-        val waiting = runCatching { outcomes.toFile(account) }.getOrDefault(emptyList()).filter(::due)
-        if (waiting.isEmpty() || stop()) return
-        val work = Thread({ for (sent in waiting) if (stop()) break else fileNow(sent) }, "sent copies $email").apply { isDaemon = true }
-        filingWaiting = work
-        work.start()
+        val work = startWaiting(stop, ::due) ?: return
         val until = System.nanoTime() + ASIDE.toNanos()
         while (work.isAlive && !stop() && System.nanoTime() < until) work.join(50)
     }
+
+    /** A thread making the copies left unmade that are [due], or null: none is, or one is at it already. */
+    @Synchronized
+    private fun startWaiting(stop: () -> Boolean, due: (SendNode) -> Boolean): Thread? {
+        if (filingWaiting?.isAlive == true) return null
+        val waiting = runCatching { outcomes.toFile(account) }.getOrDefault(emptyList()).filter(due)
+        if (waiting.isEmpty() || stop()) return null
+        return Thread({ for (sent in waiting) if (stop()) break else fileNow(sent) }, "sent copies $email").apply { isDaemon = true }.also {
+            filingWaiting = it
+            it.start()
+        }
+    }
+
+    /**
+     * Before signing out, which forgets them (#571): every copy left unmade is made now, whenever it was last tried, and those
+     * on their way waited for, [millis] at most. What is left after is [OnceOutbox.Outcomes.notFiled]'s. Never throws.
+     */
+    fun fileBefore(millis: Long) {
+        val until = System.nanoTime() + millis * 1_000_000
+        var tried = false
+        while (System.nanoTime() < until && !connection.ended) {
+            if (!busy()) {
+                if (tried || startWaiting({ connection.ended }) { true } == null) return
+                tried = true
+            }
+            Thread.sleep(20)
+        }
+    }
+
+    /** Whether a copy is on its way to Sent, or the next of several about to be. */
+    private fun busy() = outcomes.isFiling(account) || filingWaiting?.isAlive == true
 
     /**
      * Waits, [millis] at most, for the copies on their way to Sent, before [ImapConnection.end]: cut off between looking
@@ -335,7 +361,7 @@ class ImapOutbox(
      */
     fun finish(millis: Long) {
         val until = System.nanoTime() + millis * 1_000_000
-        while (outcomes.isFiling(account) && System.nanoTime() < until) Thread.sleep(20)
+        while (busy() && System.nanoTime() < until) Thread.sleep(20)
     }
 
     private fun fileNow(sent: SendNode) {

@@ -506,9 +506,12 @@ class OnceOutbox(
         }
 
         /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
-        fun toFile(account: String): List<SendNode> {
+        fun toFile(account: String): List<SendNode> = notFiled(account).filter { it.id !in filing }
+
+        /** The messages from [account] that went and whose copy isn't in Sent yet, one being made counted. */
+        fun notFiled(account: String): List<SendNode> {
             store?.writeUnwritten()
-            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account }
         }
 
         internal fun prune(before: Long) {

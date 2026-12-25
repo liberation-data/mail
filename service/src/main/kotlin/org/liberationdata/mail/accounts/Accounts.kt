@@ -169,6 +169,8 @@ class AccountRun(
     private val log: (String) -> Unit,
     /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made. */
     private val finish: (millis: Long) -> Unit = {},
+    /** Before signing out: an IMAP account's copies in Sent left unmade are made, [millis] at most ([ImapOutbox.fileBefore]). */
+    internal val fileCopies: (millis: Long) -> Unit = {},
     /** Run then: its connection closed, for good. */
     private val onStop: () -> Unit = {},
     /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
@@ -967,7 +969,7 @@ class Accounts(
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log))
         replaceWork(entry, run)
     }
 
@@ -1635,6 +1637,17 @@ class Accounts(
         // Changed or sent there since, the server's may not say what the one here does.
         val left = (not + copied.filter { seen[it] != CopyState.SAME } + unsaved).toSet()
         return DraftsLeft(left.size, left.count { seen[it] == CopyState.SENT || store.draft(it)?.sentAs != null })
+    }
+
+    /**
+     * Before signing out of [id]: the copies in its Sent that Mail still has to make (an IMAP account's: its server away as the
+     * message went, say) are made now, [copyDraftsWithin] at most, and how many still aren't, which signing out would lose
+     * for good (#571): the messages went, but Sent wouldn't have them. Null: no such account.
+     */
+    fun copiesNotInSent(id: String): Int? {
+        if (id !in ids()) return null
+        runs[id]?.fileCopies?.invoke(copyDraftsWithin.toMillis())
+        return outcomes.notFiled(id).size
     }
 
     /**
