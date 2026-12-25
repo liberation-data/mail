@@ -33,7 +33,7 @@ import java.util.UUID
  * as they arrive ([countReplies], [GuestReplies]), changes or cancels it ([plan], [cancel], #241), and makes the organiser's own copy for their calendar app ([publish]).
  */
 
-/** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name). */
+/** A meeting as New invitation gives it. Times are wall times in [zone] (the person's own, an IANA name, or an offset where their computer's zone is one). */
 data class NewEvent(
     val summary: String,
     /** The first day, `2026-12-22`. */
@@ -531,8 +531,8 @@ class Organised(
     private fun planned(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Planned {
         val email = Ids.emailOf(account)
         val summary = e.summary.replace(Regex("\\s+"), " ").trim().take(MAX_SUMMARY).ifEmpty { throw SendRefusedException("Add what the meeting is, so nothing was sent.") }
-        // By any name Java has, with a slash or not (CET, EST5EDT): an event's own zone comes back from the page by its name (#577).
-        val zone = e.zone?.trim()?.takeIf { it in ZoneId.getAvailableZoneIds() }?.let(ZoneId::of) ?: here()
+        // By any name Java has, with a slash or not (CET, EST5EDT), or an offset (GMT+10:00): an event's own zone comes back from the page by its name (#577, #585).
+        val zone = e.zone?.trim()?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: here()
         val first = day(e.date) ?: throw SendRefusedException("Choose the meeting’s date, so nothing was sent.")
         val last = e.endDate?.takeIf { it.isNotBlank() }?.let { day(it) ?: throw SendRefusedException("Choose the meeting’s last day, so nothing was sent.") } ?: first
         val (start, end) = if (e.allDay) null to null else {

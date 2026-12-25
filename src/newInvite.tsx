@@ -159,8 +159,19 @@ export function formProblems(f: InviteForm, own: readonly string[] = []): { read
   return out
 }
 
+/**
+ * This computer's zone by its name. Set to a bare offset (`TZ=GMT+10`) it is `+10:00`, the sign the wrong way round:
+ * `UTC-10:00`, then; or (`TZ=AEST-10`) it has none, and the service's is right. Never by this page's own clock, which in
+ * Mail's window runs at +10:00 for the first, and at UTC for the second (#585).
+ */
+export function ownZone(): string | undefined {
+  const name: string | undefined = Intl.DateTimeFormat().resolvedOptions().timeZone
+  if (!name || name === 'Etc/Unknown') return undefined
+  return /^[+-]/.test(name) ? `UTC${name.startsWith('+') ? '-' : '+'}${name.slice(1)}` : name
+}
+
 /** The meeting as the service takes it ([NewEvent]), in [zone], the person's own. */
-export function eventOf(f: InviteForm, zone: string = Intl.DateTimeFormat().resolvedOptions().timeZone): NewEvent {
+export function eventOf(f: InviteForm, zone: string | undefined = ownZone()): NewEvent {
   const first = dayFrom(f.date)
   return {
     summary: f.summary.trim(),
@@ -304,7 +315,7 @@ export function NewInvitation() {
   const fromFixed = Boolean(restored?.maybe)
   // Its times are in the zone they were set in: one kept since before Mail stopped may be edited in another (#512).
   const zone = change?.event.zone ?? restored?.message.event?.zone
-  const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
+  const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const first = dayFrom(form.date)
   const notKept = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? notKeptWords(change.own) : null

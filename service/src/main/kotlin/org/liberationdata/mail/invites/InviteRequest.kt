@@ -166,7 +166,7 @@ object InviteRequest {
         fun start(name: String, d: Planned) = when {
             d.allDay -> "$name;VALUE=DATE:${DATE.format(d.startDate)}"
             utc -> "$name:${STAMP.format(d.start!!.toInstant(ZoneOffset.UTC))}"
-            else -> "$name;TZID=${d.zone.id}:${LOCAL.format(d.start)}"
+            else -> "$name;TZID=${Zones.tzid(d.zone)}:${LOCAL.format(d.start)}"
         }
         add("BEGIN:VEVENT")
         add("UID:${p.uid}")
@@ -270,7 +270,7 @@ object InviteRequest {
 
 /**
  * A VTIMEZONE (RFC 5545 §3.6.5) made from Java's zone rules: the IANA name as TZID and X-LIC-LOCATION (as Google writes
- * it), standard and daylight time each a yearly rule from 1970, the shape Google's, Apple's and Outlook's have. A zone
+ * it; a bare offset is named by [tzid], with no X-LIC-LOCATION), standard and daylight time each a yearly rule from 1970, the shape Google's, Apple's and Outlook's have. A zone
  * whose rules a yearly RRULE can't say (none for the years ahead, a change at 24:00) gets instead each change from the
  * year before the event to two after it, or after a repeating one's last (#242); one with no changes, one STANDARD. What is made is read back with Mail's own
  * reader ([Invitation.offsetAt]) an hour each side of every change in those years, and the plain changes are written
@@ -283,6 +283,12 @@ object Zones {
         java.time.DayOfWeek.THURSDAY to "TH", java.time.DayOfWeek.FRIDAY to "FR", java.time.DayOfWeek.SATURDAY to "SA",
         java.time.DayOfWeek.SUNDAY to "SU",
     )
+
+    /**
+     * [zone]'s name as a TZID: its own, but for a bare offset's colon (`GMT+10:00`, where a computer's zone is set so), which
+     * would end the property's name there (#585). `GMT+1000` is the same zone to Java.
+     */
+    fun tzid(zone: ZoneId): String = zone.id.replace(":", "")
 
     /** "AEDT" at [at], as TZNAME has it; "UTC+0530" when Java knows no name. */
     fun shortName(zone: ZoneId, at: Instant): String = name(zone, zone.rules.isDaylightSavings(at))
@@ -354,8 +360,8 @@ object Zones {
     /** Each of [changes] an observance of its own, after one for the offset before the first. */
     private fun plain(zone: ZoneId, rules: ZoneRules, around: Instant, changes: List<ZoneOffsetTransition>): List<String> = buildList {
         add("BEGIN:VTIMEZONE")
-        add("TZID:${zone.id}")
-        add("X-LIC-LOCATION:${zone.id}")
+        add("TZID:${tzid(zone)}")
+        if (zone.id in ZoneId.getAvailableZoneIds()) add("X-LIC-LOCATION:${zone.id}")
         val first = changes.firstOrNull()
         val offsetFirst = first?.offsetBefore ?: rules.getOffset(around)
         val daylightFirst = rules.isDaylightSavings(first?.instant?.minusSeconds(1) ?: around)

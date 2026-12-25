@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
 import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
-import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
+import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, ownZone, startingForm, tooManyWords } from './newInvite'
 import { setOwnAddresses, THREADS } from './data'
 import type { Message } from './data'
 import { drafts } from './drafts'
@@ -743,4 +743,32 @@ it('Cancel event on the made-up invitation (#241): held while it waits, and once
     vi.useRealTimers()
     cleanup()
   }
+})
+
+describe("the computer's own zone (#585)", () => {
+  const was = process.env.TZ
+  afterEach(() => {
+    vi.restoreAllMocks()
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  })
+
+  it('is its name; a bare offset, with its sign put right; none, for the service to say, where it has no name', () => {
+    const at = (tz: string) => {
+      process.env.TZ = tz
+      return eventOf({ ...startingForm(), summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00' }).zone
+    }
+    expect(at('Australia/Sydney')).toBe('Australia/Sydney')
+    expect(at('UTC')).toBe('UTC')
+    // POSIX: ten hours behind UTC, whatever it looks like.
+    expect(at('GMT+10')).toBe('UTC-10:00')
+    expect(at('GMT-10')).toBe('UTC+10:00')
+    // Never by the page's clock: in Mail's window it runs at UTC for these, and the wrong way round for those above.
+    const clock = vi.spyOn(Date.prototype, 'getTimezoneOffset')
+    expect(at('AEST-10')).toBeUndefined()
+    expect(at('UTC-3')).toBeUndefined()
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ timeZone: 'Etc/Unknown' } as Intl.ResolvedDateTimeFormatOptions)
+    expect(ownZone()).toBeUndefined()
+    expect(clock).not.toHaveBeenCalled()
+  })
 })

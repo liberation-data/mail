@@ -42,6 +42,7 @@ import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Base64
 import java.util.Collections
@@ -1396,10 +1397,59 @@ class ApiOrganisedTest {
         assertTrue("RECURRENCE-ID;TZID=CET:20261229T080000" in events(all.send.calendar!!)[1], all.send.calendar)
         assertEquals(0, all.event.askedAt)
         // No zone at all, or a name that is none: the computer's.
-        for (zone in listOf(null, "Nowhere", "+10:00")) {
+        for (zone in listOf(null, "Nowhere")) {
             val here = moved.plan(send("slashless-1000${zone?.length ?: 0}-1"), weekly.copy(zone = zone), acct, null, emptySet())
             assertEquals("DTSTART;TZID=Australia/Sydney:20261222T080000", start(here), zone)
         }
+    }
+
+    @Test
+    fun `made on a computer whose zone is a bare offset, changed on one in another - read by any calendar, at the times it had (#585)`() {
+        fun at(here: String) = Organised(store, { null }, here = { ZoneId.of(here) })
+        fun send(id: String, change: EventVersion? = null) = SendRequest(to = "bo@example.net", subject = "", text = "", html = "", sendId = id, change = change)
+        for ((n, zone) in listOf("GMT+10:00", "GMT-05:30", "+05:30", "UTC-10:00").withIndex()) {
+            val weekly = NewEvent("Planning", "2026-12-22", "08:00", "09:00", repeat = Repeat("weekly"))
+            val first = at(zone).plan(send("offset-000000$n-1"), weekly, acct, null, emptySet())
+            at(zone).begin(first)
+            at(zone).keep(first)
+            val calendar = first.send.calendar!!
+            val start = LocalDateTime.of(2026, 12, 22, 8, 0).atZone(ZoneId.of(zone)).toInstant()
+            assertEquals(start, Invitation.read(calendar.toByteArray(), ZoneId.of("UTC"))?.start?.instant, calendar)
+            // One colon, before the value: a zone's name with another would need quotes.
+            assertEquals(listOf(1, 1), events(calendar).single().filter { it.startsWith("DT") }.map { l -> l.count { it == ':' } }, calendar)
+            // No place's name, for a calendar to look up.
+            assertTrue("X-LIC-LOCATION" !in calendar, calendar)
+            // As the page has it to change, and gives it back.
+            val moved = at("Australia/Sydney")
+            val had = assertNotNull(moved.event(store.organisedEvent(first.event.id)!!), zone)
+            assertEquals(Triple("08:00", "09:00", zone), Triple(had.start, had.end, had.zone))
+            val changed = moved.plan(send("offset-000000$n-2", EventVersion(first.event.id, 0)), had.copy(location = "Room 9"), acct, null, emptySet())
+            assertEquals(start, Invitation.read(changed.send.calendar!!.toByteArray(), ZoneId.of("UTC"))?.start?.instant, changed.send.calendar)
+            assertEquals(0, changed.event.askedAt, zone)
+        }
+    }
+
+    @Test
+    fun `an event at a bare offset - one date moved, another cancelled, and the answers for one date count for it (#585)`() {
+        val sendId = "offsetdate-000-1"
+        assertEquals(200, invite(sendId, event = weekly.replace("Australia/Sydney", "GMT+10:00")).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        val first = sent.single().second.calendar!!
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", first, listOf("SENT"))
+        val bo = "bo@example.net"
+        // As the invitation has it, with its VTIMEZONE, and in UTC.
+        val zone = first.substring(first.indexOf("BEGIN:VTIMEZONE"), first.indexOf("BEGIN:VEVENT"))
+        message("r1", 2_000_000_100_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=GMT+1000:20270112T080000").replaceFirst("BEGIN:VEVENT", "${zone}BEGIN:VEVENT"))
+        message("r2", 2_000_000_200_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270118T220000Z"))
+        waitFor { dates(copy).last().size == 2 }
+        assertEquals(listOf("2027-01-11T22:00:00Z" to "declined", "2027-01-18T22:00:00Z" to "tentative"), dates(copy).last())
+        val (status, body) = changeDate("offsetdate-000-2", eventId, 0, "2027-01-05", moved.replace("Australia/Sydney", "GMT+10:00"))
+        assertEquals(200, status, body.toString())
+        val one = events(sent.last().second.calendar!!).single()
+        assertEquals(listOf("RECURRENCE-ID;TZID=GMT+1000:20270105T080000", "DTSTART;TZID=GMT+1000:20270106T100000"), one.filter { it.startsWith("RECURRENCE-ID") || it.startsWith("DTSTART") })
+        assertEquals(200, cancelDate("offsetdate-000-3", eventId, 1, "2027-01-26").first)
+        assertTrue("EXDATE;TZID=GMT+1000:20270126T080000" in events(store.organisedEvent(eventId)!!.calendar).first())
     }
 
     @Test
