@@ -9,6 +9,7 @@
  * Repeat (#242) says how it repeats from its first day, and Ends when it stops; the words are repeat.ts's.
  * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
  * For one date of a repeating one (#567) it says which, and leaves out what is the whole event's: All day, Repeat, Guests.
+ * For one and all after it (#618) it says so too, with everything: they are a new invitation.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
@@ -43,6 +44,10 @@ export const changedBy = (route: string): string | null => {
 const WAITING = 'Getting your accounts…'
 /** Over the fields of one date of a repeating event (#567). */
 export const oneDateWords = (day: string): string => `Only ${dayWords(dayFrom(day)!)} changes. The other dates stay as they are.`
+/** Over the fields of a date of a repeating event and all after it (#618). */
+export const fromDateWords = (day: string): string => `${dayWords(dayFrom(day)!)} and all dates after it change. Guests get two messages: one that the event ends before then, and a new invitation, which they answer again.`
+/** The same, once a try of it may have gone, one of the two messages or both. */
+export const fromDateAgainWords = (day: string): string => `${dayWords(dayFrom(day)!)} and all dates after it change. Send sends guests what hasn’t gone yet.`
 /** Beside Send, once all of an event is given another time or repeat: its [n] dates changed on their own (#567) go by the new one, if they are still dates of it. */
 export const notKeptWords = (n: number): string => (n === 1 ? '1 date you changed or cancelled on its own won’t be kept.' : `${n} dates you changed or cancelled on their own won’t be kept.`)
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
@@ -223,7 +228,8 @@ export function NewInvitation() {
     const key = changedBy(route)
     return key === null ? undefined : (restored?.changes ?? changing.get(key))
   })
-  const day = change?.version.date
+  // One date alone; with all after it, it is a meeting of its own, everything of it set here.
+  const day = change?.version.after ? undefined : change?.version.date
   const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
   const accounts = useAccounts()
@@ -319,7 +325,9 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zoneSaid(zone)}.` : null
 
   const first = dayFrom(form.date)
-  const notKept = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? notKeptWords(change.own) : null
+  // Of a date and all after it, another end alone keeps them (Organised.split).
+  const timed = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
+  const notKept = change?.own && timed(eventOf(form, zone)) !== timed(change.event) ? notKeptWords(change.own) : null
   const send = () => {
     if (waiting) return
     setPressed(true)
@@ -338,7 +346,7 @@ export function NewInvitation() {
     outbox.add({
       message: {
         to: form.guests,
-        subject: `${change ? 'Updated invitation' : 'Invitation'}: ${event.summary}`,
+        subject: `${change && !change.version.after ? 'Updated invitation' : 'Invitation'}: ${event.summary}`,
         text: '',
         html: '',
         sendId: sendId.current,
@@ -372,6 +380,7 @@ export function NewInvitation() {
     >
       <div className="compose-fields invite-fields">
         {day && <p className="invite-one-date">{oneDateWords(day)}</p>}
+        {change?.version.after && <p className="invite-one-date">{(fromFixed ? fromDateAgainWords : fromDateWords)(change.version.date!)}</p>}
         {!change && !fromFixed && senders.length > 1 && fromNow && (
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
         )}

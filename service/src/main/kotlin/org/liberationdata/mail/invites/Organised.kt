@@ -24,6 +24,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
@@ -61,7 +62,7 @@ data class EventVersion(
     val sequence: Long,
     /** One date of a repeating event alone (#567), by the day the series has it on, `2027-01-05`; null: all of it. */
     val date: String? = null,
-    /** With [date], to cancel: that date and all after it (#617). */
+    /** With [date]: that date and all after it, cancelled (#617) or changed (#618). */
     val after: Boolean = false,
 )
 
@@ -72,9 +73,15 @@ data class EventVersion(
  */
 data class OneDate(val day: String, val sequence: Long, val askedAt: Long? = null, val event: NewEvent? = null)
 
-/** A date of a repeating event for the banner (#567): its [day] in the series, [date] as an answer to it names it, when it is now, and whether it was changed ([event], as New invitation sets it) or [cancelled] on its own. */
+/** The other half of a repeating event changed from the date on [day] on (#618): its id. Kept as JSON ([OrganisedEventNode.goesOnFrom], [OrganisedEventNode.goesOnIn]). */
+data class LinkedEvent(val event: String, val day: String)
+
+/** Where a repeating event was ended for a new invitation to go on (#618): before [day], [own] its dates from there on that were changed or cancelled on their own (none when it is the last alone). Kept as JSON ([OrganisedEventNode.splitAt]), for the new one if it hasn't gone yet. */
+data class SplitAt(val day: String, val own: List<OneDate>)
+
+/** A date of a repeating event for the banner (#567): its [day] in the series, [date] as an answer to it names it, when it is now, and whether it was changed ([event], as New invitation sets it) or [cancelled] on its own; [times], how many are left from it on, itself counted, of one that ends after so many, and [first], when none before it is still on, so that from it on is all of them (#618). */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-data class SeriesDateJson(val day: String, val date: String, val start: String, val end: String, val event: NewEvent? = null, val cancelled: Boolean? = null)
+data class SeriesDateJson(val day: String, val date: String, val start: String, val end: String, val event: NewEvent? = null, val cancelled: Boolean? = null, val times: Int? = null, val first: Boolean? = null)
 
 /**
  * A guest of an event organised here, and their answer as their own replies say it (accepted, tentative, declined; null:
@@ -168,9 +175,12 @@ class Organised(
      * instead (#241). Asked again as it was, it is the same version, sent once; changed since a try that went or may have
      * (#301), it is a version above that one, and goes whether or not that did.
      */
-    fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Plan {
+    fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Plan = plan(asked, e, account, organizerName, own, null)
+
+    /** As above; [from], the repeating event a new invitation goes on from (#618). */
+    private fun plan(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>, from: GoesOn?): Plan {
         if (asked.change?.date != null) return planDate(asked, asked.change, e)
-        val typed = planned(asked, e, account, organizerName, own)
+        val typed = planned(asked, e, account, organizerName, own).let { p -> if (from == null) p else p.copy(note = listOfNotNull(InviteRequest.continues(from.was, from.day), p.note?.let(InviteRequest::withoutContinues)).joinToString("\n\n")) }
         // One typed both ways, with the letters of their domain and as DNS has it, is one guest (#603).
         val planned = typed.copy(guests = typed.guests.distinctBy { SmtpAddress.compared(it.email) })
         val id = OrganisedEventNode.idOf(account, planned.uid)
@@ -184,9 +194,81 @@ class Organised(
         // As calendars read it: from a time the clocks skip it starts later than it says, and one that ends by then is no meeting they can show (#314).
         // Not of a version tried already, by a Mail from before this: that one may have gone.
         withLength(planned, kept?.sendId == asked.sendId || tries.any { it.press == asked.sendId })
-        val next = update(asked, planned.copy(sequence = above(kept, tries)), kept, unsettled(kept, tries), account)
+        val sets = planned.copy(sequence = above(kept, tries))
+        // Edited once it had gone, its dates are still those of the event it goes on from: another end alone drops none.
+        val set = update(asked, sets, kept, unsettled(kept, tries), account, from?.datesOf(sets))
+        val next = if (from == null || kept != null) set else set.copy(goesOnFrom = JSON.writeValueAsString(LinkedEvent(from.event, from.day.toString())), goesOnIn = from.goesOnIn)
         return fresh(asked, planned, next, kept, tries, said)
     }
+
+    /** A repeating event [was], [event] its id, changed from [day] on (#618): [own], its dates from there on changed or cancelled on their own; [goesOnIn], the one it went on in already, from a later day, which the new one now goes on in. */
+    private data class GoesOn(val event: String, val was: Planned, val day: LocalDate, val own: List<OneDate>, val goesOnIn: String?) {
+        /** Those of [own] the new invitation [p] keeps: all that are dates of it, when it is at the same time and repeats the same, as a change of the whole keeps them; else none. */
+        fun datesOf(p: Planned): List<OneDate> {
+            if (p.repeat?.every != was.repeat?.every || p.copy(repeat = null).time != was.on(day).time || (!p.allDay && p.zone.normalized() != was.zone.normalized())) return emptyList()
+            return own.filter { d -> LocalDate.parse(d.day).let { at -> p.repeat!!.days(p.first).takeWhile { it <= at }.lastOrNull() == at } }.map { OneDate(it.day, 0, null, it.event) }
+        }
+    }
+
+    /** What a change of a repeating event from a date on sends (#618): [ending] ends the event kept before it, then [goesOn] invites to the rest. [day] in words. */
+    class Split(val ending: Plan, val endingAsked: SendRequest, val goesOn: Plan, val goesOnAsked: SendRequest, val event: String, val day: LocalDate) {
+        val dayWords: String get() = InviteRequest.dayWords(day)
+    }
+
+    /** The send id of the mail that ends an event before the date the press [sendId] changes it from (#618). */
+    private fun endingId(sendId: String) = derived(sendId, "ending", 0)
+
+    /** Whether the first mail of [asked], a change from a date on, went by an earlier try, or may have. */
+    fun endingMayHaveGone(asked: SendRequest): Boolean = asked.change?.let { v -> endingId(asked.sendId!!).let { id -> store.organisedEvent(v.event)?.sendId == id || store.eventTries(v.event).any { it.press == id } } } == true
+
+    /**
+     * The sends that change a repeating event from one of its dates on (#618): two mails, as the big calendars do, since not every one
+     * reads RANGE=THISANDFUTURE ([ending]). Both are planned before either goes, so what is refused is before anything is sent. The first
+     * has a send id made from the press's, so asked again it is the same one, and what has gone isn't sent twice. Null when no
+     * date is left before it: then it is a change of the whole.
+     */
+    fun split(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Split? {
+        val version = asked.change!!
+        val kept = store.organisedEvent(version.event)
+        // Sent as a change of the whole by an earlier try of this press.
+        if (kept?.sendId == asked.sendId) return null
+        val id = endingId(asked.sendId!!)
+        // Looked for in Sent only when it was tried, which is always kept.
+        val first = asked.copy(sendId = id, event = null, change = null, cancel = version, retry = asked.retry && endingMayHaveGone(asked))
+        val ending = ending(first, version, split = true) ?: return null
+        val at = JSON.readValue<SplitAt>(ending.event.splitAt!!)
+        // Ended or not yet, it is at the same time and repeats the same.
+        val from = GoesOn(version.event, kept?.let(::whole) ?: throw SendRefusedException(UNREADABLE), LocalDate.parse(at.day), at.own, kept.goesOnIn?.takeIf { (linkedDay(it) ?: "") > at.day })
+        val new = OrganisedEventNode.idOf(account, uidOf(asked.sendId, account))
+        val tried = store.organisedEvent(new) != null || store.eventTries(new).isNotEmpty()
+        val second = asked.copy(change = null, retry = asked.retry && tried)
+        return Split(ending, first, plan(second, e, account, organizerName, own, from), second, version.event, from.day)
+    }
+
+    /** Keeps that [split]'s two events belong together, once both have gone. */
+    fun link(split: Split): Unit = synchronized(counting) {
+        store.organisedEvent(split.event)?.let { e ->
+            val link = JSON.writeValueAsString(LinkedEvent(split.goesOn.event.id, split.day.toString()))
+            if (e.goesOnIn != link) store.saveOrganisedEvent(e.copy(goesOnIn = link)).also { store.changes.publish(Changes.Kind.ANSWERS, setOf(e.id)) }
+        }
+    }
+
+    /** The day [e] was ended before for a new invitation that hasn't gone, as far as Mail knows (#618): its guests were told that one follows. Null for none, and once it is changed again. */
+    fun goesOnUnsent(e: OrganisedEventNode): String? = e.splitAt?.let { runCatching { JSON.readValue<SplitAt>(it).day }.getOrNull() }?.takeIf { it != linkedDay(e.goesOnIn) }
+
+    /** The day [e] goes on from in another invitation (#618). Null for none, and while [e], given a later end since, has dates from then on itself. */
+    fun goesOnIn(e: OrganisedEventNode): String? = linkedDay(e.goesOnIn)?.takeIf { day -> whole(e)?.let { w -> (w.repeat?.days(w.first) ?: sequenceOf(w.first)).none { it.toString() >= day } } == true }
+
+    /**
+     * Whether the date that [invite], a copy in Sent of one date's own change, is about may be one of a new invitation's now, which was to
+     * go on from [e] (#618). By the day the copy itself names, as the series had it then: [e] may be at another time, in another zone or cancelled since.
+     */
+    internal fun elsewhere(e: OrganisedEventNode, invite: Invitation): Boolean = e.splitFrom?.let { from ->
+        invite.recurrenceId?.value?.trim()?.take(8)?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }?.let { it >= LocalDate.parse(from) }
+    } == true
+
+    /** The day [json], a [LinkedEvent], says. */
+    fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
 
     /** Refuses a meeting the clocks leave no length; [more]: something of it went, or may have, before. */
     private fun withLength(planned: Planned, more: Boolean) {
@@ -238,6 +320,7 @@ class Organised(
                 oneDate = if (set == null) InviteRequest.cancel(date, now()) else InviteRequest.request(date, now()),
                 endedFrom = null,
                 endedMoved = null,
+                splitAt = null,
             )
         }
         return fresh(asked, whole, next, kept, tries, said)
@@ -255,7 +338,7 @@ class Organised(
      * and any only a version that may have gone invited (#301); of those, whom it can go to ([told]).
      */
     fun cancel(asked: SendRequest, version: EventVersion): Plan {
-        if (version.after) return ending(asked, version)
+        if (version.after) return ending(asked, version) ?: cancel(asked, version.copy(date = null, after = false))
         if (version.date != null) return planDate(asked, version, null)
         val e = changing(asked, version, cancelling = true)
         val tries = store.eventTries(e.id)
@@ -264,38 +347,49 @@ class Organised(
         val guests = (guests(e).map { Party(it.email, it.name) } + untold(e) + unsettled(e, tries).flatMap { it.guests }).distinctBy { Invites.normal(it.email) }
         val planned = was.copy(sequence = above(e, tries), guests = guests)
         // Nobody is asked anything by it: a reply to what they were last asked still says who answered what.
-        val next = e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId!!, askedAt = e.askedAt ?: e.sequence, untold = null, dates = null, about = null, oneDate = null, endedFrom = null, endedMoved = null)
+        val next = e.copy(sequence = planned.sequence, calendar = InviteRequest.cancel(planned, now()), sendId = asked.sendId!!, askedAt = e.askedAt ?: e.sequence, untold = null, dates = null, about = null, oneDate = null, endedFrom = null, endedMoved = null, splitAt = null)
         return fresh(asked, planned, next, e, tries, CANCELLING)
     }
 
     /**
      * The send that cancels a repeating event from one of its dates on (#617): the whole event to every guest, its repeat now ending
      * at the date before, as every calendar reads (RANGE=THISANDFUTURE isn't one Outlook knows). The dates left are as they
-     * were, so nobody is asked again, but after a version that may have gone ([update]). With none left, it is the whole that is cancelled.
+     * were, so nobody is asked again, but after a version that may have gone ([update]). Null when none is left: it is all of it then.
+     * [split]: a new invitation goes on from that date (#618), which its words say.
      */
-    private fun ending(asked: SendRequest, version: EventVersion): Plan {
+    private fun ending(asked: SendRequest, version: EventVersion, split: Boolean = false): Plan? {
         val kept = changing(asked, version, cancelling = true)
-        val all = version.copy(date = null, after = false)
         // The same press, once all of it was cancelled by it.
-        if (cancelled(kept)) return cancel(asked, all)
+        if (cancelled(kept)) return null
         val tries = store.eventTries(kept.id)
-        val said = "$CANCELLING from ${version.date}"
+        val said = "${if (split) "split" else CANCELLING} from ${version.date}"
         again(asked, null, tries, said)?.let { return it }
         val whole = whole(kept) ?: throw SendRefusedException(UNREADABLE)
         val day = dayOf(whole, version)
         val own = dates(kept)
         val left = whole.repeat!!.days(whole.first).takeWhile { it < day }.toList()
-        if (left.all { d -> own.any { it.day == d.toString() && it.event == null } }) return cancel(asked, all)
+        if (left.all { d -> own.any { it.day == d.toString() && it.event == null } }) return null
         misread(whole)
         val ended = whole.copy(sequence = above(kept, tries), repeat = Repeat(whole.repeat.every, until = left.last().toString()))
         val dates = own.filter { LocalDate.parse(it.day) < day }
         // What they said of the dates that are gone goes with them.
         val guests = guests(kept).map { g -> g.copy(dates = g.dates.filterNot { over(ended, it.date) }) }
         val next = update(asked, ended, kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates, timed = whole)
+        // The last alone is changed as it is now (the page's restOf): what it says is all of it, whatever it was changed to on its own.
+        val alone = whole.repeat.until == day.toString() || (whole.repeat.times != null && whole.repeat.days(whole.first).last() == day)
         // By the day it was moved to, a guest would take such a one to stay.
         val moved = own.filter { d -> LocalDate.parse(d.day) >= day && d.event != null && LocalDate.parse(d.event.date) < day }
         // Those who had another version may have other words or another place than this: said as all of it.
-        return fresh(asked, ended, next.copy(endedFrom = day.toString().takeIf { !unsure(kept) }, endedMoved = moved.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString)), kept, tries, said)
+        val ends = next.copy(
+            endedFrom = day.toString().takeIf { !unsure(kept) },
+            endedMoved = moved.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
+            // Where it went on once, before it was given dates past that again, is no longer where it goes on.
+            goesOnIn = next.goesOnIn.takeIf { !split || (linkedDay(it) ?: "") > day.toString() },
+            splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), if (alone) emptyList() else own - dates.toSet())) else null,
+            // From the last one left, not from [day]: the copy of a date it had on another weekday before may name a day between the two.
+            splitFrom = if (split) listOfNotNull(next.splitFrom, left.last().plusDays(1).toString()).min() else next.splitFrom,
+        )
+        return fresh(asked, ended, ends, kept, tries, said)
     }
 
     /** The day of [whole] that [version] names, refused when it has no such date. */
@@ -417,12 +511,13 @@ class Organised(
      * [planned] as the next version of [kept] (null: none has gone that Mail knows of), [tries] being versions that may
      * have gone since. The answers so far stay, unless the time isn't what every one of those had, or one cancelled it:
      * then everyone is asked again, as Google does. [timed] is [planned], or, when that only ends sooner than [kept] (#617), as it was.
+     * [dates]: those changed or cancelled on their own, where they aren't just [kept]'s.
      */
-    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate> = kept?.let(::dates).orEmpty(), timed: Planned = planned): OrganisedEventNode {
+    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate>? = null, timed: Planned = planned): OrganisedEventNode {
         val was = kept?.let { Planned.of(it.calendar) ?: throw SendRefusedException(UNREADABLE) }
         val moved = (tries + listOfNotNull(was)).any { it.time != timed.time }
         // Moved, or repeating otherwise, from what it is, it has none of the dates changed on their own any more (#567). A try that may have gone doesn't count: this says all of it.
-        val own = if (was?.time != timed.time) emptyList() else dates
+        val own = dates ?: kept?.takeIf { was?.time == timed.time }?.let(::dates).orEmpty()
         // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
         val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
@@ -448,6 +543,9 @@ class Organised(
             // The meeting as those guests knew it.
             untold = removed.takeIf { it.isNotEmpty() }?.let { InviteRequest.cancel((was ?: tries.last()).copy(sequence = planned.sequence, guests = it), now()) },
             dates = own.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
+            goesOnFrom = kept?.goesOnFrom,
+            goesOnIn = kept?.goesOnIn,
+            splitFrom = kept?.splitFrom,
         )
     }
 
@@ -478,12 +576,14 @@ class Organised(
     fun seriesDates(e: OrganisedEventNode): List<SeriesDateJson> {
         val whole = whole(e)?.takeIf { it.repeat != null && !cancelled(e) } ?: return emptyList()
         val own = dates(e).associateBy { it.day }
+        val first = whole.repeat!!.days(whole.first).firstOrNull { d -> own[d.toString()].let { it == null || it.event != null } }
         fun end(p: Planned) = p.endDate?.atStartOfDay(here())?.toInstant() ?: p.end!!.atZone(p.zone).toInstant()
         fun json(day: LocalDate): SeriesDateJson {
             val o = own[day.toString()]
             val p = o?.event?.let { whole.on(day, it) } ?: whole.on(day)
             fun iso(d: LocalDate?, t: java.time.LocalDateTime?) = d?.toString() ?: t!!.atZone(p.zone).toInstant().toString()
-            return SeriesDateJson(day.toString(), whole.on(day).dateKey, iso(p.startDate, p.start), iso(p.endDate, p.end), o?.event, true.takeIf { o != null && o.event == null })
+            return SeriesDateJson(day.toString(), whole.on(day).dateKey, iso(p.startDate, p.start), iso(p.endDate, p.end), o?.event, true.takeIf { o != null && o.event == null },
+                whole.repeat!!.times?.let { n -> n - whole.repeat.days(whole.first).takeWhile { it < day }.count() }, true.takeIf { day == first })
         }
         val coming = whole.repeat!!.days(whole.first).filter { it.toString() !in own }.dropWhile { end(whole.on(it)) <= now() }.take(COMING)
         return (coming.toList() + own.keys.map(LocalDate::parse)).sorted().map(::json)
@@ -559,9 +659,10 @@ class Organised(
         // Everyone asked again for all of it (after a move or a cancellation of the whole, or a change of one date, that may have gone): said as all of it, not as one date's.
         if (next.about != null && next.askedAt != next.sequence) return dateMessage(asked, planned, next, sendId, retry)
         val ended = next.endedFrom?.let(LocalDate::parse)
-        val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (ended != null) InviteRequest.Kind.ENDED else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
+        val split = next.splitAt?.let { LocalDate.parse(JSON.readValue<SplitAt>(it).day) }
+        val kind = if (cancelled(next)) InviteRequest.Kind.CANCELLED else if (ended != null) (if (split != null) InviteRequest.Kind.SPLIT else InviteRequest.Kind.ENDED) else if (next.sequence == 0L) InviteRequest.Kind.NEW else InviteRequest.Kind.CHANGED
         val gone = oneDates(next.endedMoved).map { planned.on(LocalDate.parse(it.day), it.event!!) }
-        return message(asked, withDates(planned, dates(next)).copy(gone = gone), kind, next.calendar, sendId, retry, from = ended)
+        return message(asked, withDates(planned, dates(next)).copy(gone = gone, splitAt = split), kind, next.calendar, sendId, retry, from = ended)
     }
 
     /** The version [next] of [whole], about one date alone (#567), as its message. */
@@ -599,6 +700,9 @@ class Organised(
         )
     }
 
+    /** The UID of the event the page's send [sendId] invites to. */
+    private fun uidOf(sendId: String?, account: String): String = "$sendId@${Ids.emailOf(account).substringAfter('@')}"
+
     /** The meeting [asked] and [e] set, SEQUENCE 0: checked, and refused in words. */
     private fun planned(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Planned {
         val email = Ids.emailOf(account)
@@ -618,7 +722,7 @@ class Organised(
             .ifEmpty { throw SendRefusedException("Add someone to invite.") }
         if (guests.size > MAX_GUESTS) throw SendRefusedException("Mail sends an invitation to $MAX_GUESTS guests at most, so nothing was sent.")
         return Planned(
-            uid = asked.change?.let { store.organisedEvent(it.event)?.uid } ?: "${asked.sendId}@${email.substringAfter('@')}",
+            uid = asked.change?.let { store.organisedEvent(it.event)?.uid } ?: uidOf(asked.sendId, account),
             sequence = 0,
             summary = summary,
             allDay = e.allDay,

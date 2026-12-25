@@ -13,14 +13,14 @@
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
  * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
  * is, and Cancel event puts its cancellation in the Outbox, where it waits for Undo (#241); while either is in the Outbox
- * both are held. Once cancelled, every copy of it says so. On a repeating one either asks first: all its dates, or one (#567), or, to
- * cancel, one and all after it (#617).
+ * both are held. Once cancelled, every copy of it says so. On a repeating one either asks first: all its dates, or one (#567), or
+ * one and all after it (#617, #618).
  */
 import { useState } from 'react'
 import { Button, PopUpButton, RadioGroup, Sheet, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, dateSaid, datesOf, datesSaid, guestSays, inviteRepeats, inviteWhen, notTold, notToldWords, ownDates, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, dateSaid, datesOf, datesSaid, guestSays, inviteRepeats, inviteWhen, notTold, notToldWords, ownDates, pendingAnswer, pendingChange, replyNote, replyWords, useInvite, splitWords } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -101,7 +101,7 @@ function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[];
 
 /**
  * Change… and Cancel event on one sent from Mail; on a repeating one each asks first whether it is for all its dates or
- * one (#567; or, to cancel, one and all after it, #617), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
+ * one (#567; or one and all after it, #617, #618), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
  * be sent to, and why, with a way to correct their addresses (#599).
  */
 function ChangeButtons({ invite, title, held }: { readonly invite: Invite; readonly title: string; readonly held: boolean }) {
@@ -112,7 +112,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
   const [which, setWhich] = useState<'all' | 'one' | 'after'>('all')
   const [day, setDay] = useState<string | null>(null)
   const untold = notToldWords(invite)
-  const warned = verb === 'cancel' ? notToldWords(invite, which === 'after') : null
+  const warned = verb === 'cancel' || which === 'after' ? notToldWords(invite, which === 'after', verb) : null
   const press = (what: 'change' | 'cancel') => {
     if (!dates.length && !(what === 'cancel' && untold)) return what === 'change' ? changeInvite(invite) : cancelEvent(invite)
     const own = dates.find(d => d.day === invite.day)
@@ -125,7 +125,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
   const go = () => {
     setAsking(null)
     const only = which === 'all' ? undefined : day!
-    if (verb === 'change') changeInvite(invite, only)
+    if (verb === 'change') changeInvite(invite, only, which === 'after')
     else cancelEvent(invite, only, which === 'after')
   }
   return (
@@ -138,7 +138,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
       <Sheet
         open={asking !== null}
         onDismiss={() => setAsking(null)}
-        title={verb === 'change' ? 'Change all dates, or one?' : dates.length ? 'Cancel which dates?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
+        title={verb === 'change' ? 'Change which dates?' : dates.length ? 'Cancel which dates?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
         description={warned ?? undefined}
         actions={
           <>
@@ -171,7 +171,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
               options={[
                 { value: 'all', label: 'All dates' },
                 { value: 'one', label: 'One date', description: 'The others stay as they are.' },
-                ...(verb === 'cancel' ? [{ value: 'after' as const, label: 'One date and all after it', description: 'Those before it stay as they are.' }] : []),
+                { value: 'after', label: 'One date and all after it', description: verb === 'cancel' ? 'Those before it stay as they are.' : 'They go out as a new invitation. Those before them stay as they are.' },
               ]}
             />
           )}
@@ -204,6 +204,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           {there && <span className="invite-there">{there}</span>}
         </p>
         {repeats && <p className="invite-repeats">{repeats}</p>}
+        {splitWords(invite).map(words => <p key={words} className="invite-repeats">{words}</p>)}
         {own.length > 0 && (
           <ul className="invite-own-dates" aria-label="Dates changed on their own">
             {own.map(words => <li key={words}>{words}</li>)}

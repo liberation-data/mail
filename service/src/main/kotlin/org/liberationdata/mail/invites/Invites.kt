@@ -73,6 +73,11 @@ data class InviteJson(
     /** Of a repeating one: its dates, to change or cancel one alone, and those that were; and, on the copy of one date's own change, the day it is about (#567). */
     val dates: List<SeriesDateJson>? = null,
     val day: String? = null,
+    /** One sent from Mail that was changed from a date on (#618): that day, on the invitation that goes on from an earlier one, and on the one that ends before it. */
+    val goesOnFrom: String? = null,
+    val goesOnIn: String? = null,
+    /** The day it ends before, when the new invitation from then on hasn't gone ([Organised.goesOnUnsent]). */
+    val goesOnUnsent: String? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -204,6 +209,9 @@ class Invites(
             unsure = ours?.let(organised::unsure) == true,
             dates = ours?.let(organised::seriesDates)?.takeIf { it.isNotEmpty() },
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
+            goesOnFrom = ours?.let { organised.linkedDay(it.goesOnFrom) },
+            goesOnIn = ours?.let(organised::goesOnIn),
+            goesOnUnsent = ours?.let(organised::goesOnUnsent),
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
     }
@@ -228,11 +236,12 @@ class Invites(
         val (key, own) = organised.dateOf(e, invite) ?: return null
         val copy = base(invite, event)
         return when {
-            organised.cancelled(e) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
+            // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
+            (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, invite))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
             // One that may have gone, and did: not kept (#301), it is shown as it says.
             own == null && invite.sequence > e.sequence -> null
-            // Cancelled with all after a date since (#617).
-            organised.over(e, key) -> copy.copy(cancelled = true, organised = e.id)
+            // Cancelled with all after a date since (#617); as above.
+            organised.over(e, key) && (invite.cancelled || !organised.elsewhere(e, invite)) -> copy.copy(cancelled = true, organised = e.id)
             // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
             own == null || invite.sequence in own.sequence + 1..e.sequence -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
             invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
