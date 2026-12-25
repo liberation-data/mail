@@ -8,7 +8,7 @@ internal object SmtpAddress {
     /**
      * [email] with its domain as DNS has it (`info@exämple.org`: `info@xn--exmple-cua.org`), which every server takes. Only
      * where that reads back as what was typed: Java knows the rules of 2003, by which `straße.de` is `strasse.de`,
-     * another's domain. Such a one stays as it is, and so does all of an address with other letters before its @, which
+     * another domain. Such a one stays as it is, and so does all of an address with other letters before its @, which
      * has no form in ASCII.
      */
     fun of(email: String): String {

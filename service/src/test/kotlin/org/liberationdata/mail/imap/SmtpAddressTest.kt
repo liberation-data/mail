@@ -10,7 +10,7 @@ class SmtpAddressTest {
     fun `a domain goes as DNS has it only where that is the one typed`() {
         val same = listOf(
             "tess@example.com", "a..b@example.com", "info@xn--exmple-cua.org",
-            // By the rules of 2003 these would be another's: strasse.de, βόλοσ.gr, fi.example, a.b.example.
+            // By the rules of 2003 these would be other domains: strasse.de, βόλοσ.gr, fi.example, a.b.example.
             "info@straße.de", "info@βόλος.gr", "info@\uFB01.example", "info@a\u3002b.example", "info@a\u200Db.example", "info@a\u00ADb.example",
             // No form in ASCII for what is before the @.
             "zoë@exämple.org",
