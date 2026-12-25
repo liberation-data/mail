@@ -8,6 +8,7 @@ import jakarta.mail.Message
 import jakarta.mail.Session
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.drafts.CopyHandle
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.gmail.Address
@@ -16,6 +17,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -406,6 +408,33 @@ class ImapDraftsTest {
         val latest = stored(drafts().maxOf { it.uid })
         assertEquals(DraftUploader.Opened(false, true, latest.id), uploader().asOpened(id, opened.id, opened.messageId))
         assertTrue(drafts().any { it.uid == older })
+    }
+
+    @Test
+    fun `a draft made elsewhere, moved to Trash in Mail with an older version left in Drafts, is gone, not changed (#611)`() {
+        // Of another UIDVALIDITY than Drafts.
+        nextSecond()
+        folder("Trash")
+        for (words in listOf("Hi", "Hi, again")) elsewhere(words, "<phone@example.com>")
+        sync()
+        val opened = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).maxBy { ImapFolders.parse(it.providerId)!!.third }
+        ImapChanges(connection, store, acct).apply(opened.threadId, ThreadChange(mailbox = "trash"))
+        // Its own id says where it was as it was opened.
+        assertEquals(FolderRole.TRASH, ImapFolders.parse(store.messages(listOf(opened.id)).single().providerId)!!.first)
+        assertEquals(listOf("Hi"), drafts().map { it.mimeMessage.subject })
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
+    fun `a UID says which version is newer only in the same folder, under the same UIDVALIDITY (#611)`() {
+        val server = ImapDrafts(connection, store, acct)
+        fun after(than: String) = server.after(CopyHandle("drafts.7.10", null, "<phone@example.com>"), than)
+        assertTrue(after("drafts.7.9"))
+        assertFalse(after("drafts.7.10"))
+        assertFalse(after("drafts.7.50"))
+        assertTrue(after("drafts.6.50"))
+        // Folders made in the same second can share a UIDVALIDITY.
+        assertTrue(after("trash.7.50"))
     }
 
     @Test
