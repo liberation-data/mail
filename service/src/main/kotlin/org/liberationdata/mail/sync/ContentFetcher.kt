@@ -542,9 +542,13 @@ class ContentFetcher(
         private fun store(m: MessageNode, found: MessageContent) = files.staging().use { staged ->
             val made = content(m, found, staged)
             writing {
-                // Its conversation may have been split, or joined, meanwhile.
-                val thread = store.messages(listOf(m.id)).firstOrNull()?.threadId ?: return@writing
-                val c = if (thread == made.threadId) made else made.copy(threadId = thread, body = made.body?.copy(threadId = thread), attachments = made.attachments.map { it.copy(threadId = thread) })
+                // Its conversation may have been split, or joined, meanwhile, and its sender or subject put right.
+                val held = store.messages(listOf(m.id)).firstOrNull() ?: return@writing
+                val thread = held.threadId
+                val c = made.copy(
+                    threadId = thread, body = made.body?.copy(threadId = thread, subject = held.subject, sender = held.sender()),
+                    attachments = if (thread == made.threadId) made.attachments else made.attachments.map { it.copy(threadId = thread) },
+                )
                 var kept = c
                 staged.keep { kept = store.saveContent(listOf(c), tell = false).single() }
                 changed += thread
@@ -568,7 +572,7 @@ class ContentFetcher(
             account = m.account,
             at = m.at,
             subject = m.subject,
-            sender = listOfNotNull(m.fromName, m.fromEmail).joinToString(" ").ifBlank { null },
+            sender = m.sender(),
             text = (if (textIsHtml) HtmlSafety.text(text!!) else text ?: html?.let(HtmlSafety::text))?.take(MAX_TEXT),
             plain = text != null && !textIsHtml,
             htmlFile = html?.let { staged.html(m.id, it) },
@@ -720,6 +724,13 @@ class ContentFetcher(
         }
         idx.builtInFull()
         if (n > 0) log("Search index built again: $n bodies")
+    }
+
+    /** [bodies], of messages whose sender or subject was put right ([MailStore.saveAddresses]), are found by those now, and so are their files (#601). */
+    fun searchedBy(bodies: List<BodyNode>) = writing {
+        val files = store.attachmentsOf(bodies.map { it.id })
+        index?.index(bodies)
+        index?.indexFiles(bodies.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) })
     }
 
     /** Files are indexed from the bodies kept (a file's message gives its subject and sender), a page at a time. */

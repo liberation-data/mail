@@ -67,8 +67,8 @@ class SnippetRepair(
             val fixed = page.filter { b -> b.text?.let(Snippets::isHtml) == true }.map { b -> b.copy(text = HtmlSafety.text(b.text!!), plain = false) }
             if (fixed.isEmpty()) continue
             store.alone {
-                // Not one deleted, or signed out of, since it was read.
-                val still = store.bodies(fixed.map { it.id }).keys.let { kept -> fixed.filter { it.id in kept } }
+                // Not one deleted, or signed out of, since it was read; and with the sender and subject it has now, as they may have been put right (#601).
+                val still = store.bodies(fixed.map { it.id }).let { kept -> fixed.mapNotNull { b -> kept[b.id]?.copy(text = b.text, plain = b.plain) } }
                 // Searched as words first: kept as words, a body isn't looked at again.
                 index?.index(still)
                 store.saveBodies(still)
