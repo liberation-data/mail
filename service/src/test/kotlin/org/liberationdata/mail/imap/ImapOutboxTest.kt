@@ -1035,6 +1035,32 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `an address whose letters were read wrongly is refused in words, and nothing goes (#599)`() {
+        for (wrong in listOf(String("info@exämple.org".toByteArray(), Charsets.ISO_8859_1), String("田中@example.net".toByteArray(), Charsets.ISO_8859_1))) {
+            val e = assertFailsWith<SendRefusedException> { outbox().send(acct, hello().copy(to = "Zoë <$wrong>")) }
+            assertContains(e.message!!, "To has an address whose letters Mail read wrongly, so nothing was sent: ${wrong.lowercase().filterNot(Char::isISOControl)}.")
+        }
+        for (right in listOf("zoë@example.org", "田中@example.net", "info@straße.example", "info@paral·lel.example")) assertFalse(org.liberationdata.mail.gmail.Misread.looksSo(right), right)
+        assertTrue(received().isEmpty())
+        // Whatever the letter, and in lower case.
+        for (c in 0x80..0x10FFFF) if (c !in 0xD800..0xDFFF) {
+            val wrong = String(String(Character.toChars(c)).toByteArray(), Charsets.ISO_8859_1)
+            if (!org.liberationdata.mail.gmail.Misread.looksSo(wrong.lowercase()) || !org.liberationdata.mail.gmail.Misread.textLooksSo(wrong)) kotlin.test.fail("%x".format(c))
+        }
+        for (right in listOf("« Qualité »", "Qualité\u00A0: 5", "À 20\u00A0°C", "José")) assertFalse(org.liberationdata.mail.gmail.Misread.textLooksSo(right), right)
+        assertTrue(org.liberationdata.mail.gmail.Misread.textLooksSo(String("Nicolà".toByteArray(), Charsets.ISO_8859_1).trim()))
+    }
+
+    @Test
+    fun `the copy in Sent of a message that went to an address whose letters were read wrongly is still made (#599)`() {
+        folder("Sent")
+        val outcomes = unfiled(hello().copy(to = String("info@exämple.org".toByteArray(), Charsets.ISO_8859_1)))
+        ImapOutbox(connection(), store, acct, log = { logged += it }, outcomes = outcomes).fileWaiting { false }
+        assertEquals(1, sent().size, "$logged")
+        assertTrue(store.sendsToFile().isEmpty())
+    }
+
+    @Test
     fun `an account with no SMTP server, or an address that isn't one, is refused in words`() {
         val none = outbox(connection(settings.copy(smtpHost = null, smtpPort = null, smtpSecurity = null)))
         val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-smtp-000")
