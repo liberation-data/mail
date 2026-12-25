@@ -1352,10 +1352,15 @@ class ApiOrganisedTest {
         assertEquals("DTSTART;TZID=CET:20261222T080000", start(first))
         // As the page gives it back: its own zone, whatever the computer's is now.
         val moved = at("Australia/Sydney")
-        val all = moved.plan(send("slashless-00002-1", EventVersion(eventId, 0)), weekly.copy(location = "Room 9"), acct, null, emptySet())
-        assertEquals("DTSTART;TZID=CET:20261222T080000", start(all))
-        val one = moved.plan(send("slashless-00003-1", EventVersion(eventId, 0, date = "2026-12-29")), weekly.copy(date = "2026-12-29", start = "10:00", end = "11:00", repeat = null), acct, null, emptySet())
+        val one = moved.plan(send("slashless-00002-1", EventVersion(eventId, 0, date = "2026-12-29")), weekly.copy(date = "2026-12-29", start = "10:00", end = "11:00", repeat = null), acct, null, emptySet())
         assertEquals("DTSTART;TZID=CET:20261229T100000", start(one))
+        moved.begin(one)
+        moved.keep(one)
+        val all = moved.plan(send("slashless-00003-1", EventVersion(eventId, 1)), weekly.copy(location = "Room 9"), acct, null, emptySet())
+        assertEquals("DTSTART;TZID=CET:20261222T080000", start(all))
+        // At the same time still: the date changed on its own stays, and nobody is asked again.
+        assertTrue("RECURRENCE-ID;TZID=CET:20261229T080000" in events(all.send.calendar!!)[1], all.send.calendar)
+        assertEquals(0, all.event.askedAt)
         // No zone at all, or a name that is none: the computer's.
         for (zone in listOf(null, "Nowhere", "+10:00")) {
             val here = moved.plan(send("slashless-1000${zone?.length ?: 0}-1"), weekly.copy(zone = zone), acct, null, emptySet())
