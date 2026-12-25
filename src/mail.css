@@ -2672,6 +2672,7 @@ button.attached-open:focus-visible {
 .invite-buttons {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--desk-space-1);
 }
 
@@ -2704,7 +2705,8 @@ button.attached-open:focus-visible {
 /* An invitation sent from Mail (#238): its guests, each with their answer in words; a reply's one line. */
 .invite-guests {
   display: grid;
-  grid-template-columns: minmax(0, max-content) max-content;
+  /* A long answer wraps at a little over half the list, and leaves the names the rest (#622). */
+  grid-template-columns: minmax(0, max-content) fit-content(55%);
   column-gap: var(--desk-space-3);
   row-gap: var(--desk-space-1);
   margin: var(--desk-space-1) 0 0;
