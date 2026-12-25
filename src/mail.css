@@ -1719,6 +1719,11 @@ img.quicklook-picture.photo {
   color: var(--desk-muted);
 }
 
+.invite-one-date {
+  margin: 0;
+  color: var(--desk-muted);
+}
+
 .invite-unchanged {
   font-size: var(--desk-text-small);
   color: var(--desk-muted);
@@ -2591,6 +2596,22 @@ button.attached-open:focus-visible {
   font-size: var(--desk-text-small);
   color: var(--desk-muted);
   overflow-wrap: anywhere;
+}
+
+/* The dates of a repeating event changed or cancelled on their own (#567), a line each. */
+.invite-own-dates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
+}
+
+/* All dates, or one: the date to choose under its choice. */
+.invite-which {
+  display: grid;
+  gap: var(--desk-space-3);
+  justify-items: start;
 }
 
 /* Mail's accent as a link is under 4.5:1 on light (3.6 on the banner's tint): ink is mixed in, 5:1 or more on both grounds. */

@@ -7,10 +7,11 @@ import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
 import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, startingForm, tooManyWords } from './newInvite'
 import { setOwnAddresses, THREADS } from './data'
+import type { Message } from './data'
 import { drafts } from './drafts'
 import { changeInvite, changing } from './invites'
 import type { Invite } from './invites'
-import { MessageInvite } from './inviteBanner'
+import { InviteBanner, MessageInvite } from './inviteBanner'
 import { outbox, reopen, takenBack } from './outbox'
 import type { Queued } from './outbox'
 import { OutboxToasts } from './outboxView'
@@ -176,6 +177,62 @@ describe('New Invitation, in its window', () => {
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message.event!.repeat).toEqual({ every: 'weekly', until: '2027-03-30' })
+  })
+
+  it('one date of a repeating one (#567): asked which, only what is that date’s in the window, and sent for it alone', async () => {
+    const day = (d: string, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, ...more })
+    const weekly = {
+      ...sentInvite, method: 'request', summary: 'Planning', start: '2099-12-22T08:00:00Z', end: '2099-12-22T09:00:00Z', recurring: true, guests: 3,
+      planned: { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly' } },
+      dates: [day('2020-01-07', { event: { ...sentInvite.planned!, date: '2020-01-08' } }), day('2099-12-22'), day('2099-12-29'), day('2100-01-05', { cancelled: true })],
+    } as unknown as Invite
+    const m = { id: 'm-weekly' } as Message
+    const show = (invite: Invite) => render(<ToastProvider><InviteBanner m={m} invite={invite} items={[]} /></ToastProvider>)
+    const sheet = () => screen.getByRole('dialog', { name: /all dates, or one/ })
+    let shown = show(weekly)
+    fireEvent.click(shown.getByRole('button', { name: 'Change…' }))
+    expect(within(sheet()).getByRole<HTMLInputElement>('radio', { name: /All dates/ }).checked).toBe(true)
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /One date/ }))
+    // The next to come, not the one gone by.
+    expect(within(sheet()).getByLabelText('Date').textContent).toContain('Tue 22 Dec 2099')
+    await choose(sheet(), 'Date', 'Tue 29 Dec 2099')
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Change…' }))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    await waitFor(() => expect(form()).toBeTruthy())
+    expect(within(form()).getByText('Only Tue 29 Dec 2099 changes. The other dates stay as they are.')).toBeTruthy()
+    for (const label of ['All day', 'Repeat', 'Guests']) expect(within(form()).queryByLabelText(label)).toBeNull()
+    expect(field(form(), 'Date').value).toBe('2099-12-29')
+    type(form(), 'Start', '10:00')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { sendId, change, event } = outbox.items[0]!.message
+    expect(change).toEqual({ event: sentInvite.organised, sequence: 1, date: '2099-12-29' })
+    expect(event).toMatchObject({ date: '2099-12-29', start: '10:00', end: '11:00' })
+    expect(event).not.toHaveProperty('repeat')
+    // Undone: that date's window again.
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(within(form()).getByText(/^Only Tue 29 Dec 2099 changes/)).toBeTruthy())
+    press(form(), 'Cancel')
+    shown.unmount()
+
+    // From the copy of one date's own change: that date, chosen already.
+    shown = show({ ...weekly, day: '2020-01-07' })
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    expect(within(sheet()).getByRole<HTMLInputElement>('radio', { name: /One date/ }).checked).toBe(true)
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel this date' }))
+    await waitFor(() => expect(outbox.items.at(-1)?.message.cancel).toEqual({ event: sentInvite.organised, sequence: 1, date: '2020-01-07' }))
+    shown.unmount()
+  })
+
+  it('all of a repeating one given another time (#567): what becomes of its own dates is said before Send', () => {
+    const dates = [{ day: '2027-01-05', date: 'x', start: 'x', end: 'x', event: sentInvite.planned }, { day: '2027-01-12', date: 'x', start: 'x', end: 'x', cancelled: true }]
+    act(() => changeInvite({ ...sentInvite, planned: { ...sentInvite.planned!, repeat: { every: 'weekly' } }, dates } as Invite))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    const words = '2 dates you changed or cancelled on their own go back to being like the others.'
+    type(form(), 'Where', 'Room 9')
+    expect(within(form()).queryByText(words)).toBeNull()
+    type(form(), 'Start', '10:00')
+    expect(within(form()).getByText(words)).toBeTruthy()
   })
 
   it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {

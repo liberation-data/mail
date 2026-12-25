@@ -81,12 +81,12 @@ const newInvitation = (route: string = INVITE_ROUTE) => {
   desk.setRoute(id, route)
 }
 
-// Change… on an invitation sent from Mail (#241): one window for each event, in front if it is open.
-setChangeOpener(event => {
+// Change… on an invitation sent from Mail (#241): one window for each event, or date of it (#567), in front if it is open.
+setChangeOpener(key => {
   const { stack, routes } = desk.getState()
-  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === event)
+  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === key)
   if (up) desk.focus(up)
-  else newInvitation(changeRoute(event))
+  else newInvitation(changeRoute(key))
 })
 
 /** Opens [route] in a Compose window, or brings the one it is in already to the front. */

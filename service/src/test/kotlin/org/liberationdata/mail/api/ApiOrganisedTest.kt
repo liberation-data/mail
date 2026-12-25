@@ -261,6 +261,176 @@ class ApiOrganisedTest {
         assertEquals(sends, sent.size)
     }
 
+    /** The VEVENTs of [calendar], their lines unfolded, DTSTAMP and the guests' left out. */
+    private fun events(calendar: String) = calendar.replace("\r\n ", "").split("BEGIN:VEVENT\r\n").drop(1).map { e ->
+        e.substringBefore("END:VEVENT").trim().split("\r\n").filter { !it.startsWith("DTSTAMP") && !it.startsWith("ATTENDEE") && !it.startsWith("ORGANIZER") && !it.startsWith("TRANSP") }
+    }
+
+    /** What [calendar]'s guests' lines say each has answered, a map for each VEVENT. */
+    private fun partstats(calendar: String) = calendar.replace("\r\n ", "").split("BEGIN:VEVENT\r\n").drop(1).map { e ->
+        e.lines().filter { it.startsWith("ATTENDEE") }.associate { it.trim().substringAfterLast("mailto:") to it.substringAfter("PARTSTAT=").substringBefore(';') } - "ada.lovelace@example.org"
+    }
+
+    private fun changeDate(sendId: String, eventId: String, sequence: Long, date: String, event: String, extra: String = "") =
+        post("""{"to":"","subject":"","text":"","html":"","sendId":"$sendId","event":$event,"change":{"event":"$eventId","sequence":$sequence,"date":"$date"}$extra}""")
+
+    private fun cancelDate(sendId: String, eventId: String, sequence: Long, date: String, extra: String = "") =
+        post("""{"to":"","subject":"","text":"","html":"","sendId":"$sendId","cancel":{"event":"$eventId","sequence":$sequence,"date":"$date"}$extra}""")
+
+    private val moved = """{"summary":"Planning","date":"2027-01-06","start":"10:00","end":"11:00","zone":"Australia/Sydney","location":"Room 4","note":"Bring the numbers."}"""
+
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `one date of a repeating event is changed, another cancelled, and the others stay as they are (#567)`() {
+        val sushila = "sushila.rao@example.com"
+        val bo = "bo@example.net"
+        val sendId = "onedate-000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        message("r1", 2_000_000_100_000, bo, reply(uid, bo to "ACCEPTED"))
+        message("r2", 2_000_000_110_000, sushila, dated(uid, sushila, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"))
+        waitFor { answers(copy).last() == "accepted" && dates(copy).first().isNotEmpty() }
+
+        // Moved: a REQUEST for that date alone, everyone asked again for it.
+        assertEquals(200, changeDate("onedate-000000-2", eventId, 0, "2027-01-05", moved).first)
+        val change = sent.last().second
+        assertEquals("REQUEST", change.calendarMethod)
+        assertEquals("\"Sushila Rao\" <$sushila>, $bo", change.to)
+        assertEquals("Updated invitation: Planning @ Wed 6 Jan 2027 10:00 - 11:00 (AEDT)", change.subject)
+        assertEquals("ada.lovelace@example.org has changed one date of: Planning\n\nWas: Tue 5 Jan 2027 8:00 - 9:00 (AEDT)\n\nWhen: Wed 6 Jan 2027 10:00 - 11:00 (AEDT)\n\nThe other dates stay as they are.\n\nWhere: Room 4\n\nGuests: ada.lovelace@example.org, Sushila Rao, $bo\n\nBring the numbers.", change.text)
+        assertEquals(listOf(listOf("UID:$uid", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000", "SEQUENCE:1", "DTSTART;TZID=Australia/Sydney:20270106T100000", "DTEND;TZID=Australia/Sydney:20270106T110000",
+            "SUMMARY:Planning", "LOCATION:Room 4", "DESCRIPTION:Bring the numbers.", "STATUS:CONFIRMED")), events(change.calendar!!))
+        assertEquals(listOf(mapOf(sushila to "NEEDS-ACTION", bo to "NEEDS-ACTION")), partstats(change.calendar!!))
+        // Asked again: the same version, sent once.
+        assertEquals(true, changeDate("onedate-000000-2", eventId, 0, "2027-01-05", moved, ""","retry":true""").second["already"])
+        assertEquals(2, sent.size)
+
+        // The whole event's copy can still be changed, and says which dates are their own; answers to all of it still count.
+        val whole = banner(copy)!!
+        assertEquals(listOf(1, eventId, null), listOf(whole["sequence"], whole["organised"], whole["why"]))
+        assertEquals("2026-12-22", (whole["planned"] as Map<*, *>)["date"])
+        val own = (whole["dates"] as List<Map<String, Any?>>).filter { it["event"] != null || it["cancelled"] != null }
+        assertEquals(listOf("2027-01-05", "2027-01-04T21:00:00Z", "2027-01-05T23:00:00Z", "2027-01-06T00:00:00Z"), own.single().let { listOf(it["day"], it["date"], it["start"], it["end"]) })
+        assertEquals(listOf(null, "accepted"), answers(copy))
+        assertEquals(emptyList(), dates(copy).first())
+
+        // The change's own copy: that date, its answers, and the day to change again.
+        val copy2 = message("s2", 2_000_000_200_000, "Ada Lovelace <ada.lovelace@example.org>", change.calendar!!, listOf("SENT"))
+        val date = banner(copy2)!!
+        assertEquals(listOf("2027-01-05", eventId, 1, "2027-01-05T23:00:00Z", null), listOf(date["day"], date["organised"], date["sequence"], date["start"], date["why"]))
+        assertEquals(listOf(null, null), answers(copy2))
+        // An answer to it as it was doesn't count; one to it as it is does, for that date alone.
+        val late = message("r3", 2_000_000_300_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"))
+        assertNull(banner(late))
+        message("r4", 2_000_000_310_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:1"))
+        waitFor { answers(copy2) == listOf(null, "tentative") }
+        assertEquals(listOf(null, "accepted"), answers(copy))
+
+        // Only its words changed: nobody is asked again, and each guest's line has their answer.
+        assertEquals(200, changeDate("onedate-000000-3", eventId, 1, "2027-01-05", moved.replace("Room 4", "Room 9")).first)
+        assertEquals(listOf(mapOf(sushila to "NEEDS-ACTION", bo to "TENTATIVE")), partstats(sent.last().second.calendar!!))
+        assertEquals("You’ve changed this date since. The newest one is in Sent.", banner(copy2)!!["why"])
+        val copy3 = message("s3", 2_000_000_400_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+        assertEquals(listOf(null, "tentative"), answers(copy3))
+
+        // Another cancelled: a CANCEL for it alone.
+        assertEquals(200, cancelDate("onedate-000000-4", eventId, 2, "2027-01-12").first)
+        val gone = sent.last().second
+        assertEquals("CANCEL", gone.calendarMethod)
+        assertEquals("Cancelled: Planning @ Tue 12 Jan 2027 8:00 - 9:00 (AEDT)", gone.subject)
+        assertEquals("ada.lovelace@example.org has cancelled one date of: Planning\n\nWhen: Tue 12 Jan 2027 8:00 - 9:00 (AEDT)\n\nThe other dates stay as they are.\n\nWhere: Room 4", gone.text)
+        assertEquals(listOf("RECURRENCE-ID;TZID=Australia/Sydney:20270112T080000", "SEQUENCE:3", "STATUS:CANCELLED"), events(gone.calendar!!).single().filter { it.startsWith("REC") || it.startsWith("SEQ") || it.startsWith("STATUS") })
+        assertEquals(true, cancelDate("onedate-000000-4", eventId, 2, "2027-01-12", ""","retry":true""").second["already"])
+        val copy4 = message("s4", 2_000_000_500_000, "Ada Lovelace <ada.lovelace@example.org>", gone.calendar!!, listOf("SENT"))
+        assertEquals(listOf(true, eventId), banner(copy4)!!.let { listOf(it["cancelled"], it["organised"]) })
+        assertEquals(false, banner(copy)!!["cancelled"])
+
+        // Refused in words: cancelled already, no date of it, set another way, or from an older version.
+        val sends = sent.size
+        assertEquals("That date was cancelled, so nothing was sent.", changeDate("onedate-000000-5", eventId, 3, "2027-01-12", moved).second["error"])
+        assertEquals("That isn’t a date of this event any more, so nothing was sent.", cancelDate("onedate-000000-6", eventId, 3, "2027-01-13").second["error"])
+        assertEquals("One date can’t be set in another way than the event’s others, so nothing was sent.", changeDate("onedate-000000-7", eventId, 3, "2027-01-19", moved.replace("Sydney", "Perth")).second["error"])
+        assertEquals("This invitation has been changed since, so nothing more was sent. Open the newest one in Sent and change it there.", cancelDate("onedate-000000-8", eventId, 0, "2027-01-19").second["error"])
+        assertEquals(sends, sent.size)
+
+        // The calendar's copy has them: the series without the one, and the other as it is now.
+        val res = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/organised/${enc(eventId)}/calendar")).GET().build(), HttpResponse.BodyHandlers.ofString())
+        val (series, one) = events(res.body())
+        assertTrue("EXDATE;TZID=Australia/Sydney:20270112T080000" in series && series.any { it.startsWith("RRULE:") } && "SEQUENCE:0" in series, "$series")
+        assertTrue("RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000" in one && "LOCATION:Room 9" in one && "SEQUENCE:2" in one, "$one")
+
+        // The whole changed in its words: the dates go along as they are.
+        assertEquals(200, change("onedate-000000-9", eventId, 3, "Sushila Rao <$sushila>, $bo", weekly.replace("Bring the numbers.", "Bring lunch.")).first)
+        val all = sent.last().second
+        val (series2, one2) = events(all.calendar!!)
+        assertTrue("EXDATE;TZID=Australia/Sydney:20270112T080000" in series2 && "DESCRIPTION:Bring lunch." in series2 && "SEQUENCE:4" in series2, "$series2")
+        assertTrue("DESCRIPTION:Bring the numbers." in one2 && "DTSTART;TZID=Australia/Sydney:20270106T100000" in one2 && "SEQUENCE:4" in one2, "$one2")
+        assertEquals(listOf(mapOf(sushila to "NEEDS-ACTION", bo to "ACCEPTED"), mapOf(sushila to "NEEDS-ACTION", bo to "TENTATIVE")), partstats(all.calendar!!))
+        assertTrue("\n\nExcept:\nTue 5 Jan 2027: now Wed 6 Jan 2027 10:00 - 11:00 (AEDT)\nTue 12 Jan 2027: cancelled\n\n" in all.text, all.text)
+        assertEquals("You’ve changed this invitation since. The newest one is in Sent.", banner(copy)!!["why"])
+        val copy5 = message("s5", 2_000_000_600_000, "Ada Lovelace <ada.lovelace@example.org>", all.calendar!!, listOf("SENT"))
+        assertEquals(listOf(null, "accepted"), answers(copy5))
+        assertEquals(listOf(null, "tentative"), answers(copy3))
+
+        // Moved as a whole: every date follows, and everyone is asked again.
+        assertEquals(200, change("onedate-00000-10", eventId, 4, "Sushila Rao <$sushila>, $bo", weekly.replace("08:00", "08:30")).first)
+        val last = sent.last().second
+        assertEquals(1, events(last.calendar!!).size)
+        assertTrue("EXDATE" !in last.calendar!! && "Except" !in last.text, last.calendar)
+        assertEquals("You’ve changed the whole event since. The newest invitation is in Sent.", banner(copy3)!!["why"])
+        assertNull(store.organisedEvent(eventId)!!.dates)
+    }
+
+    @Test
+    fun `one date after a version that may have gone - the guests are sent the whole event as it is, whatever that one said (#567)`() {
+        val sendId = "unsure-0000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        lose = { true }
+        assertEquals(true, changeDate("unsure-0000000-2", eventId, 0, "2027-01-05", moved).second["uncertain"])
+        lose = { false }
+        assertEquals(200, cancelDate("unsure-0000000-3", eventId, 0, "2027-01-12").first)
+        val whole = sent.last().second
+        assertEquals("REQUEST", whole.calendarMethod)
+        assertTrue(whole.text.startsWith("ada.lovelace@example.org has cancelled one date of: Planning"), whole.text)
+        val series = events(whole.calendar!!).single()
+        assertTrue("SEQUENCE:2" in series && "EXDATE;TZID=Australia/Sydney:20270112T080000" in series && series.any { it.startsWith("RRULE:") }, "$series")
+        assertEquals(2, store.organisedEvent(eventId)!!.sequence)
+        // The whole cancelled after: nothing of its dates is left to say.
+        assertEquals(200, cancel("unsure-0000000-4", eventId, 2).first)
+        assertEquals("CANCEL" to 1, sent.last().second.let { it.calendarMethod to events(it.calendar!!).size })
+    }
+
+    @Test
+    fun `one date after a move of the whole that may have gone - it is kept, all said as it is, and everyone asked again (#567)`() {
+        val sendId = "maymove-000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        lose = { true }
+        assertEquals(true, change("maymove-000000-2", eventId, 0, "Sushila Rao <sushila.rao@example.com>, bo@example.net", weekly.replace("08:00", "08:30")).second["uncertain"])
+        lose = { false }
+        assertEquals(200, changeDate("maymove-000000-3", eventId, 0, "2027-01-05", moved).first)
+        val (series, one) = events(sent.last().second.calendar!!)
+        assertTrue("DTSTART;TZID=Australia/Sydney:20261222T080000" in series && "SEQUENCE:2" in series, "$series")
+        assertTrue("RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000" in one && "DTSTART;TZID=Australia/Sydney:20270106T100000" in one, "$one")
+        assertTrue(partstats(sent.last().second.calendar!!).all { it.values.toSet() == setOf("NEEDS-ACTION") })
+    }
+
+    @Test
+    fun `one day of an all-day repeating event, moved and cancelled by its days (#567)`() {
+        val sendId = "alldays-000000-1"
+        val stocktake = """{"summary":"Stocktake","date":"2026-12-31","allDay":true}"""
+        assertEquals(200, invite(sendId, event = stocktake.replace("}", ""","repeat":{"every":"monthlyLast","times":4}}""")).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("alldays-000000-2", eventId, 0, "2027-01-28", stocktake.replace("2026-12-31", "2027-01-29")).first)
+        assertTrue(events(sent.last().second.calendar!!).single().containsAll(listOf("RECURRENCE-ID;VALUE=DATE:20270128", "DTSTART;VALUE=DATE:20270129", "DTEND;VALUE=DATE:20270130")), sent.last().second.calendar)
+        assertEquals("One date can’t be set in another way than the event’s others, so nothing was sent.", changeDate("alldays-000000-3", eventId, 1, "2027-02-25", moved).second["error"])
+        assertEquals(200, cancelDate("alldays-000000-4", eventId, 1, "2027-02-25").first)
+        assertTrue("EXDATE;VALUE=DATE:20270225" in events(store.organisedEvent(eventId)!!.calendar).first())
+    }
+
     @Test
     fun `an answer for one date of a repeating event counts for that date only, until all of it is answered (#242)`() {
         val sendId = "dates-00000000-1"

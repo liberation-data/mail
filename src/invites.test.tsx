@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeWords, CANCELLED_IN_CALENDAR, datesSaid, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeKey, changeWords, CANCELLED_IN_CALENDAR, dateEvent, dateSaid, datesOf, datesSaid, ownDates, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -239,6 +239,45 @@ describe('an invitation sent from Mail (#238)', () => {
       { email: 'bo@example.net', name: null, answer: null },
     ],
   }
+  /** Every Tuesday; one date moved, one changed in its words alone, one cancelled (#567). */
+  const weekly: Invite = {
+    ...ours, recurring: true, sequence: 3, repeat: { every: 'weekly' },
+    planned: { summary: 'Planning', date: '2026-12-22', start: '08:00', end: '09:00', zone: 'Australia/Sydney', repeat: { every: 'weekly' } },
+    dates: [
+      { day: '2026-12-22', date: '2026-12-21T21:00:00Z', start: '2026-12-21T21:00:00Z', end: '2026-12-21T22:00:00Z' },
+      { day: '2026-12-29', date: '2026-12-28T21:00:00Z', start: '2026-12-28T21:00:00Z', end: '2026-12-28T22:00:00Z', event: { summary: 'Planning, in short', date: '2026-12-29', start: '08:00', end: '09:00' } },
+      { day: '2027-01-05', date: '2027-01-04T21:00:00Z', start: '2027-01-05T23:00:00Z', end: '2027-01-06T00:00:00Z', event: { summary: 'Planning', date: '2027-01-06', start: '10:00', end: '11:00' } },
+      { day: '2027-01-12', date: '2027-01-11T21:00:00Z', start: '2027-01-11T21:00:00Z', end: '2027-01-11T22:00:00Z', cancelled: true },
+    ],
+  }
+
+  it('one date changed or cancelled on its own (#567): said on the whole event’s copy, not on its own; a cancelled one can’t be chosen', () => {
+    expect(weekly.dates!.map(d => dateSaid(weekly, d, 'Australia/Sydney'))).toEqual(['Tue 22 Dec 2026', 'Tue 29 Dec 2026: changed', 'Tue 5 Jan 2027: now Wed 6 Jan, 10:00 am – 11:00 am', 'Tue 12 Jan 2027: cancelled'])
+    expect(ownDates(weekly)).toHaveLength(3)
+    expect(banner(weekly)).toContain('<li>Tue 12 Jan 2027: cancelled</li>')
+    expect(banner(weekly)).toContain('Cancel event…')
+    expect(datesOf(weekly).map(d => d.day)).toEqual(['2026-12-22', '2026-12-29', '2027-01-05'])
+    const one = banner({ ...weekly, day: '2027-01-05' })
+    expect(one).toContain('One date of your invitation')
+    expect(one).not.toContain('invite-own-dates')
+    // A single meeting: nothing to ask.
+    expect(datesOf({ ...weekly, dates: null })).toEqual([])
+  })
+
+  it('a date of an all-day event keeps its days, over a month’s end (#567)', () => {
+    expect(dateEvent({ summary: 'Stocktake', date: '2026-12-30', endDate: '2027-01-01', allDay: true, repeat: { every: 'monthly' } }, '2027-01-30')).toEqual({ summary: 'Stocktake', date: '2027-01-30', endDate: '2027-02-01', allDay: true })
+  })
+
+  it('one date cancelled doesn’t say the whole event was (#567)', () => {
+    const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
+    cancelEvent(weekly, '2026-12-22', box, 'cancel-date')
+    expect(box.items[0]!.message.cancel).toEqual({ event: weekly.organised, sequence: 3, date: '2026-12-22' })
+    // Held for the event, whichever date is meant.
+    cancelEvent(weekly, undefined, box, 'cancel-all')
+    expect(box.items).toHaveLength(1)
+    expect(changeKey({ event: 'e', sequence: 3, date: '2026-12-22' })).toBe('2026-12-22/e')
+  })
+
   const native = (globalThis as { mailNative?: unknown })
   afterEach(() => void delete native.mailNative)
 
@@ -331,8 +370,8 @@ describe('an invitation sent from Mail (#238)', () => {
     expect(banner(ours)).not.toContain('Cancel event')
     expect(banner(on)).toContain('>Change…<')
     const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
-    cancelEvent(on, box, 'cancel-1')
-    cancelEvent(on, box, 'cancel-2')
+    cancelEvent(on, undefined, box, 'cancel-1')
+    cancelEvent(on, undefined, box, 'cancel-2')
     expect(box.items).toHaveLength(1)
     expect(box.items[0]!.message).toMatchObject({ sendId: 'cancel-1', to: 'Sushila Rao <sushila.rao@example.com>, bo@example.net', cancel: { event: ours.organised, sequence: 2 } })
     const held = renderToStaticMarkup(<ToastProvider><InviteBanner m={m} invite={on} items={box.items} /></ToastProvider>)
@@ -365,7 +404,7 @@ describe('an invitation sent from Mail (#238)', () => {
     vi.useFakeTimers()
     const box = createOutbox({ send: async () => ({ sent: true, id: 'x' }) })
     const stop = watchAnswers(box)
-    cancelEvent(newest, box, 'cancel-copies')
+    cancelEvent(newest, undefined, box, 'cancel-copies')
     await vi.advanceTimersByTimeAsync(10_000)
     stop()
     vi.useRealTimers()
@@ -382,7 +421,7 @@ describe('an invitation sent from Mail (#238)', () => {
     vi.useFakeTimers()
     const box = createOutbox({ send: async () => ({ sent: false, error: 'x', uncertain: true }) })
     const stop = watchAnswers(box)
-    cancelEvent(mine, box, 'cancel-unsure')
+    cancelEvent(mine, undefined, box, 'cancel-unsure')
     await vi.advanceTimersByTimeAsync(10_000)
     stop()
     vi.useRealTimers()

@@ -8,6 +8,7 @@
  * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
  * Repeat (#242) says how it repeats from its first day, and Ends when it stops; the words are repeat.ts's.
  * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
+ * For one date of a repeating one (#567) it says which, and leaves out what is the whole event's: All day, Repeat, Guests.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
@@ -17,9 +18,9 @@ import { entryEnd, notAddressWords, readField } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
-import { changing } from './invites'
+import { changeKey, changing, whenOf } from './invites'
 import { fieldShown } from './people'
-import { dayFrom, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
+import { dayFrom, dayWords, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
 import type { RepeatEvery } from './repeat'
 import { playSound } from './sounds'
 import { ownAddresses } from './data'
@@ -29,17 +30,21 @@ import { Commands, SEND_KEY, sendKeyNamed } from './ui'
 
 /** The route a New Invitation window opens with; one taken back from the Outbox opens with `outbox:<sendId>`. */
 export const INVITE_ROUTE = 'invite'
-/** The route of a window that changes an invitation sent from Mail (#241): `invite:change:<event>`. */
+/** The route of a window that changes an invitation sent from Mail (#241): `invite:change:<key>` (invites.ts changeKey). */
 const CHANGE_ROUTE = `${INVITE_ROUTE}:change:`
-export const changeRoute = (event: string) => `${CHANGE_ROUTE}${event}`
+export const changeRoute = (key: string) => `${CHANGE_ROUTE}${key}`
 export const inviteRoute = (route: string | undefined): boolean => route === INVITE_ROUTE || Boolean(route?.startsWith(CHANGE_ROUTE))
-/** The event the window at [route] changes, one taken back from the Outbox too; null for a new invitation. */
+/** What the window at [route] changes, an event or one date of it (its changeKey), one taken back from the Outbox too; null for a new invitation. */
 export const changedBy = (route: string): string | null => {
   const from = route.startsWith('outbox:') ? takenBack.get(route.slice(7))?.route : route
   return from?.startsWith(CHANGE_ROUTE) ? from.slice(CHANGE_ROUTE.length) : null
 }
 /** Beside Send while the accounts aren't known yet, as Mail starts. */
 const WAITING = 'Getting your accounts…'
+/** Over the fields of one date of a repeating event (#567). */
+export const oneDateWords = (day: string): string => `Only ${dayWords(dayFrom(day)!)} changes. The other dates stay as they are.`
+/** Beside Send, once all of an event is given another time: what becomes of its [n] dates changed on their own (#567). */
+export const followWords = (n: number): string => `${n === 1 ? '1 date you changed or cancelled on its own goes' : `${n} dates you changed or cancelled on their own go`} back to being like the others.`
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
@@ -191,8 +196,7 @@ export function formOf(event: NewEvent, guests: string): InviteForm {
 
 /** Whether two say the same meeting to the same guests: then there is nothing to send, or nothing was changed. */
 const sameMeeting = (a: NewEvent, aGuests: string, b: NewEvent, bGuests: string): boolean => {
-  const words = (e: NewEvent, guests: string) =>
-    JSON.stringify([e.summary, e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.location ?? '', e.note ?? '', e.repeat ? [e.repeat.every, e.repeat.until ?? null, e.repeat.times ?? null] : null, readField(guests).emails.map(sameAddress).sort()])
+  const words = (e: NewEvent, guests: string) => JSON.stringify([whenOf(e), e.summary, e.location ?? '', e.note ?? '', readField(guests).emails.map(sameAddress).sort()])
   return words(a, aGuests) === words(b, bGuests)
 }
 
@@ -204,9 +208,10 @@ export function NewInvitation() {
   const [restored] = useState(() => (route.startsWith('outbox:') ? takenBack.get(route.slice(7)) : undefined))
   // One sent already, being changed (#241): as it is now, its times in its own zone, from the account that sent it.
   const [change] = useState(() => {
-    const event = changedBy(route)
-    return event === null ? undefined : (restored?.changes ?? changing.get(event))
+    const key = changedBy(route)
+    return key === null ? undefined : (restored?.changes ?? changing.get(key))
   })
+  const day = change?.version.date
   const [form, setForm] = useState<InviteForm>(() => (restored?.message.event ? formOf(restored.message.event, restored.message.to) : change ? formOf(change.event, change.guests) : startingForm()))
   const set = <K extends keyof InviteForm>(key: K, value: InviteForm[K]) => setForm(f => ({ ...f, [key]: value }))
   const accounts = useAccounts()
@@ -302,6 +307,7 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const first = dayFrom(form.date)
+  const follow = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? followWords(change.own) : null
   const send = () => {
     if (waiting) return
     setPressed(true)
@@ -327,7 +333,7 @@ export function NewInvitation() {
         ...(change ? { change: change.version } : {}),
         ...(fromNow ? { account: fromNow } : {}),
       },
-      route: change ? changeRoute(change.version.event) : INVITE_ROUTE,
+      route: change ? changeRoute(changeKey(change.version)) : INVITE_ROUTE,
       toShown: fieldShown(form.guests),
       ...(change ? { changes: change } : {}),
       tries: restored?.tries ?? 0,
@@ -352,6 +358,7 @@ export function NewInvitation() {
       }}
     >
       <div className="compose-fields invite-fields">
+        {day && <p className="invite-one-date">{oneDateWords(day)}</p>}
         {!change && !fromFixed && senders.length > 1 && fromNow && (
           <PopUpButton label="From" value={fromNow} onChange={setFrom} options={senders.map(a => ({ value: a.email, label: fromLabel(a.email) }))} />
         )}
@@ -370,8 +377,8 @@ export function NewInvitation() {
           </div>
           {elsewhere && <p className="invite-zone">{elsewhere}</p>}
         </div>
-        <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
-        <div className="invite-repeat">
+        {!day && <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />}
+        {!day && <div className="invite-repeat">
           <PopUpButton
             label="Repeat"
             value={form.repeat === 'never' || !first ? form.repeat : everyFrom(form.repeat, first)}
@@ -394,9 +401,9 @@ export function NewInvitation() {
               {form.ends === 'times' && <TextField label="Times in all" type="number" min={2} max={MAX_TIMES} value={form.times} onChange={e => set('times', e.target.value)} error={shown.times} />}
             </div>
           )}
-        </div>
+        </div>}
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
-        <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
+        {!day && <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />}
         <div className="desk-field invite-note">
           <label htmlFor={noteId} className="desk-label">Note</label>
           <textarea id={noteId} className="desk-input" rows={4} value={form.note} onChange={e => set('note', e.target.value)} />
@@ -404,7 +411,7 @@ export function NewInvitation() {
       </div>
       <div className="compose-foot">
         <span className="visually-hidden" role="status">{said}</span>
-        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : ''}</span>
+        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : (follow ?? '')}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}

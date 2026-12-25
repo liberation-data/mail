@@ -1044,6 +1044,8 @@ export interface Outgoing {
 export interface EventVersion {
   readonly event: string
   readonly sequence: number
+  /** One date of a repeating event alone (#567), by the day the series has it on, `2027-01-05`; none: all of it. */
+  readonly date?: string
 }
 
 /**

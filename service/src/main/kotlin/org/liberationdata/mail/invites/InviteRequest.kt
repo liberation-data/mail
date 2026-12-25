@@ -3,6 +3,7 @@ package org.liberationdata.mail.invites
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -36,7 +37,32 @@ data class Planned(
     val answers: Map<String, Answer> = emptyMap(),
     /** How it repeats (#242); null for a single meeting. */
     val repeat: Repeat? = null,
+    /** One date of a repeating meeting, changed on its own (#567): that date as the series has it, which it is known by (RECURRENCE-ID). */
+    val replaces: Planned? = null,
+    /** A repeating one's dates changed on their own (each with [replaces]), and the days of those cancelled. */
+    val changed: List<Planned> = emptyList(),
+    val without: List<LocalDate> = emptyList(),
 ) {
+    /** The date of a repeating one that falls on [day], as the series has it. */
+    fun on(day: LocalDate): Planned {
+        val by = java.time.temporal.ChronoUnit.DAYS.between(first, day)
+        return copy(startDate = startDate?.plusDays(by), endDate = endDate?.plusDays(by), start = start?.plusDays(by), end = end?.plusDays(by), repeat = null, changed = emptyList(), without = emptyList())
+    }
+
+    /** The date on [day] as [e] sets it instead: its guests are the series' own. */
+    fun on(day: LocalDate, e: NewEvent): Planned {
+        val from = LocalDate.parse(e.date)
+        val to = e.endDate?.let(LocalDate::parse) ?: from
+        return on(day).copy(
+            summary = e.summary, location = e.location, note = e.note, replaces = on(day),
+            startDate = from.takeIf { allDay }, endDate = to.plusDays(1).takeIf { allDay },
+            start = from.takeIf { !allDay }?.atTime(LocalTime.parse(e.start)), end = to.takeIf { !allDay }?.atTime(LocalTime.parse(e.end)),
+        )
+    }
+
+    /** What a reply's RECURRENCE-ID says of a date with this start ([dateOfSeries]): a day, or an ISO instant. */
+    val dateKey: String get() = startDate?.toString() ?: start!!.atZone(zone).toInstant().toString()
+
     /** Its first day. */
     val first: LocalDate get() = startDate ?: start!!.toLocalDate()
 
@@ -125,26 +151,32 @@ object InviteRequest {
         add("CALSCALE:GREGORIAN")
         add(if (cancel) "METHOD:CANCEL" else "METHOD:REQUEST")
         val utc = p.zone.normalized() == ZoneOffset.UTC
-        if (!p.allDay && !utc) addAll(Zones.vtimezone(p.zone, p.start!!.atZone(p.zone).toInstant(), p.repeat?.lastYear(p.first)))
+        if (!p.allDay && !utc) {
+            // Every time written, a changed date's own and the one it was, however far it was moved.
+            val times = (listOf(p) + p.changed).flatMap { listOfNotNull(it, it.replaces) }.map { it.start!! }
+            addAll(Zones.vtimezone(p.zone, times.min().atZone(p.zone).toInstant(), maxOf(times.max().year, p.repeat?.lastYear(p.first) ?: 0)))
+        }
+        addAll(event(p, now, cancel, utc))
+        for (d in p.changed) addAll(event(d.copy(sequence = maxOf(d.sequence, p.sequence), guests = p.guests), now, cancel, utc))
+        add("END:VCALENDAR")
+    }
+
+    private fun event(p: Planned, now: Instant, cancel: Boolean, utc: Boolean): List<String> = buildList {
+        /** The start of [d], as [name] says it. */
+        fun start(name: String, d: Planned) = when {
+            d.allDay -> "$name;VALUE=DATE:${DATE.format(d.startDate)}"
+            utc -> "$name:${STAMP.format(d.start!!.toInstant(ZoneOffset.UTC))}"
+            else -> "$name;TZID=${d.zone.id}:${LOCAL.format(d.start)}"
+        }
         add("BEGIN:VEVENT")
         add("UID:${p.uid}")
+        p.replaces?.let { add(start("RECURRENCE-ID", it)) }
         add("SEQUENCE:${p.sequence}")
         add("DTSTAMP:${STAMP.format(now)}")
-        when {
-            p.allDay -> {
-                add("DTSTART;VALUE=DATE:${DATE.format(p.startDate)}")
-                add("DTEND;VALUE=DATE:${DATE.format(p.endDate)}")
-            }
-            utc -> {
-                add("DTSTART:${STAMP.format(p.start!!.toInstant(ZoneOffset.UTC))}")
-                add("DTEND:${STAMP.format(p.end!!.toInstant(ZoneOffset.UTC))}")
-            }
-            else -> {
-                add("DTSTART;TZID=${p.zone.id}:${LOCAL.format(p.start)}")
-                add("DTEND;TZID=${p.zone.id}:${LOCAL.format(p.end)}")
-            }
-        }
+        add(start("DTSTART", p))
+        add(start("DTEND", p.copy(startDate = p.endDate, start = p.end)))
         p.repeat?.let { add("RRULE:${it.rrule(p.first, p.zone.takeIf { !p.allDay })}") }
+        for (day in p.without) add(start("EXDATE", p.on(day)))
         add("SUMMARY:${ICalendar.escape(p.summary)}")
         p.location?.let { add("LOCATION:${ICalendar.escape(it)}") }
         link(p.location)?.let { add("URL:$it") }
@@ -159,7 +191,6 @@ object InviteRequest {
         add(if (cancel) "STATUS:CANCELLED" else "STATUS:CONFIRMED")
         add("TRANSP:OPAQUE")
         add("END:VEVENT")
-        add("END:VCALENDAR")
     }
 
     private fun cn(p: Party) = p.name?.takeIf { it.isNotBlank() }?.let { ";CN=" + ICalendar.paramValue(it) }.orEmpty()
@@ -199,6 +230,12 @@ object InviteRequest {
         CANCELLED("Cancelled", "has cancelled"),
         /** To those taken off it: the event goes on without them. */
         REMOVED("Cancelled", "has taken you off the guest list for"),
+        /** One date of a repeating event (#567). */
+        DATE_CHANGED("Updated invitation", "has changed one date of"),
+        DATE_CANCELLED("Cancelled", "has cancelled one date of"),
+        ;
+
+        val cancels: Boolean get() = this == CANCELLED || this == REMOVED || this == DATE_CANCELLED
     }
 
     /** "Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", as Google's own begin. */
@@ -208,10 +245,17 @@ object InviteRequest {
     /** The invitation in words, for a person and for a mail app that shows no calendar part. */
     fun words(p: Planned, kind: Kind = Kind.NEW): List<String> = buildList {
         add("${p.organizer.name ?: p.organizer.email} ${kind.says}: ${p.summary}")
+        p.replaces?.takeIf { it.time != p.time }?.let { add("Was: ${whenWords(it)}") }
         add("When: ${whenWords(p)}")
         p.repeat?.let { add("Repeats: ${it.words(p.first).replaceFirstChar(Char::lowercase)}") }
+        if (kind == Kind.NEW || kind == Kind.CHANGED) {
+            // Its dates changed on their own, in order: said for a mail app that shows no calendar part.
+            val own = p.changed.map { it.replaces!!.first to if (it.time == it.replaces.time) "changed" else "now ${whenWords(it)}" } + p.without.map { it to "cancelled" }
+            if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
+        }
+        if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
-        if (kind == Kind.CANCELLED || kind == Kind.REMOVED) return@buildList
+        if (kind.cancels) return@buildList
         add("Guests: " + (listOf(p.organizer) + p.guests).joinToString(", ") { it.name ?: it.email })
         p.note?.let { add(it) }
     }
