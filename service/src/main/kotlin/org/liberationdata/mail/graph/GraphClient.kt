@@ -152,6 +152,27 @@ class GraphClient(
     fun mime(id: String, urgent: () -> Boolean = BACKGROUND): ByteArray? =
         request("$base/me/messages/${enc(id)}/\$value", urgent, later = true, missing = true, putsOff = true)?.body()
 
+    /**
+     * What is attached to message [id], without its data: each one's id, name, contentType, size and, for a file, contentId
+     * ([message-list-attachments](https://learn.microsoft.com/en-us/graph/api/message-list-attachments)). Null when the message is gone.
+     */
+    fun attachments(id: String, urgent: () -> Boolean = BACKGROUND): List<JsonNode>? = buildList {
+        var url: String? = "$base/me/messages/${enc(id)}/attachments?\$select=id,name,contentType,size,isInline,microsoft.graph.fileAttachment/contentId"
+        while (url != null) {
+            val n = json.readTree((request(url, urgent, later = true, missing = true, putsOff = true) ?: return null).body())
+            addAll(n.path("value"))
+            url = n.path("@odata.nextLink").asText(null)
+        }
+    }
+
+    /** The bytes of [attachment] (a file's id, from [attachments]) on message [id]; null when either is gone. */
+    fun attachment(id: String, attachment: String, urgent: () -> Boolean = BACKGROUND): ByteArray? =
+        request("$base/me/messages/${enc(id)}/attachments/${enc(attachment)}/\$value", urgent, later = true, missing = true, putsOff = true)?.body()
+
+    /** Message [id]'s `body` alone, its HTML as it was sent (Graph takes some of it out unless asked not to), and `isDraft`; null when it is gone. */
+    fun body(id: String, urgent: () -> Boolean = BACKGROUND): JsonNode? =
+        request("$base/me/messages/${enc(id)}?\$select=body,isDraft", urgent, later = true, missing = true, putsOff = true, prefer = "outlook.allow-unsafe-html")?.let { json.readTree(it.body()) }
+
     // ---- writes (#217, part 2) ----------------------------------------------------------------------------------
 
     /** How a write may be tried again: see the class's words. */
@@ -242,6 +263,7 @@ class GraphClient(
     private fun request(
         url: String, urgent: () -> Boolean, later: Boolean = false, missing: Boolean = false, delta: Boolean = false, putsOff: Boolean = false,
         method: String = "GET", body: ByteArray? = null, contentType: String = "application/json", write: Write = Write.NONE, deadline: Long? = null,
+        prefer: String? = null,
     ): HttpResponse<ByteArray>? {
         require(url.startsWith("$base/")) { "not an address of Graph's" }
         require((method == "GET") == (write == Write.NONE)) { "a write says how it may be tried again" }
@@ -254,13 +276,13 @@ class GraphClient(
             if (deadline != null && System.nanoTime() >= deadline) throw GraphTooSlowException()
             if (!limiter.acquire(1, deadline, later, urgent)) throw GraphTooSlowException()
             val bearer = token.accessToken()
-            val prefer = if (delta) "IdType=\"ImmutableId\", odata.maxpagesize=$pageSize" else "IdType=\"ImmutableId\""
+            val prefers = listOfNotNull("IdType=\"ImmutableId\"", "odata.maxpagesize=$pageSize".takeIf { delta }, prefer).joinToString(", ")
             val timeout = deadline?.let { Duration.ofNanos(maxOf(1_000_000L, minOf(it - System.nanoTime(), REQUEST_TIMEOUT.toNanos()))) } ?: REQUEST_TIMEOUT
             val req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
                 .header("Authorization", "Bearer $bearer")
                 .header("Accept", "application/json")
-                .header("Prefer", prefer)
+                .header("Prefer", prefers)
                 .apply {
                     if (body == null) method(method, HttpRequest.BodyPublishers.noBody())
                     else header("Content-Type", contentType).method(method, HttpRequest.BodyPublishers.ofByteArray(body))

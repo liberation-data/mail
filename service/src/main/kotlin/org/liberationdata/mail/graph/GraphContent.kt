@@ -1,34 +1,117 @@
 package org.liberationdata.mail.graph
 
+import com.fasterxml.jackson.databind.JsonNode
 import jakarta.mail.Session
 import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.gmail.MessageContent
+import org.liberationdata.mail.gmail.Mime
+import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.gmail.MimeParts
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentSource
 import java.io.ByteArrayInputStream
+import java.util.Locale
 import java.util.Properties
 
 /**
- * Bodies and files from Graph, read-only: the message's MIME (`/$value`), walked as an IMAP message's is
- * ([MimeParts]), so its text, its HTML and its files come as they do there. A file is listed with no data and kept
- * when it is wanted ([download]), by its part in the message's MIME again, as Gmail's are by their attachment id. The
- * MIME holds the files, so their bytes come down with the body too (not kept), and again for each file kept.
- * Asking for the MIME doesn't mark a message read.
+ * Bodies and files from Graph, read-only, in one of two ways. Neither marks a message read.
+ *
+ * - **Whole**: the message's MIME (`/$value`), walked as an IMAP message's is ([MimeParts]), so its text, its HTML and its
+ *   files come as they do there. The files' bytes come down with it, not kept, and again for a file kept ([download]).
+ * - **Apart** (#240): where the files Graph lists come to more than [SMALL], its body by itself and each file by its id
+ *   when it is wanted, so none comes down twice. Graph's body is the HTML or the text, not both, and leaves out what is
+ *   neither body nor file. So it is only for a message whose attachments are all plain files: not one with an invitation, a
+ *   message or a signature in it, nor a draft (Compose goes by all its words), nor when anything about it is in doubt.
+ *
+ * [held]: the files stored of a message already, by its node id. Read again (its HTML gone from the disk), it is read the same way, each
+ * file under the part it had, so none is listed twice or takes another's place.
  */
-class GraphContent(private val graph: GraphClient) : ContentSource {
+class GraphContent(private val graph: GraphClient, private val held: (String) -> List<AttachmentNode> = { emptyList() }) : ContentSource {
     private val session = Session.getInstance(Properties())
 
-    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? = mime(m, urgent)?.let(MimeParts::walk)
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? = apart(m, urgent) ?: mime(m, urgent)?.let(MimeParts::walk)
 
     override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
-        val part = mime(m, urgent)?.let { MimeParts.find(it, a.partId ?: return null) } ?: return null
-        return MimeParts.bytes(part)
+        val part = a.partId ?: return null
+        if (part.startsWith(APART)) return graph.attachment(m.providerId, a.providerAttachmentId ?: return null, urgent)
+        // One of a message read whole: by its id all the same where it is large, and Graph's list says which it is.
+        if ((a.size ?: 0) > SMALL) listed(m, urgent)?.let { which(it, a) }?.let { graph.attachment(m.providerId, it, urgent) }?.let { return it }
+        return mime(m, urgent)?.let { MimeParts.find(it, part) }?.let(MimeParts::bytes)
     }
 
     override fun pace(): String = "${graph.limiter.rate.toInt()} requests/s"
 
     private fun mime(m: MessageNode, urgent: () -> Boolean): MimeMessage? =
         graph.mime(m.providerId, urgent)?.let { MimeMessage(session, ByteArrayInputStream(it)) }
+
+    /** [m] read apart; null where it is to be read whole. */
+    private fun apart(m: MessageNode, urgent: () -> Boolean): MessageContent? {
+        if (m.hasAttachments != true) return null
+        val before = held(m.id)
+        if (before.any { it.partId?.startsWith(APART) != true }) return null
+        val listed = listed(m, urgent) ?: return null
+        if (listed.sumOf { it.path("size").asLong() } <= SMALL || !listed.all(::plainFile)) return null
+        val n = orWhole { graph.body(m.providerId, urgent) } ?: return null
+        // A meeting request, or an answer to one: its calendar part is only in the MIME.
+        if (n.path("isDraft").asBoolean() || "eventMessage" in n.path("@odata.type").asText()) return null
+        val body = n.path("body").path("content").asText(null) ?: return null
+        val html = body.takeIf { n.path("body").path("contentType").asText().equals("html", ignoreCase = true) }
+        val parts = before.associate { it.providerAttachmentId to it.partId!! }
+        var next = parts.values.maxOfOrNull { it.removePrefix(APART).toIntOrNull() ?: 0 }?.plus(1) ?: 0
+        val files = Mime.markInline(listed.map { f ->
+            val id = f.path("id").asText()
+            val mime = type(f)
+            MimeAttachment(
+                partId = parts[id] ?: "$APART${next++}",
+                name = Mime.fileName(f.path("name").asText(""), null, null) ?: Mime.defaultName(mime),
+                mimeType = mime.ifEmpty { "application/octet-stream" },
+                size = f.path("size").asLong(),
+                attachmentId = id,
+                data = null,
+                contentId = contentId(f),
+                inline = false,
+            )
+        }, html)
+        // A picture in the words that no file is said to be: the MIME may know.
+        if (html != null && CID.findAll(html).any { c -> files.none { it.contentId.equals(c.groupValues[1], ignoreCase = true) } }) return null
+        return MessageContent(text = body.takeIf { html == null }, html = html, attachments = files)
+    }
+
+    private fun listed(m: MessageNode, urgent: () -> Boolean): List<JsonNode>? = orWhole { graph.attachments(m.providerId, urgent) }
+
+    /** [ask]'s answer; null, for the message to be read whole, when Graph won't have the question. */
+    private fun <T> orWhole(ask: () -> T?): T? = try {
+        ask()
+    } catch (e: GraphException) {
+        if (e.status !in setOf(400, 405, 409, 501)) throw e
+        null
+    }
+
+    /** A file Graph gives as it is, that Mail needs nothing of the message's MIME for. */
+    private fun plainFile(f: JsonNode): Boolean {
+        val mime = type(f)
+        val name = f.path("name").asText("").lowercase(Locale.ROOT)
+        return f.path("@odata.type").asText().endsWith("fileAttachment") && f.path("id").asText("").isNotEmpty() &&
+            !mime.startsWith("multipart/") && !mime.startsWith("message/") && "pkcs7" !in mime && "calendar" !in mime && mime != "application/ics" && !name.endsWith(".ics") && !name.endsWith(".p7m")
+    }
+
+    /** The id of the one in [listed] that is [a], read from the MIME; null unless it is sure to be. */
+    private fun which(listed: List<JsonNode>, a: AttachmentNode): String? = listed.singleOrNull { f ->
+        if (a.contentId != null) a.contentId.equals(contentId(f), ignoreCase = true) else a.name != null && a.name == Mime.fileName(f.path("name").asText(""), null, null)
+    }?.takeIf(::plainFile)?.path("id")?.asText()
+
+    private fun type(f: JsonNode) = f.path("contentType").asText("").substringBefore(';').trim().lowercase(Locale.ROOT)
+
+    private fun contentId(f: JsonNode) = f.path("contentId").asText("").trim().removePrefix("<").removeSuffix(">").ifBlank { null }
+
+    companion object {
+        /** Files of a message coming to no more than this (bytes) come down with it as cheaply as by themselves. */
+        const val SMALL = 256L * 1024
+
+        /** How the part of a file known by Graph's id begins, a number after it: no part of a MIME tree is called so. */
+        private const val APART = "f."
+
+        private val CID = Regex("""["'(]\s*cid:([^"')\s>]+)""", RegexOption.IGNORE_CASE)
+    }
 }
