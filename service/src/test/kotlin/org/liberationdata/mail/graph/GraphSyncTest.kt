@@ -628,12 +628,12 @@ class GraphSyncTest {
         // Two of one name: whichever it was, by its part.
         val m2 = stored("m2")
         assertEquals(listOf('a', 'b'), content.fetch(m2) { false }!!.attachments.map { content.download(m2, node(m2, it)) { true }!!.first().toInt().toChar() })
-        // Two called the same here, of which Graph lists one so.
+        // Two called the same here, of which Graph lists one so: the one that isn't what is at its part is never the other (#594).
         ms.deliver(msg("m3").copy(mime = mixed(file("other.pdf", fill = 'a'), file("a.pdf", fill = 'b')), hasAttachments = true, isDraft = true))
         sync()
         val m3 = stored("m3")
         val same = content.fetch(m3) { false }!!.attachments.map { node(m3, it).copy(name = "a.pdf") }
-        assertEquals(listOf('a', 'b'), same.map { a -> GraphContent(graph) { same }.download(m3, a) { true }!!.first().toInt().toChar() })
+        assertEquals(listOf(null, 'b'), same.map { a -> GraphContent(graph) { same }.download(m3, a) { true }?.first()?.toInt()?.toChar() })
     }
 
     @Test
@@ -689,6 +689,24 @@ class GraphSyncTest {
         ms.deliver(msg("m1").copy(mime = mixed(words, part("Content-Type: image/png\r\nContent-Disposition: attachment", fill = 'u'), file("b.pdf", fill = 'c')), hasAttachments = true))
         assertEquals(listOf(null, null), nodes.drop(2).map { content.download(m, it) { true } })
         assertNull(content.download(m, nodes[1].copy(name = "image.png", mimeType = "image/png")) { true })
+    }
+
+    @Test
+    fun `a file of a message read whole is still that file when another has been removed from it (#594)`() {
+        val nameless = { fill: Char, bytes: Int -> part("Content-Type: image/png\r\nContent-Disposition: attachment", bytes, fill) }
+        val parts = listOf(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'), nameless('c', 900), nameless('d', 950))
+        ms.deliver(msg("m1").copy(mime = mixed(*parts.toTypedArray()), hasAttachments = true))
+        sync()
+        val m = stored("m1")
+        val nodes = GraphContent(graph).fetch(m) { false }!!.attachments.map { node(m, it) }
+        val content = GraphContent(graph) { nodes }
+        fun got() = nodes.map { content.download(m, it) { true }?.first()?.toInt()?.toChar() }
+        assertEquals(listOf<Char?>('a', 'b', 'c', 'd'), got())
+        // Removed in Outlook: those after it move up, under the same message id.
+        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(*parts.drop(1).toTypedArray()))
+        assertEquals(listOf(null, 'b', null, null), got(), "the nameless ones can't be told apart by name")
+        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(parts[0], parts[1], parts[3]))
+        assertEquals(listOf('a', 'b', null, null), got(), "never one for another")
     }
 
     @Test

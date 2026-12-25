@@ -55,15 +55,19 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         }
         // One of a message read whole: by its id all the same where it is large, and Graph's list says which it is.
         if ((a.size ?: 0) > SMALL) listed(m, urgent)?.let { which(it, a) }?.let { orWhole { graph.attachment(m.providerId, it, urgent) } }?.let { return it }
-        return mime(m, urgent)?.let { MimeParts.find(it, part) }?.let(MimeParts::bytes)
+        return fromMime(m, a, urgent)
     }
 
-    /** The bytes of the file in [m]'s MIME that is [a], known by Graph's id; null unless one is sure to be. */
+    /** The bytes of the file in [m]'s MIME that is [a]; null unless one is sure to be. */
     private fun fromMime(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
-        if (twin(a)) return null
         val whole = mime(m, urgent) ?: return null
-        // One named as those with no name are may be another, which Graph lists by a name of its own.
-        return MimeParts.walk(whole).attachments.singleOrNull { f -> called(a, f.contentId, f.name.takeIf { it != Mime.defaultName(f.mimeType) }) }?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
+        val files = MimeParts.walk(whole).attachments
+        // Read from the MIME, it is at its part, if what is there is still it: Outlook can remove a file from a message,
+        // whose id stays, and those after it move up (#594).
+        val file = files.firstOrNull { it.partId == a.partId && it.name == a.name && it.mimeType == a.mimeType && it.size == a.size && it.contentId == a.contentId }
+            // Else by what it is called. One named as those with no name are may be another, which Graph lists by a name of its own.
+            ?: files.singleOrNull { f -> called(a, f.contentId, f.name.takeIf { it != Mime.defaultName(f.mimeType) }) }?.takeUnless { twin(a) }
+        return file?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
     }
 
     override fun pace(): String = "${graph.limiter.rate.toInt()} requests/s"
