@@ -158,7 +158,7 @@ class ImapDrafts(
         connection.folder(folder()) { f ->
             if (f.uidValidity != validity) return@folder null
             val m = f.getMessageByUID(uid)?.takeIf { live(f, it) && carries(it, h) } ?: return@folder null
-            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(it) }
+            m.getHeader("Bcc").orEmpty().flatMap { Headers.addresses(ImapSync.utf8(it)) }
         }
     }
 

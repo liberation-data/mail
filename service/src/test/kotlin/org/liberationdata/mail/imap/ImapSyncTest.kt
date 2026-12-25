@@ -276,6 +276,23 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a Message-ID outside ASCII is kept as mail stored before has it, so replies still join it, and the rest is read as UTF-8 (#595)`() {
+        fun raw(subject: String, id: String, inReplyTo: String? = null) = MimeMessage(
+            session,
+            ("From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: $subject\r\nMessage-ID: <$id>\r\n" + inReplyTo?.let { "In-Reply-To: <$it>\r\n" }.orEmpty() +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Grüße", "plan@exämple.org"))
+        append("INBOX", raw("Antwort", "answer@example.com", inReplyTo = "plan@exämple.org"), at = 1_700_000_001_000)
+        sync()
+        val (plan, answer) = store.messages(store.held(acct).map { it.id }).sortedBy { it.at }
+        assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), listOf(plan.subject, plan.fromName, plan.fromEmail))
+        val before = String("plan@exämple.org".toByteArray(), Charsets.ISO_8859_1)
+        assertEquals(listOf(before, before), listOf(plan.messageId, answer.inReplyTo))
+        assertEquals(store.thread(plan.threadId)!!.conversationOf, store.thread(answer.threadId)!!.conversationOf)
+    }
+
+    @Test
     fun `a split stays when its message is found only a round after it left (#35)`() {
         val uid = splitPlan()
         expunge(uid)
@@ -658,6 +675,123 @@ class ImapSyncTest {
         NamesAgain(store, acct, ImapNames(connection, store, acct), log = { error(it) }).run({ false }) {}
         assertEquals(given + ("Gone" to listOf("")), names())
         assertTrue(store.unnamed(acct, 10).isEmpty())
+    }
+
+    @Test
+    fun `addresses stored before a header's UTF-8 was read as that are read again, recent or suggested or opened, and nothing else (#599)`() {
+        val now = System.currentTimeMillis()
+        val day = 24 * 3600_000L
+        // As it comes from elsewhere, its headers in UTF-8.
+        fun raw(subject: String, from: String = "Tess <tess@example.com>", to: String = email, replyTo: String? = null, at: Long) = MimeMessage(
+            session,
+            ("From: $from\r\nTo: $to\r\n" + replyTo?.let { "Reply-To: $it\r\n" }.orEmpty() + "Subject: $subject\r\nMessage-ID: <$at@example.com>\r\n" +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Recent", from = "Zoë <Info@Exämple.org>", at = now - day), at = now - day)
+        append("INBOX", raw("Reply", replyTo = "田中@example.net", at = now - 2 * day), at = now - 2 * day)
+        append("INBOX", raw("Grüße", at = now - 3 * day), at = now - 3 * day)
+        append("INBOX", raw("No sender", from = "Al <voilà@example.org>", at = now - 84 * 3600_000L), at = now - 84 * 3600_000L)
+        append("INBOX", raw("Fine", from = "Zoë <zoë@example.org>", at = now - 4 * day), at = now - 4 * day)
+        append("Sent", raw("Written", from = email, to = "Bo <bo@exämple.org>", at = now - 400 * day), Flags.Flag.SEEN, at = now - 400 * day)
+        append("INBOX", raw("Older", to = "$email, Kim <kim@exämple.org>", at = now - 500 * day), at = now - 500 * day)
+        sync()
+        fun all() = store.messages(store.held(acct).map { it.id }).associateBy { it.providerId }
+        val right = all()
+        assertEquals(7, right.size)
+        assertEquals(emptyList(), right.values.filter { it.misread() }.map { listOf(it.subject, it.fromName, it.fromEmail, it.toEmails, it.toNames, it.replyToEmails) }, "read right by the sync")
+        // As a Mail from before stored them.
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        val before = right.values.filter { it.subject != "Fine" }.map { m ->
+            fun some(emails: List<String>?, names: List<String>?) = emails.orEmpty().zip(names.orEmpty()) { e, n -> org.liberationdata.mail.gmail.Address(misread(e).lowercase(), misread(n).ifEmpty { null }) }
+            // An "à" had a space in it, and its address was taken for none.
+            val from = misread(m.fromEmail!!).lowercase().takeIf { "\u00A0" !in it }?.let { org.liberationdata.mail.gmail.Address(it, m.fromName?.let(::misread)) }
+            val to = some(m.toEmails, m.toNames)
+            org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from?.email, fromName = from?.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
+        }
+        store.saveFetched(acct, before)
+        for (m in before) if (m.from == null) store.execForTest("MATCH (m:Message {id: \$id}) SET m.fromEmail = null, m.fromName = null", mapOf("id" to m.node.id))
+        assertEquals(before.map { it.node.id }.toSet(), all().values.filter { it.misread() }.map { it.id }.toSet())
+        val asked = mutableListOf<String?>()
+        val names = ImapNames(connection, store, acct)
+        val source = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = messages.forEach { m -> asked += right.getValue(m.providerId).subject }.let { names.headers(messages) }
+        }
+        val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+        val again = ImapAddressesAgain(store, acct, source, opened, log = { error(it) })
+        again.run({ false }) {}
+        assertEquals(listOf<String?>("Recent", "Reply", "Grüße", "No sender", "Written"), asked, "newest first, none that is right")
+        assertEquals(right.filterValues { it.subject != "Older" }, all().filterValues { it.subject != "Older" }, "all as it would be stored now")
+        val (heard, written) = store.correspondents(acct)
+        assertEquals(listOf("bo@exämple.org"), written.map { it.email })
+        assertTrue("info@exämple.org" in heard.map { it.email } && heard.none { org.liberationdata.mail.gmail.Misread.looksSo(it.email) }, "$heard")
+        // The rest as it is opened.
+        opened += right.values.single { it.subject == "Older" }.id
+        val worker = kotlin.concurrent.thread { runCatching { again.whenOpened { false } } }
+        try {
+            val until = System.nanoTime() + 20_000_000_000
+            while (all() != right) { assertTrue(System.nanoTime() < until, "as opened"); Thread.sleep(10) }
+        } finally {
+            worker.interrupt(); worker.join(20_000)
+        }
+        again.run({ false }) {}
+        assertEquals(6, asked.size, "once each")
+        // One whose sender wrote it so: asked for once a run, and not told of as changed. Nor are headers that didn't come taken for none.
+        val fine = right.values.single { it.subject == "Fine" }
+        append("INBOX", raw(misread("Grüße"), at = now - 5 * day), at = now - 5 * day)
+        sync()
+        val asWritten = all().values.single { it.misread() }
+        var told = 0
+        store.changes.listen { _, _ -> told++ }.use {
+            var reads = 0
+            fun run(headers: Map<String, String>?) = ImapAddressesAgain(store, acct, object : org.liberationdata.mail.sync.NamesSource {
+                override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = (headers?.let { h -> messages.associate { it.providerId to h } } ?: names.headers(messages)).also { reads++ }
+            }, opened, log = { error(it) }).run({ false }) {}
+            run(null)
+            run(emptyMap())
+            assertEquals(2, reads)
+        }
+        assertEquals(0, told)
+        assertEquals(listOf(asWritten, fine), store.messages(listOf(asWritten.id, fine.id)))
+    }
+
+    @Test
+    fun `a name or a Reply-To that read rightly is none doesn't stay as it was misread (#599)`() {
+        val now = System.currentTimeMillis()
+        // A name that is the address is none; nor can an address have a space in it, whichever of Unicode's.
+        val raw = "From: \"INFO@EXÄMPLE.ORG\" <info@exämple.org>\r\nTo: $email\r\nReply-To: kim\u3000lee@example.org\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n" +
+            "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n"
+        append("INBOX", MimeMessage(session, raw.byteInputStream()), at = now)
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("info@exämple.org", null, null), listOf(right.fromEmail, right.fromName, right.replyToEmails))
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        store.execForTest(
+            "MATCH (m:Message {id: \$id}) SET m.fromEmail = \$f, m.fromName = \$n, m.replyToEmails = \$r",
+            mapOf("id" to right.id, "f" to misread("info@exämple.org").lowercase(), "n" to misread("INFO@EXÄMPLE.ORG"), "r" to listOf(misread("kim\u3000lee@example.org"))),
+        )
+        assertTrue(held().misread())
+        ImapAddressesAgain(store, acct, ImapNames(connection, store, acct), java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
+        assertEquals(null, inbox().single().latestFromName)
+    }
+
+    @Test
+    fun `names read for the addresses as they were misread aren't stored over those read again meanwhile (#599)`() {
+        append("INBOX", MimeMessage(session, "From: tess@example.com\r\nTo: Zoë <zoë@exämple.org>, Ada <$email>\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n\r\nHi\r\n".byteInputStream()), at = System.currentTimeMillis())
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("Zoë", "Ada"), right.toNames)
+        store.execForTest("MATCH (m:Message) SET m.toEmails = \$t, m.toNames = null, m.ccNames = null", mapOf("t" to listOf(String("zoë@exämple.org".toByteArray(), Charsets.ISO_8859_1).lowercase(), email)))
+        val names = ImapNames(connection, store, acct)
+        val meanwhile = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = names.headers(messages).also {
+                ImapAddressesAgain(store, acct, names, java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+            }
+        }
+        NamesAgain(store, acct, meanwhile, log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
     }
 
     @Test

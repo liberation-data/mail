@@ -34,6 +34,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.imap.ImapAddressesAgain
 import org.liberationdata.mail.imap.ImapChanges
 import org.liberationdata.mail.imap.ImapDrafts
 import org.liberationdata.mail.imap.ImapConnection
@@ -71,6 +72,7 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.HeadersAgain
 import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
@@ -204,8 +206,8 @@ class AccountRun(
     private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
     /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
     private val names: NamesAgain? = null,
-    /** A Gmail account's older mail, its sender checked again, on threads of its own: while the sync rests, and as it is opened. */
-    private val senders: SendersAgain? = null,
+    /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
+    private val senders: HeadersAgain<*>? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -554,11 +556,11 @@ class Accounts(
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
-    /** By account, messages opened whose sender is to be read again: kept from before its work starts until that has read them. */
+    /** By account, messages opened whose sender or addresses are to be read again: kept from before its work starts until that has read them. */
     private val sendersOpened = ConcurrentHashMap<String, BlockingQueue<String>>()
     private fun sendersOpened(id: String): BlockingQueue<String> = sendersOpened.computeIfAbsent(id) { LinkedBlockingQueue() }
 
-    /** [messages] of [id]'s are shown, their sender to be read again ([SendersAgain.whenOpened]): soon, or once its work has started. */
+    /** [messages] of [id]'s are shown, their sender or addresses to be read again ([HeadersAgain.whenOpened]): soon, or once its work has started. */
     fun openedToRead(id: String, messages: Collection<String>) {
         if (sync && messages.isNotEmpty()) sendersOpened(id) += messages
     }
@@ -970,7 +972,7 @@ class Accounts(
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log))
         replaceWork(entry, run)
     }
 

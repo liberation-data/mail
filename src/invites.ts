@@ -29,6 +29,8 @@ export interface GuestAnswer extends InviteParty {
   readonly passedTo?: InviteParty | null
   /** What they said of single dates of a repeating event (#242): `date` an ISO instant, or a day for an all-day one. */
   readonly dates?: readonly { readonly date: string; readonly answer: InviteAnswer }[]
+  /** Mail read the letters of their address wrongly (#599): nothing is sent to it, so a cancellation leaves them out. */
+  readonly misread?: boolean
 }
 
 /**
@@ -400,7 +402,7 @@ export const setChangeOpener = (open: (key: string) => void) => {
 /** Whether [invite], a copy in Sent, can be changed or cancelled: the newest of an event sent from Mail, still on. */
 export const changeable = (invite: Invite): boolean => Boolean(invite.organised && invite.planned && typeof invite.sequence === 'number' && !invite.cancelled)
 
-const guestsText = (invite: Invite) => (invite.guestAnswers ?? []).map(g => addressText(suggested(g.name, g.email))).join(', ')
+const guestsText = (guests: readonly GuestAnswer[]) => guests.map(g => addressText(suggested(g.name, g.email))).join(', ')
 
 /** The dates of [invite] that can be changed or cancelled on their own (#567): none for a single meeting. */
 export const datesOf = (invite: Invite): readonly SeriesDate[] => (changeable(invite) ? (invite.dates ?? []).filter(d => !d.cancelled) : [])
@@ -434,16 +436,31 @@ export function changeInvite(invite: Invite, day?: string) {
   const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}) }
   const own = (invite.dates ?? []).filter(d => d.event || d.cancelled).length
   const event = day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
-  changing.set(changeKey(version), { version, event, guests: guestsText(invite), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...(!day && own ? { own } : {}) })
+  changing.set(changeKey(version), { version, event, guests: guestsText(invite.guestAnswers ?? []), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...(!day && own ? { own } : {}) })
   openChange(changeKey(version))
+}
+
+/** Whom a cancellation of [invite] can't be sent to (#599), and whether that is everyone. */
+export function notTold(invite: Invite): { readonly guests: readonly GuestAnswer[]; readonly all: boolean } {
+  const guests = (invite.guestAnswers ?? []).filter(g => g.misread)
+  return { guests, all: guests.length > 0 && guests.length === invite.guestAnswers!.length }
+}
+
+/** What Cancel event says of them, before anything is sent; null for none. */
+export function notToldWords(invite: Invite): string | null {
+  const { guests, all } = notTold(invite)
+  if (!guests.length) return null
+  const [these, it] = guests.length === 1 ? ['this address', 'it'] : ['these addresses', 'them']
+  const who = guests.map(g => (g.name ? `${g.name} (${g.email})` : g.email)).join(', ')
+  return `${who} won’t be told. Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}. ${all ? 'There is no one else to tell, so' : 'To tell them too,'} choose Change guests, type ${it} again and send that first.`
 }
 
 /** Cancel event: its cancellation, or that of the one date of it on [day] (#567), goes into the Outbox, a send of its own, and waits there for Undo. */
 export function cancelEvent(invite: Invite, day?: string, box: Outbox = outbox, sendId: string = newSendId()) {
   if (!changeable(invite) || pendingChange(box.items, invite.organised!)) return
-  const guests = invite.guestAnswers ?? []
+  const guests = (invite.guestAnswers ?? []).filter(g => !g.misread)
   box.add({
-    message: { to: guestsText(invite), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
+    message: { to: guestsText(guests), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
     route: '',
     toShown: guests.map(named).join(', '),
   })

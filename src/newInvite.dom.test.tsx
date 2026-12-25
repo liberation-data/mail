@@ -224,6 +224,46 @@ describe('New Invitation, in its window', () => {
     shown.unmount()
   })
 
+  it('a guest whose address was read wrongly (#599): Cancel event names them and says why first, with a way to correct it; the others are told', async () => {
+    const wrong = { email: 'bo@exã¤mple.net', name: 'Bo Lind', answer: null, misread: true }
+    const right = { email: 'sushila.rao@example.com', name: 'Sushila Rao', answer: null }
+    const show = (i: object) => render(<ToastProvider><InviteBanner m={{ id: 'm1', attachments: [] } as unknown as Message} invite={{ ...sentInvite, method: 'request', summary: 'Planning', start: '2099-12-22T08:00:00Z', end: '2099-12-22T09:00:00Z', ...i } as Invite} items={outbox.items} /></ToastProvider>)
+    const sheet = () => screen.getByRole('dialog')
+    let shown = show({ guestAnswers: [right, wrong] })
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    expect(outbox.items).toHaveLength(0)
+    expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\) won’t be told\. Mail read the letters of this address wrongly/).id).toBe(sheet().getAttribute('aria-describedby'))
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel event' }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.toShown).toBe('Sushila Rao')
+    expect(outbox.items[0]!.message.to).toBe('Sushila Rao <sushila.rao@example.com>')
+    act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
+    shown.unmount()
+
+    // A repeating one: said over its dates too, for one of them as for all.
+    const planned = { ...sentInvite.planned!, repeat: { every: 'weekly' } }
+    shown = show({ planned, day: '2099-12-29', dates: [{ day: '2099-12-29', date: 'x', start: '2099-12-29T08:00:00Z', end: '2099-12-29T09:00:00Z' }], guestAnswers: [wrong, right, { ...wrong, email: 'kai@exã¤mple.net', name: null }] })
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\), kai@exã¤mple\.net won’t be told\. .* these addresses wrongly, .* type them again/)).toBeTruthy()
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel this date' }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>', cancel: { date: '2099-12-29' } })
+    act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
+    shown.unmount()
+
+    // No one else to tell: only the way to correct it.
+    shown = show({ guestAnswers: [wrong] })
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    expect(within(sheet()).getByText('No guest can be told')).toBeTruthy()
+    expect(within(sheet()).getByRole<HTMLButtonElement>('button', { name: 'Cancel event' }).disabled).toBe(true)
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Change guests…' }))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    await waitFor(() => expect(form()).toBeTruthy())
+    expect(within(form()).getByLabelText('Guests')).toBeTruthy()
+    press(form(), 'Cancel')
+    shown.unmount()
+  })
+
   it('all of a repeating one given another time or repeat (#567): that its own dates aren’t kept is said before Send', async () => {
     const dates = [{ day: '2027-01-05', date: 'x', start: 'x', end: 'x', event: sentInvite.planned }, { day: '2027-01-12', date: 'x', start: 'x', end: 'x', cancelled: true }]
     act(() => changeInvite({ ...sentInvite, planned: { ...sentInvite.planned!, repeat: { every: 'weekly' } }, dates } as Invite))

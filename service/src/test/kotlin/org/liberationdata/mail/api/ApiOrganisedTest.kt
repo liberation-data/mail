@@ -21,6 +21,7 @@ import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.message
 import org.liberationdata.mail.gmail.recipients
+import org.liberationdata.mail.invites.GuestJson
 import org.liberationdata.mail.invites.ICalendar
 import org.liberationdata.mail.invites.Invitation
 import org.liberationdata.mail.invites.EventVersion
@@ -1634,6 +1635,56 @@ class ApiOrganisedTest {
         // Nothing more can be made of it.
         assertEquals("This event was cancelled, so nothing was sent.", change("cancel-0000000-3", eventId, 1, "bo@example.net").second["error"])
         assertEquals("This event was cancelled, so nothing was sent.", cancel("cancel-0000000-4", eventId, 1).second["error"])
+    }
+
+    @Test
+    fun `a guest whose address was read wrongly - a change to them is refused, but they can be taken off, and the event cancelled (#599)`() {
+        val wrong = String("bo@exämple.net".toByteArray(), Charsets.ISO_8859_1)
+        fun invited(sendId: String, to: String = "Sushila Rao <sushila.rao@example.com>, bo@example.net", event: String = meeting): String {
+            assertEquals(200, invite(sendId, to, event).first)
+            val e = store.organisedEvent(OrganisedEventNode.idOf(acct, "$sendId@example.org"))!!
+            store.saveOrganisedEvent(e.copy(calendar = e.calendar.replace("bo@example.net", wrong), guests = e.guests.replace("bo@example.net", wrong)))
+            return e.id
+        }
+        val changed = invited("wrong-00000000-1")
+        val (status, refused) = change("wrong-00000000-2", changed, 0, "sushila.rao@example.com, $wrong")
+        assertEquals(400, status)
+        assertTrue("Guests has an address whose letters Mail read wrongly" in refused["error"] as String, "$refused")
+        assertEquals(200, change("wrong-00000000-3", changed, 0, "sushila.rao@example.com").first)
+        assertEquals("REQUEST" to "sushila.rao@example.com", sent.last().second.let { it.calendarMethod to it.to.substringAfter('<').removeSuffix(">") }, "nothing goes to them")
+        assertEquals(200, cancel("wrong-00000000-5", invited("wrong-00000000-4"), 0).first)
+        assertEquals("CANCEL" to "\"Sushila Rao\" <sushila.rao@example.com>", sent.last().second.let { it.calendarMethod to it.to }, "the others are told")
+        assertEquals(200 to true, cancel("wrong-00000000-5", OrganisedEventNode.idOf(acct, "wrong-00000000-4@example.org"), 0, ""","retry":true""").let { it.first to it.second["already"] })
+        // One date of it alone.
+        assertEquals(200, cancelDate("wrong-00000000-7", invited("wrong-00000000-6", event = weekly), 0, "2026-12-29").first)
+        assertEquals("CANCEL" to "\"Sushila Rao\" <sushila.rao@example.com>", sent.last().second.let { it.calendarMethod to it.to })
+        // A date changed, or cancelled after a version that may have gone, asks every guest: refused, saying where to type it again.
+        val series = invited("wrong-0000000-12", event = weekly)
+        fun refusedDate(answer: Pair<Int, Map<String, Any?>>) = assertTrue(answer.first == 400 && "nothing was sent" in answer.second["error"] as String && "Choose Change… and All dates, type it again" in answer.second["error"] as String, "$answer")
+        refusedDate(changeDate("wrong-0000000-13", series, 0, "2027-01-05", moved))
+        lose = { true }
+        assertEquals(true, cancelDate("wrong-0000000-14", series, 0, "2026-12-29").second["uncertain"])
+        lose = { false }
+        refusedDate(cancelDate("wrong-0000000-15", series, 0, "2027-01-12"))
+        // With no other guest nothing goes, nor is anything kept of it; their address typed again, it can be cancelled.
+        val only = invited("wrong-00000000-8", "bo@example.net")
+        val before = store.organisedEvent(only)
+        val went = sent.size
+        repeat(2) {
+            val (none, why) = cancel("wrong-00000000-9", only, 0, if (it == 0) "" else ""","retry":true""")
+            assertEquals(400, none)
+            assertEquals(null to true, why["uncertain"] to ("nothing was sent. Change the event and type them again" in why["error"] as String), "$why")
+        }
+        assertEquals(before, store.organisedEvent(only))
+        assertTrue(store.eventTries(only).none { it.press == "wrong-00000000-9" })
+        assertEquals(went, sent.size)
+        assertEquals(200, change("wrong-0000000-10", only, 0, "bo@exämple.net").first)
+        assertEquals(went + 1, sent.size, "the address read wrongly is owed nothing")
+        assertEquals(200, cancel("wrong-0000000-11", only, 1).first)
+        assertEquals("CANCEL" to "bo@exämple.net", sent.last().second.let { it.calendarMethod to it.to })
+        // The banner says so of them alone, so that the page can before anything is sent.
+        val said = json.run { listOf(wrong, "bo@exämple.net").map { readValue<Map<String, Any?>>(writeValueAsString(GuestJson(it, null, null)))["misread"] } }
+        assertEquals(listOf(true, null), said)
     }
 
     @Test

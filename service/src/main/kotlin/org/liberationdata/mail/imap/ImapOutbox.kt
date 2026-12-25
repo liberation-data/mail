@@ -14,6 +14,7 @@ import org.eclipse.angus.mail.smtp.SMTPAddressFailedException
 import org.eclipse.angus.mail.smtp.SMTPSendFailedException
 import org.eclipse.angus.mail.smtp.SMTPTransport
 import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -22,6 +23,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.Recipients
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTime
@@ -56,7 +58,8 @@ import kotlin.concurrent.withLock
  * Bcc (#254): its people are given to SMTP in the envelope (RCPT TO) with To's and Cc's, and the bytes that go over SMTP
  * have no Bcc header ([Outgoing.written], `bcc` false), so no one it goes to can read who else it went to. The copy Mail
  * puts in Sent is the same bytes with the Bcc header added, as Apple Mail and Thunderbird keep it: that copy is the
- * person's own. A copy the server filed itself is what went over SMTP, without it.
+ * person's own. A copy the server filed itself is what went over SMTP, without it. An address whose domain went as DNS
+ * has it ([SmtpAddress]) is as typed in Mail's copy too.
  *
  * The copy in Sent. Some servers file what is sent over SMTP in Sent themselves (Zoho Mail; Gmail's IMAP), others
  * don't (iCloud Mail; most others), and a server's habit can change. So it is looked for, never assumed: after the
@@ -165,13 +168,22 @@ class ImapOutbox(
             inReplyTo = reply?.messageId,
             references = reply?.references.orEmpty(),
             // Always one, with or without a send id: the copy in Sent is found by it.
-            messageId = Outgoing.messageIdFor(request.sendId ?: UUID.randomUUID().toString(), email),
+            messageId = messageIdFor(request.sendId ?: UUID.randomUUID().toString()),
             files = files,
         )
         // One time and one boundary for both: what goes over SMTP, without the Bcc header, and the copy for Sent, with it.
         val date = ZonedDateTime.now()
         val boundary = "mail-" + UUID.randomUUID()
-        val mail = Outgoing.written(message, date, boundary, bcc = false)
+        // As a server takes them ([SmtpAddress]), on the envelope and in the headers alike; the copy for Sent has them as typed.
+        fun wire(all: List<Address>) = all.map { it.copy(email = SmtpAddress.of(it.email)) }
+        val sent = message.copy(from = wire(listOf(message.from)).single(), to = wire(message.to), cc = wire(message.cc), bcc = wire(message.bcc))
+        // The account's own too, the envelope's sender, where From is an alias.
+        val everyone = listOf(message.from.email, email) + recipients.everyone.map { it.email }
+        everyone.firstOrNull { !SmtpAddress.whole(it) }?.let {
+            throw SendRefusedException("The address ${it.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.")
+        }
+        val beyondAscii = everyone.firstOrNull { SmtpAddress.needsUtf8(SmtpAddress.of(it)) }
+        val mail = Outgoing.written(sent, date, boundary, bcc = false)
         // IMAP turned the password down already: SMTP, with the same one, would too.
         if (connection.refused) throw SendRefusedException(REFUSED.format(service, connection.signInPlace))
         val password = try {
@@ -183,9 +195,12 @@ class ImapOutbox(
         if (refusedPassword == password.hashCode()) throw SendRefusedException(refusedWords())
 
         val session = session(host, port, answer)
+        // Angus then gives the server its addresses in UTF-8, and asks for SMTPUTF8 (RFC 6531). Only for a message that needs
+        // it, as not every server on its way takes it; and one that needs it goes only to a server that offers it (below, #595).
+        if (beyondAscii != null) session.properties["mail.mime.allowutf8"] = "true"
         val mime = mime(session, mail)
-        // The envelope: everyone it goes to, Bcc's people among them, each once.
-        val to = recipients.everyone.map { InternetAddress(it.email) }.toTypedArray()
+        // The envelope: everyone it goes to, Bcc's people among them, each once. Not parsed: an address could change.
+        val to = wire(recipients.everyone).distinctBy { it.email }.map { InternetAddress().apply { address = it.email } }.toTypedArray()
         val transport = session.getTransport(protocol) as SMTPTransport
         try {
             try {
@@ -211,6 +226,8 @@ class ImapOutbox(
                 refusedPassword = null
                 syncSoon()
             }
+            if (beyondAscii != null && !transport.supportsExtension("SMTPUTF8"))
+                throw SendRefusedException("$service doesn't take the letters in the address $beyondAscii, so nothing was sent. Use another address, or send it another way.")
             takes = sizeOf(transport)
             takes?.takeIf { it > 0 && mail.size > it }?.let {
                 val why = "The message is ${megabytes(mail.size)}${if (files.isEmpty()) "" else " with its files"}, and $service takes ${megabytes(it)} at most, so nothing was sent."
@@ -236,7 +253,7 @@ class ImapOutbox(
                     stoppedShort(mail)
                     throw SendUncertainException("the connection to $service was lost while sending")
                 }
-                val bad = e.invalidAddresses.orEmpty().map { (it as? InternetAddress)?.address ?: it.toString() }
+                val bad = e.invalidAddresses.orEmpty().map { a -> ((a as? InternetAddress)?.address ?: a.toString()).let { given -> everyone.firstOrNull { SmtpAddress.of(it) == given } ?: given } }
                 val code = codes.first()
                 throw if (code == 552 && mail.hasFiles) SendRefusedException("$service turned the message down as too big (SMTP 552), so nothing was sent. Remove a file, or send it another way.")
                 else if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
@@ -252,7 +269,7 @@ class ImapOutbox(
             runCatching { transport.close() }
         }
         log("Sent a message from $email through $service")
-        val copy = if (message.bcc.isEmpty()) mime else mime(Session.getInstance(Properties()), Outgoing.written(message, date, boundary))
+        val copy = if (message.bcc.isEmpty() && sent == message) mime else mime(Session.getInstance(Properties()), Outgoing.written(message, date, boundary))
         return fileInSent(request, copy, message.messageId!!, minOf(deadline, System.nanoTime() + within.toNanos()))
     }
 
@@ -271,7 +288,7 @@ class ImapOutbox(
      */
     fun findSent(account: String, sendId: String): String? {
         val name = sentFolder() ?: return null
-        return connection.folder(name) { f -> find(f, Outgoing.messageIdFor(sendId, Ids.emailOf(account)))?.let { ImapFolders.providerId(FolderRole.SENT, f.uidValidity, it) } }
+        return connection.folder(name) { f -> find(f, messageIdFor(sendId))?.let { ImapFolders.providerId(FolderRole.SENT, f.uidValidity, it) } }
     }
 
     /**
@@ -391,7 +408,7 @@ class ImapOutbox(
             val id = if (draft == null || System.currentTimeMillis() - sent.at > GIVE_UP.toMillis()) {
                 log("$service: the copy of a sent message can't be made, so it isn't in Sent unless the server put it there")
                 null
-            } else file(copy(request, sent, draft), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
+            } else file(copy(request, sent, draft), messageIdFor(sent.sendId), listOf(Duration.ZERO))
             outcomes.taken(account, request, id, digest = sent.digest)
             notFiled.remove(sent.id)
             noSignIn = false
@@ -404,13 +421,18 @@ class ImapOutbox(
         }
     }
 
+    /** The Message-ID of the message sent with [sendId], its domain as [SmtpAddress] has it: in ASCII where it can be. */
+    private fun messageIdFor(sendId: String) = Outgoing.messageIdFor(sendId, SmtpAddress.of("mail@" + email.substringAfterLast('@')))
+
     /** Who [request] says it is from: the account, or an alias of its (#275). */
     private fun from(request: SendRequest): Address = (request.fromAddress ?: email).let { Address(it, nameFor(it)) }
 
     /** [request], as kept in [draft], as the message [sent] was: the same Message-ID, answering the same message, dated when it went. */
     private fun copy(request: SendRequest, sent: SendNode, draft: DraftNode): MimeMessage {
         val reply = request.inReplyTo?.let { store.answered(account, it, draft) }
-        val message = request.message(from(request), request.recipients(), reply?.messageId, reply?.references.orEmpty(), Outgoing.messageIdFor(sent.sendId, email), filesOf(request.attachments))
+        // Not [recipients], which refuses what may not go now: this went.
+        val to = Recipients(Addresses.parse(request.to), Addresses.parse(request.cc.orEmpty()), Addresses.parse(request.bcc.orEmpty()))
+        val message = request.message(from(request), to, reply?.messageId, reply?.references.orEmpty(), messageIdFor(sent.sendId), filesOf(request.attachments))
         val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
         return mime(Session.getInstance(Properties()), Outgoing.written(message, date))
     }
@@ -461,7 +483,7 @@ class ImapOutbox(
         // Servers match a HEADER search as a substring, so each hit's own Message-ID is checked.
         return f.search(HeaderTerm("Message-ID", bare))
             .filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) }
-            .filter { m -> m.getHeader("Message-ID")?.any { it.trim().removePrefix("<").removeSuffix(">").equals(bare, ignoreCase = true) } == true }
+            .filter { m -> m.getHeader("Message-ID")?.any { ImapSync.utf8(it).trim().removePrefix("<").removeSuffix(">").equals(bare, ignoreCase = true) } == true }
             .maxOfOrNull { f.getUID(it) }
     }
 
@@ -488,7 +510,7 @@ class ImapOutbox(
         p["$k.port"] = port.toString()
         p["$k.auth"] = signIn.toString()
         // The envelope's sender: the account's own address, which it signs in as, whichever of its addresses is in From.
-        p["$k.from"] = email
+        p["$k.from"] = SmtpAddress.of(email)
         p["$k.connectiontimeout"] = connectTimeout.toMillis().toString()
         p["$k.timeout"] = step.toMillis().toString()
         p["$k.writetimeout"] = stepTimeout.toMillis().toString()
