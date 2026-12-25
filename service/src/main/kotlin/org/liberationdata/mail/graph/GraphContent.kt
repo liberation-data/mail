@@ -8,6 +8,7 @@ import org.liberationdata.mail.gmail.Mime
 import org.liberationdata.mail.gmail.MimeAttachment
 import org.liberationdata.mail.gmail.MimeParts
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.ContentSource
 import java.io.ByteArrayInputStream
@@ -24,23 +25,17 @@ import java.util.Properties
  *   neither body nor file. So it is only for a message whose attachments are all plain files: not one with an invitation, a
  *   message or a signature in it, nor a draft (Compose goes by all its words), nor when anything about it is in doubt.
  *
- * [held]: the files stored of a message already, by its node id. Read again (its HTML gone from the disk), each file is
- * under the part it had, whichever way it is read then, so none is listed twice or takes another's place.
+ * [held]: the files stored of a message already, by its node id. Read apart again, each file is under the part it had. Read
+ * the other way, or whole after one was removed, it may be under another: [MailStore.saveContent] keeps those it knows
+ * and lists none twice (#600).
  */
 class GraphContent(private val graph: GraphClient, private val held: (String) -> List<AttachmentNode> = { emptyList() }) : ContentSource {
     private val session = Session.getInstance(Properties())
 
-    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
-        val before = held(m.id)
-        apart(m, before, urgent)?.let { return it }
-        val whole = mime(m, urgent)?.let(MimeParts::walk) ?: return null
-        if (before.none { it.partId?.startsWith(APART) == true }) return whole
-        // Read apart before, and not now: its files are those it has, not the same ones again by their parts.
-        return whole.copy(attachments = Mime.markInline(before.map {
-            val mime = it.mimeType.orEmpty()
-            MimeAttachment(it.partId.orEmpty(), it.name ?: Mime.defaultName(mime), mime, it.size ?: 0, it.providerAttachmentId, null, it.contentId, inline = false)
-        }, whole.html))
-    }
+    override val filesChange get() = true
+
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? =
+        apart(m, held(m.id), urgent) ?: mime(m, urgent)?.let(MimeParts::walk)
 
     override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         val part = a.partId ?: return null
@@ -79,7 +74,8 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
     /** [m] read apart; null where it is to be read whole. */
     private fun apart(m: MessageNode, before: List<AttachmentNode>, urgent: () -> Boolean): MessageContent? {
-        if (m.hasAttachments != true) return null
+        // One read apart whose files are all pictures in its words is stored as having none.
+        if (m.hasAttachments != true && before.isEmpty()) return null
         if (before.any { it.partId?.startsWith(APART) != true }) return null
         val listed = listed(m, urgent) ?: return null
         if (listed.sumOf { it.path("size").asLong() } <= SMALL || !listed.all(::plainFile)) return null

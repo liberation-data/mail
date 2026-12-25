@@ -110,6 +110,9 @@ interface ContentSource {
      */
     fun together(ms: List<MessageNode>): ContentSource? = null
 
+    /** Whether a message can have other files later, its id the same: one that no longer has a file is read again. */
+    val filesChange: Boolean get() = false
+
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
 }
@@ -542,10 +545,11 @@ class ContentFetcher(
                 // Its conversation may have been split, or joined, meanwhile.
                 val thread = store.messages(listOf(m.id)).firstOrNull()?.threadId ?: return@writing
                 val c = if (thread == made.threadId) made else made.copy(threadId = thread, body = made.body?.copy(threadId = thread), attachments = made.attachments.map { it.copy(threadId = thread) })
-                staged.keep { store.saveContent(listOf(c), tell = false) }
+                var kept = c
+                staged.keep { kept = store.saveContent(listOf(c), tell = false).single() }
                 changed += thread
                 index?.index(listOfNotNull(c.body))
-                index?.indexFiles(fileDocs(c))
+                index?.indexFiles(fileDocs(kept))
             }
         }
     }
@@ -660,7 +664,11 @@ class ContentFetcher(
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
-                writing { store.markFileFailed(a.id) }
+                writing {
+                    store.markFileFailed(a.id)
+                    // Its message has other files now: read again, so those listed are right.
+                    if (source.filesChange) store.readAgain(m.id)
+                }
                 putOff.worked(a.id)
                 return null
             }

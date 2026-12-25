@@ -649,7 +649,7 @@ class GraphSyncTest {
             store.forgetHtml(listOf(id))
             content.bodiesNow(listOf(id))
             assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), store.attachmentsOf(listOf(id))[id]!!.map { it.partId })
-            assertEquals(80_000, content.fileNow("$id:a:f.0")!!.second.toFile().length().toInt())
+            assertEquals(80_000, content.fileNow(store.attachmentsOf(listOf(id))[id]!!.first().id)!!.second.toFile().length().toInt())
         }
     }
 
@@ -727,6 +727,174 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a message read again after a file was removed has the files it has now, each opening as itself (#600)`() {
+        val nameless = { fill: Char -> part("Content-Type: image/png\r\nContent-Disposition: attachment", 900 + (fill - 'a') * 10, fill) }
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val parts = listOf(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'), nameless('c'), nameless('d'))
+        ms.deliver(msg("m1").copy(mime = mixed(html, *parts.toTypedArray()), hasAttachments = true))
+        sync()
+        val id = Ids.message(acct, "m1")
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed() = store.attachmentsOf(listOf(id))[id].orEmpty()
+            fun opened() = listed().map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf<Char?>('a', 'b', 'c', 'd'), opened())
+            val had = listed()
+            // Removed in Outlook, and the message read again.
+            ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, *parts.drop(1).toTypedArray()))
+            store.forgetHtml(listOf(id))
+            content.bodiesNow(listOf(id))
+            // Each under the id it had, with what was fetched of it, though at another part.
+            assertEquals(had.drop(1).map { it.id to it.localPath }, listed().map { it.id to it.localPath })
+            assertEquals(had.dropLast(1).map { it.partId }, listed().map { it.partId })
+            assertEquals(null, store.attachment(had[0].id))
+            assertEquals(listOf<Char?>('b', 'c', 'd'), opened())
+            // One removed before the others were fetched: the first that isn't there has the message read again.
+            listed().forEach { store.forgetFile(it.id) }
+            ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, parts[1], parts[3]))
+            assertEquals(null, content.fileNow(listed()[1].id))
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf<Char?>('b', 'd'), opened())
+            // Another put in: never under an id one had, whose contents a window may still show.
+            ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, file("e.pdf", 1200, 'e'), parts[1]))
+            store.forgetHtml(listOf(id))
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf<Char?>('e', 'b'), opened())
+            assertTrue(listed()[0].id !in had.map { it.id })
+            assertEquals(had[1].id, listed()[1].id)
+        }
+    }
+
+    @Test
+    fun `a file waited for while its message is read again isn't the one that has its place then (#600)`() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val (one, two) = listOf(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'))
+        ms.deliver(msg("m1").copy(mime = mixed(html, one, two), hasAttachments = true))
+        sync()
+        val id = Ids.message(acct, "m1")
+        val graphs = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        var asked: () -> Unit = {}
+        val source = object : org.liberationdata.mail.sync.ContentSource by graphs {
+            override fun download(m: org.liberationdata.mail.store.MessageNode, a: org.liberationdata.mail.store.AttachmentNode, urgent: () -> Boolean): ByteArray? {
+                asked.also { asked = {} }()
+                return graphs.download(m, a, urgent)
+            }
+        }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            content.bodiesNow(listOf(id))
+            val first = store.attachmentsOf(listOf(id))[id].orEmpty().first()
+            var second: Any? = "not asked"
+            val other = Thread { second = content.fileNow(first.id) }
+            asked = {
+                // Asked for twice at once: the second waits for the first, and the message is read again meanwhile.
+                other.start()
+                val until = System.currentTimeMillis() + 10_000
+                while (other.state != Thread.State.BLOCKED && System.currentTimeMillis() < until) Thread.sleep(5)
+                assertEquals(Thread.State.BLOCKED, other.state)
+                ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(html, two))
+                store.forgetHtml(listOf(id))
+                content.bodiesNow(listOf(id))
+            }
+            content.fileNow(first.id)
+            other.join(10_000)
+            assertEquals(null, second)
+            assertEquals(null, store.attachment(first.id))
+            assertEquals(listOf("b.pdf"), store.attachmentsOf(listOf(id))[id].orEmpty().map { it.name })
+        }
+    }
+
+    @Test
+    fun `files just alike, one with no Content-ID now, and one of a message read apart, are right after a file was removed (#600)`() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed(m: String) = Ids.message(acct, m).let { store.attachmentsOf(listOf(it))[it].orEmpty() }
+            fun opened(m: String) = listed(m).map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            fun read(m: String, vararg parts: String) {
+                if (ms.messages.containsKey(m)) ms.messages[m] = ms.messages.getValue(m).copy(mime = mixed(html, *parts))
+                else ms.deliver(msg(m).copy(mime = mixed(html, *parts), hasAttachments = true)).also { sync() }
+                store.forgetHtml(listOf(Ids.message(acct, m)))
+                content.bodiesNow(listOf(Ids.message(acct, m)))
+            }
+            // Two alike in all, the first removed, with another after them: the last to go from the list isn't one of them.
+            val (one, two, last) = listOf(file("a.pdf", 1000, 'a'), file("a.pdf", 1000, 'b'), file("c.pdf", 1100, 'c'))
+            read("m1", one, two, last)
+            assertEquals(listOf<Char?>('a', 'b', 'c'), opened("m1"))
+            val had = listed("m1").map { it.id }
+            read("m1", two, last)
+            assertEquals(listOf<Char?>('b', 'c'), opened("m1"))
+            assertTrue(listed("m1")[0].id !in had, "which of the two it is can't be told")
+            assertEquals(had[2], listed("m1")[1].id)
+            // One with a Content-ID, and after it one with none.
+            val withId = part("Content-Type: application/pdf; name=\"i.pdf\"\r\nContent-ID: <i@x>\r\nContent-Disposition: attachment", 1000, 'i')
+            read("m2", withId, last)
+            read("m2", last)
+            assertEquals(listOf<String?>(null), listed("m2").map { it.contentId })
+            // Read apart, and whole once its large file is gone.
+            read("m3", one, file("large.pdf", fill = 'l'))
+            assertEquals(listOf("f.0" to "a.pdf", "f.1" to "large.pdf"), listed("m3").map { it.partId to it.name })
+            assertEquals('a', opened("m3").first())
+            read("m3", one)
+            assertEquals(listOf("a.pdf"), listed("m3").map { it.name })
+            assertEquals(listOf<Char?>('a'), opened("m3"))
+        }
+    }
+
+    @Test
+    fun `no file has the id of one before it, all of them gone since or the message synced again, and none is fetched ahead for ever (#600)`() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed(m: String) = Ids.message(acct, m).let { store.attachmentsOf(listOf(it))[it].orEmpty() }
+            fun opened(m: String) = listed(m).map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            fun read(m: String, vararg parts: String) {
+                if (ms.messages.containsKey(m)) ms.messages[m] = ms.messages.getValue(m).copy(mime = mixed(html, *parts))
+                else ms.deliver(msg(m).copy(mime = mixed(html, *parts), hasAttachments = true)).also { sync() }
+                store.forgetHtml(listOf(Ids.message(acct, m)))
+                content.bodiesNow(listOf(Ids.message(acct, m)))
+            }
+            // Its only file removed, then another put in where that was.
+            read("m1", file("a.pdf", 1000, 'a'))
+            val a = listed("m1").single()
+            read("m1")
+            assertEquals(emptyList(), listed("m1"))
+            read("m1", file("b.pdf", 1100, 'b'))
+            val b = listed("m1").single()
+            assertEquals("b.pdf" to a.partId, b.name to b.partId)
+            assertTrue(b.id != a.id)
+            // The message gone from here and come again, with another file.
+            store.deleteMessages(listOf(Ids.message(acct, "m1")))
+            ms.deliver(ms.messages.getValue("m1").copy(mime = mixed(html, file("c.pdf", 1200, 'c'))))
+            sync()
+            content.bodiesNow(listOf(Ids.message(acct, "m1")))
+            assertEquals("c.pdf", listed("m1").single().name)
+            assertTrue(listed("m1").single().id !in setOf(a.id, b.id))
+            // Not to be had where they were, as one before them went: had where they are, so fetched ahead again.
+            val nameless = { fill: Char, bytes: Int -> part("Content-Type: image/png\r\nContent-Disposition: attachment", bytes, fill) }
+            read("m2", file("a.pdf", 1000, 'a'), nameless('c', 900), nameless('d', 950))
+            ms.messages["m2"] = ms.messages.getValue("m2").copy(mime = mixed(html, nameless('c', 900), nameless('d', 950)))
+            assertEquals(listOf<Char?>(null, null, null), opened("m2"))
+            assertEquals(listOf<Boolean?>(true, true, true), listed("m2").map { it.failed })
+            content.bodiesNow(listOf(Ids.message(acct, "m2")))
+            assertEquals(listOf<Boolean?>(null, null), listed("m2").map { it.failed })
+            assertEquals(listOf<Char?>('c', 'd'), opened("m2"))
+            // Two of one name whose Content-IDs are others each time they are read: new ones each time, but asked for ahead once.
+            fun named(n: Int) = listOf('e', 'f').map { part("Content-Type: image/png\r\nContent-ID: <$it$n@x>\r\nContent-Disposition: attachment", 1000, it) }.toTypedArray()
+            read("m3", *named(1))
+            ms.messages["m3"] = ms.messages.getValue("m3").copy(mime = mixed(html, *named(2)))
+            assertEquals(listOf<Char?>(null, null), opened("m3"))
+            content.bodiesNow(listOf(Ids.message(acct, "m3")))
+            assertEquals(listOf<String?>("e2@x", "f2@x"), listed("m3").map { it.contentId })
+            assertEquals(listOf<Boolean?>(true, true), listed("m3").map { it.failed })
+        }
+    }
+
+    @Test
     fun `a message read again is read the way it was, its files where they were (#240)`() {
         ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b')), hasAttachments = true))
         sync()
@@ -735,12 +903,13 @@ class GraphSyncTest {
         // Kept in another order than Graph lists them, and one it lists now that wasn't there.
         val held = listOf(node(m, first[2]).copy(partId = "f.0"), node(m, first[0]).copy(partId = "f.4"))
         assertEquals(listOf("plan.png" to "f.4", "a.pdf" to "f.5", "b.pdf" to "f.0"), GraphContent(graph) { held }.fetch(m) { false }!!.attachments.map { it.name to it.partId })
-        // Not to be read apart now (the store has it without files, as all are small pictures in its words; or Graph won't list them): the files it has.
+        // The store may have it without files, as all are small pictures in its words: apart again.
         val had = first.map { node(m, it) }
         fun again(m: org.liberationdata.mail.store.MessageNode) = GraphContent(graph) { had }.fetch(m) { false }!!
         assertEquals(first, again(m.copy(hasAttachments = false)).attachments)
+        // Graph won't list them: whole, with the files as the MIME has them.
         ms.refuseAttachments = 400
-        assertEquals(first, again(m).attachments)
+        assertEquals(listOf("plan.png" to "1", "a.pdf" to "2", "b.pdf" to "3"), again(m).attachments.map { it.name to it.partId })
         assertTrue("The plans." in again(m).html!!)
         ms.refuseAttachments = 0
         // Read whole before this Mail: whole again, so its files aren't listed twice.

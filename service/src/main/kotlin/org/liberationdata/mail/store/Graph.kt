@@ -447,6 +447,7 @@ data class LabelNode(
 // By when, for a search for a kind of file with no words (#361).
 @RangeIndex(properties = ["account", "timeSpan"])
 data class AttachmentNode(
+    /** The message's and the part's, and on a Microsoft account more; another file is never given it ([MailStore.saveContent], #600). */
     @NodeId @Unique val id: String,
     @RangeIndex val messageId: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
