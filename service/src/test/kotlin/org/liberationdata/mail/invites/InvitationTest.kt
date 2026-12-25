@@ -1,5 +1,7 @@
 package org.liberationdata.mail.invites
 
+import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -52,6 +54,33 @@ class InvitationTest {
         // In winter the same rules give standard time (+1).
         val winter = read(MadeUpInvites.outlook.replace("20260715T140000", "20260115T140000").replace("20260715T150000", "20260115T150000"))
         assertEquals(Instant.parse("2026-01-15T13:00:00Z"), winter?.start?.instant)
+    }
+
+    /** An invitation at a zone named [tzid], which its VTIMEZONE alone explains: an hour ahead of UTC, with [rules] more in it. */
+    private fun atZone(tzid: String = "Made Up", rules: String = "") =
+        "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VTIMEZONE\r\nTZID:$tzid\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\n${rules}END:STANDARD\r\nEND:VTIMEZONE\r\n" +
+            "BEGIN:VEVENT\r\nUID:zone@example.com\r\nDTSTART;TZID=$tzid:20260715T140000\r\nDTEND;TZID=$tzid:20260715T150000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+    @Test
+    fun `a zone's name and rules are read up to a length no real zone has, and one longer is not an invitation, found at once`() {
+        val at = Instant.parse("2026-07-15T13:00:00Z")
+        assertEquals(at, read(atZone("z".repeat(Invitation.MOST_ZONE_NAME)))?.start?.instant)
+        fun dates(n: Int) = "RDATE:" + List(n) { "20250101T000000" }.joinToString(",") + "\r\n"
+        assertEquals(at, read(atZone(rules = dates(Invitation.MOST_ZONE_DATES)))?.start?.instant)
+        // Many of anything, up to the most of a file that is read.
+        val block = "END:STANDARD\r\nBEGIN:STANDARD\r\nDTSTART:16010101T000000\r\nTZOFFSETTO:+0100\r\n"
+        for ((what, calendar) in mapOf(
+            "a name" to atZone("z".repeat(300_000)),
+            "a name with slashes" to atZone("z/".repeat(150_000)),
+            "a date too many" to atZone(rules = dates(Invitation.MOST_ZONE_DATES + 1)),
+            "dates that are none" to atZone(rules = "RDATE:" + ",".repeat(900_000) + "\r\n"),
+            "dates on lines of their own" to atZone(rules = "RDATE:x\r\n".repeat(90_000)),
+            "rules" to atZone(rules = block.repeat(900_000 / block.length)),
+            "days in a rule" to atZone(rules = "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=SU;BYMONTHDAY=" + "9,".repeat(440_000) + "1\r\n"),
+        )) assertTimeoutPreemptively(Duration.ofSeconds(5), { assertNull(read(calendar), what) }, what)
+        // A place name given beside it: as long, it names no zone, and the rules are read.
+        val named = atZone().replace("BEGIN:STANDARD", "X-LIC-LOCATION:" + "z/".repeat(400_000) + "\r\nBEGIN:STANDARD")
+        assertTimeoutPreemptively(Duration.ofSeconds(5)) { assertEquals(at, read(named)?.start?.instant) }
     }
 
     @Test
