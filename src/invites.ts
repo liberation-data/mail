@@ -9,6 +9,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
+import { dayFrom, dayWords, repeatWords } from './repeat'
+import type { Repeat } from './repeat'
 import { addressText, suggested } from './people'
 import { setAnswersTold, SOURCE } from './source'
 import type { EventVersion, NewEvent } from './source'
@@ -25,16 +27,20 @@ export interface GuestAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
   /** Who they passed the invitation on to, if they did (#244): that one's answer isn't counted. */
   readonly passedTo?: InviteParty | null
+  /** What they said of single dates of a repeating event (#242): `date` an ISO instant, or a day for an all-day one. */
+  readonly dates?: readonly { readonly date: string; readonly answer: InviteAnswer }[]
 }
 
 /**
  * A reply to an event sent from Mail: who answered, and what. A guest passing it on: `passedTo`, no answer. Someone
  * answering for a guest who passed it to them: their own address and answer, `answeredFor` the guest; not counted (#244).
+ * `date`: the one date of a repeating event it is about (#242), as [GuestAnswer.dates]; none, all of it.
  */
 export interface ReplyAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
   readonly passedTo?: InviteParty | null
   readonly answeredFor?: InviteParty | null
+  readonly date?: string | null
 }
 
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
@@ -83,6 +89,8 @@ export interface Invite {
   readonly planned?: NewEvent | null
   /** A later version of it may have gone (#301): its guests may have that one. */
   readonly unsure?: boolean
+  /** How one sent from Mail repeats (#242), on its copy in Sent; null for any other. */
+  readonly repeat?: Repeat | null
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -278,6 +286,12 @@ export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: 
   return { here, there: invite.zone ? `${there} ${invite.zone.replace(/_/g, ' ')}` : there }
 }
 
+/** How an event sent from Mail repeats (#242), in words: "Every week on Tuesday, until Tue 23 Mar 2027". Null when it doesn't, or isn't Mail's. */
+export function inviteRepeats(invite: Invite): string | null {
+  const first = dayFrom((invite.startLocal ?? invite.start).slice(0, 10))
+  return invite.repeat && first ? repeatWords(invite.repeat, first) : null
+}
+
 // ---- invitations sent from Mail (#238) --------------------------------------------------------------------------------
 
 /** "accepted", "said maybe", "declined": a guest's answer, as a reply's banner says it. */
@@ -287,17 +301,21 @@ const named = (p: InviteParty) => p.name ?? p.email
 
 /**
  * "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests); "Bo passed it on to
- * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244).
+ * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244); "Bo declined one date: Planning, Tue 5 Jan 2027 8:00"
+ * for a single date of a repeating event (#242).
  */
 export function replyWords(invite: Invite, timeZone?: string): string {
   const reply = invite.reply
   const who = reply ? named(reply) : 'A guest'
   const what = invite.summary ?? '(no title)'
-  const start = invite.allDay ? dateOf(invite.start) : new Date(invite.start)
-  const zone = invite.allDay ? 'UTC' : timeZone
+  const at = reply?.date ?? invite.start
+  const allDay = at.length === 10
+  const start = allDay ? dateOf(at) : new Date(at)
+  const zone = allDay ? 'UTC' : timeZone
   const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
-  const when = invite.allDay ? dayOf(start, zone) : `${dayOf(start, zone)} ${Number(part('hour'))}:${part('minute')}`
-  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}`
+  const day = reply?.date ? dateWords(at, zone) : dayOf(start, zone)
+  const when = allDay ? day : `${day} ${Number(part('hour'))}:${part('minute')}`
+  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}${reply?.date ? ' one date' : ''}`
   return `${who} ${said}: ${what}, ${when}`
 }
 
@@ -314,6 +332,13 @@ export function guestSays(g: GuestAnswer): string {
   const said = g.answer ? answerOf(g.answer).subject : 'No answer yet'
   return g.passedTo ? `${said} · passed on to ${named(g.passedTo)}` : said
 }
+
+/** The day of one date of a repeating event, "Tue 5 Jan 2027", in the reader's zone ([timeZone], for tests). */
+const dateWords = (date: string, timeZone?: string) => dayWords(dayFrom(date.length === 10 ? date : wallIn(new Date(date), timeZone).slice(0, 10))!)
+
+/** What a guest said of single dates of a repeating event (#242): "Tue 5 Jan 2027: declined, Tue 12 Jan 2027: said maybe". Null for none. */
+export const datesSaid = (g: GuestAnswer, timeZone?: string): string | null =>
+  g.dates?.length ? g.dates.map(d => `${dateWords(d.date, timeZone)}: ${answeredWords[d.answer]}`).join(', ') : null
 
 /** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */
 export function answersLine(guests: readonly GuestAnswer[]): string {

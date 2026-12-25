@@ -81,7 +81,7 @@ data class Invitation(
             val events = cal.children("VEVENT")
             val event = events.firstOrNull { it.first("RECURRENCE-ID") == null } ?: events.firstOrNull() ?: return null
             val uid = event.first("UID")?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val zones = cal.children("VTIMEZONE").mapNotNull { z -> z.first("TZID")?.value?.trim()?.let { it to z } }.toMap()
+            val zones = zonesOf(cal)
             val startProp = event.first("DTSTART") ?: return null
             val start = time(startProp, zones, here) ?: return null
             val end = event.first("DTEND")?.let { time(it, zones, here) ?: return null }
@@ -114,6 +114,9 @@ data class Invitation(
                 calendar = cal,
             )
         }
+
+        /** [cal]'s VTIMEZONEs by TZID. */
+        internal fun zonesOf(cal: Component): Map<String, Component> = cal.children("VTIMEZONE").mapNotNull { z -> z.first("TZID")?.value?.trim()?.let { it to z } }.toMap()
 
         /** Google names a guest with no name by their address: that is no name. */
         private fun party(p: Prop): Party {

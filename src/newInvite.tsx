@@ -6,6 +6,7 @@
  * in Compose, Return in a field never sends (#233): Send is its button, Message › Send and its key (#234). A guest that
  * isn't an address is said beside Guests before Send closes the window, by Compose's own rule (addresses.ts, #245); so
  * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
+ * Repeat (#242) says how it repeats from its first day, and Ends when it stops; the words are repeat.ts's.
  * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
  */
 import { useEffect, useId, useRef, useState } from 'react'
@@ -18,6 +19,8 @@ import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
 import { changing } from './invites'
 import { fieldShown } from './people'
+import { dayFrom, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
+import type { RepeatEvery } from './repeat'
 import { playSound } from './sounds'
 import { ownAddresses } from './data'
 import { SOURCE } from './source'
@@ -51,7 +54,15 @@ export interface InviteForm {
   readonly location: string
   readonly guests: string
   readonly note: string
+  /** How it repeats (#242), and what ends that: `until`, its last day, or after `times` in all, as typed. */
+  readonly repeat: RepeatEvery | 'never'
+  readonly ends: 'never' | 'until' | 'times'
+  readonly until: string
+  readonly times: string
 }
+
+/** One that doesn't repeat: what Repeat and Ends start from. */
+const ONCE = { repeat: 'never', ends: 'never', until: '', times: '10' } as const
 
 const pad = (n: number) => String(n).padStart(2, '0')
 const dateText = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -64,7 +75,7 @@ export function startingForm(now: Date = new Date()): InviteForm {
   start.setHours(start.getHours() + 1)
   if (start.getDate() !== now.getDate() || start.getHours() >= 23) start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)
   const end = new Date(start.getTime() + 3_600_000)
-  return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '' }
+  return { summary: '', allDay: false, date: dateText(start), start: timeText(start), end: timeText(end), lastDay: dateText(start), location: '', guests: '', note: '', ...ONCE }
 }
 
 /**
@@ -110,9 +121,10 @@ export function moveStart(form: InviteForm, start: string): InviteForm {
 /**
  * What stops it going, by field, in words beside the field: nothing to call it, a guest that isn't an address (read by
  * the service's rule, as Compose's To is), no guests (nothing typed, commas alone, or only [own], the From account's
- * addresses, #262), more guests than the service sends to, an end not after its start, no day.
+ * addresses, #262), more guests than the service sends to, an end not after its start, no day; and, repeating (#242), no
+ * day it stops, one before it starts, or a number of times the service doesn't take.
  */
-export function formProblems(f: InviteForm, own: readonly string[] = []): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string } {
+export function formProblems(f: InviteForm, own: readonly string[] = []): { readonly summary?: string; readonly date?: string; readonly start?: string; readonly end?: string; readonly lastDay?: string; readonly guests?: string; readonly until?: string; readonly times?: string } {
   const out: Record<string, string> = {}
   if (!f.summary.trim()) out.summary = 'Add what the meeting is.'
   const guests = readField(f.guests)
@@ -123,6 +135,13 @@ export function formProblems(f: InviteForm, own: readonly string[] = []): { read
     else if (invited > MAX_GUESTS) out.guests = tooManyWords(invited)
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) out.date = 'Choose the day.'
+  if (f.repeat !== 'never') {
+    if (f.ends === 'until') {
+      if (!dayFrom(f.until)) out.until = 'Choose the day it stops.'
+      else if (f.until < f.date) out.until = 'It stops before it starts. Choose a later day.'
+    }
+    if (f.ends === 'times' && !(/^\d+$/.test(f.times.trim()) && Number(f.times) >= 2 && Number(f.times) <= MAX_TIMES)) out.times = `Choose a number from 2 to ${MAX_TIMES}.`
+  }
   if (f.allDay) {
     if (f.lastDay && /^\d{4}-\d{2}-\d{2}$/.test(f.lastDay) && f.lastDay < f.date) out.lastDay = 'The last day is before the first. Choose a later one.'
   } else {
@@ -137,6 +156,7 @@ export function formProblems(f: InviteForm, own: readonly string[] = []): { read
 
 /** The meeting as the service takes it ([NewEvent]), in [zone], the person's own. */
 export function eventOf(f: InviteForm, zone: string = Intl.DateTimeFormat().resolvedOptions().timeZone): NewEvent {
+  const first = dayFrom(f.date)
   return {
     summary: f.summary.trim(),
     date: f.date,
@@ -144,6 +164,9 @@ export function eventOf(f: InviteForm, zone: string = Intl.DateTimeFormat().reso
     ...(zone ? { zone } : {}),
     ...(f.location.trim() ? { location: f.location.trim() } : {}),
     ...(f.note.trim() ? { note: f.note.trim() } : {}),
+    ...(f.repeat !== 'never'
+      ? { repeat: { every: first ? everyFrom(f.repeat, first) : f.repeat, ...(f.ends === 'until' ? { until: f.until } : f.ends === 'times' ? { times: Number(f.times) } : {}) } }
+      : {}),
   }
 }
 
@@ -159,13 +182,17 @@ export function formOf(event: NewEvent, guests: string): InviteForm {
     location: event.location ?? '',
     guests,
     note: event.note ?? '',
+    repeat: event.repeat?.every ?? ONCE.repeat,
+    ends: event.repeat?.until ? 'until' : event.repeat?.times ? 'times' : 'never',
+    until: event.repeat?.until ?? ONCE.until,
+    times: event.repeat?.times ? String(event.repeat.times) : ONCE.times,
   }
 }
 
 /** Whether two say the same meeting to the same guests: then there is nothing to send, or nothing was changed. */
 const sameMeeting = (a: NewEvent, aGuests: string, b: NewEvent, bGuests: string): boolean => {
   const words = (e: NewEvent, guests: string) =>
-    JSON.stringify([e.summary, e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.location ?? '', e.note ?? '', readField(guests).emails.map(sameAddress).sort()])
+    JSON.stringify([e.summary, e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.location ?? '', e.note ?? '', e.repeat ? [e.repeat.every, e.repeat.until ?? null, e.repeat.times ?? null] : null, readField(guests).emails.map(sameAddress).sort()])
   return words(a, aGuests) === words(b, bGuests)
 }
 
@@ -274,6 +301,7 @@ export function NewInvitation() {
   const zone = change?.event.zone ?? restored?.message.event?.zone
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
+  const first = dayFrom(form.date)
   const send = () => {
     if (waiting) return
     setPressed(true)
@@ -343,6 +371,30 @@ export function NewInvitation() {
           {elsewhere && <p className="invite-zone">{elsewhere}</p>}
         </div>
         <Checkbox label="All day" checked={form.allDay} onChange={on => set('allDay', on)} />
+        <div className="invite-repeat">
+          <PopUpButton
+            label="Repeat"
+            value={form.repeat === 'never' || !first ? form.repeat : everyFrom(form.repeat, first)}
+            onChange={v => set('repeat', v)}
+            options={[{ value: 'never', label: 'Doesn’t repeat' }, ...repeatChoices(first)]}
+          />
+          {form.repeat !== 'never' && (
+            <div className="invite-when-fields">
+              <PopUpButton
+                label="Ends"
+                value={form.ends}
+                onChange={ends => setForm(f => ({ ...f, ends, until: ends === 'until' && !f.until && first ? untilFrom(first) : f.until }))}
+                options={[
+                  { value: 'never', label: 'Never' },
+                  { value: 'until', label: 'On a day' },
+                  { value: 'times', label: 'After a number of times' },
+                ]}
+              />
+              {form.ends === 'until' && <TextField label="Until" type="date" value={form.until} min={form.date} onChange={e => set('until', e.target.value)} error={shown.until} />}
+              {form.ends === 'times' && <TextField label="Times in all" type="number" min={2} max={MAX_TIMES} value={form.times} onChange={e => set('times', e.target.value)} error={shown.times} />}
+            </div>
+          )}
+        </div>
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
         <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
         <div className="desk-field invite-note">

@@ -223,6 +223,94 @@ class ApiOrganisedTest {
         waitFor { answers(copy) == listOf("declined", null) }
     }
 
+    private val weekly = meeting.replace("}", ""","repeat":{"every":"weekly","until":"2027-06-29"}}""")
+
+    /** A guest's answer for one date of a repeating event: [id] its RECURRENCE-ID line. */
+    private fun dated(uid: String, email: String, partstat: String, id: String) = reply(uid, email to partstat).replace("SEQUENCE:0", "$id\r\nSEQUENCE:0")
+
+    @Suppress("UNCHECKED_CAST")
+    private fun dates(copy: String) = (banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>).map { g -> (g["dates"] as List<Map<String, String>>?).orEmpty().map { it["date"] to it["answer"] } }
+
+    @Test
+    fun `a repeating event - its REQUEST and copies say how it repeats, and it is changed and cancelled as one (#242)`() {
+        val sendId = "weekly-0000000-1"
+        val (status, body) = invite(sendId, event = weekly)
+        assertEquals(200, status, body.toString())
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        val first = sent.single().second
+        assertTrue("\r\nRRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270629T135959Z\r\n" in first.calendar!!, first.calendar)
+        assertTrue(first.subject.endsWith("(Sydney time), every week on Tuesday"), first.subject)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", first.calendar!!, listOf("SENT"))
+        val repeat = mapOf("every" to "weekly", "until" to "2027-06-29")
+        val shown = banner(copy)!!
+        assertEquals(listOf(repeat, repeat, true), listOf(shown["repeat"], (shown["planned"] as Map<*, *>)["repeat"], shown["recurring"]))
+        // Asked again: the same version, sent once.
+        assertEquals(true, invite(sendId, event = weekly, extra = ""","retry":true""").second["already"])
+        message("r1", 2_000_000_100_000, "bo@example.net", reply("$sendId@example.org", "bo@example.net" to "ACCEPTED"))
+        waitFor { answersOf(eventId).last().second == "accepted" }
+        // Ending sooner: everyone is asked again.
+        assertEquals(200, change("weekly-0000000-2", eventId, 0, "bo@example.net", weekly.replace("2027-06-29", "2027-03-30")).first)
+        assertEquals(listOf("bo@example.net" to null), answersOf(eventId))
+        assertEquals(200, cancel("weekly-0000000-3", eventId, 1).first)
+        val gone = sent.last().second
+        assertTrue("METHOD:CANCEL" in gone.calendar!! && "RRULE:FREQ=WEEKLY;BYDAY=TU;UNTIL=20270330T125959Z" in gone.calendar!!, gone.calendar)
+        assertEquals(true to repeat, banner(copy)!!.let { it["cancelled"] to it["repeat"] })
+        // Refused in words, nothing sent.
+        val sends = sent.size
+        assertEquals("The meeting stops repeating before it starts, so nothing was sent.", invite("weekly-0000000-4", event = weekly.replace("2027-06-29", "2026-12-01")).second["error"])
+        assertEquals(sends, sent.size)
+    }
+
+    @Test
+    fun `an answer for one date of a repeating event counts for that date only, until all of it is answered (#242)`() {
+        val sendId = "dates-00000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val bo = "bo@example.net"
+        message("r1", 2_000_000_100_000, bo, reply(uid, bo to "ACCEPTED"))
+        // 5 January at 8:00 in Sydney, as Google says it; 12 January in UTC.
+        val no = message("r2", 2_000_000_200_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000"))
+        message("r3", 2_000_000_300_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270111T210000Z"))
+        waitFor { dates(copy).last().size == 2 }
+        assertEquals(listOf(null, "accepted"), answers(copy))
+        assertEquals(listOf("2027-01-04T21:00:00Z" to "declined", "2027-01-11T21:00:00Z" to "tentative"), dates(copy).last())
+        assertEquals(emptyList(), dates(copy).first())
+        val said = banner(no)!!["reply"] as Map<*, *>
+        assertEquals("declined" to "2027-01-04T21:00:00Z", said["answer"] to said["date"])
+        // The newest for a date counts, in whatever order they come; a date is the same one however it is written.
+        message("r4", 2_000_000_150_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270104T210000Z"))
+        message("r5", 2_000_000_350_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID;TZID=Australia/Sydney:20270112T080000"))
+        waitFor { dates(copy).last().last().second == "accepted" }
+        assertEquals("declined", dates(copy).last().first().second)
+        // Not one date (this and all after), passed on for a date, or from someone not asked: no answer.
+        for ((id, from, calendar) in listOf(
+            Triple("r6", bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20270119T080000")),
+            Triple("r7", bo, dated(uid, bo, "DELEGATED", "RECURRENCE-ID;TZID=Australia/Sydney:20270119T080000")),
+            Triple("r8", "mallory@example.com", dated(uid, "mallory@example.com", "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270119T080000")),
+        )) assertNull(banner(message(id, 2_000_000_360_000, from, calendar)), id)
+        assertEquals(2, dates(copy).last().size)
+        // Answered for all of it since: that is what counts, for every date; one for a date sent before it, but later to come, changes nothing.
+        message("r9", 2_000_000_400_000, bo, reply(uid, bo to "DECLINED"))
+        waitFor { answers(copy).last() == "declined" }
+        message("ra", 2_000_000_390_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270118T210000Z"))
+        message("rb", 2_000_000_500_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270125T210000Z"))
+        waitFor { dates(copy).last().isNotEmpty() }
+        assertEquals(listOf("2027-01-25T21:00:00Z" to "accepted"), dates(copy).last())
+        assertEquals(listOf(null, "declined"), answers(copy))
+    }
+
+    @Test
+    fun `an answer for one day of an all-day repeating event is that day's (#242)`() {
+        val sendId = "days-000000000-1"
+        assertEquals(200, invite(sendId, event = """{"summary":"Stocktake","date":"2026-12-31","allDay":true,"repeat":{"every":"monthlyLast","times":4}}""").first)
+        assertTrue("\r\nRRULE:FREQ=MONTHLY;BYDAY=-1TH;COUNT=4\r\n" in sent.single().second.calendar!!, sent.single().second.calendar)
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        message("r1", 2_000_000_100_000, "bo@example.net", dated("$sendId@example.org", "bo@example.net", "DECLINED", "RECURRENCE-ID;VALUE=DATE:20270128"))
+        waitFor { dates(copy).last().isNotEmpty() }
+        assertEquals(listOf("2027-01-28" to "declined"), dates(copy).last())
+    }
+
     @Test
     fun `the pass at start waits for the window's first pages, so the accounts have started and the window goes first (#244)`() {
         val sendId = "start-00000000-1"

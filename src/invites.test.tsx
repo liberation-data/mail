@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ToastProvider } from '@liberation-data/desk/react'
 import type { Message } from './data'
-import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeWords, CANCELLED_IN_CALENDAR, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
+import { addToCalendar, answerInvite, answersCounted, answersLine, cancelEvent, changeWords, CANCELLED_IN_CALENDAR, datesSaid, guestSays, handOverAnswer, handOverFailedWords, inviteWhen, loadInvite, pendingAnswer, replyNote, replySubject, replyWords, watchAnswers } from './invites'
 import type { Invite } from './invites'
 import { answeredYes, answerWords, InviteBanner, meetingName } from './inviteBanner'
 import { createOutbox, reopen } from './outbox'
@@ -61,6 +61,27 @@ describe('when, in words', () => {
 })
 
 describe('the banner', () => {
+  it('one sent from Mail that repeats (#242): how, on every copy, and a guest’s answers for single dates under theirs', () => {
+    const weekly: Invite = {
+      ...invite, recurring: true, organised: 'o1', repeat: { every: 'weekly', until: '2027-06-29' },
+      guestAnswers: [{ email: 'bo@example.net', name: 'Bo', answer: 'accepted', dates: [{ date: '2027-01-04T21:00:00Z', answer: 'declined' }, { date: '2027-01-11T21:00:00Z', answer: 'tentative' }] }, { email: 'kai@example.com', name: null, answer: null }],
+    }
+    const out = banner(weekly)
+    // Its own weekday, whatever the reader's zone makes of it.
+    expect(out).toContain('<p class="invite-repeats">Every week on Tuesday, until Tue 29 Jun 2027</p>')
+    expect(out.match(/invite-guest-dates/g)).toHaveLength(1)
+    expect(out).toContain('1 accepted, 1 hasn’t answered')
+    expect(datesSaid(weekly.guestAnswers![0]!, 'Australia/Sydney')).toBe('Tue 5 Jan 2027: declined, Tue 12 Jan 2027: said maybe')
+    expect(datesSaid(weekly.guestAnswers![1]!)).toBeNull()
+    expect(datesSaid({ email: 'bo@example.net', name: null, answer: null, dates: [{ date: '2027-01-28', answer: 'accepted' }] }, 'America/Los_Angeles')).toBe('Thu 28 Jan 2027: accepted')
+    expect(banner({ ...weekly, cancelled: true })).toContain('Every week on Tuesday')
+    // Someone else's: said to repeat, as before.
+    expect(banner({ ...invite, recurring: true })).toContain('Invitation to a repeating event')
+    const reply: Invite = { ...weekly, method: 'reply', reply: { email: 'bo@example.net', name: 'Bo', answer: 'declined', date: '2027-01-04T21:00:00Z' } }
+    expect(replyWords(reply, 'Australia/Sydney')).toBe('Bo declined one date: Planning, Tue 5 Jan 2027 8:00')
+    expect(replyWords({ ...reply, allDay: true, start: '2026-12-31', reply: { ...reply.reply!, date: '2027-01-28' } }, 'America/Los_Angeles')).toBe('Bo declined one date: Planning, Thu 28 Jan 2027')
+  })
+
   it('waiting for an answer: what, where, who, and the three answers, none pressed', () => {
     const out = banner(invite)
     expect(out).toContain('<h2 id="invite-gmail:ada.lovelace@example.org:m:g1-title" class="invite-title">Planning</h2>')
