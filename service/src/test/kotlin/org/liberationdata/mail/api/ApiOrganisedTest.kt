@@ -28,6 +28,7 @@ import org.liberationdata.mail.invites.NewEvent
 import org.liberationdata.mail.invites.Organised
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OrganisedEventNode
@@ -46,6 +47,7 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -639,6 +641,81 @@ class ApiOrganisedTest {
         waitFor { dates(copy).last().isNotEmpty() }
         assertEquals(listOf("2027-01-25T21:00:00Z" to "accepted"), dates(copy).last())
         assertEquals(listOf(null, "declined"), answers(copy))
+    }
+
+    @Test
+    fun `a reply that answers all of a repeating event and single dates too - each counts, as in replies of their own (#576)`() {
+        val sendId = "several-000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val bo = "bo@example.net"
+        fun events(calendar: String) = calendar.substring(calendar.indexOf("BEGIN:VEVENT"), calendar.indexOf("END:VCALENDAR"))
+        /** One calendar with the events of [all]. */
+        fun together(vararg all: String) = all.first().replace("END:VCALENDAR", all.drop(1).joinToString("") { events(it) } + "END:VCALENDAR")
+        val no = dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000")
+        val maybe = dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270111T210000Z")
+        // The whole's answer first or not, it is the dates' own that count for them.
+        val r1 = message("r1", 2_000_000_100_000, bo, together(no, reply(uid, bo to "ACCEPTED"), maybe, dated("other@example.org", bo, "DECLINED", "RECURRENCE-ID:20270118T210000Z")))
+        waitFor { answers(copy).last() == "accepted" }
+        val both = listOf("2027-01-04T21:00:00Z" to "declined", "2027-01-11T21:00:00Z" to "tentative")
+        assertEquals(both, dates(copy).last())
+        fun said(id: String) = (banner(id)!!["reply"] as Map<*, *>).let { r -> Triple(r["answer"], r["date"], (r["dates"] as List<*>?).orEmpty().map { d -> (d as Map<*, *>)["date"] to d["answer"] }) }
+        assertEquals(Triple("accepted", null, both), said(r1))
+        assertEquals(both, dates(copy).last(), "read again, it is counted once")
+        // Dates alone, no answer to the whole.
+        val r2 = message("r2", 2_000_000_200_000, bo, together(dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270118T210000Z"), dated(uid, bo, "DECLINED", "RECURRENCE-ID:20270125T210000Z")))
+        waitFor { dates(copy).last().size == 4 }
+        assertEquals(Triple("accepted", "2027-01-18T21:00:00Z", listOf("2027-01-25T21:00:00Z" to "declined")), said(r2))
+        assertEquals("accepted", answers(copy).last())
+        // All of it not answered yet, or passed on: the dates' own answers count still.
+        val r3 = message("r3", 2_000_000_300_000, bo, together(reply(uid, bo to "NEEDS-ACTION"), dated(uid, bo, "DECLINED", "RECURRENCE-ID:20270201T210000Z")))
+        assertEquals(Triple("declined", "2027-02-01T21:00:00Z", emptyList()), said(r3))
+        val passed = reply(uid, bo to "DELEGATED").replace("PARTSTAT=DELEGATED;", "PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:kai@example.com\";")
+        val r4 = message("r4", 2_000_000_400_000, bo, together(passed, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270208T210000Z")))
+        assertEquals(Triple(null, null, listOf("2027-02-08T21:00:00Z" to "tentative")), said(r4))
+        assertEquals(6, dates(copy).last().size)
+        assertEquals("accepted", answers(copy).last())
+    }
+
+    @Test
+    fun `a reply with several answers - a moved date's own counts over the whole's, and opened again nothing is written (#576)`() {
+        val bo = "bo@example.net"
+        val sendId = "severalmoved-0-1"
+        assertEquals(200, invite(sendId, to = bo, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        assertEquals(200, changeDate("severalmoved-0-2", eventId, 0, "2027-01-05", moved).first)
+        val copy = message("s2", 2_000_000_100_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+        val no = dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000")
+        val both = reply(uid, bo to "ACCEPTED").replace("END:VCALENDAR", no.substring(no.indexOf("BEGIN:VEVENT"))).replace("SEQUENCE:0", "SEQUENCE:1")
+        val r1 = message("r1", 2_000_000_200_000, bo, both)
+        waitFor { answersOf(eventId) == listOf(bo to "accepted") }
+        assertEquals(listOf("declined"), answers(copy))
+        val told = AtomicInteger()
+        store.changes.listen { kind, _ -> if (kind == Changes.Kind.ANSWERS) told.incrementAndGet() }.use {
+            repeat(2) { assertEquals("accepted", (banner(r1)!!["reply"] as Map<*, *>)["answer"]) }
+        }
+        assertEquals(0, told.get())
+        assertEquals(listOf("declined"), answers(copy))
+    }
+
+    @Test
+    fun `an event that doesn't repeat has one answer in a reply, the whole's, whatever dates come with it (#576)`() {
+        val bo = "bo@example.net"
+        val sendId = "oneanswer-0000-1"
+        assertEquals(200, invite(sendId, to = bo).first)
+        val uid = "$sendId@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        val no = dated(uid, bo, "DECLINED", "RECURRENCE-ID:20270104T210000Z")
+        val r1 = message("r1", 2_000_000_100_000, bo, reply(uid, bo to "ACCEPTED").replace("END:VCALENDAR", no.substring(no.indexOf("BEGIN:VEVENT"))))
+        waitFor { answersOf(eventId).single().second != null }
+        assertEquals(listOf(bo to "accepted"), answersOf(eventId))
+        assertEquals("accepted", (banner(r1)!!["reply"] as Map<*, *>)["answer"])
+        // Nor does a date's stand in for the whole's when that says nothing.
+        val r2 = message("r2", 2_000_000_200_000, bo, reply(uid, bo to "NEEDS-ACTION").replace("END:VCALENDAR", no.substring(no.indexOf("BEGIN:VEVENT"))))
+        assertNull(banner(r2))
+        assertEquals(listOf(bo to "accepted"), answersOf(eventId))
     }
 
     @Test
