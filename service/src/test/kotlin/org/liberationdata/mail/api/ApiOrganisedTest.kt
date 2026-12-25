@@ -464,6 +464,29 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a moved date's second change that may have gone, then another date's - its copy doesn't say that date is as it was tried (#567)`() {
+        for ((n, press) in listOf<(String, String) -> Pair<Int, Map<String, Any?>>>(
+            { id, event -> changeDate(id, event, 1, "2027-01-05", moved.replace("10:00", "10:30")) },
+            { id, event -> cancelDate(id, event, 1, "2027-01-05") },
+        ).withIndex()) {
+            val sendId = "triedcopy-0000-$n-1"
+            assertEquals(200, invite(sendId, event = weekly).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            assertEquals(200, changeDate("triedcopy-0000-$n-2", eventId, 0, "2027-01-05", moved).first)
+            val kept = message("s$n-1", 2_000_000_100_000, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+            var went: String? = null
+            lose = { went = it.calendar; true }
+            assertEquals(true, press("triedcopy-0000-$n-3", eventId).second["uncertain"])
+            lose = { false }
+            assertEquals(200, cancelDate("triedcopy-0000-$n-4", eventId, 1, "2027-01-12").first)
+            val tried = banner(message("s$n-2", 2_000_000_200_000, "Ada Lovelace <ada.lovelace@example.org>", went!!, listOf("SENT")))!!
+            assertEquals(listOf(false, null, "You’ve changed the whole event since. The newest invitation is in Sent."), listOf(tried["cancelled"], tried["planned"], tried["why"]))
+            // The copy of what that date still is can be changed.
+            assertEquals(listOf("2027-01-05", 3, null), banner(kept)!!.let { listOf(it["day"], it["sequence"], it["why"]) })
+        }
+    }
+
+    @Test
     fun `one taken off and not told yet is told after a change of one date (#567)`() {
         val sendId = "stilltold-0000-1"
         assertEquals(200, invite(sendId, event = weekly).first)
