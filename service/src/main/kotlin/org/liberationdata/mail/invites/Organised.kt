@@ -443,6 +443,8 @@ class Organised(
         val now = dates.orEmpty().associateBy { it.day }
         // Sent the whole, or the cancellation of all of it.
         val whole = base.guests + kept?.let { k -> guests(k).map { it.party } + untold(k) }.orEmpty()
+        // Told they are off the whole, which a version that may have gone invited them to: a date of theirs is news again after that.
+        val lost = later.flatMap { guests(it) }.map { it.party }.filter { !it.among(base.guests) }
         return (before.flatMap { it.keys } + now.keys + dateMailsOf(kept).map { it.day }).distinct().sorted().flatMap { d ->
             val day = LocalDate.parse(d)
             val new = now[d]
@@ -459,7 +461,7 @@ class Organised(
                 dates(v).firstOrNull { it.day == d }?.extra.orEmpty().map { it.guest.party }.filter { !it.among(never) }
             }.distinctBy { Invites.normal(it.email) }
             val gone = knew.filter { !it.among(extras) && !it.among(whole) }
-            val (invited, uninvited) = extras.filter { p -> !same || pending.any { !it.cancel && p.among(it.guests) } }.partition { it.among(knew) && !it.among(uninvited(pending)) }
+            val (invited, uninvited) = extras.filter { p -> !same || p.among(lost) || pending.any { !it.cancel && p.among(it.guests) } }.partition { it.among(knew) && !it.among(lost) && !it.among(uninvited(pending)) }
             // They are sent the whole: that this date isn't theirs is said after.
             val off = if (new?.event == null) emptyList() else base.guests.filter { p -> Invites.normal(p.email) in new.off && (!same || pending.any { it.cancel && p.among(it.guests) }) }
             val last = before.mapNotNull { it[d]?.event }.lastOrNull()?.let { was.on(day, it) } ?: was.on(day).copy(replaces = was.on(day))
@@ -680,7 +682,14 @@ class Organised(
         val had = dates ?: kept?.takeIf { was?.time == timed.time }?.let(::dates).orEmpty()
         // Invited to the whole now, a guest of one date alone is one of the series' (#619); and one taken off a date, then off the whole, is a guest of that date if invited again.
         val people = planned.guests.map { Invites.normal(it.email) }.toSet()
-        val own = had.map { d -> d.copy(extra = d.extra.filter { Invites.normal(it.guest.email) !in people }, off = d.off.filter { it in people }) }
+        val later = laterThan(kept, store.eventTries(OrganisedEventNode.idOf(account, planned.uid)))
+        val own = had.map { d ->
+            fun time(e: NewEvent?) = e?.let { planned.on(LocalDate.parse(d.day), it).time }
+            // At another time, or off, by a try that may have gone, or taken by it for the whole, which they are now told they are off: asked again too.
+            val again = later.any { v -> time(dates(v).firstOrNull { it.day == d.day }?.event) != time(d.event) }
+            val extra = d.extra.filter { Invites.normal(it.guest.email) !in people }.map { x -> if (again || tries.any { x.guest.party.among(it.guests) }) Extra(Guest(x.guest.email, x.guest.name), planned.sequence) else x }
+            d.copy(extra = extra, off = d.off.filter { it in people })
+        }
         // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
         val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }
@@ -709,7 +718,7 @@ class Organised(
             // The meeting as those guests knew it.
             untold = removed.takeIf { it.isNotEmpty() }?.let { InviteRequest.cancel((was ?: tries.last()).copy(sequence = planned.sequence, guests = it), now()) },
             dates = own.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
-            dateMails = mailsJson(mailsWith(all, was ?: planned, own, kept, laterThan(kept, store.eventTries(OrganisedEventNode.idOf(account, planned.uid))))),
+            dateMails = mailsJson(mailsWith(all, was ?: planned, own, kept, later)),
             goesOnFrom = kept?.goesOnFrom,
             goesOnIn = kept?.goesOnIn,
             splitFrom = kept?.splitFrom,
@@ -791,10 +800,10 @@ class Organised(
         if (now != null && now.sequence >= e.sequence) return now
         val next = if (now == null || e.askedAt == e.sequence) e else {
             val counted = guests(now).associateBy { Invites.normal(it.email) }
-            // A date cancelled, or asked for again, by this version: what was said of it before doesn't count (#567).
+            // A date cancelled, or asked for again, by this version, or one they are off (#619): what was said of it before doesn't count (#567).
             val again = dates(e).firstOrNull { it.day == e.about && (it.event == null || it.askedAt == e.sequence) }?.let { whole(e)?.on(LocalDate.parse(it.day))?.dateKey }
             val whole = whole(e)
-            e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.let { c -> c.copy(email = g.email, name = g.name, dates = c.dates.filter { it.date != again && !(whole != null && over(whole, it.date)) }) } ?: g }))
+            e.copy(guests = JSON.writeValueAsString(guests(e).map { g -> counted[Invites.normal(g.email)]?.let { c -> c.copy(email = g.email, name = g.name, dates = c.dates.filter { it.date != again && it.date !in offDates(e, g) && !(whole != null && over(whole, it.date)) }) } ?: g }))
         }
         // Until it is kept: the disk may be full.
         maybeGone[p.attempt.id] = p.attempt

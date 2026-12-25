@@ -20,6 +20,7 @@ import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
 import { changeKey, changing, sameWords, whenOf, zoneSaid } from './invites'
+import type { OwnDate } from './invites'
 import { fieldShown } from './people'
 import { dayFrom, dayWords, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
 import type { RepeatEvery } from './repeat'
@@ -326,11 +327,13 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zoneSaid(zone)}.` : null
 
   const first = dayFrom(form.date)
+  // One kept in the Outbox by an older Mail (#512) says only how many there are.
+  const changedAlone: readonly OwnDate[] = typeof change?.own === 'number' ? Array.from({ length: change.own }, () => ({ day: '', nth: 0, alone: [] })) : (change?.own ?? [])
   // Those of its dates changed on their own that it won't have (#567): all, by another time or repeat; of a date and all after it, by another end alone only those past it (Organised.split).
   const now = eventOf(form, zone)
   const endless = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
   const { until, times } = now.repeat ?? {}
-  const dropped = !change?.own ? [] : endless(now) !== endless(change.event) ? change.own : change.version.after ? change.own.filter(d => (until ? d.day > until : times ? d.nth > times : false)) : []
+  const dropped = endless(now) !== endless(change?.event ?? now) ? changedAlone : change?.version.after ? changedAlone.filter(d => (until ? d.day > until : times ? d.nth > times : false)) : []
   // Those typed in Guests get the whole instead.
   const typed = new Set(readField(form.guests).emails.map(sameAddress))
   const alone = new Map(dropped.flatMap(d => d.alone).map(g => [sameAddress(g.email), g.name ?? g.email] as const).filter(([e]) => !typed.has(e)))

@@ -399,8 +399,8 @@ export interface ChangeStart {
   readonly account: string | undefined
   /** Its guests may have a later version (#301), so it is sent even if nothing here is changed. */
   readonly unsure: boolean
-  /** All of a repeating one, or a date and all after it (#618): those of its dates changed or cancelled on their own (#567), which another time undoes. */
-  readonly own?: readonly OwnDate[]
+  /** All of a repeating one, or a date and all after it (#618): those of its dates changed or cancelled on their own (#567), which another time undoes. A number: how many, in one an older Mail kept (#512). */
+  readonly own?: readonly OwnDate[] | number
 }
 /** One of those: its day in the series, which one of the dates changed it is (the first is 1), and those invited to it and not the whole (#619): not kept, it is cancelled for them. */
 export interface OwnDate {
