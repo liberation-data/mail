@@ -642,6 +642,33 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a reply that answers all of a repeating event and single dates too - each counts, as in replies of their own (#576)`() {
+        val sendId = "several-000000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val bo = "bo@example.net"
+        fun events(calendar: String) = calendar.substring(calendar.indexOf("BEGIN:VEVENT"), calendar.indexOf("END:VCALENDAR"))
+        /** One calendar with the events of [all]. */
+        fun together(vararg all: String) = all.first().replace("END:VCALENDAR", all.drop(1).joinToString("") { events(it) } + "END:VCALENDAR")
+        val no = dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000")
+        val maybe = dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270111T210000Z")
+        // The whole's answer first or not, it is the dates' own that count for them.
+        val r1 = message("r1", 2_000_000_100_000, bo, together(no, reply(uid, bo to "ACCEPTED"), maybe, dated("other@example.org", bo, "DECLINED", "RECURRENCE-ID:20270118T210000Z")))
+        waitFor { answers(copy).last() == "accepted" }
+        val both = listOf("2027-01-04T21:00:00Z" to "declined", "2027-01-11T21:00:00Z" to "tentative")
+        assertEquals(both, dates(copy).last())
+        fun said(id: String) = (banner(id)!!["reply"] as Map<*, *>).let { r -> Triple(r["answer"], r["date"], (r["dates"] as List<*>?).orEmpty().map { d -> (d as Map<*, *>)["date"] to d["answer"] }) }
+        assertEquals(Triple("accepted", null, both), said(r1))
+        assertEquals(both, dates(copy).last(), "read again, it is counted once")
+        // Dates alone, no answer to the whole.
+        val r2 = message("r2", 2_000_000_200_000, bo, together(dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270118T210000Z"), dated(uid, bo, "DECLINED", "RECURRENCE-ID:20270125T210000Z")))
+        waitFor { dates(copy).last().size == 4 }
+        assertEquals(Triple("accepted", "2027-01-18T21:00:00Z", listOf("2027-01-25T21:00:00Z" to "declined")), said(r2))
+        assertEquals("accepted", answers(copy).last())
+    }
+
+    @Test
     fun `an answer for one day of an all-day repeating event is that day's (#242)`() {
         val sendId = "days-000000000-1"
         assertEquals(200, invite(sendId, event = """{"summary":"Stocktake","date":"2026-12-31","allDay":true,"repeat":{"every":"monthlyLast","times":4}}""").first)

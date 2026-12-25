@@ -51,12 +51,14 @@ export const answeredYes = (invite: Invite, pending: Queued | undefined, can: bo
 export function ReplyBanner({ m, invite }: { readonly m: Message; readonly invite: Invite }) {
   const titleId = `invite-${m.id}-title`
   const note = replyNote(invite)
+  const dates = invite.reply ? datesSaid(invite.reply) : null
   return (
     <section className="invite reply" aria-labelledby={titleId}>
       <Icon name="calendar" size={20} className="invite-icon" />
       <div className="invite-main">
         <p className="invite-kind">Answer to your invitation</p>
         <p id={titleId} className="invite-reply">{replyWords(invite)}</p>
+        {dates && <p className="invite-reply-dates">{dates}</p>}
         {note && <p className="invite-why">{note}</p>}
       </div>
     </section>
