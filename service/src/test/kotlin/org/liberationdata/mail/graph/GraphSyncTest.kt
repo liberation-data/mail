@@ -839,8 +839,8 @@ class GraphSyncTest {
             assertEquals(listOf("f.0" to "a.pdf", "f.1" to "large.pdf"), listed("m3").map { it.partId to it.name })
             assertEquals('a', opened("m3").first())
             read("m3", one)
-            assertEquals(listOf("f.0" to "a.pdf"), listed("m3").map { it.partId to it.name })
-            assertTrue(listed("m3").single().localPath != null, "what was fetched is kept")
+            assertEquals(listOf("a.pdf"), listed("m3").map { it.name })
+            assertEquals(listOf<Char?>('a'), opened("m3"))
         }
     }
 
@@ -895,27 +895,6 @@ class GraphSyncTest {
     }
 
     @Test
-    fun `a message read apart, then whole, has the files Graph lists now, one put in too (#600)`() {
-        ms.deliver(msg("m1").copy(mime = mixed(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'), file("large.pdf", fill = 'l')), hasAttachments = true))
-        sync()
-        val m = stored("m1")
-        val had = GraphContent(graph).fetch(m) { false }!!.attachments.map { node(m, it) }
-        assertEquals(listOf("f.0", "f.1", "f.2"), had.map { it.partId })
-        // The large one gone, a small one of its name put in, and words beside the body, which are no file.
-        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'),
-            part("Content-Type: application/pdf; name=\"large.pdf\"\r\nContent-Disposition: attachment", 1200, 's'), file("e.pdf", 1300, 'e'),
-            part("Content-Type: text/plain; name=\"ATT00001.txt\"\r\nContent-Disposition: attachment", 100)))
-        val now = GraphContent(graph) { had }.fetch(m) { false }!!.attachments
-        assertEquals(listOf("a.pdf", "b.pdf", "large.pdf", "e.pdf"), now.map { it.name })
-        assertTrue(now[2].size < 2000, "the one there now, not the one before it")
-        assertEquals(now.size, now.map { it.partId }.toSet().size)
-        // One removed of two alike in name.
-        val twins = listOf(had[0], had[1].copy(name = "a.pdf"))
-        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(file("a.pdf", 1000, 'a')))
-        assertEquals(listOf("a.pdf"), GraphContent(graph) { twins }.fetch(m) { false }!!.attachments.map { it.name })
-    }
-
-    @Test
     fun `a message read again is read the way it was, its files where they were (#240)`() {
         ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b')), hasAttachments = true))
         sync()
@@ -924,12 +903,13 @@ class GraphSyncTest {
         // Kept in another order than Graph lists them, and one it lists now that wasn't there.
         val held = listOf(node(m, first[2]).copy(partId = "f.0"), node(m, first[0]).copy(partId = "f.4"))
         assertEquals(listOf("plan.png" to "f.4", "a.pdf" to "f.5", "b.pdf" to "f.0"), GraphContent(graph) { held }.fetch(m) { false }!!.attachments.map { it.name to it.partId })
-        // Not to be read apart now (the store has it without files, as all are small pictures in its words; or Graph won't list them): the files it has.
+        // The store may have it without files, as all are small pictures in its words: apart again.
         val had = first.map { node(m, it) }
         fun again(m: org.liberationdata.mail.store.MessageNode) = GraphContent(graph) { had }.fetch(m) { false }!!
         assertEquals(first, again(m.copy(hasAttachments = false)).attachments)
+        // Graph won't list them: whole, with the files as the MIME has them.
         ms.refuseAttachments = 400
-        assertEquals(first, again(m).attachments)
+        assertEquals(listOf("plan.png" to "1", "a.pdf" to "2", "b.pdf" to "3"), again(m).attachments.map { it.name to it.partId })
         assertTrue("The plans." in again(m).html!!)
         ms.refuseAttachments = 0
         // Read whole before this Mail: whole again, so its files aren't listed twice.

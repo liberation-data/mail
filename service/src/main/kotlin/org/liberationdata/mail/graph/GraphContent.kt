@@ -25,28 +25,17 @@ import java.util.Properties
  *   neither body nor file. So it is only for a message whose attachments are all plain files: not one with an invitation, a
  *   message or a signature in it, nor a draft (Compose goes by all its words), nor when anything about it is in doubt.
  *
- * [held]: the files stored of a message already, by its node id. Read again (its HTML gone from the disk), each file is
- * under the part it had, whichever way it is read then, so none is listed twice. Read whole, one may be
- * under another part, as one before it was removed: [MailStore.saveContent] knows it all the same (#600).
+ * [held]: the files stored of a message already, by its node id. Read apart again, each file is under the part it had. Read
+ * the other way, or whole after one was removed, it may be under another: [MailStore.saveContent] keeps those it knows
+ * and lists none twice (#600).
  */
 class GraphContent(private val graph: GraphClient, private val held: (String) -> List<AttachmentNode> = { emptyList() }) : ContentSource {
     private val session = Session.getInstance(Properties())
 
     override val filesChange get() = true
 
-    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? {
-        val before = held(m.id)
-        apart(m, before, urgent)?.let { return it }
-        val whole = mime(m, urgent)?.let(MimeParts::walk) ?: return null
-        if (before.none { it.partId?.startsWith(APART) == true }) return whole
-        // Read apart before, and not now: its files are those Graph lists (one may have been removed or put in, #600), not the
-        // same ones again by their parts. Where it won't list them, those it has.
-        listed(m, urgent)?.let { now -> return whole.copy(attachments = Mime.markInline(files(now.filterNot(::words), before), whole.html)) }
-        return whole.copy(attachments = Mime.markInline(before.map {
-            val mime = it.mimeType.orEmpty()
-            MimeAttachment(it.partId.orEmpty(), it.name ?: Mime.defaultName(mime), mime, it.size ?: 0, it.providerAttachmentId, null, it.contentId, inline = false)
-        }, whole.html))
-    }
+    override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? =
+        apart(m, held(m.id), urgent) ?: mime(m, urgent)?.let(MimeParts::walk)
 
     override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         val part = a.partId ?: return null
@@ -85,7 +74,8 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
     /** [m] read apart; null where it is to be read whole. */
     private fun apart(m: MessageNode, before: List<AttachmentNode>, urgent: () -> Boolean): MessageContent? {
-        if (m.hasAttachments != true) return null
+        // One read apart whose files are all pictures in its words is stored as having none.
+        if (m.hasAttachments != true && before.isEmpty()) return null
         if (before.any { it.partId?.startsWith(APART) != true }) return null
         val listed = listed(m, urgent) ?: return null
         if (listed.sumOf { it.path("size").asLong() } <= SMALL || !listed.all(::plainFile)) return null
@@ -96,17 +86,9 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         // Nothing but files: no body, as its MIME would have none.
         val body = n.path("body").path("content").asText().ifBlank { null }
         val html = body?.takeIf { n.path("body").path("contentType").asText().equals("html", ignoreCase = true) }
-        val files = Mime.markInline(files(listed, before), html)
-        // A picture in the words that no file is said to be: the MIME may know.
-        if (html != null && CID.findAll(html).any { c -> files.none { it.contentId.equals(c.groupValues[1], ignoreCase = true) } }) return null
-        return MessageContent(text = body.takeIf { html == null }, html = html, attachments = files)
-    }
-
-    /** Those [listed] as a message read apart has them: one of [before] under the part it had, another under a new one. */
-    private fun files(listed: List<JsonNode>, before: List<AttachmentNode>): List<MimeAttachment> {
         val parts = before.associate { it.providerAttachmentId to it.partId!! }
         var next = parts.values.maxOfOrNull { it.removePrefix(APART).toIntOrNull() ?: 0 }?.plus(1) ?: 0
-        return listed.map { f ->
+        val files = Mime.markInline(listed.map { f ->
             val id = f.path("id").asText()
             val mime = type(f)
             MimeAttachment(
@@ -119,7 +101,10 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
                 contentId = contentId(f),
                 inline = false,
             )
-        }
+        }, html)
+        // A picture in the words that no file is said to be: the MIME may know.
+        if (html != null && CID.findAll(html).any { c -> files.none { it.contentId.equals(c.groupValues[1], ignoreCase = true) } }) return null
+        return MessageContent(text = body.takeIf { html == null }, html = html, attachments = files)
     }
 
     private fun listed(m: MessageNode, urgent: () -> Boolean): List<JsonNode>? = orWhole { graph.attachments(m.providerId, urgent) }
@@ -139,12 +124,10 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         val name = f.path("name").asText("").lowercase(Locale.ROOT)
         return f.path("@odata.type").asText().endsWith("fileAttachment") && f.path("id").asText("").isNotEmpty() &&
             !mime.startsWith("multipart/") && !mime.startsWith("message/") && "pkcs7" !in mime && "pgp" !in mime && "calendar" !in mime && mime != "application/ics" && mime != "application/x-ics" &&
-            !name.endsWith(".ics") && !name.endsWith(".p7m") && !name.endsWith(".p7s") && !words(f)
+            !name.endsWith(".ics") && !name.endsWith(".p7m") && !name.endsWith(".p7s") &&
+            // Words beside the body (a list's footer, what follows a picture), which Exchange makes a file of.
+            !((mime == "text/plain" || mime == "text/html") && (name.isBlank() || WORDS.matches(name)))
     }
-
-    /** Words beside the body (a list's footer, what follows a picture), which Exchange makes a file of. */
-    private fun words(f: JsonNode): Boolean =
-        type(f).let { it == "text/plain" || it == "text/html" } && f.path("name").asText("").lowercase(Locale.ROOT).let { it.isBlank() || WORDS.matches(it) }
 
     /** The id of the one in [listed] that is [a], read from the MIME; null unless it is sure to be. */
     private fun which(listed: List<JsonNode>, a: AttachmentNode): String? {
