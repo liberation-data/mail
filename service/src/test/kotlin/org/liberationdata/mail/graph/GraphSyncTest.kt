@@ -757,6 +757,41 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `files just alike, one with no Content-ID now, and one of a message read apart, are right after a file was removed (#600)`() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed(m: String) = Ids.message(acct, m).let { store.attachmentsOf(listOf(it))[it].orEmpty() }
+            fun opened(m: String) = listed(m).map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            fun read(m: String, vararg parts: String) {
+                if (ms.messages.containsKey(m)) ms.messages[m] = ms.messages.getValue(m).copy(mime = mixed(html, *parts))
+                else ms.deliver(msg(m).copy(mime = mixed(html, *parts), hasAttachments = true)).also { sync() }
+                store.forgetHtml(listOf(Ids.message(acct, m)))
+                content.bodiesNow(listOf(Ids.message(acct, m)))
+            }
+            // Two alike in all, the first removed, with another after them: the last to go from the list isn't one of them.
+            val (one, two, last) = listOf(file("a.pdf", 1000, 'a'), file("a.pdf", 1000, 'b'), file("c.pdf", 1100, 'c'))
+            read("m1", one, two, last)
+            assertEquals(listOf<Char?>('a', 'b', 'c'), opened("m1"))
+            read("m1", two, last)
+            assertEquals(listOf<Char?>('b', 'c'), opened("m1"))
+            // One with a Content-ID, and after it one with none.
+            val withId = part("Content-Type: application/pdf; name=\"i.pdf\"\r\nContent-ID: <i@x>\r\nContent-Disposition: attachment", 1000, 'i')
+            read("m2", withId, last)
+            read("m2", last)
+            assertEquals(listOf<String?>(null), listed("m2").map { it.contentId })
+            // Read apart, and whole once its large file is gone.
+            read("m3", one, file("large.pdf", fill = 'l'))
+            assertEquals(listOf("f.0" to "a.pdf", "f.1" to "large.pdf"), listed("m3").map { it.partId to it.name })
+            assertEquals('a', opened("m3").first())
+            read("m3", one)
+            assertEquals(listOf("f.0" to "a.pdf"), listed("m3").map { it.partId to it.name })
+            assertTrue(listed("m3").single().localPath != null, "what was fetched is kept")
+        }
+    }
+
+    @Test
     fun `a message read again is read the way it was, its files where they were (#240)`() {
         ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b')), hasAttachments = true))
         sync()

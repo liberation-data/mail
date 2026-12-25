@@ -39,8 +39,11 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         apart(m, before, urgent)?.let { return it }
         val whole = mime(m, urgent)?.let(MimeParts::walk) ?: return null
         if (before.none { it.partId?.startsWith(APART) == true }) return whole
-        // Read apart before, and not now: its files are those it has, not the same ones again by their parts.
-        return whole.copy(attachments = Mime.markInline(before.map {
+        // Read apart before, and not now: its files are those it has, not the same ones again by their parts. One that neither
+        // Graph's list nor the MIME has any more was removed (#600).
+        val listed = listed(m, urgent)?.map { it.path("id").asText() }
+        val left = before.filter { a -> listed == null || a.providerAttachmentId in listed || whole.attachments.any { called(a, it.contentId, it.name) } }
+        return whole.copy(attachments = Mime.markInline(left.map {
             val mime = it.mimeType.orEmpty()
             MimeAttachment(it.partId.orEmpty(), it.name ?: Mime.defaultName(mime), mime, it.size ?: 0, it.providerAttachmentId, null, it.contentId, inline = false)
         }, whole.html))

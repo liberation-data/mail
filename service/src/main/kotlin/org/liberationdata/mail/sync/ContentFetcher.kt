@@ -664,7 +664,8 @@ class ContentFetcher(
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
                 writing {
-                    store.markFileFailed(a.id)
+                    // Not another that has its place by now.
+                    if (store.attachment(a.id)?.says() == current.says()) store.markFileFailed(a.id)
                     // Its message has other files now: read again, so those listed are right.
                     if (source.filesChange) store.readAgain(m.id)
                 }

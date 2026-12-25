@@ -1591,17 +1591,21 @@ class ApiServer(
      */
     private fun file(ex: HttpExchange, id: String, shown: Set<String>) {
         val (a, path) = localFile(ex, id, shown) ?: return
-        serve(ex, path, a.name ?: "attachment", a.mimeType, FileKind.of(a.mimeType, a.name))
+        serve(ex, path, a.name ?: "attachment", a.mimeType, FileKind.of(a.mimeType, a.name), cache(a, 86400))
     }
 
+    /** How long the window may keep what it is given of [a], in seconds: a Microsoft message's file isn't kept, as another may have its id later (#600). */
+    private fun cache(a: AttachmentNode, seconds: Int) =
+        if (Ids.accountOf(a.id)?.let(Ids::providerOf) == "microsoft") "private, no-cache" else "private, max-age=$seconds"
+
     /** The file at [path], received or to send: shown in place only as a picture, a PDF or plain text, and never able to run anything. */
-    private fun serve(ex: HttpExchange, path: java.nio.file.Path, named: String, mimeType: String?, kind: FileKind) {
+    private fun serve(ex: HttpExchange, path: java.nio.file.Path, named: String, mimeType: String?, kind: FileKind, cache: String = "private, max-age=86400") {
         val type = FileKind.type(mimeType).takeIf { Regex("""^[a-z0-9.+-]+/[a-z0-9.+-]+$""").matches(it) } ?: "application/octet-stream"
         val inline = kind == FileKind.PHOTO || type == "application/pdf" || type == "text/plain"
         val name = named.replace(Regex("""[\p{Cntrl}"\\]"""), "_")
         ex.responseHeaders.set("Content-Type", if (type == "text/plain") "text/plain; charset=utf-8" else type)
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
-        ex.responseHeaders.set("Cache-Control", "private, max-age=86400")
+        ex.responseHeaders.set("Cache-Control", cache)
         if (type != "application/pdf") ex.responseHeaders.set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
         ex.responseHeaders.set(
             "Content-Disposition",
@@ -1637,7 +1641,7 @@ class ApiServer(
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
             ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
-        sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
+        sendJpeg(ex, Files.readAllBytes(path), cache(a, 86400))
     }
 
     /** A PDF's pages for Quick Look: how many are shown (the first [Thumbnailer.PAGES]) and how many it has. */
@@ -1663,18 +1667,18 @@ class ApiServer(
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
-        sendPage(ex, a.id, n) { localFile(ex, id, shown)?.second }
+        sendPage(ex, "${a.id} ${a.says()}", n, cache(a, 3600)) { localFile(ex, id, shown)?.second }
     }
 
     /** Page [n] of the PDF kept in [pages] by [key], its file asked of [at] only when it has to be drawn; [at] answers itself when there is none. */
-    private fun sendPage(ex: HttpExchange, key: String, n: String, at: () -> java.nio.file.Path?) {
+    private fun sendPage(ex: HttpExchange, key: String, n: String, cache: String = "private, max-age=3600", at: () -> java.nio.file.Path?) {
         val index = n.toIntOrNull()?.takeIf { it in 0 until Thumbnailer.PAGES } ?: return send(ex, 404, mapOf("error" to "no such page"))
-        pages.get(key, index)?.let { return sendJpeg(ex, it, "private, max-age=3600") }
+        pages.get(key, index)?.let { return sendJpeg(ex, it, cache) }
         val path = at() ?: return
         when (val page = Thumbnailer.page(path, index)) {
             is Drawn.Made -> {
                 pages.put(key, index, page.value)
-                sendJpeg(ex, page.value, "private, max-age=3600")
+                sendJpeg(ex, page.value, cache)
             }
             Drawn.None -> send(ex, 404, mapOf("error" to "no such page"))
             Drawn.Busy -> send(ex, 503, mapOf("error" to BUSY_DRAWING))

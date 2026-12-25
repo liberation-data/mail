@@ -2721,11 +2721,11 @@ class MailStore(private val file: Path) : AutoCloseable {
         val were = attachmentsOf(changing.map { it.messageId }).values.flatten()
         val now = changing.flatMap { it.attachments }.associateBy { it.id }
         val (kept, gone) = were.partition { it.id in now }
-        // One just like one that went may be either.
-        val lost = gone.map { it.says() }.toSet()
-        val others = kept.filter { it.says() != now.getValue(it.id).says() || it.says() in lost }
+        // One just like one that went, or moved, may be either.
+        val lost = were.filter { it.says() != now[it.id]?.says() }.map { it.says() }.toSet()
+        val others = kept.filter { it.says() in lost }
         if (others.isNotEmpty()) exec(
-            "UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.localPath = null, a.fetchedAt = null, a.thumbPath = null, a.noThumb = null, a.failed = null, a.replyRead = null",
+            "UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.localPath = null, a.fetchedAt = null, a.thumbPath = null, a.noThumb = null, a.failed = null, a.replyRead = null, a.contentId = null",
             mapOf("ids" to others.map { it.id }),
         )
         if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone.map { it.id }))

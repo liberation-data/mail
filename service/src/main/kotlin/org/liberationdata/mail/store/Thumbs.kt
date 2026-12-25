@@ -406,7 +406,7 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 
     /** Makes and records [a]'s thumbnail from its file at [path]; true when it has one now. */
     fun make(a: AttachmentNode, path: Path): Boolean = when (val t = Thumbnailer.thumbnail(path, a.mimeType, a.name)) {
-        is Drawn.Made -> record(a.id, t.value)
+        is Drawn.Made -> record(a, t.value)
         Drawn.None -> {
             store.markNoThumb(a.id)
             false
@@ -416,13 +416,13 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 
     /**
      * Saves a thumbnail and records it on its Attachment. Not when that went meanwhile (its message deleted, its
-     * account signed out): false then.
+     * account signed out), or is another file by then (#600): false then.
      */
-    private fun record(id: String, jpeg: ByteArray): Boolean = files.staging().use { staged ->
-        val rel = staged.thumb(id, jpeg)
+    private fun record(a: AttachmentNode, jpeg: ByteArray): Boolean = files.staging().use { staged ->
+        val rel = staged.thumb(a.id, jpeg)
         store.alone {
-            if (store.attachment(id) == null) return@alone false
-            staged.keep { store.setThumb(id, rel) }
+            if (store.attachment(a.id)?.says() != a.says()) return@alone false
+            staged.keep { store.setThumb(a.id, rel) }
             true
         }
     }
@@ -467,7 +467,7 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
                 }
                 when (val t = Thumbnailer.thumbnail(path, a.mimeType, a.name)) {
                     is Drawn.Made -> {
-                        if (record(a.id, t.value)) made++
+                        if (record(a, t.value)) made++
                         progressed = true
                     }
                     Drawn.None -> {
@@ -490,8 +490,8 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
 
 /**
  * Quick Look's drawn PDF pages, kept in memory up to [maxBytes] (the least recently shown let go first), so stepping
- * back and forth through a PDF doesn't draw its pages again. A file's pages never change, so its id and the page
- * number name one. A PDF to send has its thumbnail here too, as page -1 (#148). Nothing here is on disk.
+ * back and forth through a PDF doesn't draw its pages again. A file's pages never change, so its id, with what tells it
+ * from another under that id ([AttachmentNode.says], #600), and the page number name one. A PDF to send has its thumbnail here too, as page -1 (#148). Nothing here is on disk.
  */
 class PageCache(private val maxBytes: Long = 32L * 1024 * 1024) {
     private val pages = LinkedHashMap<Pair<String, Int>, ByteArray>(16, 0.75f, true)
