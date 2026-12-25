@@ -289,10 +289,12 @@ class Organised(
      * it still (#618): it may have been one guest's alone (#619), the date going on for the others. By its day, as [elsewhere]: the new one may be at
      * another time. Null when none has a date on it, or it is off there too.
      */
-    internal fun guestsElsewhere(e: OrganisedEventNode, invite: Invitation): List<Guest>? {
-        val next = e.goesOnIn?.takeIf { elsewhere(e, invite) }?.let { runCatching { JSON.readValue<LinkedEvent>(it).event }.getOrNull() }?.let(store::organisedEvent) ?: return null
-        val day = dayNamed(invite)!!
-        val whole = whole(next)?.takeIf { w -> !cancelled(next) && (w.repeat?.days(w.first) ?: sequenceOf(w.first)).takeWhile { it <= day }.lastOrNull() == day } ?: return guestsElsewhere(next, invite)
+    internal fun guestsElsewhere(e: OrganisedEventNode, invite: Invitation): List<Guest>? = if (elsewhere(e, invite)) guestsAfter(e, dayNamed(invite)!!) else null
+
+    /** As above, of the date on [day]: in the invitation [e] goes on in, or in one that goes on from there. That one may have been ended by no split of its own, when [e] was split again from an earlier date. */
+    private fun guestsAfter(e: OrganisedEventNode, day: LocalDate): List<Guest>? {
+        val next = e.goesOnIn?.let { runCatching { JSON.readValue<LinkedEvent>(it).event }.getOrNull() }?.let(store::organisedEvent) ?: return null
+        val whole = whole(next)?.takeIf { w -> !cancelled(next) && (w.repeat?.days(w.first) ?: sequenceOf(w.first)).takeWhile { it <= day }.lastOrNull() == day } ?: return guestsAfter(next, day)
         val own = dates(next).firstOrNull { it.day == day.toString() } ?: return guests(next)
         return if (own.event == null) null else guestsFor(next, whole.on(day).dateKey, own)
     }

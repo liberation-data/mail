@@ -1493,6 +1493,24 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed from a date on, then the first half from an earlier one - the copy of one guest's cancellation still finds the date in the first new invitation (#619)`() {
+        val id = weeklyEvent("alonetwice-0000-1")
+        assertEquals(200, guestsOn("alonetwice-0000-2", id, 0, "2027-03-02", "$sushila, cy@example.net").first)
+        val bo = sentCopy("bo", 1)
+        assertEquals(200, changeFrom("alonetwice-0000-3", id, 1, "2027-02-16", weeklyFrom("2027-02-16")).first)
+        fun said() = banner(bo)!!.let { it["cancelled"] to it["why"] }
+        val off = false to "You took bo@example.net off this date."
+        assertEquals(off, said())
+        // What goes on from there ends where the first new one begins, and goes on in that.
+        assertEquals(200, changeFrom("alonetwice-0000-4", id, 2, "2027-01-19", weeklyFrom("2027-01-19").replace("2027-06-29", "2027-02-09")).first)
+        assertEquals(off, said())
+        assertEquals(200, cancel("alonetwice-0000-5", OrganisedEventNode.idOf(acct, "alonetwice-0000-4@example.org"), 0).first)
+        assertEquals(off, said())
+        assertEquals(200, cancelDate("alonetwice-0000-6", OrganisedEventNode.idOf(acct, "alonetwice-0000-3@example.org"), 0, "2027-03-02").first)
+        assertEquals(true to null, said())
+    }
+
+    @Test
     fun `guests of one date by a version that may have gone - told of what it is now (#619)`() {
         val id = weeklyEvent("alonelost-000000-1")
         lose = { true }
