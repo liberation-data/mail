@@ -254,6 +254,12 @@ class Organised(
     /** The day [e] was ended before for a new invitation that hasn't gone, as far as Mail knows (#618): its guests were told that one follows. Null for none, and once it is changed again. */
     fun goesOnUnsent(e: OrganisedEventNode): String? = e.splitAt?.let { runCatching { JSON.readValue<SplitAt>(it).day }.getOrNull() }?.takeIf { it != linkedDay(e.goesOnIn) }
 
+    /** The day [e] goes on from in another invitation (#618). Null for none, and while [e], given a later end since, has dates from then on itself. */
+    fun goesOnIn(e: OrganisedEventNode): String? = linkedDay(e.goesOnIn)?.takeIf { day -> whole(e)?.let { w -> (w.repeat?.days(w.first) ?: sequenceOf(w.first)).none { it.toString() >= day } } == true }
+
+    /** Whether the date replies name [key], over in [e] ([over]), is one of those a new invitation was to go on with (#618), not one cancelled. */
+    internal fun goesOn(e: OrganisedEventNode, key: String): Boolean = (goesOnUnsent(e) ?: goesOnIn(e))?.let { day -> whole(e)?.let { key >= it.on(LocalDate.parse(day)).dateKey } } == true
+
     /** The day [json], a [LinkedEvent], says. */
     fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
 

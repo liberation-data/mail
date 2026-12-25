@@ -455,7 +455,7 @@ export function splitWords(invite: Invite): readonly string[] {
   return [
     ...(invite.goesOnFrom ? [`Goes on from an earlier invitation, which ends before ${day(invite.goesOnFrom)}.`] : []),
     ...(invite.goesOnIn ? [`From ${day(invite.goesOnIn)}, it goes on in another invitation.`] : []),
-    ...(invite.goesOnUnsent ? [`It ends before ${day(invite.goesOnUnsent)}. Guests were told that a new invitation follows, and as far as Mail knows it hasn’t gone. If it isn’t in the Outbox, send one with New invitation.`] : []),
+    ...(invite.goesOnUnsent ? [`It ends before ${day(invite.goesOnUnsent)}. Guests were told that a new invitation follows, and as far as Mail knows it hasn’t gone. If it isn’t in the Outbox or in Sent, send one with New invitation.`] : []),
   ]
 }
 

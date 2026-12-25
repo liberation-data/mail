@@ -800,6 +800,67 @@ class ApiOrganisedTest {
         assertEquals(listOf("2027-03-16", null), days(idOf("splittwo-00000-3")))
     }
 
+    private fun sentCopy(id: String, at: Long) = message(id, 2_000_000_000_000 + at, "Ada Lovelace <ada.lovelace@example.org>", sent.last().second.calendar!!, listOf("SENT"))
+
+    @Test
+    fun `changed from a date on, the copies of single dates' own changes - one that goes on in the new invitation isn't called cancelled (#618)`() {
+        val sendId = "splitcopy-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("splitcopy-0000-2", eventId, 0, "2027-01-12", moved.replace("2027-01-06", "2027-01-13")).first)
+        val before = sentCopy("s1", 1)
+        assertEquals(200, changeDate("splitcopy-0000-3", eventId, 1, "2027-01-26", moved.replace("2027-01-06", "2027-01-27")).first)
+        val after = sentCopy("s2", 2)
+        assertEquals(200, cancelDate("splitcopy-0000-4", eventId, 2, "2027-02-02").first)
+        val cancelled = sentCopy("s3", 3)
+        fun said() = listOf(before, after, cancelled).map { banner(it)!!["cancelled"] }
+        refuse = { it.subject.startsWith("Invitation: ") }
+        assertEquals(502, changeFrom("splitcopy-0000-5", eventId, 3, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        refuse = { false }
+        assertEquals(listOf<Any?>(false, false, true), said())
+        assertEquals(200, changeFrom("splitcopy-0000-5", eventId, 3, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""").first)
+        assertEquals(listOf<Any?>(false, false, true), said())
+        assertEquals("You’ve changed the whole event since. The newest invitation is in Sent.", banner(after)!!["why"])
+        // Those cancelled with all after an earlier date are; the ones the other invitation has aren't.
+        assertEquals(200, endFrom("splitcopy-0000-6", eventId, 4, "2027-01-05").first)
+        assertEquals(listOf<Any?>(true, false, true), said())
+    }
+
+    @Test
+    fun `changed from a date on after a version that may have gone - said as a change of the whole, with the new invitation to come and a date moved to before it (#618)`() {
+        val sendId = "splitunsure-00-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("splitunsure-00-2", eventId, 0, "2027-01-26", moved).first)
+        lose = { true }
+        assertEquals(true, change("splitunsure-00-3", eventId, 1, "bo@example.net", weekly.replace("Room 4", "Room 9")).second["uncertain"])
+        lose = { false }
+        sent.clear()
+        assertEquals(200, changeFrom("splitunsure-00-4", eventId, 1, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        val (ended, new) = sent.map { it.second }.also { assertEquals(2, it.size) }
+        assertTrue(ended.subject.startsWith("Updated invitation: Planning") && ended.text.startsWith("ada.lovelace@example.org has changed: Planning"), ended.text)
+        assertTrue("\n\nNo longer in this series:\nTue 26 Jan 2027: was moved to Wed 6 Jan 2027 10:00 - 11:00 (AEDT)\n\n" in ended.text && "\n\nThose invited to the dates from Tue 19 Jan 2027 on get a new invitation.\n\n" in ended.text, ended.text)
+        assertTrue("SEQUENCE:3" in events(ended.calendar!!).single(), ended.calendar)
+        assertTrue("RECURRENCE-ID;TZID=Australia/Sydney:20270126T080000" in events(new.calendar!!).last(), new.calendar)
+    }
+
+    @Test
+    fun `changed from a date on, then given dates past it again - it isn't said to go on elsewhere, nor when changed from there again and the new invitation doesn't go (#618)`() {
+        val sendId = "splitlonger-00-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        fun said(id: String) = banner(id)!!.let { listOf(it["goesOnIn"], it["goesOnUnsent"]) }
+        assertEquals(200, changeFrom("splitlonger-00-2", eventId, 0, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        assertEquals(200, change("splitlonger-00-3", eventId, 1, "bo@example.net", weekly).first)
+        // Bo alone is left: the last mail tells the other.
+        sent.removeLast()
+        assertEquals(listOf(null, null), said(sentCopy("s1", 1)))
+        refuse = { it.subject.startsWith("Invitation: ") }
+        assertEquals(502, changeFrom("splitlonger-00-4", eventId, 2, "2027-01-19", weeklyFrom("2027-01-19"), "bo@example.net").first)
+        refuse = { false }
+        assertEquals(listOf<Any?>(null, "2027-01-19"), said(sentCopy("s2", 2)))
+    }
+
     @Suppress("UNCHECKED_CAST")
     @Test
     fun `the dates to change from - how many are left from each, and the first still on, from which it is all of it (#618)`() {

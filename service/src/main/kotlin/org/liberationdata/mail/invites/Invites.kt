@@ -210,7 +210,7 @@ class Invites(
             dates = ours?.let(organised::seriesDates)?.takeIf { it.isNotEmpty() },
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
             goesOnFrom = ours?.let { organised.linkedDay(it.goesOnFrom) },
-            goesOnIn = ours?.let { organised.linkedDay(it.goesOnIn) },
+            goesOnIn = ours?.let(organised::goesOnIn),
             goesOnUnsent = ours?.let(organised::goesOnUnsent),
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
@@ -239,8 +239,8 @@ class Invites(
             organised.cancelled(e) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
             // One that may have gone, and did: not kept (#301), it is shown as it says.
             own == null && invite.sequence > e.sequence -> null
-            // Cancelled with all after a date since (#617).
-            organised.over(e, key) -> copy.copy(cancelled = true, organised = e.id)
+            // Cancelled with all after a date since (#617); not one that goes on in a new invitation (#618), which only the whole event's change took off this one.
+            organised.over(e, key) && (invite.cancelled || !organised.goesOn(e, key)) -> copy.copy(cancelled = true, organised = e.id)
             // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
             own == null || invite.sequence in own.sequence + 1..e.sequence -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
             invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")

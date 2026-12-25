@@ -265,9 +265,22 @@ describe('New Invitation, in its window', () => {
     expect(event).toMatchObject({ date: '2100-01-05', start: '10:00', repeat: { every: 'weekly', times: 8 } })
     expect(subject).toBe('Invitation: Planning')
     act(() => void reopen(sendId))
-    await waitFor(() => expect(within(form()).getByText(/^Tue 5 Jan 2100 and all dates after it change/)).toBeTruthy())
+    await waitFor(() => expect(within(form()).getByText(/^Tue 5 Jan 2100 and all dates after it change\. Guests get two messages/)).toBeTruthy())
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    // One of the two may have gone: it isn't said that guests get both.
+    const maybe = { ...outbox.takeBack(sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    takenBack.set(sendId, maybe)
+    act(() => {
+      const id = desk.openInstance('invite', { route: `outbox:${sendId}` })
+      desk.setRoute(id, `outbox:${sendId}`)
+    })
+    await waitFor(() => expect(within(form()).getByText('Tue 5 Jan 2100 and all dates after it change. Send sends guests what hasn’t gone yet.')).toBeTruthy())
     press(form(), 'Cancel')
     shown.unmount()
+    const earlier = render(<ToastProvider><InviteBanner m={{ id: 'm-earlier' } as Message} invite={{ ...series, goesOnFrom: null, goesOnIn: '2100-01-05' }} items={[]} /></ToastProvider>)
+    expect(earlier.getByText('From Tue 5 Jan 2100, it goes on in another invitation.')).toBeTruthy()
+    earlier.unmount()
     // Only the first of its two messages went, and the rest was given up.
     const half = render(<ToastProvider><InviteBanner m={{ id: 'm-half' } as Message} invite={{ ...series, goesOnFrom: null, goesOnUnsent: '2100-01-05' }} items={[]} /></ToastProvider>)
     expect(half.getByText(/^It ends before Tue 5 Jan 2100\. Guests were told that a new invitation follows/)).toBeTruthy()
@@ -334,6 +347,13 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>', cancel: { date: '2099-12-29' } })
     act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
+    // Nor changed from a date on (#618); one date's change, or all of it, says so when it is sent.
+    fireEvent.click(shown.getByRole('button', { name: 'Change…' }))
+    expect(within(sheet()).queryByText(/Mail read the letters/)).toBeNull()
+    fireEvent.click(within(sheet()).getByRole('radio', { name: /all after it/ }))
+    expect(within(sheet()).getByText(/To change from a date on, choose Change guests/)).toBeTruthy()
+    expect(within(sheet()).getByRole<HTMLButtonElement>('button', { name: 'Change…' }).disabled).toBe(true)
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel' }))
     shown.unmount()
 
     // No one else to tell: only the way to correct it.
