@@ -27,7 +27,7 @@ export class Drawn extends Component<Props, { readonly error: boolean; readonly 
   }
 
   static getDerivedStateFromProps(props: Props, state: { readonly of: readonly unknown[] }) {
-    return props.of.every((x, i) => x === state.of[i]) ? null : { error: false, of: props.of }
+    return props.of.length === state.of.length && props.of.every((x, i) => x === state.of[i]) ? null : { error: false, of: props.of }
   }
 
   override componentDidCatch(error: unknown) {

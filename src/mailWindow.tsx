@@ -1136,8 +1136,9 @@ export function MailWindow({
       onOpen={f => open(f.thread.id)}
     />
   ) : (
-    // By its messages: the conversation itself is made anew each time the window is drawn (`readerThread`).
-    <Drawn failed="Mail can’t show this conversation." of={[inReader?.messages]}>
+    // By its messages, each: the conversation is made anew each time the window is drawn (`readerThread`), and the list
+    // of them, where it is of several threads, each time one of those is read or flagged (`asOne`).
+    <Drawn failed="Mail can’t show this conversation." of={inReader?.messages ?? []}>
       <Reader
         thread={inReader}
         leaving={inReader?.id !== thread?.id}

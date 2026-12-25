@@ -5,7 +5,7 @@ import type { ComponentType } from 'react'
 import { App, desk } from './app'
 import { THREADS } from './data'
 import { MessageList } from './list'
-import { allThreads, setFlagged } from './store'
+import { allThreads, replaceThreads, setFlagged } from './store'
 
 /* A part of a message that throws as it is drawn costs itself, not the window (#582). */
 
@@ -122,6 +122,27 @@ describe('a part of a message that can’t be drawn', () => {
     act(() => void setFlagged([other.id], !other.flagged))
     expect(screen.getByRole('button', { name: 'Try again' })).toBe(again)
     expect(document.activeElement).toBe(again)
+  })
+
+  it('all of it, a conversation of two threads: flagged, it isn’t tried again; with a message fewer, it is', () => {
+    const of = (id: string, at: string) => {
+      const t = allThreads().find(t => /Your bike is ready/.test(t.subject))!
+      return { ...t, id, subject: 'Two threads', conversation: 'two', messages: [{ ...t.messages[0]!, id: `${id}:1`, at, messageId: `<${id}@example.org>` }] }
+    }
+    const [one, other] = [of('one', '2026-12-14T02:00:00.000Z'), of('other', '2026-12-14T03:00:00.000Z')]
+    try {
+      act(() => replaceThreads([one, other]))
+      failing.add('head')
+      fireEvent.click(row(/Two threads/))
+      const again = screen.getByRole('button', { name: 'Try again' })
+      act(() => void setFlagged(['one'], !one.flagged))
+      expect(screen.getByRole('button', { name: 'Try again' })).toBe(again)
+      failing.clear()
+      act(() => replaceThreads([one]))
+      expect(words()).toEqual([])
+    } finally {
+      act(() => replaceThreads(THREADS))
+    }
   })
 })
 
