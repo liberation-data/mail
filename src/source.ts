@@ -832,7 +832,8 @@ export function bodyPatches(messages: readonly BodyJson[]): Map<string, Partial<
         ...(b.html ? { html: b.html, remoteImages: b.remoteImages } : {}),
         // Not fetched now (the server away): still the snippet, and asked for again when the thread is next opened, or the service has it.
         loaded: b.fetched,
-        ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : {}),
+        // None now, of a message read again: those it had go, as another file may have their ids (#600).
+        ...(b.pictures?.length ? { pictures: b.pictures.map(toAttachment) } : b.fetched ? { pictures: undefined } : {}),
         // Said either way: a body not fetched may have said so of the words kept meanwhile, and whole now, it has them all.
         apart: b.apart === true,
         ...(b.fetched && !b.text && !b.html ? { bodyless: true } : {}),

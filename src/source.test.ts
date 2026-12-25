@@ -1203,11 +1203,13 @@ describe('the service, live', () => {
     const file = (part: string, name: string) => ({ id: `${id}:a:${part}`, name, mimeType: 'application/pdf', size: 900, inline: false, local: true, thumb: false, kind: 'pdf' })
     let files = [file('1', 'a.pdf'), file('2', 'b.pdf')]
     let picture = '0.1'
+    let small = [{ ...file('0.2', 'logo.png'), mimeType: 'image/png', inline: true, kind: 'photo' }]
+    let fetched = true
     const one = () => ({ ...page([], null), threads: [thread({ id: 'ms1', messages: [{ ...thread({}).messages![0]!, id, attachments: files }] })] })
     const { f, asked } = fakeFetch({
       '/api/threads?ids=': one,
       '/api/threads?place=': one,
-      '/api/threads/ms1/bodies': () => ({ thread: 'ms1', messages: [{ id, text: 'Hi', html: `<img src="/api/attachments/${picture}/content">`, remoteImages: false, fetched: true }] }),
+      '/api/threads/ms1/bodies': () => ({ thread: 'ms1', messages: [fetched ? { id, text: 'Hi', html: `<img src="/api/attachments/${picture}/content">`, remoteImages: false, fetched, pictures: small } : { id, text: null, html: null, remoteImages: false, fetched }] }),
     })
     await source.loadFromService(f)
     const listeners: Record<string, (e: unknown) => void> = {}
@@ -1225,6 +1227,21 @@ describe('the service, live', () => {
     await vi.waitFor(() => expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toHaveLength(2))
     await source.loadBodies('ms1', f)
     expect(bodies()).toBe(2)
+    // Moved again, and the service can't fetch it now: what is here stays, a refresh later too, and it is asked for again.
+    files = [file('2', 'b.pdf')]
+    fetched = false
+    small = []
+    content()
+    await vi.waitFor(() => expect(bodies()).toBe(3))
+    await source.refreshThreads(['ms1'], f)
+    expect(store.threadById('ms1')!.messages[0]).toMatchObject({ body: 'Hi', loaded: true, pictures: [{ name: 'logo.png' }] })
+    expect(store.threadById('ms1')!.messages[0]!.html).toContain('/attachments/1/content')
+    // Its small picture gone: a forward offers none, as another file may have its id.
+    fetched = true
+    await source.loadBodies('ms1', f)
+    expect(store.threadById('ms1')!.messages[0]!.pictures).toBeUndefined()
+    await source.loadBodies('ms1', f)
+    expect(bodies()).toBe(4)
     stop()
   })
 
