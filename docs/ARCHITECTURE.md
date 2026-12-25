@@ -28,7 +28,7 @@ interface MailClient {
 }
 ```
 
-**What can't be drawn** (#582; `src/drawn.tsx`): an error thrown as a part of the window is drawn costs that part alone. A message's invitation, its text, the open conversation and each row of the list have a boundary of their own: words in its place, with Try again (a row says only that, and is still chosen and deleted), tried afresh once what it draws is another. Anything else reaches Desk's own boundary, which gives up that window and offers Reload.
+**What can't be drawn** (#582; `src/drawn.tsx`): an error thrown as a part of the window is drawn costs that part alone. A message's invitation, its text, its files, the open conversation and each row of the list have a boundary of their own: words in its place, with Try again (a row says only that, and is still chosen, opened and deleted), tried afresh once what it draws is another. Anything else reaches Desk's own boundary, which gives up that window and offers Reload.
 
 Fakes today: `src/store.ts` (in-memory state + `useSyncExternalStore`), `src/search.ts`, `src/data.ts`. The component code should only need `useThreads()` and friends swapped for hooks over `MailClient`. The desktop app starts the service itself, or uses one already running on the same database (see [DESKTOP.md](DESKTOP.md)). **Open:** how a browser-tab UI authenticates to it (a local token, as for fornax-server?).
 

@@ -1086,7 +1086,10 @@ textarea {
 
 /* The whole conversation, in the reader's place. */
 :not(.message-body) > .not-drawn {
+  align-content: start;
+  block-size: 100%;
   padding: var(--desk-space-4);
+  background: linear-gradient(var(--desk-recess) 0 0), var(--desk-page, var(--desk-surface));
 }
 
 /* Plain text reads at the measure; HTML mail and pictures take the width the sender designed for. */

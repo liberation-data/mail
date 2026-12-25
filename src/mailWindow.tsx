@@ -1136,7 +1136,8 @@ export function MailWindow({
       onOpen={f => open(f.thread.id)}
     />
   ) : (
-    <Drawn failed="Mail can’t show this conversation." of={inReader}>
+    // By its messages: the conversation itself is made anew each time the window is drawn (`readerThread`).
+    <Drawn failed="Mail can’t show this conversation." of={[inReader?.messages]}>
       <Reader
         thread={inReader}
         leaving={inReader?.id !== thread?.id}

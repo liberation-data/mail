@@ -216,11 +216,12 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Kept between draws that change no row, as most of a window's are: a long list's rows aren't gone through for them.
   const drawnRows = useMemo(
     () => rows.map(({ key, thread }) => (
-      <Drawn key={key} of={thread} failed="Mail can’t show this message." instead={words => <RowNotDrawn row={key} id={thread.id} chosen={key === shown} handlers={handlers} words={words} />}>
+      <Drawn key={key} of={[thread, name]} failed="Mail can’t show this message." instead={words => <RowNotDrawn row={key} thread={thread} chosen={key === shown} handlers={handlers} words={words} />}>
         <MessageRow row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
       </Drawn>
     )),
-    [rows, shown, actions, handlers, extra, badge, detail],
+    // `name`: a row that failed in one list (a search's passage) is tried afresh in the next.
+    [rows, name, shown, actions, handlers, extra, badge, detail],
   )
 
   // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
@@ -398,9 +399,9 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
   )
 }, (a, b) => sameProps(a, b))
 
-/** In place of a row that couldn't be drawn (#582): chosen, and deleted, as any other. */
-const RowNotDrawn = ({ row, id, chosen, handlers, words }: Pick<MessageRowProps, 'row' | 'chosen' | 'handlers'> & { readonly id: string; readonly words: string }) => (
-  <div id={`row-${row}`} data-thread={id} role="option" aria-selected={chosen} className="row" onClick={() => handlers.onSelect(id, row)}>
+/** In place of a row that couldn't be drawn (#582): chosen, opened and deleted as any other. */
+const RowNotDrawn = ({ row, thread: t, chosen, handlers, words }: Pick<MessageRowProps, 'row' | 'thread' | 'chosen' | 'handlers'> & { readonly words: string }) => (
+  <div id={`row-${row}`} data-thread={t.id} role="option" aria-selected={chosen} className="row" onClick={() => handlers.onSelect(t.id, row)} onDoubleClick={() => handlers.onOpen(t, row)}>
     {/* As a row at rest is, so the selection's colours reach it. */}
     <div className="swipe-content">
       <div className="row-inner">
