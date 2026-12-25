@@ -1,8 +1,6 @@
 package org.liberationdata.mail.graph
 
 import com.fasterxml.jackson.databind.JsonNode
-import jakarta.mail.Session
-import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.drafts.CopyHandle
 import org.liberationdata.mail.drafts.CopyMessage
 import org.liberationdata.mail.drafts.CopyState
@@ -17,8 +15,6 @@ import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.sync.SyncProblem
-import java.io.ByteArrayInputStream
-import java.util.Properties
 
 /**
  * A Microsoft account's Drafts (#43, #217): a draft's copy is a message in the account's Drafts folder, made from the
@@ -48,8 +44,6 @@ class GraphDrafts(
     private val store: MailStore,
     private val account: String,
 ) : DraftServer {
-    private val session = Session.getInstance(Properties())
-
     override fun state(h: CopyHandle): CopyState = call {
         val id = h.id ?: return@call CopyState.MISSING
         val n = graph.fields(id, "id,changeKey,parentFolderId,isDraft,internetMessageId")
@@ -115,7 +109,7 @@ class GraphDrafts(
         }
     }
 
-    private fun fields(m: CopyMessage) = GraphFields.of(MimeMessage(session, ByteArrayInputStream(m.rfc5322)))
+    private fun fields(m: CopyMessage) = GraphFields.of(GraphFields.read(m.rfc5322))
 
     private fun handle(n: JsonNode, messageId: String) = CopyHandle(n.path("id").asText().ifEmpty { throw java.io.IOException("Graph gave no id") }, n.path("changeKey").asText(null), messageId)
 
