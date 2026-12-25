@@ -144,7 +144,7 @@ To add or update a library or plugin, change its version in `build.gradle.kts`, 
 
 1. Empty the file's list, `<components/>`, so nothing stays of the versions no longer used.
 2. Write it again, from a Gradle home of its own (one in use leaves out files it has read before, and a build elsewhere then stops): `GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon --write-verification-metadata sha256 installDist testClasses dependencies buildEnvironment`.
-3. Read the file's diff: only what the change brings in may differ. A sum that changes for a version that didn't is a reason to stop and find out why. Compare the new ones with what Maven Central publishes beside each file, and check the library's own release notes for the version: the list only holds a build to what was downloaded that day.
+3. Read the file's diff: only what the change brings in may differ. A sum that changes for a version that didn't is a reason to stop and find out why. Compare the new ones with what Maven Central publishes beside each file (a plugin's marker, `*.gradle.plugin-*.pom`, with what plugins.gradle.org/m2 does: Central's can differ), and check the library's own release notes for the version: the list only holds a build to what was downloaded that day.
 
 ## Releases (.github/workflows/release.yml)
 
