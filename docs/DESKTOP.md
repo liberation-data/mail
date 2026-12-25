@@ -136,6 +136,16 @@ Compose is spellchecked as the system's languages say, as Electron picks them; n
 
 On Fedora, electron-builder's own fpm (which makes the rpm) needs `libcrypt.so.1`: `sudo dnf install libxcrypt-compat`, or point `LD_LIBRARY_PATH` at a copy extracted from that package.
 
+### The service's libraries
+
+`service/gradle/verification-metadata.xml` pins every file Gradle downloads for the service, its tests and its plugins by SHA-256 (#616), and any build stops on another sum, or on a file it doesn't list. (Sources and Javadoc, which only an editor fetches, are let through.) npm's packages are pinned by `package-lock.json`.
+
+To add or update a library or plugin, change its version in `build.gradle.kts`, then in `service/`:
+
+1. Empty the file's list, `<components/>`, so nothing stays of the versions no longer used.
+2. Write it again, from a Gradle home of its own (one in use leaves out files it has read before, and a build elsewhere then stops): `GRADLE_USER_HOME=$(mktemp -d) ./gradlew --no-daemon --write-verification-metadata sha256 installDist testClasses dependencies buildEnvironment`.
+3. Read the file's diff: only what the change brings in may differ. A sum that changes for a version that didn't is a reason to stop and find out why. Compare the new ones with what Maven Central publishes beside each file, and check the library's own release notes for the version: the list only holds a build to what was downloaded that day.
+
 ## Releases (.github/workflows/release.yml)
 
 To cut a release, tag a commit on main `vX.Y.Z` (the patch number only goes up: no `v1.2.3.1`, no suffixes) and push the tag. CI then:

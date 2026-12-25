@@ -60,6 +60,7 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "happy-dom": "^21.0.4",
+    "js-yaml": "^4.3.3",
     "puppeteer-core": "^26.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.3",
