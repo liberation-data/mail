@@ -333,16 +333,27 @@ async function askSetting<T>(path: string): Promise<T | null> {
   throw new Error(`HTTP ${res.status}`)
 }
 
+/** Whether this computer's contacts were on, as the service last said; undefined until it has. */
+let contactsOn: boolean | undefined
+/** They were turned on or off: what is held of them goes. */
+const contactsTurned = (on: boolean) => {
+  contactsOn = on
+  forgetSavedPeople()
+  if (!on) dropPhotos()
+}
+
 const computerContacts = serviceSetting<ComputerContacts>(
   async () => {
     const contacts = await askSetting<ComputerContacts>('/api/contacts/computer')
+    // Turned, though the answer to that was lost (#561).
+    if (contacts && contactsOn !== undefined && contacts.on !== contactsOn) contactsTurned(contacts.on)
+    contactsOn = contacts?.on
     return contacts?.available ? contacts : null
   },
   async ({ on }) => {
     const res = await write(fetch, 'PUT', '/api/contacts/computer', { on })
     if (typeof res === 'string') return res
-    forgetSavedPeople()
-    if (!on) dropPhotos()
+    contactsTurned(on!)
     const contacts = (await res.json().catch(() => 'Mail couldn’t reach its service.')) as ComputerContacts | string
     return typeof contacts === 'string' || contacts.available ? contacts : null
   },

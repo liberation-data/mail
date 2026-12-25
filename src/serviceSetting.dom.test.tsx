@@ -94,6 +94,21 @@ describe('a setting the service keeps', () => {
     expect(asks).toHaveLength(2)
   })
 
+  it('asks no more either when that change is made, and answered, between two tries', async () => {
+    vi.useFakeTimers()
+    const { asks, puts, setting } = made()
+    const { result } = renderHook(() => setting.use())
+    await settle(() => asks[0]!.give({ a: true, b: true }))
+    await settle(() => void setting.save({ a: false }))
+    await settle(() => puts[0]!.give('No.'))
+    await settle(() => asks[1]!.fail())
+    await settle(() => void setting.save({ b: false }))
+    await settle(() => puts[1]!.give({ a: false, b: false }))
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(asks).toHaveLength(2)
+    expect(result.current).toEqual({ a: false, b: false })
+  })
+
   it('a change made stays, whatever was asked while it was being saved, and whichever is answered first', async () => {
     const { asks, puts, setting } = made()
     const { result } = renderHook(() => setting.use())

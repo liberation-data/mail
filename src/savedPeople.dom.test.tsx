@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { createDesk } from '@liberation-data/desk'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SavedPerson } from './savedPeople'
 
@@ -75,6 +75,34 @@ describe('who is in the address books (#499)', () => {
       await asking
       expect(savedPeople()).toEqual([])
     }
+  })
+
+  it('is let go of too when contacts were turned off but the answer was lost, and kept when that was refused (#561)', async () => {
+    let on = true
+    let keeps = false
+    vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return Response.json({ available: true, on, failing: false })
+      if (!keeps) return Response.json({ error: 'No.' }, { status: 500 })
+      on = false
+      throw new TypeError('Failed to fetch')
+    }))
+    let now: ReturnType<typeof useComputerContacts> | undefined
+    const Setting = () => ((now = useComputerContacts()), null)
+    render(<Setting />)
+    await waitFor(() => expect(now![0]?.on).toBe(true))
+    const photo = `/api/pictures/${'e'.repeat(64)}`
+    const photos = () => allThreads().flatMap(t => t.messages).filter(m => m.photo)
+    setSavedPeople([TESS])
+    replaceThreads([{ ...THREADS[0]!, messages: THREADS[0]!.messages.map(m => ({ ...m, photo })) }])
+    const asked = vi.mocked(fetch).mock.calls.length
+    expect(await now![1](false)).toBe('No.')
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(asked + 2))
+    await new Promise(done => setTimeout(done))
+    expect([now![0]?.on, savedPeople(), photos().length > 0]).toEqual([true, [TESS], true])
+    keeps = true
+    expect(await now![1](false)).toBe('Mail couldn’t reach its service.')
+    await waitFor(() => expect(now![0]?.on).toBe(false))
+    expect([savedPeople(), photos()]).toEqual([[], []])
   })
 
   it('gives the photo someone has there, by any of their addresses, only as a picture the service serves (#481)', async () => {
