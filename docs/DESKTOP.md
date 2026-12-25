@@ -158,7 +158,7 @@ CI never publishes. A person reads the draft (notes, files, sums), may try an in
 
 ### The JDK
 
-The Java runtime in every installer is jlinked from Temurin's JDK, so that JDK is pinned (#558), as the Gradle distribution is: `electron/pinned-java.json` names the release and, for each platform, the file and its SHA-256. `electron/pinned-java.mjs` downloads it from [adoptium/temurin25-binaries](https://github.com/adoptium/temurin25-binaries/releases)' GitHub release and stops the build on any other sum; setup-java then unpacks that file, never one from the runner's tool cache or a cache of Actions'. The service's tests (test.yml) run on the same one. Built on your own computer, the service has the JDK at `JAVA_HOME`.
+The Java runtime in every installer is jlinked from Temurin's JDK, so that JDK is pinned (#558), as the Gradle distribution is: `electron/pinned-java.json` names the release and, for each platform, the file and its SHA-256. `electron/pinned-java.mjs` downloads it from [adoptium/temurin25-binaries](https://github.com/adoptium/temurin25-binaries/releases)' GitHub release and stops the build on any other sum; setup-java then unpacks that file, never one from the runner's tool cache or a cache of Actions'. The service's tests (test.yml) run on the same one. Built on your own computer, the service has the JDK at `JAVA_HOME`, or else the one `java` on the PATH belongs to.
 
 To move to a newer Temurin, in a pull request of its own:
 

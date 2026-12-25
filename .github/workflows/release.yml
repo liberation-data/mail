@@ -260,7 +260,7 @@ jobs:
       - name: Build the UI
         run: npm run build:electron
 
-      # installDist, the jars staged, MailParentWatch, and a Java runtime jlinked from this runner's JDK.
+      # installDist, the jars staged, MailParentWatch, and a Java runtime jlinked from the pinned JDK.
       - name: Build the service and its Java runtime
         run: npm run service:build
 

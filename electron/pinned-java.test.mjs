@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { load } from 'js-yaml'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { pinnedJava } from './pinned-java.mjs'
 
@@ -22,6 +23,7 @@ function answering(...answers) {
   }
   return { get, asked }
 }
+const workflow = name => load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'))
 const from = (get, platform = 'linux-x64') => pinnedJava(folder, { pins, platform, get, wait: 0 })
 
 describe('the pinned JDK (#558)', () => {
@@ -46,18 +48,42 @@ describe('the pinned JDK (#558)', () => {
     expect(asked).toHaveLength(3)
   })
 
+  it('is asked for again when the download stops part way', async () => {
+    const cut = new ReadableStream({ start: c => c.enqueue(jdk.subarray(0, 2)), pull: c => c.error(new TypeError('terminated')) })
+    const { get, asked } = answering(cut, jdk)
+    await from(get)
+    expect(readFileSync(join(folder, 'jdk.tar.gz'))).toEqual(jdk)
+    expect(asked).toHaveLength(2)
+  })
+
   it('is one of the platforms pinned', async () => {
     await expect(from(answering(jdk).get, 'darwin-x64')).rejects.toThrow('No JDK is pinned for darwin-x64')
   })
 
   it('is pinned for each platform release.yml builds on, all of one release', () => {
     const { release, ...platforms } = JSON.parse(readFileSync(new URL('pinned-java.json', import.meta.url), 'utf8'))
-    expect(Object.keys(platforms).sort()).toEqual(['darwin-arm64', 'linux-arm64', 'linux-x64', 'win32-x64'])
+    // Each leg's name is its platform's, but for Node's own names of the systems; each file is that platform's JDK.
+    const legs = workflow('release').jobs.build.strategy.matrix.include.map(leg => leg.name.replace(/^mac-/, 'darwin-').replace(/^win-/, 'win32-'))
+    expect(Object.keys(platforms).sort()).toEqual(legs.sort())
+    const names = { 'linux-x64': 'x64_linux', 'linux-arm64': 'aarch64_linux', 'darwin-arm64': 'aarch64_mac', 'win32-x64': 'x64_windows' }
+    for (const [platform, { file }] of Object.entries(platforms)) expect(file).toContain(`-jdk_${names[platform]}_hotspot_`)
     const version = release.replace(/^jdk-/, '').replace('+', '_')
     for (const { file, sha256 } of Object.values(platforms)) {
       expect(file).toContain(`_hotspot_${version}.`)
       expect(sha256).toMatch(/^[0-9a-f]{64}$/)
     }
     expect(new Set(Object.values(platforms).map(p => p.sha256)).size).toBe(4)
+  })
+
+  it.each([['release', 'build'], ['test', 'service']])('is the only one %s.yml sets up, never one from a cache', (name, job) => {
+    const { steps } = workflow(name).jobs[job]
+    const java = steps.filter(s => s.uses?.startsWith('actions/setup-java@'))
+    expect(java).toHaveLength(1)
+    // Without force-download it looks in the runner's tool cache first; without cache-jdk: false, one from a cache once Gradle's is on.
+    expect(java[0].with).toMatchObject({ distribution: 'jdkfile', 'jdk-file': '${{ steps.jdk.outputs.file }}', 'force-download': true, 'cache-jdk': false })
+    const before = steps[steps.indexOf(java[0]) - 1]
+    expect(before.id).toBe('jdk')
+    // An assignment of its own: inside the echo, node's failure wouldn't stop the step.
+    expect(before.run).toContain('file="$(node electron/pinned-java.mjs "$RUNNER_TEMP")"\n')
   })
 })
