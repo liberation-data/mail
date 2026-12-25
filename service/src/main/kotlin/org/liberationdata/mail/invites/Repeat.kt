@@ -110,13 +110,17 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
         private fun lastOfMonth(d: LocalDate) = d.dayOfMonth > d.lengthOfMonth() - 7
         private fun ordinal(n: Int) = "$n" + when { n in 11..13 -> "th"; n % 10 == 1 -> "st"; n % 10 == 2 -> "nd"; n % 10 == 3 -> "rd"; else -> "th" }
 
-        /** An RRULE [rrule] wrote, read back; null for any other. */
+        /**
+         * An RRULE [rrule] wrote, read back; null for any other. Its UNTIL was the end of a day by the zone's rules then: those
+         * may have changed since (a newer tzdata), so the day is the one half a day before it, and the time isn't compared.
+         */
         fun read(rrule: String, first: LocalDate, zone: ZoneId?): Repeat? {
             val parts = rrule.trim().split(';').associate { it.substringBefore('=') to it.substringAfter('=', "") }
             val until = parts["UNTIL"]?.let { u ->
-                runCatching { if (zone == null) LocalDate.parse(u, DATE) else LocalDateTime.parse(u.removeSuffix("Z"), LOCAL).toInstant(ZoneOffset.UTC).atZone(zone).toLocalDate() }.getOrNull() ?: return null
+                runCatching { if (zone == null) LocalDate.parse(u, DATE) else LocalDateTime.parse(u.removeSuffix("Z"), LOCAL).minusHours(12).toInstant(ZoneOffset.UTC).atZone(zone).toLocalDate() }.getOrNull() ?: return null
             }
-            return KINDS.map { Repeat(it, until?.toString(), parts["COUNT"]?.toIntOrNull()) }.firstOrNull { it.rrule(first, zone) == rrule.trim() }
+            val rule = rrule.trim().replace(Regex(";UNTIL=[^;]*$"), "")
+            return KINDS.map { Repeat(it, null, parts["COUNT"]?.toIntOrNull()) }.firstOrNull { it.rrule(first, zone) == rule }?.copy(until = until?.toString())
         }
     }
 }

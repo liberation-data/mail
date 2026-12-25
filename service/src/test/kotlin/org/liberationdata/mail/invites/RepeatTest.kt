@@ -65,6 +65,17 @@ class RepeatTest {
     }
 
     @Test
+    fun `one sent before its zone's rules changed is still read, to the same day, so it can be changed and cancelled`() {
+        val r = Repeat(Repeat.WEEKLY, until = "2027-03-23")
+        val text = InviteRequest.cancel(planned(r), now)
+        for (then in listOf("T115959Z", "T135959Z")) {
+            val p = assertNotNull(Planned.of(text.replace("T125959Z", then)), then)
+            assertEquals(r, p.repeat, then)
+            assertEquals(planned(r).time, p.time, then)
+        }
+    }
+
+    @Test
     fun `refused in words - a choice Mail doesn't know, an end before it starts or that is no day, too few or too many times`() {
         val first = LocalDate.of(2026, 12, 22)
         fun why(r: Repeat) = assertFailsWith<SendRefusedException> { r.checked(first) }.message
