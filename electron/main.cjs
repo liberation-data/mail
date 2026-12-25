@@ -8,6 +8,9 @@
 // The house pattern, from Drivine Studio (main.cjs, native-menus.cjs: single instance, log file, menus, keys off a Mac,
 // guarded window) and Fornax4j Studio (main.cjs, server-start.cjs: a JVM backend told the app's pid, waited for,
 // SIGTERM at quit; build-jre.sh: a jlinked runtime).
+// First of all, before a time is read or the window made: a TZ that is a bare offset, by a zone's name (zone.cjs, #589).
+const ownZone = process.platform === 'win32' ? undefined : require('./zone.cjs').zoneFor(process.env.TZ);
+if (ownZone) process.env.TZ = ownZone;
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 const { createOutboxGuard, keptUnsaid } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
