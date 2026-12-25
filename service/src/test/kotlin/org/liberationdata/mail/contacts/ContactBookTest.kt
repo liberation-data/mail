@@ -78,6 +78,9 @@ class ContactBookTest {
             assertEquals(listOf(both[0]), book.suggest("me", all, own = both.toSet(), now = now).map { it.email })
             for (mine in both) for (there in both) assertEquals(emptyList(), book.suggest("me", all, own = setOf(mine), not = setOf(there), now = now))
         }
+        // Known only as DNS has it, by a card or mail another app sent: oneself is still shown, and found, by the letters of one's own account.
+        val known = ContactBook(listOf(source(who("Me", both[1]))))
+        for (typed in listOf("me", "exäm")) assertEquals(listOf("Me" to both[0]), known.suggest(typed, all, own = setOf(both[0]), now = now).map { it.name to it.email })
     }
 
     @Test

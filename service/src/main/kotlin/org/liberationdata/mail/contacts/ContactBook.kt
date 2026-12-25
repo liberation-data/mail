@@ -155,7 +155,11 @@ class ContactBook(private val sources: List<ContactSource>) {
         val found = entries.entries.asSequence().filter { it.key !in left }.map { it.value }.mapNotNull { e -> e.suggestion(words)?.let { Found(e.known, e.worth(now), e.often(now), it) } }
             .sortedWith(compareByDescending<Found> { it.known }.thenByDescending { it.worth }.thenByDescending { it.often }.thenBy { it.who.email })
             .take(limit).map { it.who }.toList()
-        return found.ifEmpty { own.sorted().distinctBy(SmtpAddress::compared).filter { SmtpAddress.compared(it) !in there }.mapNotNull { (entries[SmtpAddress.compared(it)] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
+        return found.ifEmpty { own.sorted().distinctBy(SmtpAddress::compared).filter { SmtpAddress.compared(it) !in there }.mapNotNull { mine ->
+            val key = SmtpAddress.compared(mine)
+            // With the letters of one's own account, where what is known of it has it only as DNS does.
+            (entries[key]?.takeIf { mine == key } ?: Entry(mine, entries[key]?.of.orEmpty())).suggestion(words)
+        }.take(limit) }
     }
 
     /** Everyone in an address book of [accounts] who has a name and an address there, each card once however many books hold it (#499). */
