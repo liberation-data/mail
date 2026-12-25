@@ -1317,6 +1317,36 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `answers for one date that come as a change is sent, or after it - kept unless they are asked again, or off it (#619)`() {
+        val id = weeklyEvent("alonewhile-00000-1")
+        fun answer(name: String, who: String, partstat: String, sequence: Int) =
+            message(name, 2_000_000_100_000, who, dated("alonewhile-00000-1@example.org", who, partstat, "RECURRENCE-ID;TZID=Australia/Sydney:20270105T080000").replace("SEQUENCE:0", "SEQUENCE:$sequence"))
+        fun cy() = Organised(store, { null }).dates(store.organisedEvent(id)!!).single().extra.single { it.guest.email == "cy@example.net" }.guest.answer
+        fun bo() = Organised(store, { null }).guests(store.organisedEvent(id)!!).first { it.email == "bo@example.net" }.dates.map { it.answer }
+        /** [who]'s answer counted while the next mail to [to] is on its way. */
+        fun meanwhile(to: String, name: String, who: String, partstat: String, sequence: Int, counted: () -> Boolean) {
+            refuse = { r -> if (to in r.to) { refuse = { false }; answer(name, who, partstat, sequence); waitFor(counted) }; false }
+        }
+        assertEquals(200, guestsOn("alonewhile-00000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        // The whole in other words: Cy, who isn't asked again, has answered.
+        meanwhile("sushila.rao", "r1", "cy@example.net", "ACCEPTED", 1) { cy() == "accepted" }
+        assertEquals(200, change("alonewhile-00000-3", id, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9")).first)
+        assertEquals(2L to "accepted", store.organisedEvent(id)!!.sequence to cy())
+        // Bo taken off that date: what he says of it as he is told doesn't count.
+        meanwhile("bo@", "r2", "bo@example.net", "DECLINED", 2) { bo() == listOf("declined") }
+        assertEquals(200, guestsOn("alonewhile-00000-4", id, 2, "2027-01-05", "$sushila, cy@example.net").first)
+        assertEquals(3L to emptyList(), store.organisedEvent(id)!!.sequence to bo())
+        // The date moved: Cy's answer to it as it was doesn't count, come meanwhile or later; one to it as it is does.
+        meanwhile("sushila.rao", "r3", "cy@example.net", "TENTATIVE", 1) { cy() == "tentative" }
+        assertEquals(200, guestsOn("alonewhile-00000-5", id, 3, "2027-01-05", "$sushila, cy@example.net", moved).first)
+        assertNull(cy())
+        assertNull(banner(answer("r4", "cy@example.net", "DECLINED", 3)))
+        assertNull(cy())
+        assertNotNull(banner(answer("r5", "cy@example.net", "DECLINED", 4)))
+        assertEquals("declined", cy())
+    }
+
+    @Test
     fun `a guest of one date who answered, then a version that may have gone moved it, or invited them to the whole - asked again as it is now (#619)`() {
         for (whole in listOf(false, true)) {
             val n = if (whole) 1 else 2
