@@ -1,5 +1,6 @@
 package org.liberationdata.mail.pictures
 
+import org.liberationdata.mail.accounts.diskFull
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -244,6 +245,10 @@ class SenderPicturesTest {
         on.set(true)
         val last = kept()
         on.set(false)
+        // While the store fails they stay, to be tried again.
+        diskFull(dir, true)
+        assertTrue(runCatching { pictures.forgetAll() }.isFailure && runCatching { pictures.refresh(ada) }.isFailure && last.all(Files::exists))
+        diskFull(dir, false)
         pictures.refresh(ada)
         assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() } && last.none(Files::exists))
     }
