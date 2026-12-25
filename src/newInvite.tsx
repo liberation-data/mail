@@ -43,8 +43,8 @@ export const changedBy = (route: string): string | null => {
 const WAITING = 'Getting your accounts…'
 /** Over the fields of one date of a repeating event (#567). */
 export const oneDateWords = (day: string): string => `Only ${dayWords(dayFrom(day)!)} changes. The other dates stay as they are.`
-/** Beside Send, once all of an event is given another time: what becomes of its [n] dates changed on their own (#567). It repeating [otherwise], or no more, some may be no dates of it now. */
-export const followWords = (n: number, otherwise: boolean): string => otherwise ? `${n === 1 ? '1 date you changed or cancelled on its own isn’t' : `${n} dates you changed or cancelled on their own aren’t`} kept.` : `${n === 1 ? '1 date you changed or cancelled on its own goes' : `${n} dates you changed or cancelled on their own go`} back to being like the others.`
+/** Beside Send, once all of an event is given another time or repeat: its [n] dates changed on their own (#567) go by the new one, if they are still dates of it. */
+export const notKeptWords = (n: number): string => (n === 1 ? '1 date you changed or cancelled on its own won’t be kept.' : `${n} dates you changed or cancelled on their own won’t be kept.`)
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
@@ -307,8 +307,7 @@ export function NewInvitation() {
   const elsewhere = zone && !form.allDay && zone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
 
   const first = dayFrom(form.date)
-  const now = eventOf(form, zone)
-  const follow = change?.own && whenOf(now) !== whenOf(change.event) ? followWords(change.own, whenOf({ ...change.event, repeat: now.repeat }) !== whenOf(change.event)) : null
+  const notKept = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? notKeptWords(change.own) : null
   const send = () => {
     if (waiting) return
     setPressed(true)
@@ -413,7 +412,7 @@ export function NewInvitation() {
       </div>
       <div className="compose-foot">
         <span className="visually-hidden" role="status">{said}</span>
-        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : (follow ?? '')}</span>
+        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : (notKept ?? '')}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}

@@ -224,21 +224,19 @@ describe('New Invitation, in its window', () => {
     shown.unmount()
   })
 
-  it('all of a repeating one given another time (#567): what becomes of its own dates is said before Send', async () => {
+  it('all of a repeating one given another time or repeat (#567): that its own dates aren’t kept is said before Send', async () => {
     const dates = [{ day: '2027-01-05', date: 'x', start: 'x', end: 'x', event: sentInvite.planned }, { day: '2027-01-12', date: 'x', start: 'x', end: 'x', cancelled: true }]
     act(() => changeInvite({ ...sentInvite, planned: { ...sentInvite.planned!, repeat: { every: 'weekly' } }, dates } as Invite))
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
-    const words = '2 dates you changed or cancelled on their own go back to being like the others.'
+    const said = () => within(form()).queryByText('2 dates you changed or cancelled on their own won’t be kept.') !== null
     type(form(), 'Where', 'Room 9')
-    expect(within(form()).queryByText(words)).toBeNull()
+    expect(said()).toBe(false)
     type(form(), 'Start', '10:00')
-    expect(within(form()).getByText(words)).toBeTruthy()
-    // Another end, or one meeting now: they may be no dates of it, nor have others to be like.
-    for (const [label, option] of [['Ends', 'After a number of times'], ['Repeat', 'Doesn’t repeat']] as const) {
-      await choose(form(), label, option)
-      expect(within(form()).getByText('2 dates you changed or cancelled on their own aren’t kept.')).toBeTruthy()
-    }
-    expect(within(form()).queryByText(words)).toBeNull()
+    expect(said()).toBe(true)
+    type(form(), 'Start', '08:00')
+    expect(said()).toBe(false)
+    await choose(form(), 'Repeat', 'Doesn’t repeat')
+    expect(said()).toBe(true)
   })
 
   it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {
