@@ -881,6 +881,45 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `an index built again has every file, though one was indexed before it began (#610)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, null, batch = 10).use { it.runOnce(acct) }
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
+                val f = fetcher(store, index)
+                // As a message opened in the first moments has its own.
+                f.searchedBy(store.bodies(listOf(Ids.message(acct, "m6"))).values.toList())
+                assertEquals(1, index.fileCount())
+                f.use { it.runOnce(acct) }
+                assertEquals(6, index.fileCount())
+                assertEquals(listOf("${Ids.message(acct, "m2")}:a:1"), index.searchFiles("m2", 5, null, null).map { it.attachmentId })
+            }
+        }
+    }
+
+    @Test
+    fun `an index built again has the file of a message with no words (#610)`() {
+        // As a scanner sends one: the file, and nothing else.
+        payloads["m2"] = Parts.part("", "application/pdf", filename = "scan.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-m2", size = 3)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            // By their name, and by their message's sender.
+            fun found(index: SearchIndex) = listOf("scan", "ada").map { q -> index.searchFiles(q, 10, null, null).map { it.copy(score = 0.0) }.toSet() }
+            val fetched = SearchIndex(dir.resolve("search.db")).use { index ->
+                fetcher(store, index, batch = 10).use { it.runOnce(acct) }
+                found(index)
+            }
+            assertEquals(listOf(1, 5), fetched.map { it.size })
+            assertTrue(store.bodies(listOf(Ids.message(acct, "m2"))).isEmpty())
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
+                fetcher(store, index).use { it.runOnce(acct) }
+                assertEquals(fetched, found(index))
+                assertEquals(6, index.fileCount())
+            }
+        }
+    }
+
+    @Test
     fun `an index from before messages' times were kept is searched while it is dated again (#285)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)

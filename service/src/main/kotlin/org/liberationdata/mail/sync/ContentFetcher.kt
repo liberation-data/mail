@@ -337,7 +337,7 @@ class ContentFetcher(
         putOff.begin()
         forgetGone()
         try {
-            reindexIfEmpty()
+            reindex()
             // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
             // (with All too, so choosing more doesn't keep the recent files waiting for every body).
             var preloaded = false
@@ -709,42 +709,41 @@ class ContentFetcher(
     }
 
     /**
-     * The search index is built again from the Body nodes until it has been built in full ([SearchIndex.built]): when it
-     * is new (deleted, or from before it existed), from before messages' times were kept, or stopped part way.
+     * The search index is built again from the Body nodes, their files with them, until it has been built in full
+     * ([SearchIndex.built]): when it is new (deleted, or from before it existed), from before messages' times were kept, or
+     * stopped part way. However many of either are in it already: what is stored meanwhile is indexed as it comes (#610).
      */
-    private fun reindexIfEmpty() {
+    private fun reindex() {
         val idx = index ?: return
-        if (idx.fileCount() == 0L) reindexFiles(idx)
         if (idx.built()) return
         var n = 0
-        // Every body's id read once, then a page at a time by them (#298).
-        for (some in store.bodyIds().chunked(PAGE)) {
+        var f = 0
+        // Every body's id read once, and those of messages with files and no words, then a page at a time by them (#298).
+        for (some in (store.bodyIds() + store.idsWithFiles()).distinct().chunked(PAGE)) {
             // Read and indexed in one, so none of an account signed out of between the two is.
-            n += writing { store.bodies(some).values.also(idx::index) }.size
+            writing {
+                val page = store.bodies(some)
+                n += page.values.also(idx::index).size
+                f += indexFiles(some, page).size
+            }
         }
         idx.builtInFull()
         if (n > 0) log("Search index built again: $n bodies")
+        if (f > 0) log("File search built again: $f files")
     }
 
     /** [bodies], of messages whose sender or subject was put right ([MailStore.saveAddresses]), are found by those now, and so are their files (#601). */
     fun searchedBy(bodies: List<BodyNode>) = writing {
-        val files = store.attachmentsOf(bodies.map { it.id })
         index?.index(bodies)
-        index?.indexFiles(bodies.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) })
+        indexFiles(bodies.map { it.id }, bodies.associateBy { it.id })
     }
 
-    /** Files are indexed from the bodies kept (a file's message gives its subject and sender), a page at a time. */
-    private fun reindexFiles(idx: SearchIndex) {
-        var n = 0
-        for (some in store.bodyIds().chunked(PAGE)) {
-            writing {
-                val page = store.bodies(some).values
-                val files = store.attachmentsOf(page.map { it.id })
-                n += page.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) }.also(idx::indexFiles).size
-            }
-        }
-        if (n > 0) log("File search built again: $n files")
-    }
+    /** The files of the messages [ids] indexed, those there are, by the subject and sender its body in [bodies] has: one with no words has none. */
+    private fun indexFiles(ids: Collection<String>, bodies: Map<String, BodyNode>): List<FileDoc> =
+        store.attachmentsOf(ids).flatMap { (id, files) ->
+            val body = bodies[id]
+            (body?.threadId ?: files.first().threadId)?.let { fileDocs(MailStore.Content(id, it, body, files)) }.orEmpty()
+        }.also { index?.indexFiles(it) }
 
     companion object {
         /** The files of [c] as search finds them: listed ones with a name. */
