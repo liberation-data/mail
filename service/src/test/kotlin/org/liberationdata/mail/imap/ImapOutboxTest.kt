@@ -448,9 +448,10 @@ class ImapOutboxTest {
     /**
      * A made-up SMTP server on this computer that takes the message and then, after its end, answers [afterData]
      * (null: closes the connection without a word, as a lost one would). Counts the messages handed over. With [auth],
-     * it offers AUTH PLAIN and answers the sign-in with that (empty: closes the connection; "silent": says nothing).
+     * it offers AUTH PLAIN and answers the sign-in with that (empty: closes the connection; "silent": says nothing). With
+     * [utf8], it offers SMTPUTF8.
      */
-    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null, size: String? = null, cutAfter: Int = Int.MAX_VALUE): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
+    private fun smtpServer(afterData: String?, rcpt: String = "250 ok", auth: String? = null, size: String? = null, cutAfter: Int = Int.MAX_VALUE, utf8: Boolean = false): Pair<Int, java.util.concurrent.atomic.AtomicInteger> {
         val socket = ServerSocket(0)
         val handed = java.util.concurrent.atomic.AtomicInteger()
         Thread {
@@ -458,15 +459,16 @@ class ImapOutboxTest {
                 while (true) {
                     val c = runCatching { server.accept() }.getOrNull() ?: break
                     c.use {
-                        val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                        val input = c.getInputStream().bufferedReader(Charsets.UTF_8)
                         val out = c.getOutputStream().writer(Charsets.US_ASCII)
                         fun say(line: String) { out.write(line + "\r\n"); out.flush() }
                         say("220 fake ESMTP")
                         while (true) {
                             val line = input.readLine() ?: break
                             if (line.startsWith("MAIL")) senders += line
+                            if (line.startsWith("RCPT")) askedFor += line.substringAfter('<').substringBeforeLast('>')
                             when {
-                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); if (size != null) say("250-SIZE $size"); say("250 8BITMIME") }
+                                line.startsWith("EHLO") -> { say("250-fake"); if (auth != null) say("250-AUTH PLAIN"); if (size != null) say("250-SIZE $size"); if (utf8) say("250-SMTPUTF8"); say("250 8BITMIME") }
                                 line.startsWith("AUTH") && auth != null -> if (auth == "") break else if (auth != "silent") say(auth)
                                 line.startsWith("DATA") -> {
                                     say("354 go ahead")
@@ -491,6 +493,9 @@ class ImapOutboxTest {
 
     /** What the made-up servers heard of who a message is from. */
     private val senders = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    /** And of who it is to. */
+    private val askedFor = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private val closers = mutableListOf<() -> Unit>()
 
@@ -941,6 +946,50 @@ class ImapOutboxTest {
         val e = assertFailsWith<SendRefusedException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "nobody@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-such-user")) }
         assertContains(e.message!!, "wouldn't send to nobody@example.com")
         assertEquals(0, handed.get())
+    }
+
+    @Test
+    fun `an address with letters outside ASCII goes as it was typed where the server takes them (#595)`() {
+        val (port, handed) = smtpServer(afterData = "250 ok", utf8 = true)
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        out.send(acct, hello().copy(to = "田中 <田中@example.net>", cc = "zoë@example.org", bcc = "info@exämple.org, a..b@example.com"))
+        assertEquals(listOf("田中@example.net", "zoë@example.org", "info@xn--exmple-cua.org", "a..b@example.com"), askedFor.toList())
+        assertTrue(senders.single().endsWith(" SMTPUTF8"), senders.single())
+        // One with none is as it was: SMTPUTF8 asked for needlessly could be turned down further on.
+        out.send(acct, hello().copy(to = "Zoë <zoe@example.org>", subject = "Grüße", sendId = "send-id-1111111111"))
+        assertEquals("zoe@example.org", askedFor.last())
+        assertFalse("SMTPUTF8" in senders.last(), senders.last())
+        assertEquals(2, handed.get())
+    }
+
+    @Test
+    fun `a domain with letters outside ASCII goes as DNS has it, which any server takes, and Sent has it as typed (#595)`() {
+        val out = outbox()
+        folder("Sent")
+        out.send(acct, hello().copy(to = "Tess <tess@exämple.org>"))
+        val got = green.managers.userManager.getUser("tess@xn--exmple-cua.org")!!.let { hosts.getInbox(it).messages.single().mimeMessage }
+        assertContains(got.getHeader("To", null), "<tess@xn--exmple-cua.org>")
+        assertContains(String(java.io.ByteArrayOutputStream().also { sent().single().mimeMessage.writeTo(it) }.toByteArray()), "<tess@exämple.org>")
+    }
+
+    @Test
+    fun `an address with letters outside ASCII is refused in words where the server doesn't take them, and nothing goes (#595)`() {
+        val (port, handed) = smtpServer(afterData = "250 ok")
+        val out = outbox(connection(settings.copy(smtpPort = port)))
+        for (typed in listOf(hello().copy(to = "田中@example.net"), hello().copy(cc = "zoë@example.org"), hello().copy(bcc = "info@straße.example"))) {
+            val who = listOfNotNull(typed.bcc, typed.cc, typed.to).first()
+            val e = assertFailsWith<SendRefusedException>(who) { out.send(acct, typed) }
+            assertContains(e.message!!, who)
+            assertContains(e.message!!, "nothing was sent")
+        }
+        // A character no server could be given, whatever it takes.
+        assertContains(assertFailsWith<SendRefusedException> { out.send(acct, hello().copy(to = "\u0001tess@example.com")) }.message!!, "nothing was sent")
+        assertContains(assertFailsWith<SendRefusedException> { out.send(acct, hello().copy(to = "te\uD83Dss@example.com")) }.message!!, "nothing was sent")
+        assertEquals(emptyList(), askedFor.toList())
+        assertEquals(0, handed.get())
+        // Corrected, it goes.
+        out.send(acct, hello())
+        assertEquals(listOf("tess@example.com"), askedFor.toList())
     }
 
     @Test

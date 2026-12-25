@@ -171,7 +171,15 @@ class ImapOutbox(
         // One time and one boundary for both: what goes over SMTP, without the Bcc header, and the copy for Sent, with it.
         val date = ZonedDateTime.now()
         val boundary = "mail-" + UUID.randomUUID()
-        val mail = Outgoing.written(message, date, boundary, bcc = false)
+        // As a server takes them ([SmtpAddress]), on the envelope and in the headers alike; the copy for Sent has them as typed.
+        fun wire(all: List<Address>) = all.map { it.copy(email = SmtpAddress.of(it.email)) }
+        val sent = message.copy(from = wire(listOf(message.from)).single(), to = wire(message.to), cc = wire(message.cc), bcc = wire(message.bcc))
+        val everyone = (listOf(message.from) + recipients.everyone).map { it.email }
+        everyone.firstOrNull { !SmtpAddress.whole(it) }?.let {
+            throw SendRefusedException("The address ${it.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.")
+        }
+        val beyondAscii = everyone.firstOrNull { SmtpAddress.needsUtf8(SmtpAddress.of(it)) }
+        val mail = Outgoing.written(sent, date, boundary, bcc = false)
         // IMAP turned the password down already: SMTP, with the same one, would too.
         if (connection.refused) throw SendRefusedException(REFUSED.format(service, connection.signInPlace))
         val password = try {
@@ -183,9 +191,12 @@ class ImapOutbox(
         if (refusedPassword == password.hashCode()) throw SendRefusedException(refusedWords())
 
         val session = session(host, port, answer)
+        // Angus then gives the server its addresses in UTF-8, and asks for SMTPUTF8 (RFC 6531). Only for a message that needs
+        // it, as not every server on its way takes it; and one that needs it goes only to a server that offers it (below, #595).
+        if (beyondAscii != null) session.properties["mail.mime.allowutf8"] = "true"
         val mime = mime(session, mail)
-        // The envelope: everyone it goes to, Bcc's people among them, each once.
-        val to = recipients.everyone.map { InternetAddress(it.email) }.toTypedArray()
+        // The envelope: everyone it goes to, Bcc's people among them, each once. Not parsed: an address could change.
+        val to = wire(recipients.everyone).map { InternetAddress().apply { address = it.email } }.toTypedArray()
         val transport = session.getTransport(protocol) as SMTPTransport
         try {
             try {
@@ -211,6 +222,8 @@ class ImapOutbox(
                 refusedPassword = null
                 syncSoon()
             }
+            if (beyondAscii != null && !transport.supportsExtension("SMTPUTF8"))
+                throw SendRefusedException("$service doesn't take the letters in the address $beyondAscii, so nothing was sent. Use another address, or send it another way.")
             takes = sizeOf(transport)
             takes?.takeIf { it > 0 && mail.size > it }?.let {
                 val why = "The message is ${megabytes(mail.size)}${if (files.isEmpty()) "" else " with its files"}, and $service takes ${megabytes(it)} at most, so nothing was sent."
@@ -252,7 +265,7 @@ class ImapOutbox(
             runCatching { transport.close() }
         }
         log("Sent a message from $email through $service")
-        val copy = if (message.bcc.isEmpty()) mime else mime(Session.getInstance(Properties()), Outgoing.written(message, date, boundary))
+        val copy = if (message.bcc.isEmpty() && sent == message) mime else mime(Session.getInstance(Properties()), Outgoing.written(message, date, boundary))
         return fileInSent(request, copy, message.messageId!!, minOf(deadline, System.nanoTime() + within.toNanos()))
     }
 
