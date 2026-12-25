@@ -823,6 +823,12 @@ class ImapSyncTest {
                 store.saveAddresses(acct, mapOf(right.id to mapOf("to" to email)), content::searchedBy)
                 assertEquals(listOf(null, null), store.bodies(listOf(right.id)).getValue(right.id).let { listOf(it.subject, it.sender) })
                 assertEquals(listOf(0 to 0, 0 to 0), found())
+                // Signed out of as it is read: nothing is stored.
+                before()
+                content.close()
+                assertFailsWith<SyncStoppedException> { again(content::searchedBy) }
+                assertTrue(held().misread())
+                assertEquals(null, store.bodies(listOf(right.id)).getValue(right.id).subject)
             }
         }
     }
