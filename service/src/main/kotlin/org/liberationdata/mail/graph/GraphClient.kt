@@ -157,7 +157,7 @@ class GraphClient(
      * ([message-list-attachments](https://learn.microsoft.com/en-us/graph/api/message-list-attachments)). Null when the message is gone.
      */
     fun attachments(id: String, urgent: () -> Boolean = BACKGROUND): List<JsonNode>? = buildList {
-        var url: String? = "$base/me/messages/${enc(id)}/attachments?\$select=id,name,contentType,size,isInline,microsoft.graph.fileAttachment/contentId"
+        var url: String? = "$base/me/messages/${enc(id)}/attachments?\$select=id,name,contentType,size,microsoft.graph.fileAttachment/contentId"
         while (url != null) {
             val n = json.readTree((request(url, urgent, later = true, missing = true, putsOff = true) ?: return null).body())
             addAll(n.path("value"))

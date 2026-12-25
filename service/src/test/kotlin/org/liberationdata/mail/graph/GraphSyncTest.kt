@@ -675,6 +675,16 @@ class GraphSyncTest {
         assertEquals(listOf('p', 'a', null, null), nodes.map { content.download(m, it) { true }?.first()?.toInt()?.toChar() })
         ms.refuseFiles = 404
         assertEquals('a', content.download(m, nodes[1]) { true }!!.first().toInt().toChar())
+        // Graph failing at one there is no telling in the MIME: to be tried again, not gone.
+        ms.refuseFiles = 500
+        val quick = GraphContent(GraphClient(token, base = ms.base, log = {}, maxAttempts = 1)) { nodes }
+        assertEquals(500, assertFailsWith<GraphException> { quick.download(m, nodes[2]) { true } }.status)
+        assertEquals('a', quick.download(m, nodes[1]) { true }!!.first().toInt().toChar())
+        // Taken off the message since: not what is left there called the same, nor a picture with no name, called so here.
+        ms.refuseFiles = 404
+        ms.deliver(msg("m1").copy(mime = mixed(words, part("Content-Type: image/png\r\nContent-Disposition: attachment", fill = 'u'), file("b.pdf", fill = 'c')), hasAttachments = true))
+        assertEquals(listOf(null, null), nodes.drop(2).map { content.download(m, it) { true } })
+        assertNull(content.download(m, nodes[1].copy(name = "image.png", mimeType = "image/png")) { true })
     }
 
     @Test
