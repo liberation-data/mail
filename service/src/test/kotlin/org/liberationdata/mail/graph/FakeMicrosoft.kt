@@ -46,6 +46,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val extended: MutableMap<String, String> = mutableMapOf(),
     )
 
+    /** What sendMail was given as fields: each message's JSON. */
+    val sentFields = CopyOnWriteArrayList<com.fasterxml.jackson.databind.JsonNode>()
+
     /** What sendMail was given, each as the MIME Graph took. */
     val sent = CopyOnWriteArrayList<jakarta.mail.internet.MimeMessage>()
 
@@ -440,6 +443,24 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             }
             method == "POST" && parts == listOf("me", "sendMail") -> {
                 refuseSend?.let { (status, code) -> return status to error(code) }
+                // JSON: base64 has no brace.
+                if (body.firstOrNull() == '{'.code.toByte()) {
+                    val m = tree().path("message")
+                    sentFields.add(m)
+                    val given = m.path("internetMessageId").asText("").ifEmpty { "<made-${sentFields.size}@outlook.example>" }
+                    val inReplyTo = m.path("singleValueExtendedProperties").firstOrNull { it.path("id").asText() == "String 0x1042" }?.path("value")?.asText()
+                    deliver(
+                        Msg(
+                            id = "sentf${sentFields.size}", folder = folders.getValue("sentitems"), subject = m.path("subject").asText(), received = Instant.now(), isRead = true,
+                            conversation = messages.values.firstOrNull { inReplyTo != null && it.internetMessageId == inReplyTo }?.conversation ?: "conv-sentf${sentFields.size}", from = email,
+                            internetMessageId = if (rewriteMessageId) "<rewritten-f${sentFields.size}@outlook.example>" else given,
+                            headers = m.path("internetMessageHeaders").map { it.path("name").asText() to it.path("value").asText() },
+                            hasAttachments = !m.path("attachments").isEmpty,
+                            to = recipients(m.path("toRecipients")), cc = recipients(m.path("ccRecipients")), bcc = recipients(m.path("bccRecipients")),
+                        ),
+                    )
+                    return 202 to null
+                }
                 val raw = java.util.Base64.getMimeDecoder().decode(body)
                 val mime = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), raw.inputStream())
                 sent += mime

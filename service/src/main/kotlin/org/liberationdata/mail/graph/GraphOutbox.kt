@@ -1,6 +1,10 @@
 package org.liberationdata.mail.graph
 
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import jakarta.mail.Multipart
+import jakarta.mail.Session
+import jakarta.mail.internet.MimeMessage
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.GmailMessage
@@ -13,6 +17,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.OutgoingMessage
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTime
@@ -26,8 +31,10 @@ import org.liberationdata.mail.gmail.recipients
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.SyncProblem
+import java.io.ByteArrayInputStream
 import java.time.Duration
 import java.time.Instant
+import java.util.Properties
 
 /*
  * Sending from a Microsoft account (#217): `POST /me/sendMail` with the message as MIME.
@@ -37,6 +44,11 @@ import java.time.Instant
  * wrote them, and the send is one call that either reached Graph or didn't. A draft then `/send` is three calls (make,
  * add files, send), each with its own lost answer to settle, and the draft's id changes as it is sent, so it names
  * nothing afterwards either. Graph files what sendMail sends in Sent Items itself.
+ *
+ * With Bcc (#255), the message goes to the same sendMail as its fields, not its MIME ([asFields]): Graph's documentation
+ * doesn't say that a MIME message's Bcc header is sent to, and one report says it isn't, so its people could be left out
+ * unseen; `bccRecipients` is Graph's own field for them. It is one call all the same, with the same Message-ID, threading
+ * and `X-Send-ID`. Graph's body is one form, so it goes as HTML, without the text Mail writes beside it.
  *
  * Graph's sendMail answers 202 with no id, so the message is known by what Mail put in it: its Message-ID, which Graph
  * keeps as `internetMessageId`, and its `X-Send-ID`. After a send it is looked for in Sent Items by that Message-ID
@@ -57,7 +69,7 @@ import java.time.Instant
  * session (up to 150 MB), not done here.
  */
 
-/** Sends as a Microsoft account through Graph's sendMail, the MIME Mail wrote; Graph files it in Sent Items. Not with Bcc yet: [BCC_REFUSED] (#254). */
+/** Sends as a Microsoft account through Graph's sendMail, the MIME Mail wrote, or with Bcc its fields; Graph files it in Sent Items. */
 class GraphOutbox(
     private val graph: GraphClient,
     private val store: MailStore,
@@ -81,9 +93,6 @@ class GraphOutbox(
     override fun send(account: String, request: SendRequest): String {
         val started = System.nanoTime()
         val recipients = request.recipients()
-        // Graph's documentation doesn't say that sendMail sends to a MIME message's Bcc header, and one report says it
-        // doesn't: sent so, they could be left out unseen. So a message with Bcc isn't sent from an Outlook account yet (#254).
-        if (recipients.bcc.isNotEmpty()) throw SendRefusedException(BCC_REFUSED)
         val files = filesOf(request.attachments)
         val total = files.sumOf { it.size }
         if (total > FILES_LIMIT) throw SendRefusedException(tooBig(total))
@@ -107,13 +116,15 @@ class GraphOutbox(
             files = files,
         ).copy(sendId = request.sendId)
         val mail = Outgoing.written(message)
-        if (mail.size > MIME_LIMIT) throw SendRefusedException("The message is ${megabytes(mail.size)} as it would go, and Mail can send ${megabytes(MIME_LIMIT)} at most from an Outlook account, so nothing was sent. Make it shorter or remove a file, or send it from Outlook.")
+        if (mail.size > MIME_LIMIT) throw tooLong(mail.size)
         // Read whole before it is handed over: a file not as it was stops it here, where nothing has gone.
         val bytes = mail.open(deadline).use { it.readAllBytes() }
+        val fields = if (recipients.bcc.isEmpty()) null else asFields(bytes, message)
+        if (fields != null && fields.size > REQUEST_LIMIT) throw tooLong(fields.size.toLong())
         // From here it may go: kept first, so a stop from now on is never taken for a message not sent.
         outcomes.leaving(account, request)
         try {
-            graph.sendMime(bytes, deadline)
+            if (fields != null) graph.sendFields(fields, deadline) else graph.sendMime(bytes, deadline)
         } catch (e: GraphUncertainException) {
             throw SendUncertainException("the connection to Outlook was lost while sending", e)
         } catch (_: GraphTooSlowException) {
@@ -135,6 +146,32 @@ class GraphOutbox(
         syncSoon()
         return id ?: messageId
     }
+
+    /**
+     * [m], written as [mime], as sendMail takes a message's fields: its Bcc people in `bccRecipients`, and in no header.
+     * Its files' bytes are [mime]'s, read as they were attached.
+     */
+    private fun asFields(mime: ByteArray, m: OutgoingMessage): ByteArray {
+        val read = MimeMessage(Session.getInstance(Properties()), ByteArrayInputStream(mime))
+        val message = GraphFields.of(read) + buildMap {
+            put("internetMessageId", m.messageId)
+            m.sendId?.let { put("internetMessageHeaders", listOf(mapOf("name" to Outgoing.SEND_ID, "value" to it))) }
+            // After the body, the first part of a message with files ([Outgoing.written]).
+            if (m.files.isNotEmpty()) put("attachments", m.files.mapIndexed { i, f ->
+                val part = (read.content as Multipart).getBodyPart(i + 1)
+                mapOf(
+                    "@odata.type" to "#microsoft.graph.fileAttachment",
+                    "name" to f.name,
+                    "contentType" to part.contentType.substringBefore(';').trim(),
+                    "contentBytes" to part.inputStream.use { it.readAllBytes() },
+                )
+            })
+        }
+        return json.writeValueAsBytes(mapOf("message" to message, "saveToSentItems" to true))
+    }
+
+    private fun tooLong(size: Long) =
+        SendRefusedException("The message is ${megabytes(size)} as it would go, and Mail can send ${megabytes(MIME_LIMIT)} at most from an Outlook account, so nothing was sent. Make it shorter or remove a file, or send it from Outlook.")
 
     /**
      * Graph's copy of the message sent as [messageId], looked for in Sent Items as [sentChecks] say (inside [deadline]),
@@ -200,11 +237,13 @@ class GraphOutbox(
         "The files are ${megabytes(total)} together, and Mail can send ${megabytes(FILES_LIMIT)} of files at most from an Outlook account, so nothing was sent. Remove one, or send it from Outlook."
 
     companion object {
-        /** Why a message with Bcc isn't sent from an Outlook account. */
-        const val BCC_REFUSED = "Mail can't send to Bcc from an Outlook account yet, so nothing was sent. Move them to To or Cc, or send it from Outlook."
-
         /** The most a message may be as MIME: its base64, as sendMail takes it, inside Graph's 4 MB for one request. */
         const val MIME_LIMIT = 3_000_000L
+
+        /** The most a message may be as fields: Graph's 4 MB for one request. */
+        const val REQUEST_LIMIT = 4_000_000
+
+        private val json = jacksonObjectMapper()
 
         /** About how much of files fits [MIME_LIMIT] (its text and headers aside). */
         val FILES_LIMIT: Long = WrittenMail.filesWithin(MIME_LIMIT)
