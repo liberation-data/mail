@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLookChoice, ToastProvider } from '@liberation-data/desk/react'
 import { App, desk } from './app'
 import cases from '../service/src/test/resources/invite-cases.json'
-import { eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, ownZone, startingForm, tooManyWords } from './newInvite'
+import { aloneWords, eventOf, formProblems, invitedOf, MAX_GUESTS, moveStart, NO_GUESTS, ownZone, startingForm, tooManyWords } from './newInvite'
 import { setOwnAddresses, THREADS } from './data'
 import type { Message } from './data'
 import { drafts } from './drafts'
@@ -200,7 +200,7 @@ describe('New Invitation, in its window', () => {
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
     await waitFor(() => expect(form()).toBeTruthy())
     expect(within(form()).getByText('Only Tue 29 Dec 2099 changes. The other dates stay as they are.')).toBeTruthy()
-    for (const label of ['All day', 'Repeat', 'Guests']) expect(within(form()).queryByLabelText(label)).toBeNull()
+    for (const label of ['All day', 'Repeat']) expect(within(form()).queryByLabelText(label)).toBeNull()
     expect(field(form(), 'Date').value).toBe('2099-12-29')
     type(form(), 'Start', '10:00')
     press(form(), 'Send')
@@ -233,6 +233,85 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items.at(-1)?.message.cancel).toEqual({ event: sentInvite.organised, sequence: 1, date: '2099-12-29', after: true }))
     act(() => void outbox.takeBack(outbox.items.at(-1)!.message.sendId))
     shown.unmount()
+  })
+
+  it('guests for one date alone (#619): that date’s in its window, the series’ in any other, and named when they aren’t kept', async () => {
+    const day = (d: string, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, ...more })
+    const planned = { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly' } }
+    const { repeat: _, ...once } = planned
+    const [first] = sentInvite.guestAnswers!
+    const cy = { email: 'cy@example.net', name: 'Cy Dale' }
+    const invite = {
+      ...sentInvite, method: 'request', summary: 'Planning', start: '2099-12-29T08:00:00Z', end: '2099-12-29T09:00:00Z', recurring: true, planned, day: '2099-12-29', guestAnswers: [first, { ...cy, answer: null }], seriesGuests: sentInvite.guestAnswers,
+      dates: [day('2099-12-22'), day('2099-12-29', { event: { ...once, date: '2099-12-29' }, guests: [first, cy] }), day('2100-01-05')],
+    } as unknown as Invite
+    const banner = (i: Invite) => render(<ToastProvider><InviteBanner m={{ id: 'm-alone' } as Message} invite={i} items={[]} /></ToastProvider>)
+    const whole = banner({ ...invite, day: null })
+    expect(whole.getByText('Tue 29 Dec 2099: other guests')).toBeTruthy()
+    whole.unmount()
+    const shown = banner(invite)
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    const open = async (which: RegExp) => {
+      fireEvent.click(shown.getByRole('button', { name: 'Change…' }))
+      const sheet = screen.getByRole('dialog', { name: /which dates/ })
+      fireEvent.click(within(sheet).getByRole('radio', { name: which }))
+      fireEvent.click(within(sheet).getByRole('button', { name: 'Change…' }))
+      await waitFor(() => expect(form()).toBeTruthy())
+    }
+    const guests = () => field(form(), 'Guests').value
+    await open(/^All dates/)
+    expect(guests()).toContain('bo@example.net')
+    expect(guests()).not.toContain('cy@example.net')
+    type(form(), 'Start', '07:00')
+    expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept. Cy Dale, invited only to that date, will get a cancellation.')).toBeTruthy()
+    expect(aloneWords(['Cy', 'Di'], 1, 2)).toBe(' Cy and Di, invited only to one of them, will get a cancellation.')
+    expect(aloneWords(['Cy', 'Di', 'Ed', 'Flo', 'Gus'], 2, 2)).toBe(' Cy, Di, Ed and 2 more, invited only to some of them, will get a cancellation.')
+    // Invited to the whole now: told nothing of the kind.
+    type(form(), 'Guests', 'bo@example.net, cy@example.net')
+    expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
+    press(form(), 'Cancel')
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeNull())
+    await open(/^One date$/)
+    expect(guests()).toContain('cy@example.net')
+    expect(guests()).not.toContain('bo@example.net')
+    press(form(), 'Send')
+    expect(within(form()).getByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    type(form(), 'Guests', 'cy@example.net')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'cy@example.net', change: { date: '2099-12-29' } })
+    shown.unmount()
+  })
+
+  it('a date and all after it, ended earlier: only the dates past the end are said not to be kept, and who was invited to them alone (#619)', async () => {
+    const day = (d: string, times: number, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, times, ...more })
+    const planned = { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly', times: 6 } }
+    const { repeat: _, ...once } = planned
+    const own = (d: string, email: string) => ({ event: { ...once, date: d }, guests: [...sentInvite.guestAnswers!, { email, name: null }] })
+    const invite = {
+      ...sentInvite, method: 'request', summary: 'Planning', start: '2099-12-22T08:00:00Z', end: '2099-12-22T09:00:00Z', recurring: true, planned,
+      dates: [day('2099-12-22', 6), day('2099-12-29', 5), day('2100-01-05', 4, own('2100-01-05', 'cy@example.net')), day('2100-01-12', 3), day('2100-01-19', 2, own('2100-01-19', 'di@example.net')), day('2100-01-26', 1)],
+    } as unknown as Invite
+    act(() => changeInvite(invite, '2099-12-29', true))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    await waitFor(() => expect(form()).toBeTruthy())
+    const kept = () => within(form()).queryByText(/won’t be kept/)?.textContent ?? null
+    const di = '1 date you changed or cancelled on its own won’t be kept. di@example.net, invited only to that date, will get a cancellation.'
+    expect(kept()).toBeNull()
+    // Tue 19 Jan is the fourth from Tue 29 Dec on.
+    type(form(), 'Times in all', '4')
+    expect(kept()).toBeNull()
+    type(form(), 'Times in all', '3')
+    expect(kept()).toBe(di)
+    await choose(form(), 'Ends', 'On a day')
+    type(form(), 'Until', '2100-01-19')
+    expect(kept()).toBeNull()
+    type(form(), 'Until', '2100-01-18')
+    expect(kept()).toBe(di)
+    type(form(), 'Start', '07:00')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net and di@example.net, invited only to some of them, will get a cancellation.')
+    press(form(), 'Cancel')
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeNull())
   })
 
   it('one date of a repeating one and all after it (#618): a window of its own, everything in it, filled in from that date', async () => {
@@ -268,14 +347,18 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(within(form()).getByText(/^Tue 5 Jan 2100 and all dates after it change\. Guests get two messages/)).toBeTruthy())
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    // One of the two may have gone: it isn't said that guests get both.
-    const maybe = { ...outbox.takeBack(sendId)!, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    // One of the two may have gone: it isn't said that guests get both. Kept by an older Mail, it says only how many dates are changed on their own (#619).
+    const back = outbox.takeBack(sendId)!
+    const maybe = { ...back, changes: { ...back.changes!, own: 1 }, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
     takenBack.set(sendId, maybe)
     act(() => {
       const id = desk.openInstance('invite', { route: `outbox:${sendId}` })
       desk.setRoute(id, `outbox:${sendId}`)
     })
     await waitFor(() => expect(within(form()).getByText('Tue 5 Jan 2100 and all dates after it change. Send sends guests what hasn’t gone yet.')).toBeTruthy())
+    expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
+    type(form(), 'Start', '08:00')
+    expect(within(form()).queryByText(/won’t be kept/)).toBeNull()
     press(form(), 'Cancel')
     shown.unmount()
     const earlier = render(<ToastProvider><InviteBanner m={{ id: 'm-earlier' } as Message} invite={{ ...series, goesOnFrom: null, goesOnIn: '2100-01-05' }} items={[]} /></ToastProvider>)
@@ -293,7 +376,7 @@ describe('New Invitation, in its window', () => {
     const own = { ...sentInvite.planned!, date: '2100-01-20', location: 'Room 9' }
     const series = {
       ...sentInvite, planned,
-      dates: [day('2099-12-22', { times: 5, cancelled: true }), day('2099-12-29', { times: 4, first: true }), day('2100-01-05', { times: 3 }), day('2100-01-12', { times: 2, cancelled: true }), day('2100-01-19', { times: 1, event: own })],
+      dates: [day('2099-12-22', { times: 5, cancelled: true }), day('2099-12-29', { times: 4, first: true }), day('2100-01-05', { times: 3 }), day('2100-01-12', { times: 2, cancelled: true }), day('2100-01-19', { times: 1, event: own, guests: [{ email: 'cy@example.net', name: null }] })],
     } as unknown as Invite
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
     const kept = () => within(form()).queryByText(/won’t be kept/)?.textContent ?? null
@@ -302,10 +385,12 @@ describe('New Invitation, in its window', () => {
     type(form(), 'Times in all', '9')
     expect(kept()).toBeNull()
     await choose(form(), 'Repeat', 'Every day')
-    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept.')
+    expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net, invited only to one of them, will get a cancellation.')
     press(form(), 'Cancel')
 
     act(() => changeInvite(series, '2100-01-19', true))
+    // With its own guests (#619).
+    expect(field(form(), 'Guests').value).toBe('cy@example.net')
     expect([field(form(), 'Date').value, field(form(), 'Where').value]).toEqual(['2100-01-20', 'Room 9'])
     type(form(), 'Start', '10:00')
     expect(kept()).toBeNull()
