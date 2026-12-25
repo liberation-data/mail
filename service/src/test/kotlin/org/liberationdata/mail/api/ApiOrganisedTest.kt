@@ -288,6 +288,10 @@ class ApiOrganisedTest {
             Triple("r6", bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Australia/Sydney:20270119T080000")),
             Triple("r7", bo, dated(uid, bo, "DELEGATED", "RECURRENCE-ID;TZID=Australia/Sydney:20270119T080000")),
             Triple("r8", "mallory@example.com", dated(uid, "mallory@example.com", "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:20270119T080000")),
+            // No year a meeting is in, which the page couldn't show.
+            Triple("rc", bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID:00120105T080000Z")),
+            Triple("rd", bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=Australia/Sydney:00000101T080000")),
+            Triple("re", bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;VALUE=DATE:99991231")),
         )) assertNull(banner(message(id, 2_000_000_360_000, from, calendar)), id)
         assertEquals(2, dates(copy).last().size)
         // Answered for all of it since: that is what counts, for every date; one for a date sent before it, but later to come, changes nothing.
@@ -309,6 +313,9 @@ class ApiOrganisedTest {
         message("r1", 2_000_000_100_000, "bo@example.net", dated("$sendId@example.org", "bo@example.net", "DECLINED", "RECURRENCE-ID;VALUE=DATE:20270128"))
         waitFor { dates(copy).last().isNotEmpty() }
         assertEquals(listOf("2027-01-28" to "declined"), dates(copy).last())
+        // The same day, written as midnight where the guest is.
+        message("r2", 2_000_000_200_000, "bo@example.net", dated("$sendId@example.org", "bo@example.net", "ACCEPTED", "RECURRENCE-ID;TZID=Australia/Sydney:20270128T000000"))
+        waitFor { dates(copy).last() == listOf("2027-01-28" to "accepted") }
     }
 
     @Test

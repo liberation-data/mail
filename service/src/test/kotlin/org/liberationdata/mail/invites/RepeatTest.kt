@@ -140,6 +140,8 @@ class RepeatTest {
         val brisbane = weekly.copy(zone = ZoneId.of("Australia/Brisbane"), start = weekly.start!!.minusHours(1), end = weekly.end!!.minusHours(1))
         assertTrue(weekly.time != brisbane.time)
         assertEquals(planned(null).time, brisbane.copy(repeat = null).time)
+        // Written in UTC, and read back so: the same zone still.
+        for (id in listOf("Etc/UTC", "GMT", "UTC")) planned(Repeat(Repeat.WEEKLY), ZoneId.of(id)).let { assertEquals(Planned.of(InviteRequest.request(it, now))!!.time, it.time, id) }
     }
 
     @Test

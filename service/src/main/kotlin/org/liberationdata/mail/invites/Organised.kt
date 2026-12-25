@@ -476,7 +476,7 @@ class Organised(
         val id = r.reply.recurrenceId
         val event = id?.let { Invitation.read(e.calendar.toByteArray(), here()) }
         if (id != null && event?.recurring == true) {
-            val date = dateOfSeries(id, r.reply.zones, event.start.zone ?: here()) ?: return null
+            val date = dateOfSeries(id, r.reply.zones, event.start.zone ?: here(), event.allDay) ?: return null
             return Heard(own ?: return null, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
         }
         if (own != null) {

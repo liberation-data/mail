@@ -120,9 +120,16 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
     }
 }
 
-/** One date of a repeating meeting, as its RECURRENCE-ID says it: a day (`2027-01-05`), or a time (an ISO instant), [here] where it names no zone. */
-internal fun dateOfSeries(id: Prop, zones: Map<String, Component>, here: ZoneId): String? {
+/**
+ * One date of a repeating meeting, as its RECURRENCE-ID says it: a day (`2027-01-05`), or a time (an ISO instant), [here]
+ * where it names no zone. An [allDay] one's is the day written, though it be written as a time there, as Outlook may.
+ */
+internal fun dateOfSeries(id: Prop, zones: Map<String, Component>, here: ZoneId, allDay: Boolean): String? {
     // This date and all after it: not one date.
     if (id.param("RANGE") != null) return null
-    return Invitation.time(id, zones, here)?.let { it.date?.toString() ?: it.instant?.let(Instant::toString) }
+    val t = Invitation.time(id, zones, here) ?: return null
+    val day = t.date ?: t.local?.toLocalDate()
+    // The years a meeting can be in ([Organised]): the page can't show just any.
+    if ((day ?: t.instant!!.atZone(ZoneOffset.UTC).toLocalDate()).year !in 1900..2999) return null
+    return if (day != null && (allDay || t.date != null)) day.toString() else t.instant.toString()
 }

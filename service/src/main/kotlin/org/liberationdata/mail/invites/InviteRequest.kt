@@ -42,11 +42,11 @@ data class Planned(
 
     /**
      * When it is, whatever zone it was set in: what everyone is asked again for when it changes (#241). A repeating one's
-     * (#242) is also how it repeats, and the zone its later dates are at the same time in.
+     * (#242) is also how it repeats, and the zone its later dates are at the same time in (one always at GMT is read back as UTC).
      */
     val time: List<Any?> get() =
         (if (allDay) listOf(startDate, endDate) else listOf(start!!.atZone(zone).toInstant(), end!!.atZone(zone).toInstant())) +
-            listOf(repeat, zone.takeIf { repeat != null && !allDay })
+            listOf(repeat, zone.normalized().takeIf { repeat != null && !allDay })
 
     /** As New invitation sets it, so it can be changed there. All day it has no zone: given times, it is in the person's own. */
     fun event(): NewEvent = NewEvent(

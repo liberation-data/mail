@@ -7,8 +7,8 @@
  * app hands the event to the person's calendar app, which asks them (#289, invites.ts handOverAnswer), and the banner
  * offers Add to calendar again. A cancellation of an event handed over says to remove it there.
  *
- * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
- * how it repeats (#242), an answer for one date alone under its guest's, and Add to
+ * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, how it repeats
+ * (#242), an answer for one date alone under its guest's, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
  * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
