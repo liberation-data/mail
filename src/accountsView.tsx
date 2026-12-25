@@ -420,7 +420,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     if (sendFiles.coming) await sendFiles.settled(1500)
     const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === account.email.toLowerCase())
     // Only an IMAP account's copies in Sent are Mail's to make.
-    const [left, unsent] = await Promise.all([draftsNotCopied(account.id, saveAll, tooLarge), account.provider === 'imap' ? copiesNotInSent(account.id) : 0])
+    const [left, unsent] = await Promise.all([draftsNotCopied(account.id, saveAll, tooLarge), account.provider === 'imap' ? copiesNotInSent(account.id) : { notInSent: 0, sending: 0 }])
     setLost(draftsLost(left) + copiesLost(unsent))
     setLooking(false)
     setAsking(true)

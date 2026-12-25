@@ -416,25 +416,33 @@ export const draftsLost = (left: DraftsLeft | null): string => {
   return `${n === 1 ? '1 draft isn’t' : `${n} drafts aren’t`} in the account’s Drafts yet, and will be deleted. ${sent}`
 }
 
+/** What signing out could do to an account's Sent: messages that went and aren't in it, and ones still being sent. */
+export interface CopiesLeft {
+  readonly notInSent: number
+  readonly sending: number
+}
+
 /**
  * Before signing out of an account: the copies in its Sent that Mail still has to make are made (an IMAP account's, #571), and how many
- * still aren't is given. Null when that isn't known. Never rejects, nor waits longer than for the drafts.
+ * still aren't is given, and how many messages are still being sent (#574). Null when that isn't known. Never rejects, nor waits longer than for the drafts.
  */
-export async function copiesNotInSent(id: string, fetcher: typeof fetch = fetch): Promise<number | null> {
+export async function copiesNotInSent(id: string, fetcher: typeof fetch = fetch): Promise<CopiesLeft | null> {
   const ask = async () => {
     const res = await write(fetcher, 'POST', `${accountPath(id)}/copies`)
     if (typeof res === 'string') return null
-    const { notInSent } = (await res.json()) as { notInSent?: unknown }
-    return typeof notInSent === 'number' ? notInSent : null
+    const { notInSent, sending } = (await res.json()) as { notInSent?: unknown; sending?: unknown }
+    return typeof notInSent === 'number' ? { notInSent, sending: typeof sending === 'number' ? sending : 0 } : null
   }
   return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])
 }
 
-/** What signing out would do to the copies of sent messages not in the account's Sent yet ([n]; null: not known), to say before it is done; none when each is there. */
-export const copiesLost = (n: number | null): string => {
-  if (n === null) return 'Mail couldn’t check whether every message you sent is in the account’s Sent. Any copy that isn’t will be lost. '
-  if (n === 0) return ''
-  return n === 1 ? '1 message you sent isn’t in the account’s Sent yet. It was sent, but its copy will be lost. ' : `${n} messages you sent aren’t in the account’s Sent yet. They were sent, but their copies will be lost. `
+/** What signing out would do to the copies of sent messages not in the account's Sent yet ([left]; null: not known), to say before it is done; none when each is there. */
+export const copiesLost = (left: CopiesLeft | null): string => {
+  if (left === null) return 'Mail couldn’t check whether every message you sent is in the account’s Sent. Any copy that isn’t will be lost. '
+  const { notInSent: n, sending } = left
+  const going = sending === 0 ? '' : sending === 1 ? '1 message is still being sent. Its copy in Sent could be lost. ' : `${sending} messages are still being sent. Their copies in Sent could be lost. `
+  if (n === 0) return going
+  return (n === 1 ? '1 message you sent isn’t in the account’s Sent yet. It was sent, but its copy will be lost. ' : `${n} messages you sent aren’t in the account’s Sent yet. They were sent, but their copies will be lost. `) + going
 }
 
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */

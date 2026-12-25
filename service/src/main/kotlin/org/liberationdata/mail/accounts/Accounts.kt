@@ -1639,15 +1639,21 @@ class Accounts(
         return DraftsLeft(left.size, left.count { seen[it] == CopyState.SENT || store.draft(it)?.sentAs != null })
     }
 
+    /** What signing out could lose of an account's Sent ([copiesNotInSent]): the messages that went and aren't in it, and those still being sent, whose copies come after (#574). */
+    data class CopiesLeft(val notInSent: Int, val sending: Int)
+
     /**
      * Before signing out of [id]: the copies in its Sent that Mail still has to make (an IMAP account's: its server away as the
      * message went, say) are made now, [copyDraftsWithin] at most, and how many still aren't, which signing out would lose
-     * for good (#571): the messages went, but Sent wouldn't have them. Null: no such account.
+     * for good (#571): the messages went, but Sent wouldn't have them. A message still being sent is waited for as long, then
+     * counted apart. Null: no such account.
      */
-    fun copiesNotInSent(id: String): Int? {
+    fun copiesNotInSent(id: String): CopiesLeft? {
         if (id !in ids()) return null
         runs[id]?.fileCopies?.invoke(copyDraftsWithin.toMillis())
-        return outcomes.notFiled(id).size
+        // In this order: one taken meanwhile is in both, never in neither.
+        val sending = outcomes.handing(id)
+        return CopiesLeft(outcomes.notFiled(id).size, sending)
     }
 
     /**

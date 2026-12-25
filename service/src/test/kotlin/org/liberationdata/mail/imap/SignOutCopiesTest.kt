@@ -22,6 +22,9 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,7 +48,7 @@ class SignOutCopiesTest {
     private val port = ServerSocket(0).use { it.localPort }
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
-        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, copyDraftsWithin = Duration.ofMinutes(1),
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, copyDraftsWithin = Duration.ofSeconds(3),
     )
     private val server = ApiServer(store, null, port, files = ContentFiles(dir), secret = secret, accounts = accounts)
     private var greenGone = false
@@ -65,10 +68,10 @@ class SignOutCopiesTest {
         store.close()
     }
 
-    private fun signIn() = accounts.addImap(
+    private fun signIn(smtpPort: Int = green.smtp.port) = accounts.addImap(
         ImapRequest(
             email = email, service = Presets.OTHER, imapHost = "127.0.0.1", imapPort = green.imap.port, imapSecurity = Security.NONE,
-            smtpHost = "127.0.0.1", smtpPort = green.smtp.port, smtpSecurity = Security.NONE,
+            smtpHost = "127.0.0.1", smtpPort = smtpPort, smtpSecurity = Security.NONE,
         ),
         password,
     )
@@ -91,10 +94,10 @@ class SignOutCopiesTest {
     fun `asked before signing out, the copies left unmade are made, and there once signed in again`() {
         unfiled("sign-out-copy-00000001")
         unfiled("sign-out-copy-00000002")
-        assertEquals(200 to """{"notInSent":0}""", ask("POST", "$mine/copies"))
+        assertEquals(200 to """{"notInSent":0,"sending":0}""", ask("POST", "$mine/copies"))
         assertEquals(listOf("Lunch", "Lunch"), sent())
         // Asked again, none is made twice.
-        assertEquals(200 to """{"notInSent":0}""", ask("POST", "$mine/copies"))
+        assertEquals(200 to """{"notInSent":0,"sending":0}""", ask("POST", "$mine/copies"))
         assertEquals(200, ask("DELETE", mine).first)
         signIn()
         accounts.run(acct)!!.let { run ->
@@ -113,9 +116,50 @@ class SignOutCopiesTest {
         unfiled("sign-out-copy-00000003", "imap:bob@example.org")
         green.stop()
         greenGone = true
-        assertEquals(200 to """{"notInSent":2}""", ask("POST", "$mine/copies"))
+        assertEquals(200 to """{"notInSent":2,"sending":0}""", ask("POST", "$mine/copies"))
         assertEquals(200, ask("DELETE", mine).first)
         assertEquals(listOf("imap:bob@example.org"), store.sendsToFile().map { it.account })
+    }
+
+    /** An SMTP server that has [taking] a message whole and answers for it only once [release]d, as one taking long over its files does. */
+    private fun slowSmtp(taking: CountDownLatch, release: CountDownLatch): ServerSocket = ServerSocket(0).also { server ->
+        Thread {
+            while (true) runCatching { server.accept() }.getOrNull()?.use { c ->
+                val input = c.getInputStream().bufferedReader(Charsets.US_ASCII)
+                fun say(line: String) = c.getOutputStream().run { write("$line\r\n".toByteArray()); flush() }
+                say("220 slow ESMTP")
+                while (true) {
+                    val line = input.readLine() ?: break
+                    say(if (line.startsWith("DATA")) "354 go ahead" else if (line.startsWith("QUIT")) "221 bye" else "250 ok")
+                    if (!line.startsWith("DATA")) continue
+                    while (input.readLine().let { it != null && it != "." }) Unit
+                    taking.countDown()
+                    release.await(60, TimeUnit.SECONDS)
+                    say("250 taken")
+                }
+            } ?: break
+        }.apply { isDaemon = true; start() }
+    }
+
+    @Test
+    fun `signed out of while a message is still being sent - the question says so, and its copy is in Sent all the same (#574)`() {
+        val taking = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        slowSmtp(taking, release).use { smtp ->
+            signIn(smtp.localPort)
+            val run = accounts.run(acct)!!
+            val request = SendRequest(to = "bo@example.net", subject = "Lunch", text = "Noon?", html = "<p>Noon?</p>", sendId = "sign-out-copy-00000001")
+            val sending = CompletableFuture.supplyAsync { run.outbox.send(acct, request) }
+            assertTrue(taking.await(20, TimeUnit.SECONDS))
+            val said = ask("POST", "$mine/copies")
+            val leaving = CompletableFuture.supplyAsync { ask("DELETE", mine).first }
+            Thread.sleep(500)
+            release.countDown()
+            assertEquals(200, leaving.get(40, TimeUnit.SECONDS))
+            sending.get(20, TimeUnit.SECONDS)
+            assertEquals(200 to """{"notInSent":0,"sending":1}""", said)
+            assertEquals(listOf("Lunch"), sent())
+        }
     }
 
     @Test

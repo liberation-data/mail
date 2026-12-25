@@ -768,7 +768,7 @@ class ApiServer(
                     notAsked(ex, rest.removeSuffix("/drafts"), e)
                 }
             ex.requestMethod == "POST" && rest.endsWith("/copies") ->
-                accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, mapOf("notInSent" to it)) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
