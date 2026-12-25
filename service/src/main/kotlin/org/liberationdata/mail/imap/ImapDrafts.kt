@@ -250,7 +250,7 @@ class ImapDrafts(
     /**
      * Whether [m], at the UID of copy [h], isn't another message: folders made in the same second can share a
      * UIDVALIDITY, so another one chosen as Drafts may have other mail at that UID. One with no Message-ID (adopted) is taken as it.
-     * [h]'s may be from before #595, a character for each byte.
+     * [h]'s is as Mail wrote it, or as the sync read it, a character for each byte.
      */
     private fun carries(m: jakarta.mail.Message, h: CopyHandle): Boolean {
         val ids = m.getHeader("Message-ID") ?: return true
