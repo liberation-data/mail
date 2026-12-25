@@ -71,6 +71,36 @@ describe('the first look at what Mail does by default', () => {
     expect(told).toEqual([false])
   })
 
+  it('has only the app’s and the Window menu, and none of the mail’s keys, until Continue; a message being written has them all (#564)', async () => {
+    const menus = () => screen.getAllByRole('menuitem').map(m => m.textContent)
+    await start()
+    await screen.findByRole('heading', { level: 1, name: 'Liberation Mail' })
+    await screen.findByRole('heading', { level: 2, name: TITLE })
+    expect(menus()).toEqual(['Liberation Mail', 'Window'])
+    for (const key of [{ key: 'n', ctrlKey: true, altKey: true }, { key: 'n', ctrlKey: true }]) fireEvent.keyDown(document.body, key)
+    const { compose, desk } = await import('./app')
+    const { focusedId } = await import('@liberation-data/desk')
+    expect(focusedId(desk.getState())).toBe('mail')
+    expect(screen.queryByLabelText('Subject')).toBeNull()
+    act(() => compose('new'))
+    await screen.findByLabelText('Subject')
+    expect(menus()).toEqual(['Liberation Mail', 'File', 'Edit', 'View', 'Format', 'Message', 'Window'])
+    act(() => desk.focus('mail'))
+    expect(menus()).toEqual(['Liberation Mail', 'Window'])
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await mail()
+    expect(menus()).toContain('Message')
+  })
+
+  it('has only those menus while no one has signed in, too, with Close window in Window', async () => {
+    accounts = []
+    await start()
+    await screen.findByRole('heading', { name: 'Welcome to Liberation Mail' })
+    expect(screen.getAllByRole('menuitem').map(m => m.textContent)).toEqual(['Liberation Mail', 'Window'])
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Window' }))
+    await screen.findByRole('menuitem', { name: /^Close window/ })
+  })
+
   it('has it small while no one has signed in yet, too', async () => {
     const told: boolean[] = []
     Object.assign(globalThis, { mailNative: { firstRun: (first: boolean) => void told.push(first) } })

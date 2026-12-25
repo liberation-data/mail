@@ -222,7 +222,7 @@ describe('goneQuestion: the service stopped while Mail is open', () => {
 describe('firstRunWindow: Mail’s window small and centred while first run shows, then filling the screen (#507)', () => {
   const large = { x: 100, y: 40, width: 1920, height: 1040 }
   const usual = { width: 1280, height: 820 }
-  const small = { x: 680, y: 130, width: 760, height: 860 }
+  const small = { x: 680, y: 92, width: 760, height: 936 }
   function made({ shown = false, background = false, area = large } = {}) {
     const win = fakeWindow('main')
     const at = { shown, maximized: false }
@@ -244,6 +244,12 @@ describe('firstRunWindow: Mail’s window small and centred while first run show
     first.told(false)
     first.told(false)
     expect(win.calls).toEqual([{ x: 420, y: 150, ...usual }, 'maximize'])
+  })
+
+  it('is as high as what it asks, with nothing to scroll to, where the screen has room', () => {
+    const { win, first } = made({ area: { x: 0, y: 0, width: 2560, height: 1400 } })
+    first.told(true)
+    expect(win.calls).toEqual([{ x: 900, y: 204, width: 760, height: 992 }])
   })
 
   it('is never as high as a low screen, nor its usual size larger than one', () => {

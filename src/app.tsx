@@ -197,6 +197,13 @@ function title(id: string): string {
   }
 }
 
+/** Whether Mail's window shows first run, not the mail: with real mail, until someone is signed in and has been through the first look. */
+function useFirstRun(): boolean {
+  const accounts = useAccounts()
+  const { due } = useFirstLook()
+  return SOURCE === 'service' && (due || Boolean(accounts && !signedIn(accounts)))
+}
+
 /** The mail; or, with real mail, the first-run sign-in while no account is signed in, then once what Mail does by default. */
 function MailOrWelcome() {
   const accounts = useAccounts()
@@ -282,6 +289,12 @@ const sizeItems = (scale: number): MenuItem[] => {
 /** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
 
+/** The menus there are in first run: a Mac's bar has its own Edit and View besides (native-menus.cjs). */
+const FIRST_RUN_MENUS = new Set(['app', 'window'])
+/** The windows that have mail to act on whatever Mail's own window shows. */
+const WINDOWS_WITH_MAIL = new Set<string>(['compose', 'invite', 'person', 'preview'])
+const NO_KEYS = {}
+
 const CLOSE_KEY = parseShortcut('mod+w')
 /**
  * Keys that act once however long they are held: Ctrl+W on a message would go on to close Mail, Archive and Move to Inbox
@@ -335,7 +348,12 @@ function MailMenuBar() {
   useBccFields()
   // A file dropped beside a message being written, which takes it.
   useEffect(() => letFilesFall(window), [])
-  useShortcuts(OLDER_KEYS)
+  const state = useDeskState()
+  // In first run there is no mail to act on: its menus come with it, their keys too. A message being written, in a window
+  // in front, has them all the same.
+  const front = focusedId(state)
+  const bare = useFirstRun() && (!front || isMainWindow(front) || !WINDOWS_WITH_MAIL.has(windowType(front)))
+  useShortcuts(bare ? NO_KEYS : OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
@@ -344,7 +362,6 @@ function MailMenuBar() {
   useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
   useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
-  const state = useDeskState()
   const look = useLook()
   const textSize = useTextScale()
   const app = useDeskApp()
@@ -358,6 +375,10 @@ function MailMenuBar() {
     const native = (globalThis as { mailNative?: { onOpenAccounts?: (open: () => void) => () => void } }).mailNative
     return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
   }, [])
+  // The bare main window is the app's window itself, so closing it closes that.
+  const closeItem = closeNative() && isMainWindow(front ?? '')
+    ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
+    : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' })
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: [...updateItems(), ...quitItems()] },
     {
@@ -373,10 +394,7 @@ function MailMenuBar() {
         // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
         menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),
         menuSeparator(),
-        // The bare main window is the app's window itself, so closing it closes that.
-        closeNative() && isMainWindow(focusedId(state) ?? '')
-          ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
-          : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
+        closeItem,
       ],
     },
     {
@@ -458,7 +476,9 @@ function MailMenuBar() {
       label: 'Window',
       items: () => [
         // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
-        ...(nativeWindow && isMainWindow(focusedId(state) ?? '')
+        // File's, while there is no File menu.
+        ...(bare ? [closeItem] : []),
+        ...(nativeWindow && isMainWindow(front ?? '')
           ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [
               menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),
@@ -473,7 +493,7 @@ function MailMenuBar() {
       ],
     },
   ]
-  return <MenuBar menus={menus} {...(nativeMenus ? { host: nativeMenus } : nativeWindow ? { frame: nativeWindow } : {})} />
+  return <MenuBar menus={bare ? menus.filter(m => FIRST_RUN_MENUS.has(m.id)) : menus} {...(nativeMenus ? { host: nativeMenus } : nativeWindow ? { frame: nativeWindow } : {})} />
 }
 
 function BrowserTitle() {
