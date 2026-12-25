@@ -19,6 +19,7 @@ import {
 import type { MenuItem } from '@liberation-data/desk/react'
 import { person } from './data'
 import type { Thread } from './data'
+import { Drawn } from './drawn'
 import { useFold } from './fold'
 import { Icon } from './icons'
 import { listCount, listEmpty, MessageList, SearchWait } from './list'
@@ -1135,21 +1136,25 @@ export function MailWindow({
       onOpen={f => open(f.thread.id)}
     />
   ) : (
-    <Reader
-      thread={inReader}
-      leaving={inReader?.id !== thread?.id}
-      wasUnread={Boolean(inReader && (inReader.unread || rowKept(inReader, kept)))}
-      onReply={answerWith}
-      draft={inReader && madeElsewhere(inReader) ? { opening: openingDraft === madeElsewhere(inReader)!.id, onOpen: () => openDraft(inReader) } : undefined}
-      onSplit={splitMessage}
-      onMoveBack={moveMessageBack}
-      onQuietToInbox={t => toInbox(t)}
-      actions={cardActions}
-      back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
-      // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),
-      // or the message Mail was left on.
-      waiting={(rowsPending || returning) && !showOutbox}
-    />
+    // By its messages, each: the conversation is made anew each time the window is drawn (`readerThread`), and the list
+    // of them, where it is of several threads, each time one of those is read or flagged (`asOne`).
+    <Drawn failed="Mail can’t show this conversation." of={inReader?.messages ?? []}>
+      <Reader
+        thread={inReader}
+        leaving={inReader?.id !== thread?.id}
+        wasUnread={Boolean(inReader && (inReader.unread || rowKept(inReader, kept)))}
+        onReply={answerWith}
+        draft={inReader && madeElsewhere(inReader) ? { opening: openingDraft === madeElsewhere(inReader)!.id, onOpen: () => openDraft(inReader) } : undefined}
+        onSplit={splitMessage}
+        onMoveBack={moveMessageBack}
+        onQuietToInbox={t => toInbox(t)}
+        actions={cardActions}
+        back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
+        // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),
+        // or the message Mail was left on.
+        waiting={(rowsPending || returning) && !showOutbox}
+      />
+    </Drawn>
   )
 
   return (

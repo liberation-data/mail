@@ -3,6 +3,7 @@ import { Button, menuAction, useContextMenu, useDesk, useTextScale } from '@libe
 import type { MenuItem } from '@liberation-data/desk/react'
 import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
+import { Drawn } from './drawn'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
 import { heedGestures, keepPlace, settlePlace } from './readingPlace'
@@ -517,29 +518,31 @@ export function Reader({
               />
               {isOpen && (
                 <div className="message-body">
-                  <MessageInvite m={m} />
-                  <Body m={m} leaving={leaving} />
+                  <Drawn failed="Mail can’t show the invitation in this message." of={[m]}><MessageInvite m={m} /></Drawn>
+                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} /></Drawn>
                   {m.attachments && m.attachments.length > 0 && (
-                    <div className="files">
-                      {m.attachments.map(a => (
-                        <figure key={a.id} className="file">
-                          <button
-                            type="button"
-                            className="file-open"
-                            // A click, Space or Return: Quick Look, which steps through this message's files.
-                            onClick={() => openQuickLook(desk, m.attachments!, a.id)}
-                            aria-label={`Quick Look ${a.name}`}
-                          >
-                            <FileThumb file={a} className="file-picture" />
-                          </button>
-                          <figcaption>
-                            <span className="file-name">{a.name}</span>
-                            <span className="file-meta">{a.size}</span>
-                            {a.caption && a.kind === 'photo' && <span className="file-caption">{a.caption}</span>}
-                          </figcaption>
-                        </figure>
-                      ))}
-                    </div>
+                    <Drawn failed="Mail can’t show the files in this message." of={[m]}>
+                      <div className="files">
+                        {m.attachments.map(a => (
+                          <figure key={a.id} className="file">
+                            <button
+                              type="button"
+                              className="file-open"
+                              // A click, Space or Return: Quick Look, which steps through this message's files.
+                              onClick={() => openQuickLook(desk, m.attachments!, a.id)}
+                              aria-label={`Quick Look ${a.name}`}
+                            >
+                              <FileThumb file={a} className="file-picture" />
+                            </button>
+                            <figcaption>
+                              <span className="file-name">{a.name}</span>
+                              <span className="file-meta">{a.size}</span>
+                              {a.caption && a.kind === 'photo' && <span className="file-caption">{a.caption}</span>}
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    </Drawn>
                   )}
                 </div>
               )}

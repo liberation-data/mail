@@ -1074,6 +1074,25 @@ textarea {
   padding: 0 var(--desk-space-4) var(--desk-space-4);
 }
 
+/* A part that couldn't be drawn (#582): what, and Try again, in its place. */
+.not-drawn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2) var(--desk-space-3);
+  padding-block: var(--desk-space-3);
+  color: var(--desk-muted);
+}
+
+/* The whole conversation, in the reader's place. */
+:not(.message-body) > .not-drawn {
+  box-sizing: border-box;
+  align-content: start;
+  block-size: 100%;
+  padding: var(--desk-space-4);
+  background: linear-gradient(var(--desk-recess) 0 0), var(--desk-page, var(--desk-surface));
+}
+
 /* Plain text reads at the measure; HTML mail and pictures take the width the sender designed for. */
 .message-body p {
   max-inline-size: var(--desk-measure);
