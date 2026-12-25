@@ -680,6 +680,7 @@ class GraphSyncTest {
         val quick = GraphContent(GraphClient(token, base = ms.base, log = {}, maxAttempts = 1)) { nodes }
         assertEquals(500, assertFailsWith<GraphException> { quick.download(m, nodes[2]) { true } }.status)
         assertEquals('a', quick.download(m, nodes[1]) { true }!!.first().toInt().toChar())
+        assertEquals(500, assertFailsWith<GraphException> { quick.download(m, nodes[1].copy(name = "called otherwise there.pdf")) { true } }.status)
         // Taken off the message since: not what is left there called the same, nor a picture with no name, called so here.
         ms.refuseFiles = 404
         ms.deliver(msg("m1").copy(mime = mixed(words, part("Content-Type: image/png\r\nContent-Disposition: attachment", fill = 'u'), file("b.pdf", fill = 'c')), hasAttachments = true))

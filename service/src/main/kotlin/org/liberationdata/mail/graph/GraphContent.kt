@@ -45,18 +45,25 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
     override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         val part = a.partId ?: return null
         if (part.startsWith(APART)) {
-            val twin = twin(a)
-            // With no telling it in the MIME, an error of Graph's own (500) is one to try again after, not the file gone.
-            a.providerAttachmentId?.let { id -> orWhole(serverErrors = !twin) { graph.attachment(m.providerId, id, urgent) } }?.let { return it }
+            var error: GraphException? = null
+            a.providerAttachmentId?.let { id -> orWhole({ error = it }) { graph.attachment(m.providerId, id, urgent) } }?.let { return it }
             // Graph won't give it by the id it gave: from the MIME, where one there is sure to be it.
-            if (twin) return null
-            val whole = mime(m, urgent) ?: return null
-            // One named as those with no name are may be another, which Graph lists by a name of its own.
-            return MimeParts.walk(whole).attachments.singleOrNull { f -> called(a, f.contentId, f.name.takeIf { it != Mime.defaultName(f.mimeType) }) }?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
+            fromMime(m, a, urgent)?.let { return it }
+            // With none, an error of Graph's own (500) is one to try again after, not the file gone.
+            error?.let { if (it.status >= 500) throw it }
+            return null
         }
         // One of a message read whole: by its id all the same where it is large, and Graph's list says which it is.
         if ((a.size ?: 0) > SMALL) listed(m, urgent)?.let { which(it, a) }?.let { orWhole { graph.attachment(m.providerId, it, urgent) } }?.let { return it }
         return mime(m, urgent)?.let { MimeParts.find(it, part) }?.let(MimeParts::bytes)
+    }
+
+    /** The bytes of the file in [m]'s MIME that is [a], known by Graph's id; null unless one is sure to be. */
+    private fun fromMime(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
+        if (twin(a)) return null
+        val whole = mime(m, urgent) ?: return null
+        // One named as those with no name are may be another, which Graph lists by a name of its own.
+        return MimeParts.walk(whole).attachments.singleOrNull { f -> called(a, f.contentId, f.name.takeIf { it != Mime.defaultName(f.mimeType) }) }?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
     }
 
     override fun pace(): String = "${graph.limiter.rate.toInt()} requests/s"
@@ -100,11 +107,12 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
     private fun listed(m: MessageNode, urgent: () -> Boolean): List<JsonNode>? = orWhole { graph.attachments(m.providerId, urgent) }
 
-    /** [ask]'s answer; null, for the message to be read whole, when Graph won't have the question: not when it won't have any now, nor, without [serverErrors], when it fails at it. */
-    private fun <T> orWhole(serverErrors: Boolean = true, ask: () -> T?): T? = try {
+    /** [ask]'s answer; null, for the message to be read whole, when Graph won't have the question, or fails at it ([refused] is told how): not when it won't have any now. */
+    private fun <T> orWhole(refused: (GraphException) -> Unit = {}, ask: () -> T?): T? = try {
         ask()
     } catch (e: GraphException) {
-        if (e.status in setOf(401, 408, 429, 502, 503, 504) || (!serverErrors && e.status >= 500)) throw e
+        if (e.status in setOf(401, 408, 429, 502, 503, 504)) throw e
+        refused(e)
         null
     }
 
@@ -126,7 +134,7 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
     }
 
     /** Whether another of the message's files is called as [a] is (two with no name, say): one side may list only one so. */
-    private fun twin(a: AttachmentNode): Boolean = held(a.messageId).any { it.id != a.id && if (a.contentId != null) called(a, it.contentId, it.name) else a.name == it.name }
+    private fun twin(a: AttachmentNode): Boolean = held(a.messageId).any { it.id != a.id && called(a, it.contentId, it.name) }
 
     /** Whether a file with [contentId] and [name] is called as [a] is: by its Content-ID where [a] has one, else by its name. */
     private fun called(a: AttachmentNode, contentId: String?, name: String?): Boolean =
