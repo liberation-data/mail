@@ -189,7 +189,8 @@ data class Invitation(
 
         /**
          * The IANA zone a TZID names: itself (Google's, Apple's), the end of a Mozilla-style path, or its VTIMEZONE's
-         * X-LIC-LOCATION. One with no slash in it (CET, EST5EDT) only where there is no VTIMEZONE to say its rules (#586).
+         * X-LIC-LOCATION. But for UTC and GMT, one with no slash in it (CET, EST5EDT) only where there is no VTIMEZONE to say its
+         * rules (#586).
          * Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
          */
         internal fun zoneOf(tzid: String, vtimezone: Component?): ZoneId? {
