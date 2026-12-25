@@ -39,4 +39,15 @@ class PreferencesTest {
         Files.writeString(file, """{"ownRepliesRead": false, "later": 1}""")
         assertFalse(Preferences(file).get().ownRepliesRead)
     }
+
+    @Test
+    fun `Gravatar and DuckDuckGo are asked only where the file says someone turned that on, not with none, one from before or a damaged one`() {
+        assertFalse(Preferences(file).get().asksPictureServices())
+        for (kept in listOf("""{"pictureLookups": true}""", """{"pictureServices": null}""", """{"pictureServices": false}""", """{"pictureServices": true""")) {
+            Files.writeString(file, kept)
+            assertFalse(Preferences(file).get().asksPictureServices(), kept)
+        }
+        Files.writeString(file, """{"pictureServices": true}""")
+        assertTrue(Preferences(file).get().asksPictureServices())
+    }
 }

@@ -15,7 +15,6 @@ describe('the first look at what Mail does by default', () => {
   let changes: Promise<Response>[]
   /** Whether Gravatar may be asked, as the service has it; undefined: one from before there was the setting. */
   let pictureServices: boolean | undefined
-  let pictureLookups = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
   const imap = { id: 'imap:bo@example.net', email: 'bo@example.net', name: null, state: 'signed-in', provider: 'imap' }
 
@@ -27,7 +26,6 @@ describe('the first look at what Mail does by default', () => {
     answered = Promise.resolve()
     changes = []
     pictureServices = undefined
-    pictureLookups = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -38,7 +36,7 @@ describe('the first look at what Mail does by default', () => {
       }
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups, ...(pictureServices === undefined ? {} : { pictureServices }) })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: true, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
