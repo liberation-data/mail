@@ -530,50 +530,7 @@ class ImapChangesTest {
         assertEquals(0, syncAsked)
     }
 
-    /**
-     * Between Mail and GreenMail: what Mail sends goes through [toServer], each line the server answers through
-     * [toMail] (lines as ISO-8859-1, so every byte passes unchanged), for a server that answers as GreenMail doesn't.
-     */
-    private inner class Between(val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
-        private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
-        val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
-        /** The connections Mail has made through it. */
-        @Volatile var accepted = 0
-
-        init {
-            Thread {
-                while (!listening.isClosed) {
-                    val mail = runCatching { listening.accept() }.getOrNull() ?: break
-                    accepted++
-                    val server = java.net.Socket("127.0.0.1", green.imap.port)
-                    pass(mail.getInputStream(), server.getOutputStream(), toServer)
-                    pass(server.getInputStream(), mail.getOutputStream(), toMail)
-                }
-            }.apply { isDaemon = true }.start()
-        }
-
-        private fun pass(from: java.io.InputStream, to: java.io.OutputStream, change: (String) -> String) = Thread {
-            runCatching {
-                val line = java.io.ByteArrayOutputStream()
-                while (true) {
-                    val b = from.read()
-                    if (b < 0) break
-                    line.write(b)
-                    if (b == '\n'.code) {
-                        to.write(change(line.toString(Charsets.ISO_8859_1)).toByteArray(Charsets.ISO_8859_1))
-                        to.flush()
-                        line.reset()
-                    }
-                }
-            }
-            runCatching { to.close() }
-        }.apply { isDaemon = true }.start()
-
-        fun close() {
-            connection.close()
-            listening.close()
-        }
-    }
+    private fun Between(toServer: (String) -> String = { it }, toMail: (String) -> String = { it }) = Between(settings, password, toServer, toMail)
 
     /**
      * The first sync of [between]'s account, the newest Inbox message archived while the Inbox is still being read:
@@ -954,5 +911,51 @@ class ImapChangesTest {
         assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
         assertEquals(setOf("Plain", "Arrived") to emptySet(), subjects("Archive") to subjects("INBOX"))
         assertEquals(2, syncAsked)
+    }
+}
+
+/**
+ * Between Mail and GreenMail: what Mail sends goes through [toServer], each line the server answers through
+ * [toMail] (lines as ISO-8859-1, so every byte passes unchanged), for a server that answers as GreenMail doesn't.
+ */
+internal class Between(settings: ImapSettings, password: String, val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
+    private val port = settings.imapPort
+    private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
+    /** The connections Mail has made through it. */
+    @Volatile var accepted = 0
+
+    init {
+        Thread {
+            while (!listening.isClosed) {
+                val mail = runCatching { listening.accept() }.getOrNull() ?: break
+                accepted++
+                val server = java.net.Socket("127.0.0.1", port)
+                pass(mail.getInputStream(), server.getOutputStream(), toServer)
+                pass(server.getInputStream(), mail.getOutputStream(), toMail)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun pass(from: java.io.InputStream, to: java.io.OutputStream, change: (String) -> String) = Thread {
+        runCatching {
+            val line = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = from.read()
+                if (b < 0) break
+                line.write(b)
+                if (b == '\n'.code) {
+                    to.write(change(line.toString(Charsets.ISO_8859_1)).toByteArray(Charsets.ISO_8859_1))
+                    to.flush()
+                    line.reset()
+                }
+            }
+        }
+        runCatching { to.close() }
+    }.apply { isDaemon = true }.start()
+
+    fun close() {
+        connection.close()
+        listening.close()
     }
 }

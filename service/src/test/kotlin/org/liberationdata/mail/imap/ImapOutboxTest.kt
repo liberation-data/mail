@@ -1018,6 +1018,24 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `what an account whose own domain has no form in DNS sent is found where the server can't search outside ASCII, and filed once (#604)`() {
+        folder("Sent")
+        val (port, _) = smtpServer(afterData = "250 ok", utf8 = true)
+        var refused = 0
+        // Asked in a charset it doesn't know, the server says no.
+        val between = Between(settings.copy(smtpPort = port), password, toServer = { l -> if (" CHARSET " in l) l.replace(Regex("CHARSET \\S+"), "CHARSET NONE").also { refused++ } else l })
+        val own = Ids.account("ada@straße.example", "imap")
+        val out = ImapOutbox(between.connection, store, own, log = {}, sentChecks = listOf(Duration.ofMillis(50)))
+        val id = out.send(own, hello())
+        assertEquals(id, out.findSent(own, "send-id-0123456789"))
+        // Its copy there already, as where the server files one itself: no second one.
+        assertEquals(id, out.send(own, hello()))
+        assertEquals(1, sent().size)
+        between.close()
+        assertTrue(refused > 0, "no search outside ASCII was refused")
+    }
+
+    @Test
     fun `one address typed in two forms is asked for once, and one turned down is named as typed (#595)`() {
         val (port, _) = smtpServer(afterData = "250 ok")
         outbox(connection(settings.copy(smtpPort = port))).send(acct, hello().copy(to = "info@exämple.org", bcc = "info@xn--exmple-cua.org"))
