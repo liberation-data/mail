@@ -8,18 +8,18 @@
  * are guests that are only the From account's own addresses, and more than the service sends an invitation to (#262).
  * Repeat (#242) says how it repeats from its first day, and Ends when it stops; the words are repeat.ts's.
  * Change… on one sent from Mail opens the same window, filled in as it is now: Send then goes as its next version (#241).
- * For one date of a repeating one (#567) it says which, and leaves out what is the whole event's: All day, Repeat, Guests.
+ * For one date of a repeating one (#567) it says which, and leaves out what is the whole event's: All day and Repeat. Its Guests are that date's (#619).
  * For one and all after it (#618) it says so too, with everything: they are a new invitation.
  */
 import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { AddressField } from './addressField'
-import { entryEnd, notAddressWords, readField } from './addresses'
+import { entryEnd, notAddressWords, readField, sameAddress } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
-import { changeKey, changing, whenOf, zoneSaid } from './invites'
+import { changeKey, changing, sameWords, whenOf, zoneSaid } from './invites'
 import { fieldShown } from './people'
 import { dayFrom, dayWords, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
 import type { RepeatEvery } from './repeat'
@@ -50,6 +50,12 @@ export const fromDateWords = (day: string): string => `${dayWords(dayFrom(day)!)
 export const fromDateAgainWords = (day: string): string => `${dayWords(dayFrom(day)!)} and all dates after it change. Send sends guests what hasn’t gone yet.`
 /** Beside Send, once all of an event is given another time or repeat: its [n] dates changed on their own (#567) go by the new one, if they are still dates of it. */
 export const notKeptWords = (n: number): string => (n === 1 ? '1 date you changed or cancelled on its own won’t be kept.' : `${n} dates you changed or cancelled on their own won’t be kept.`)
+/** After it: [names], the first few of them, invited only to those [n] dates (#619). */
+export const aloneWords = (names: readonly string[], n: number): string => {
+  const said = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names
+  const who = said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]
+  return ` ${who}, invited only to ${n === 1 ? 'that date' : 'those dates'}, will get a cancellation.`
+}
 export const NOTHING_CHANGED = 'Nothing has changed, so there is nothing to send.'
 
 /** The fields as they are set. Dates are `2026-12-22`, times `08:00`, as the browser's date and time fields give them. */
@@ -95,16 +101,6 @@ export function startingForm(now: Date = new Date()): InviteForm {
 export const MAX_GUESTS = 100
 export const NO_GUESTS = 'Add someone to invite.'
 export const tooManyWords = (guests: number): string => `Mail sends an invitation to ${MAX_GUESTS} guests at most. Take out ${guests - MAX_GUESTS}.`
-
-/** An address to compare, as the service compares them (Invites.normal), which also takes a domain written with its letters and as DNS has it for one: lower case; at Gmail, dots and a +tag before the @ ignored. */
-export function sameAddress(email: string): string {
-  const e = email.trim().toLowerCase()
-  const at = e.lastIndexOf('@')
-  const local = at < 0 ? e : e.slice(0, at)
-  const domain = at < 0 ? e : e.slice(at + 1)
-  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return e
-  return `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com`
-}
 
 /** Who an invitation goes to, as the service plans it (Organised.plan): Guests' addresses, [own] (the From account's) left out. */
 export function invitedOf(guests: string, own: readonly string[]): readonly string[] {
@@ -213,8 +209,11 @@ export function formOf(event: NewEvent, guests: string): InviteForm {
 
 /** Whether two say the same meeting to the same guests: then there is nothing to send, or nothing was changed. */
 const sameMeeting = (a: NewEvent, aGuests: string, b: NewEvent, bGuests: string): boolean => {
-  const words = (e: NewEvent, guests: string) => JSON.stringify([whenOf(e), e.summary, e.location ?? '', e.note ?? '', readField(guests).emails.map(sameAddress).sort()])
-  return words(a, aGuests) === words(b, bGuests)
+  return sameWords(a, b) && samePeople(aGuests, bGuests)
+}
+const samePeople = (a: string, b: string): boolean => {
+  const people = (guests: string) => JSON.stringify(readField(guests).emails.map(sameAddress).sort())
+  return people(a) === people(b)
 }
 
 export function NewInvitation() {
@@ -241,6 +240,8 @@ export function NewInvitation() {
   // Who isn't a guest (#262): the From account's own address and its aliases, as the service leaves out; with no account to go from
   // (the made-up mail), the addresses Mail calls "me".
   const own = fromNow ? [fromNow, ...(accounts?.accounts.find(a => a.email === fromNow)?.aliases ?? [])] : [...ownAddresses()]
+  // One date's guests left as they are go as they are, one the account's own address by now among them.
+  const problemsOf = (f: InviteForm) => formProblems(f, day && change && samePeople(f.guests, change.guests) ? [] : own)
   const [shown, setShown] = useState<ReturnType<typeof formProblems>>({})
   // Errors are said once Send is pressed, and lifted as each is put right (HIG §6, Text input).
   const [pressed, setPressed] = useState(false)
@@ -252,7 +253,7 @@ export function NewInvitation() {
   const [notAddresses, setNotAddresses] = useState<{ readonly bad: readonly string[]; readonly told: number }>({ bad: [], told: 0 })
   useEffect(() => {
     if (!pressed) return
-    const { guests, ...rest } = formProblems(form, own)
+    const { guests, ...rest } = problemsOf(form)
     const bad = readField(form.guests).bad
     const still = notAddresses.bad.filter(entry => bad.includes(entry))
     // Lifted for good, as Compose's: one changed, then typed back, isn't said again until Send is pressed.
@@ -327,12 +328,13 @@ export function NewInvitation() {
   const first = dayFrom(form.date)
   // Of a date and all after it, another end alone keeps them (Organised.split).
   const timed = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
-  const notKept = change?.own && timed(eventOf(form, zone)) !== timed(change.event) ? notKeptWords(change.own) : null
+  // Those typed in Guests get the whole instead.
+  const alone = change?.alone?.filter(g => !readField(form.guests).emails.some(e => sameAddress(e) === sameAddress(g.email))) ?? []
+  const notKept = change?.own && timed(eventOf(form, zone)) !== timed(change.event) ? notKeptWords(change.own) + (alone.length ? aloneWords(alone.map(g => g.name ?? g.email), change.own) : '') : null
   const send = () => {
     if (waiting) return
     setPressed(true)
-    // One date's guests are the whole event's, not set here: nothing of them is wrong here either.
-    const problems = formProblems(form, day ? [] : own)
+    const problems = problemsOf(form)
     setShown(problems)
     const { emails, bad } = readField(form.guests)
     if (bad.length) setNotAddresses(was => ({ bad, told: was.told + 1 }))
@@ -425,7 +427,7 @@ export function NewInvitation() {
           )}
         </div>}
         <TextField label="Where" value={form.location} onChange={e => set('location', e.target.value)} placeholder="A place, or a meeting link" />
-        {!day && <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />}
+        <AddressField ref={guestsField} label="Guests" value={form.guests} onChange={v => set('guests', v)} placeholder="name@example.com" error={shown.guests} />
         <div className="desk-field invite-note">
           <label htmlFor={noteId} className="desk-label">Note</label>
           <textarea id={noteId} className="desk-input" rows={4} value={form.note} onChange={e => set('note', e.target.value)} />

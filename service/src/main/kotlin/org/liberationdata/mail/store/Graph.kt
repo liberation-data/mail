@@ -961,6 +961,9 @@ data class OrganisedEventNode(
     val goesOnIn: String? = null,
     /** The day after the last date left before a new invitation that was to go on from this one (#618), the earliest there was, whatever this one was changed to since, and whether or not Mail knows that it went; null: none. */
     val splitFrom: String? = null,
+    /** The mail its last version was, when that was about one date alone, and those that go after it, not gone yet, to guests of single dates (#619), as JSON ([org.liberationdata.mail.invites.DateMail]); null for none. */
+    val dateMail: String? = null,
+    val dateMails: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {

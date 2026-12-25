@@ -9,6 +9,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
+import { sameAddress } from './addresses'
 import { dayFrom, dayWords, repeatWords } from './repeat'
 import type { Repeat } from './repeat'
 import { addressText, suggested } from './people'
@@ -104,6 +105,8 @@ export interface Invite {
   readonly goesOnIn?: string | null
   /** The day it ends before, when the new invitation from then on, which its guests were told of, hasn't gone. */
   readonly goesOnUnsent?: string | null
+  /** On the copy of one date's own change: the guests of the whole event, which that date's may not be (#619). */
+  readonly seriesGuests?: readonly InviteParty[] | null
 }
 
 /** A date of a repeating event sent from Mail (#567): its `day` in the series, when it is now, and `event`, as it was changed on its own, or `cancelled`. */
@@ -118,6 +121,8 @@ export interface SeriesDate {
   readonly times?: number
   /** None before it is still on: from it on is all of them (#618). */
   readonly first?: boolean
+  /** Who is invited to it, when that isn't just the series' guests (#619). */
+  readonly guests?: readonly InviteParty[]
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -396,6 +401,8 @@ export interface ChangeStart {
   readonly unsure: boolean
   /** All of a repeating one, or a date and all after it (#618): how many of those dates were changed or cancelled on their own (#567), which another time undoes. */
   readonly own?: number
+  /** Those invited to one of those dates and not the whole (#619): not kept with it, it is cancelled for them. */
+  readonly alone?: readonly InviteParty[]
 }
 /** What a Change window is known by: its event, and the day when it is for one date alone (#567), `+` after it with all after it (#618). */
 export const changeKey = ({ event, date, after }: EventVersion): string => (date ? `${date}${after ? '+' : ''}/${event}` : event)
@@ -411,7 +418,12 @@ export const setChangeOpener = (open: (key: string) => void) => {
 /** Whether [invite], a copy in Sent, can be changed or cancelled: the newest of an event sent from Mail, still on. */
 export const changeable = (invite: Invite): boolean => Boolean(invite.organised && invite.planned && typeof invite.sequence === 'number' && !invite.cancelled)
 
-const guestsText = (guests: readonly GuestAnswer[]) => guests.map(g => addressText(suggested(g.name, g.email))).join(', ')
+/** Who is invited to all of [invite], on the copy of one date's change too (#619). */
+const seriesGuests = (invite: Invite): readonly InviteParty[] => invite.seriesGuests ?? invite.guestAnswers ?? []
+/** Who is invited to its date on [day] (#619). */
+const dayGuests = (invite: Invite, day: string): readonly InviteParty[] => invite.dates?.find(d => d.day === day)?.guests ?? seriesGuests(invite)
+
+const guestsText = (guests: readonly InviteParty[]) => guests.map(g => addressText(suggested(g.name, g.email))).join(', ')
 
 /** The dates of [invite] that can be changed or cancelled on their own (#567): none for a single meeting. */
 export const datesOf = (invite: Invite): readonly SeriesDate[] => (changeable(invite) ? (invite.dates ?? []).filter(d => !d.cancelled) : [])
@@ -421,7 +433,15 @@ export function dateSaid(invite: Invite, d: SeriesDate, timeZone?: string): stri
   const day = dayWords(dayFrom(d.day)!)
   if (d.cancelled) return `${day}: cancelled`
   if (!d.event) return day
+  // Only its guests are others (#619).
+  if (d.guests && invite.planned && sameWords(dateEvent(invite.planned, d.day), d.event)) return `${day}: other guests`
   return invite.planned && whenOf(dateEvent(invite.planned, d.day)) === whenOf(d.event) ? `${day}: changed` : `${day}: now ${inviteWhen({ allDay: d.start.length === 10, start: d.start, end: d.end, startLocal: null, endLocal: null, zone: null }, timeZone).here}`
+}
+
+/** Whether two say the same meeting, its guests aside. */
+export const sameWords = (a: NewEvent, b: NewEvent): boolean => {
+  const words = (e: NewEvent) => JSON.stringify([whenOf(e), e.summary, e.location ?? '', e.note ?? ''])
+  return words(a) === words(b)
 }
 
 /** When [e] is and how it repeats, to compare. */
@@ -465,9 +485,14 @@ export function changeInvite(invite: Invite, day?: string, after = false) {
   // From the first still on is all of it.
   if (after && invite.dates?.find(d => d.day === day)?.first) return changeInvite(invite)
   const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }
-  const own = (invite.dates ?? []).filter(d => (d.event || d.cancelled) && (!day || d.day >= day)).length
+  const changed = (invite.dates ?? []).filter(d => (d.event || d.cancelled) && (!day || d.day >= day))
+  const own = changed.length
+  const series = seriesGuests(invite)
+  const alone = [...new Map(changed.flatMap(d => d.guests ?? []).filter(g => !series.some(s => sameAddress(s.email) === sameAddress(g.email))).map(g => [sameAddress(g.email), g])).values()]
   const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
-  changing.set(changeKey(version), { version, event, guests: guestsText(invite.guestAnswers ?? []), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own ? { own } : {}) })
+  // Of one date alone, or a series cut to its last, those invited to that date (#619).
+  const guests = day && !event.repeat ? dayGuests(invite, day) : series
+  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own ? { own, ...(alone.length ? { alone } : {}) } : {}) })
   openChange(changeKey(version))
 }
 
@@ -490,7 +515,8 @@ export function notToldWords(invite: Invite, after = false, what: 'cancel' | 'ch
 /** Cancel event: its cancellation, or that of the one date of it on [day] (#567), and with [after] all after it (#617), goes into the Outbox, a send of its own, and waits there for Undo. */
 export function cancelEvent(invite: Invite, day?: string, after = false, box: Outbox = outbox, sendId: string = newSendId()) {
   if (!changeable(invite) || pendingChange(box.items, invite.organised!)) return
-  const guests = (invite.guestAnswers ?? []).filter(g => !g.misread)
+  const misread = new Set((invite.guestAnswers ?? []).filter(g => g.misread).map(g => g.email))
+  const guests = (day && !after ? dayGuests(invite, day) : seriesGuests(invite)).filter(g => !misread.has(g.email))
   box.add({
     message: { to: guestsText(guests), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
     route: '',

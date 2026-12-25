@@ -140,3 +140,13 @@ export const recipients = (to: string, cc: string, bcc = ''): readonly string[] 
  */
 export const noOneWords = (shown: { readonly bcc: boolean }): string =>
   `Add someone to send this to, in ${shown.bcc ? 'To, Cc or Bcc' : 'To or Cc'}.`
+
+/** An address to compare, as the service compares them (Invites.normal), which also takes a domain written with its letters and as DNS has it for one: lower case; at Gmail, dots and a +tag before the @ ignored. */
+export function sameAddress(email: string): string {
+  const e = email.trim().toLowerCase()
+  const at = e.lastIndexOf('@')
+  const local = at < 0 ? e : e.slice(0, at)
+  const domain = at < 0 ? e : e.slice(at + 1)
+  if (domain !== 'gmail.com' && domain !== 'googlemail.com') return e
+  return `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com`
+}

@@ -1375,17 +1375,18 @@ class ApiServer(
             inviting?.let { plan ->
                 val kept = runCatching { invites.organised.keep(plan) }
                     .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(plan.event)
-                // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
-                invites.organised.owed(kept, asked)?.let { owed ->
+                // Those a change took off it, and guests of single dates (#619): told once the others have it. Not told, they are kept, and Send again tells them.
+                for (owed in invites.organised.owed(kept, asked)) {
                     try {
-                        outbox.deliver(account, owed)
+                        outbox.deliver(account, owed.send)
                     } catch (e: Exception) {
                         // The keyring locked by now too: held as not sent yet, it would say the change hadn't gone.
                         log("A change of an invitation went; those taken off it couldn't be told (${e.javaClass.simpleName})")
-                        return send(502, mapOf("error" to "The change was sent, but Mail couldn't tell those you took off the invitation. Send again tells them, and sends nothing twice to the others.", "uncertain" to true) +
+                        val what = owed.mail?.let { d -> "write to ${d.guests.joinToString(", ") { it.name ?: it.email }} about their date" } ?: "tell those you took off the invitation"
+                        return send(502, mapOf("error" to "The change was sent, but Mail couldn't $what. Send again ${if (owed.mail == null) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
                             if (e is SendUncertainException && e.looked) mapOf("looked" to true) else emptyMap())
                     }
-                    runCatching { invites.organised.told(kept) }
+                    runCatching { invites.organised.told(kept, owed) }
                 }
                 return send(200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }

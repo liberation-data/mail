@@ -53,7 +53,7 @@ data class Planned(
         return copy(startDate = startDate?.plusDays(by), endDate = endDate?.plusDays(by), start = start?.plusDays(by), end = end?.plusDays(by), repeat = null, changed = emptyList(), without = emptyList())
     }
 
-    /** The date on [day] as [e] sets it instead: its guests are the series' own. */
+    /** The date on [day] as [e] sets it instead, its guests the series' own until others are set (#619). */
     fun on(day: LocalDate, e: NewEvent): Planned {
         val from = LocalDate.parse(e.date)
         val to = e.endDate?.let(LocalDate::parse) ?: from
@@ -161,7 +161,7 @@ object InviteRequest {
             addAll(Zones.vtimezone(p.zone, times.min().atZone(p.zone).toInstant(), maxOf(times.max().year, p.repeat?.lastYear(p.first) ?: 0)))
         }
         addAll(event(p, now, cancel, utc))
-        for (d in p.changed) addAll(event(d.copy(sequence = maxOf(d.sequence, p.sequence), guests = p.guests), now, cancel, utc))
+        for (d in p.changed) addAll(event(d.copy(sequence = maxOf(d.sequence, p.sequence)), now, cancel, utc))
         add("END:VCALENDAR")
     }
 
@@ -237,13 +237,15 @@ object InviteRequest {
         /** One date of a repeating event (#567). */
         DATE_CHANGED("Updated invitation", "has changed one date of"),
         DATE_CANCELLED("Cancelled", "has cancelled one date of"),
+        /** To those of its guests taken off one date (#619): it goes on without them. */
+        DATE_REMOVED("Cancelled", "has taken you off the guest list for one date of"),
         /** A repeating one cancelled from a date on (#617): sent as a change, the dates before it staying. */
         ENDED("Cancelled from", "has cancelled, from"),
         /** A repeating one ended before a date, a new invitation going on from there (#618). */
         SPLIT("Changed from", "has changed, from"),
         ;
 
-        val cancels: Boolean get() = this == CANCELLED || this == REMOVED || this == DATE_CANCELLED
+        val cancels: Boolean get() = this == CANCELLED || this == REMOVED || this == DATE_CANCELLED || this == DATE_REMOVED
     }
 
     /** What a new invitation that goes on from a repeating one, [was], ended before [day], says of that (#618): first in its description. */
@@ -272,7 +274,7 @@ object InviteRequest {
             val own = p.changed.map { it.replaces!!.first to if (it.time == it.replaces.time) "changed" else "now ${whenWords(it)}" } + p.without.map { it to "cancelled" }
             if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
         }
-        if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
+        if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED || kind == Kind.DATE_REMOVED) add("The other dates stay as they are.")
         if (p.gone.isNotEmpty()) add("${if (p.splitAt != null) "No longer in this series" else if (kind == Kind.ENDED) "Cancelled too" else "Cancelled"}:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
         if (kind == Kind.ENDED || kind == Kind.SPLIT) add("The dates before that stay as they are.")
         p.splitAt?.let { add("Those invited to the dates from ${DAY.format(it)} on get a new invitation.") }
