@@ -952,7 +952,7 @@ data class OrganisedEventNode(
     val oneDate: String? = null,
     /** The day its last version cancelled a repeating one from, that date and all after it (#617), when that is all it said; else null. */
     val endedFrom: String? = null,
-    /** Of the dates gone with [endedFrom], those that had been moved to before that day, as JSON as [dates] is; null for none. */
+    /** Of the dates its last version cancelled so, whether or not that is all it said, those that had been moved to before that day, as JSON as [dates] is; null for none. */
     val endedMoved: String? = null,
 ) {
     companion object {

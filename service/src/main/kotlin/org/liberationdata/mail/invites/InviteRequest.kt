@@ -259,7 +259,7 @@ object InviteRequest {
             if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
         }
         if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
-        if (p.gone.isNotEmpty()) add("Cancelled too:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
+        if (p.gone.isNotEmpty()) add("${if (kind == Kind.ENDED) "Cancelled too" else "Cancelled"}:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
         if (kind == Kind.ENDED) add("The dates before that stay as they are.")
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
         if (kind.cancels) return@buildList

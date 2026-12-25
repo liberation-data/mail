@@ -295,7 +295,7 @@ class Organised(
         // By the day it was moved to, a guest would take such a one to stay.
         val moved = own.filter { d -> LocalDate.parse(d.day) >= day && d.event != null && LocalDate.parse(d.event.date) < day }
         // Those who had another version may have other words or another place than this: said as all of it.
-        return fresh(asked, ended, if (unsure(kept)) next else next.copy(endedFrom = day.toString(), endedMoved = moved.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString)), kept, tries, said)
+        return fresh(asked, ended, next.copy(endedFrom = day.toString().takeIf { !unsure(kept) }, endedMoved = moved.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString)), kept, tries, said)
     }
 
     /** The day of [whole] that [version] names, refused when it has no such date. */
