@@ -224,7 +224,7 @@ describe('New Invitation, in its window', () => {
     shown.unmount()
   })
 
-  it('all of a repeating one given another time (#567): what becomes of its own dates is said before Send', () => {
+  it('all of a repeating one given another time (#567): what becomes of its own dates is said before Send', async () => {
     const dates = [{ day: '2027-01-05', date: 'x', start: 'x', end: 'x', event: sentInvite.planned }, { day: '2027-01-12', date: 'x', start: 'x', end: 'x', cancelled: true }]
     act(() => changeInvite({ ...sentInvite, planned: { ...sentInvite.planned!, repeat: { every: 'weekly' } }, dates } as Invite))
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
@@ -233,6 +233,12 @@ describe('New Invitation, in its window', () => {
     expect(within(form()).queryByText(words)).toBeNull()
     type(form(), 'Start', '10:00')
     expect(within(form()).getByText(words)).toBeTruthy()
+    // Another end, or one meeting now: they may be no dates of it, nor have others to be like.
+    for (const [label, option] of [['Ends', 'After a number of times'], ['Repeat', 'Doesn’t repeat']] as const) {
+      await choose(form(), label, option)
+      expect(within(form()).getByText('2 dates you changed or cancelled on their own aren’t kept.')).toBeTruthy()
+    }
+    expect(within(form()).queryByText(words)).toBeNull()
   })
 
   it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {
