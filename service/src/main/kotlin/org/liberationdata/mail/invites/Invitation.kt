@@ -189,13 +189,15 @@ data class Invitation(
 
         /**
          * The IANA zone a TZID names: itself (Google's, Apple's), the end of a Mozilla-style path, or its VTIMEZONE's
-         * X-LIC-LOCATION. Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
+         * X-LIC-LOCATION. One with no slash in it (CET, EST5EDT) only where there is no VTIMEZONE to say its rules (#586).
+         * Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
          */
         internal fun zoneOf(tzid: String, vtimezone: Component?): ZoneId? {
             fun iana(s: String): ZoneId? = s.trim().takeIf { it.length <= MOST_ZONE_NAME && ('/' in it || it == "UTC" || it == "GMT") }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
             iana(tzid)?.let { return it }
             Regex("([A-Za-z_]+/[A-Za-z0-9_+\\-]+(?:/[A-Za-z0-9_+\\-]+)?)$").find(tzid)?.groupValues?.get(1)?.let(::iana)?.let { return it }
-            return vtimezone?.first("X-LIC-LOCATION")?.value?.let(::iana)
+            if (vtimezone == null) return tzid.takeIf { it in ZoneId.getAvailableZoneIds() }?.let(ZoneId::of)
+            return vtimezone.first("X-LIC-LOCATION")?.value?.let(::iana)
         }
 
         /**

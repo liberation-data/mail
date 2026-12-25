@@ -602,6 +602,20 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `an answer for one date of an event in a zone whose name has no slash, the zone's rules left out, or no zone named (#586)`() {
+        val sendId = "slashless-date-1"
+        assertEquals(200, invite(sendId, event = weekly.replace("Australia/Sydney", "CET")).first)
+        val uid = "$sendId@example.org"
+        val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+        val bo = "bo@example.net"
+        message("r1", 2_000_000_100_000, bo, dated(uid, bo, "DECLINED", "RECURRENCE-ID;TZID=CET:20270105T080000"))
+        message("r2", 2_000_000_200_000, bo, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270112T080000"))
+        message("r3", 2_000_000_300_000, bo, dated(uid, bo, "ACCEPTED", "RECURRENCE-ID:20270119T070000Z"))
+        waitFor { dates(copy).last().any { it.second == "accepted" } }
+        assertEquals(listOf("2027-01-05T07:00:00Z" to "declined", "2027-01-12T07:00:00Z" to "tentative", "2027-01-19T07:00:00Z" to "accepted"), dates(copy).last())
+    }
+
+    @Test
     fun `an answer for one date of a repeating event counts for that date only, until all of it is answered (#242)`() {
         val sendId = "dates-00000000-1"
         assertEquals(200, invite(sendId, event = weekly).first)
