@@ -383,6 +383,24 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere and changed there is found by the Message-ID it was read with, ending in any letter (#605)`() {
+        for (theirId in listOf("phone@exämple", "phone@voilà")) {
+            // As Mail reads it, a character for each byte: the last of à is a no-break space.
+            val read = String(theirId.toByteArray(), Charsets.ISO_8859_1)
+            // The test server reads it as UTF-8, so that its search matches it as it is.
+            val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", "true") })
+            val m = MimeMessage(utf8, "From: $email\r\nTo: tess@example.com\r\nSubject: Edited on the phone\r\nMessage-ID: <$theirId>\r\n\r\nHi\r\n".byteInputStream())
+            folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+            sync()
+            val latest = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+            assertEquals(read, latest.messageId)
+            assertEquals(DraftUploader.Opened(false, true, latest.id), uploader().asOpened(id, Ids.message(acct, "gone"), read), theirId)
+            expunge(drafts().single().uid)
+            sync()
+        }
+    }
+
+    @Test
     fun `an open draft whose copy went elsewhere is kept, and uploaded again only once it changes`() {
         save(1, open = true)
         val up = uploader()

@@ -889,6 +889,22 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `Undo of a move whose answer was lost finds a message whose Message-ID is outside ASCII (#604)`() {
+        folder("Archive")
+        // Read by the test server as UTF-8, so that its search matches the ID as it is, not a character for each byte.
+        val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", "true") })
+        fun mail() = MimeMessage(utf8, "From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Lunch\r\nMessage-ID: <lunch@exämple.org>\r\n\r\nHi\r\n".byteInputStream())
+        val uid = append("INBOX", mail())
+        sync()
+        val did = lost("Lunch")
+        expunge("INBOX", uid)
+        append("Archive", mail())
+        changes().undo(did)
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
     fun `Undo of a move whose answer was lost puts back those it finds, says one is missing, and the next sync agrees`() {
         folder("Archive")
         val uids = listOf("Lunch", "Dinner", "Supper").map { append("INBOX", message(it)) }
