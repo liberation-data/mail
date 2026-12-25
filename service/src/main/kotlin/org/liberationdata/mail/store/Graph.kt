@@ -959,7 +959,7 @@ data class OrganisedEventNode(
     /** The event this one goes on from, and the one that goes on from it (#618), as JSON ([org.liberationdata.mail.invites.LinkedEvent]); null for none. */
     val goesOnFrom: String? = null,
     val goesOnIn: String? = null,
-    /** The earliest day a new invitation was ever to go on from (#618), whatever this one was changed to since, and whether or not Mail knows that it went; null: none. */
+    /** The day after the last date left before a new invitation that was to go on from this one (#618), the earliest there was, whatever this one was changed to since, and whether or not Mail knows that it went; null: none. */
     val splitFrom: String? = null,
 ) {
     companion object {

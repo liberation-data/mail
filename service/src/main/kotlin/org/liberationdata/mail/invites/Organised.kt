@@ -384,7 +384,8 @@ class Organised(
             // Where it went on once, before it was given dates past that again, is no longer where it goes on.
             goesOnIn = next.goesOnIn.takeIf { !split || (linkedDay(it) ?: "") > day.toString() },
             splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), own - dates.toSet())) else null,
-            splitFrom = if (split) listOfNotNull(next.splitFrom, day.toString()).min() else next.splitFrom,
+            // From the last one left, not from [day]: the copy of a date it had on another weekday before may name a day between the two.
+            splitFrom = if (split) listOfNotNull(next.splitFrom, left.last().plusDays(1).toString()).min() else next.splitFrom,
         )
         return fresh(asked, ended, ends, kept, tries, said)
     }

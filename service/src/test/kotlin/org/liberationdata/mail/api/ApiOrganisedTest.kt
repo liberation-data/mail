@@ -902,6 +902,23 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a repeating event moved to a later weekday, then changed from a date on - the copy of a single date it had before isn't called cancelled (#618)`() {
+        val sendId = "splitmoved-000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, changeDate("splitmoved-000-2", eventId, 0, "2027-01-12", moved.replace("2027-01-06", "2027-01-13")).first)
+        val before = sentCopy("s1", 1)
+        assertEquals(200, changeDate("splitmoved-000-3", eventId, 1, "2027-01-19", moved.replace("2027-01-06", "2027-01-21")).first)
+        val after = sentCopy("s2", 2)
+        assertEquals(200, change("splitmoved-000-4", eventId, 2, "Sushila Rao <sushila.rao@example.com>, bo@example.net", weeklyFrom("2026-12-23")).first)
+        // That week's is on the 20th now, the first of the new invitation's.
+        assertEquals(200, changeFrom("splitmoved-000-5", eventId, 3, "2027-01-20", weeklyFrom("2027-01-20")).first)
+        assertEquals(listOf<Any?>(false, false), listOf(before, after).map { banner(it)!!["cancelled"] })
+        assertEquals(200, cancel("splitmoved-000-6", eventId, 4).first)
+        assertEquals(listOf<Any?>(true, false), listOf(before, after).map { banner(it)!!["cancelled"] })
+    }
+
+    @Test
     fun `changed from a date on, then the first half changed again or cancelled - the copy of a date the new invitation may have still isn't called cancelled (#618)`() {
         for ((n, sentBoth) in listOf(true, false).withIndex()) {
             val sendId = "splitgone-0000-$n-1"
