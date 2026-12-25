@@ -86,8 +86,17 @@ class InvitationTest {
     @Test
     fun `an event in a year the page can't show is not an invitation`() {
         fun at(times: String) = read("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:year@example.com\r\n$times\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
-        assertNotNull(at("DTSTART:99981231T230000Z"))
         for (times in listOf(
+            "DTSTART:99981231T230000Z",
+            "DTSTART:00010101T000000Z",
+            "DTSTART;VALUE=DATE:99981230",
+            "DTSTART;VALUE=DATE:00010101",
+        )) assertNotNull(at(times), times)
+        for (times in listOf(
+            "DTSTART:99990101T000000Z",
+            "DTSTART:99981231T230000Z\r\nDURATION:PT1H",
+            "DTSTART;VALUE=DATE:99981231",
+            "DTSTART:00001231T235959Z",
             "DTSTART:+100001231T000000Z",
             "DTSTART:-00011231T000000Z",
             "DTSTART:20260715T140000Z\r\nDURATION:P9999999D",
