@@ -208,6 +208,18 @@ class SignOutCopiesTest {
     }
 
     @Test
+    fun `signed in to again, then signed out of, while a message is still being sent - its copy is made once, by the new work (#574)`() = whileSending { release, sending ->
+        signIn()
+        val leaving = CompletableFuture.supplyAsync { ask("DELETE", mine).first }
+        Thread.sleep(500)
+        assertTrue(!leaving.isDone)
+        release.countDown()
+        assertEquals(200, leaving.get(40, TimeUnit.SECONDS))
+        sending.get(20, TimeUnit.SECONDS)
+        assertEquals(listOf("Lunch"), sent())
+    }
+
+    @Test
     fun `only the Mail app may ask, and of an account there is`() {
         unfiled("sign-out-copy-00000001")
         assertEquals(403, ask("POST", "$mine/copies", secret = "x".repeat(64)).first)

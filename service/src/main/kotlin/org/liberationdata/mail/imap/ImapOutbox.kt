@@ -371,6 +371,8 @@ class ImapOutbox(
      */
     fun finish(millis: Long, signedOut: Boolean = false) {
         val until = System.nanoTime() + millis * 1_000_000
+        // One sent by the run before a sign-in again can't make its copy, its connection ended: made here once it has gone.
+        if (signedOut && outcomes.handing(account) > 0) fileBefore(millis)
         while ((if (signedOut) busy() else filing()) && System.nanoTime() < until) Thread.sleep(20)
     }
 
