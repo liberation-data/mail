@@ -124,6 +124,26 @@ class AccountsTest {
     }
 
     @Test
+    fun `sender pictures turned off are off though those kept can't be removed`() {
+        fun source(called: String) = object : org.liberationdata.mail.pictures.PictureSource {
+            override val name = called
+            override fun keyOf(sender: MailStore.Sender) = sender.email
+            override fun fetch(key: String): org.liberationdata.mail.pictures.Fetched = error("never fetched")
+        }
+        val accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            pictureDns = { error("never asked") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") }, pictureSources = listOf(source("one"), source("two")),
+        )
+        accounts.setPictureServices(true)
+        store.close()
+        // Each is tried, whatever became of the one before.
+        assertFalse(accounts.setPictureServices(false).asksPictureServices())
+        assertEquals(2, logged.count { "couldn't be removed" in it })
+        assertFalse(accounts.setPictureLookups(false).pictureLookups)
+        assertEquals(5, logged.count { "couldn't be removed" in it })
+    }
+
+    @Test
     fun `a sender-picture lookup that throws, an Error included, is logged and never ends the sync round`() {
         val accounts = Accounts(
             store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,

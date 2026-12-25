@@ -1,5 +1,6 @@
 package org.liberationdata.mail.pictures
 
+import org.liberationdata.mail.accounts.diskFull
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -217,6 +218,39 @@ class SenderPicturesTest {
         serve = { on.set(false); Fetched.Got(mark("example.com")) }
         pictures.refresh(ada)
         assertTrue(store.pictures(ada).isEmpty())
+    }
+
+    @Test
+    fun `what was left as it was being turned off goes at the next round, and one file that can't be deleted keeps none of the others`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        mail(bob, "m1", "a@example.com", pass("example.com"))
+        fun kept() = listOf(ada, bob).onEach { pictures.refresh(it) }.map { files.root.resolve(store.pictures(it).single().file!!) }
+        val first = kept()
+        on.set(false)
+        pictures.refresh(bob)
+        assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() } && first.none(Files::exists))
+        // On again and off, a folder with something in it where a file was: it can't be deleted.
+        for (stuck in 0..1) {
+            on.set(true)
+            val files = kept()
+            Files.delete(files[stuck])
+            Files.createDirectories(files[stuck].resolve("in it"))
+            on.set(false)
+            pictures.forgetAll()
+            assertTrue(!Files.exists(files[1 - stuck]))
+            assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() })
+            files[stuck].toFile().deleteRecursively()
+        }
+        // What came since the last time they went goes at the next round too.
+        on.set(true)
+        val last = kept()
+        on.set(false)
+        // While the store fails they stay, to be tried again.
+        diskFull(dir, true)
+        assertTrue(runCatching { pictures.forgetAll() }.isFailure && runCatching { pictures.refresh(ada) }.isFailure && last.all(Files::exists))
+        diskFull(dir, false)
+        pictures.refresh(ada)
+        assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() } && last.none(Files::exists))
     }
 
     @Test

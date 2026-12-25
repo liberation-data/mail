@@ -1,5 +1,6 @@
 package org.liberationdata.mail.pictures
 
+import org.liberationdata.mail.accounts.diskFull
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
@@ -380,7 +381,14 @@ class WebPicturesTest {
         val kept = store.webPictures(ada).map { it.file!! }
         val told = mutableListOf<String>()
         store.changes.listen { _, ids -> told += ids }
-        web.forgetAll()
+        // A folder with something in it where a file was can't be deleted: the others go all the same.
+        dir.resolve(kept[1]).let { Files.delete(it); Files.createDirectories(it.resolve("in it")) }
+        on.set(false)
+        // While the store fails they stay, to be tried again at the next round.
+        diskFull(dir, true)
+        assertTrue(runCatching { web.forgetAll() }.isFailure && files.file(kept[0]) != null && told.isEmpty())
+        diskFull(dir, false)
+        web.refresh(ada)
         assertTrue(kept.all { files.file(it) == null })
         assertEquals((1..3).map { Ids.thread(ada, "tm$it") }.toSet(), told.toSet())
     }
