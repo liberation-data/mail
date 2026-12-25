@@ -23,6 +23,7 @@ import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.NotSentException
@@ -233,6 +234,24 @@ class ImapOutboxTest {
         val got = received()[n]
         assertEquals("<lunch@example.com>", got.getHeader("In-Reply-To").single())
         assertEquals("<plans@example.com> <lunch@example.com>", got.getHeader("References").single().replace(Regex("\\s+"), " "))
+    }
+
+    @Test
+    fun `a reply to a message whose Message-ID is outside ASCII names it as it is (#604)`() {
+        folder("Sent")
+        for (theirId in listOf("plan@exämple.org", "voilà@example.org")) {
+            folder("INBOX").appendMessage(MimeMessage(Session.getInstance(Properties()), ("From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Plan $theirId\r\nMessage-ID: <$theirId>\r\n" +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream()), Flags(), java.util.Date())
+        }
+        ImapSync(connection(), store, email, log = {}).run()
+        for (m in store.messages(store.held(acct).map { it.id })) {
+            val sendId = "send-id-" + m.id.hashCode().toUInt().toString().padStart(10, '0')
+            outbox().send(acct, reply(m.id, sendId))
+            val went = java.io.ByteArrayOutputStream().also(received().last()::writeTo).toString(Charsets.UTF_8)
+            for (h in listOf("In-Reply-To", "References")) assertContains(went, "$h: <${m.subject!!.substringAfter("Plan ")}>\r\n")
+        }
+        ImapSync(connection(), store, email, log = {}).run()
+        assertEquals(2, store.threads(acct, Place.INBOX, 10, null).size, "each in its conversation")
     }
 
     @Test
@@ -999,6 +1018,24 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `what an account whose own domain has no form in DNS sent is found where the server can't search outside ASCII, and filed once (#604)`() {
+        folder("Sent")
+        val (port, _) = smtpServer(afterData = "250 ok", utf8 = true)
+        var refused = 0
+        // Asked in a charset it doesn't know, the server says no.
+        val between = Between(settings.copy(smtpPort = port), password, toServer = { l -> if (" CHARSET " in l) l.replace(Regex("CHARSET \\S+"), "CHARSET NONE").also { refused++ } else l })
+        val own = Ids.account("ada@straße.example", "imap")
+        val out = ImapOutbox(between.connection, store, own, log = {}, sentChecks = listOf(Duration.ofMillis(50)))
+        val id = out.send(own, hello())
+        assertEquals(id, out.findSent(own, "send-id-0123456789"))
+        // Its copy there already, as where the server files one itself: no second one.
+        assertEquals(id, out.send(own, hello()))
+        assertEquals(1, sent().size)
+        between.close()
+        assertTrue(refused > 0, "no search outside ASCII was refused")
+    }
+
+    @Test
     fun `one address typed in two forms is asked for once, and one turned down is named as typed (#595)`() {
         val (port, _) = smtpServer(afterData = "250 ok")
         outbox(connection(settings.copy(smtpPort = port))).send(acct, hello().copy(to = "info@exämple.org", bcc = "info@xn--exmple-cua.org"))
@@ -1010,8 +1047,8 @@ class ImapOutboxTest {
 
     @Test
     fun `a header's UTF-8 is read as that, and any other as it was (#595)`() {
-        for (s in listOf("Tess <tess@example.com>", "田中@example.net", "zoë@exämple.org")) assertEquals(s, ImapSync.utf8(String(s.toByteArray(), Charsets.ISO_8859_1)))
-        for (s in listOf("Zoë", "田中@example.net")) assertEquals(s, ImapSync.utf8(s))
+        for (s in listOf("Tess <tess@example.com>", "田中@example.net", "zoë@exämple.org")) assertEquals(s, Headers.utf8(String(s.toByteArray(), Charsets.ISO_8859_1)))
+        for (s in listOf("Zoë", "田中@example.net")) assertEquals(s, Headers.utf8(s))
     }
 
     @Test

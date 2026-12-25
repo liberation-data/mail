@@ -9,9 +9,13 @@ import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.StoreClosedException
 import jakarta.mail.UIDFolder
+import jakarta.mail.search.HeaderTerm
+import jakarta.mail.search.OrTerm
+import jakarta.mail.search.SearchTerm
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
@@ -24,7 +28,6 @@ import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.deleteMessages
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
-import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.concurrent.withLock
 
@@ -268,7 +271,7 @@ class ImapSync(
                 val flags = m.flags
                 if (flags.contains(Flags.Flag.DELETED)) return@mapNotNull null
                 val id = ImapFolders.providerId(role, uidValidity, uid)
-                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it).let { v -> if (h in IDS) v else utf8(v) } } }.toMap()
+                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it).let { v -> if (h in IDS) v else Headers.utf8(v) } } }.toMap()
                 GmailMessage(
                     id = id,
                     threadId = id,
@@ -283,12 +286,13 @@ class ImapSync(
         }
 
         /**
-         * A header as Angus reads it, a character for each byte, with its UTF-8 read where it is that (RFC 6532: an address
-         * with letters outside ASCII, #595); any other as it is.
+         * A search for mail with [messageId], from the server or the store: as it is and, outside ASCII, also a character for
+         * each byte: Angus compares with that itself where the server turns down such a search.
          */
-        fun utf8(value: String): String {
-            if (value.all { it.code < 128 } || value.any { it.code > 255 }) return value
-            return runCatching { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(value.toByteArray(Charsets.ISO_8859_1))).toString() }.getOrDefault(value)
+        fun byMessageId(messageId: String): SearchTerm {
+            val bare = Headers.utf8(messageId).trim().removePrefix("<").removeSuffix(">").trim()
+            val read = String(bare.toByteArray(), Charsets.ISO_8859_1)
+            return HeaderTerm("Message-ID", bare).let { if (read == bare) it else OrTerm(it, HeaderTerm("Message-ID", read)) }
         }
 
         /** A folded header on one line. */

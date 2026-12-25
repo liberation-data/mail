@@ -413,6 +413,20 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `a move finds the new UID by a Message-ID with letters outside ASCII too (#604)`() {
+        folder("Archive")
+        append("INBOX", message("Bill", id = String("bill@exämple.org".toByteArray(), Charsets.ISO_8859_1)))
+        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
+        sync()
+        val t = thread("Bill")
+        // Another message lands there mid-move, so only the Message-ID says which it is.
+        ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
+            .apply(t.id, ThreadChange(mailbox = "archive"))
+        assertEquals(0, syncAsked)
+        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
+    }
+
+    @Test
     fun `MOVE without UIDPLUS finds the new UID by Message-ID`() {
         folder("Archive")
         append("Archive", message("Already there"))
@@ -516,50 +530,7 @@ class ImapChangesTest {
         assertEquals(0, syncAsked)
     }
 
-    /**
-     * Between Mail and GreenMail: what Mail sends goes through [toServer], each line the server answers through
-     * [toMail] (lines as ISO-8859-1, so every byte passes unchanged), for a server that answers as GreenMail doesn't.
-     */
-    private inner class Between(val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
-        private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
-        val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
-        /** The connections Mail has made through it. */
-        @Volatile var accepted = 0
-
-        init {
-            Thread {
-                while (!listening.isClosed) {
-                    val mail = runCatching { listening.accept() }.getOrNull() ?: break
-                    accepted++
-                    val server = java.net.Socket("127.0.0.1", green.imap.port)
-                    pass(mail.getInputStream(), server.getOutputStream(), toServer)
-                    pass(server.getInputStream(), mail.getOutputStream(), toMail)
-                }
-            }.apply { isDaemon = true }.start()
-        }
-
-        private fun pass(from: java.io.InputStream, to: java.io.OutputStream, change: (String) -> String) = Thread {
-            runCatching {
-                val line = java.io.ByteArrayOutputStream()
-                while (true) {
-                    val b = from.read()
-                    if (b < 0) break
-                    line.write(b)
-                    if (b == '\n'.code) {
-                        to.write(change(line.toString(Charsets.ISO_8859_1)).toByteArray(Charsets.ISO_8859_1))
-                        to.flush()
-                        line.reset()
-                    }
-                }
-            }
-            runCatching { to.close() }
-        }.apply { isDaemon = true }.start()
-
-        fun close() {
-            connection.close()
-            listening.close()
-        }
-    }
+    private fun Between(toServer: (String) -> String = { it }, toMail: (String) -> String = { it }) = Between(settings, password, toServer, toMail)
 
     /**
      * The first sync of [between]'s account, the newest Inbox message archived while the Inbox is still being read:
@@ -875,6 +846,41 @@ class ImapChangesTest {
     }
 
     @Test
+    fun `Undo of a move whose answer was lost finds a message whose Message-ID is outside ASCII (#604)`() {
+        folder("Archive")
+        // Read by the test server as UTF-8, so that its search matches the ID as it is, not a character for each byte.
+        val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", "true") })
+        fun mail() = MimeMessage(utf8, "From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Lunch\r\nMessage-ID: <lunch@exämple.org>\r\n\r\nHi\r\n".byteInputStream())
+        val uid = append("INBOX", mail())
+        sync()
+        val did = lost("Lunch")
+        expunge("INBOX", uid)
+        append("Archive", mail())
+        changes().undo(did)
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
+    fun `Undo of a move whose answer was lost finds such a message where the server can't search outside ASCII too (#604)`() {
+        folder("Archive")
+        var refused = 0
+        // Asked in a charset it doesn't know, the server says no.
+        val between = Between(toServer = { l -> if (" CHARSET " in l) l.replace(Regex("CHARSET \\S+"), "CHARSET NONE").also { refused++ } else l })
+        fun mail() = message("Lunch", id = String("Élise@exämple.org".toByteArray(), Charsets.ISO_8859_1))
+        val uid = append("INBOX", mail())
+        sync()
+        val did = lost("Lunch")
+        expunge("INBOX", uid)
+        append("Archive", mail())
+        ImapChanges(between.connection, store, acct, log = { logged += it }, syncSoon = { syncAsked++ }).undo(did)
+        between.close()
+        assertTrue(refused > 0, "no search outside ASCII was refused")
+        assertEquals(setOf("Lunch") to emptySet(), subjects("INBOX") to subjects("Archive"))
+        assertEquals(0, syncAsked)
+    }
+
+    @Test
     fun `Undo of a move whose answer was lost puts back those it finds, says one is missing, and the next sync agrees`() {
         folder("Archive")
         val uids = listOf("Lunch", "Dinner", "Supper").map { append("INBOX", message(it)) }
@@ -905,5 +911,51 @@ class ImapChangesTest {
         assertFailsWith<ChangeFailedException> { changes(bare).undo(did) }
         assertEquals(setOf("Plain", "Arrived") to emptySet(), subjects("Archive") to subjects("INBOX"))
         assertEquals(2, syncAsked)
+    }
+}
+
+/**
+ * Between Mail and GreenMail: what Mail sends goes through [toServer], each line the server answers through
+ * [toMail] (lines as ISO-8859-1, so every byte passes unchanged), for a server that answers as GreenMail doesn't.
+ */
+internal class Between(settings: ImapSettings, password: String, val toServer: (String) -> String = { it }, val toMail: (String) -> String = { it }) {
+    private val port = settings.imapPort
+    private val listening = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+    val connection = ImapConnection(settings.copy(imapPort = listening.localPort), { password })
+    /** The connections Mail has made through it. */
+    @Volatile var accepted = 0
+
+    init {
+        Thread {
+            while (!listening.isClosed) {
+                val mail = runCatching { listening.accept() }.getOrNull() ?: break
+                accepted++
+                val server = java.net.Socket("127.0.0.1", port)
+                pass(mail.getInputStream(), server.getOutputStream(), toServer)
+                pass(server.getInputStream(), mail.getOutputStream(), toMail)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun pass(from: java.io.InputStream, to: java.io.OutputStream, change: (String) -> String) = Thread {
+        runCatching {
+            val line = java.io.ByteArrayOutputStream()
+            while (true) {
+                val b = from.read()
+                if (b < 0) break
+                line.write(b)
+                if (b == '\n'.code) {
+                    to.write(change(line.toString(Charsets.ISO_8859_1)).toByteArray(Charsets.ISO_8859_1))
+                    to.flush()
+                    line.reset()
+                }
+            }
+        }
+        runCatching { to.close() }
+    }.apply { isDaemon = true }.start()
+
+    fun close() {
+        connection.close()
+        listening.close()
     }
 }

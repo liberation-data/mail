@@ -263,10 +263,10 @@ object Outgoing {
         return "$shown <${a.email}>"
     }
 
-    /** A Message-ID as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
+    /** A Message-ID, as it is or as mail over IMAP is stored with it ([Headers.utf8]), as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
     internal fun messageId(id: String): String? {
-        val bare = oneLine(id).trim().removePrefix("<").removeSuffix(">")
-        return if (bare.isNotEmpty() && bare.length <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
+        val bare = oneLine(Headers.utf8(id)).trim().removePrefix("<").removeSuffix(">")
+        return if (bare.isNotEmpty() && bare.toByteArray().size <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
     }
 
     /** A header's free text: one line, encoded where it isn't plain ASCII. */

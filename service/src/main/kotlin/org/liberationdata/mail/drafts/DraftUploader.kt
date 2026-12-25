@@ -4,6 +4,7 @@ import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.gmail.Address
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.FilesOf
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NO_FILES
 import org.liberationdata.mail.gmail.Outgoing
@@ -543,7 +544,7 @@ class DraftUploader(
             val m = store.draftOpened(from)?.takeIf { it.account == account }
             if (m != null && server.adopt(m) != null) return Opened.SAME
             // Its newer version, if the sync has brought it: an Outlook draft keeps its id, others may keep their Message-ID.
-            val now = (m?.messageId ?: messageId)?.let { server.find("<${it.trim().removeSurrounding("<", ">")}>") }
+            val now = (m?.messageId ?: messageId)?.let { server.find("<${Headers.utf8(it).trim().removeSurrounding("<", ">")}>") }
             val latest = now?.let(server::storedAs)?.let { store.heldAs(account, listOf(it)) }.orEmpty().firstOrNull { it != from && it != m?.id }
             return Opened(false, now != null, latest)
         } finally {
@@ -717,7 +718,7 @@ class DraftUploader(
     private fun answersSame(m: MessageNode, d: DraftNode): Boolean {
         if (m.inReplyTo == null && m.references.isNullOrEmpty()) return true
         val named = m.answersId ?: return false
-        return answered(d)?.messageId == named && Outgoing.messageId(named) == "<$named>"
+        return answered(d)?.messageId == named && Outgoing.messageId(named) == "<${Headers.utf8(named)}>"
     }
 
     /** What [d] says of the message it answers, if this account holds it, or did. */

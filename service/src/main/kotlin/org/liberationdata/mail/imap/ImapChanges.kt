@@ -10,7 +10,6 @@ import jakarta.mail.Message
 import jakarta.mail.MessagingException
 import jakarta.mail.UIDFolder
 import jakarta.mail.search.FlagTerm
-import jakarta.mail.search.HeaderTerm
 import org.eclipse.angus.mail.imap.AppendUID
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
@@ -21,6 +20,7 @@ import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.bareMessageId
 import org.liberationdata.mail.store.MessageNode
 import java.time.Duration
 import java.util.concurrent.TimeUnit
@@ -209,8 +209,8 @@ class ImapChanges(
             val there = folders[to]?.let { name ->
                 connection.folder(name) { f ->
                     left.mapNotNull { a ->
-                        val id = a.node.messageId?.let(::bare) ?: return@mapNotNull null
-                        val hits = f.search(HeaderTerm("Message-ID", id)).filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) && (it as IMAPMessage).messageID?.let(::bare) == id }
+                        val id = a.node.messageId?.let(::bareMessageId) ?: return@mapNotNull null
+                        val hits = f.search(ImapSync.byMessageId(a.node.messageId)).filter { !it.isExpunged && !it.isSet(Flags.Flag.DELETED) && (it as IMAPMessage).messageID?.let(::bareMessageId) == id }
                             .map { ImapFolders.providerId(to, f.uidValidity, f.getUID(it)) }
                         // Another copy of it, there before and stored as a message of its own, isn't this one.
                         hits.filter { store.heldAs(account, listOf(it)).isEmpty() }.singleOrNull()?.let { a to it }
@@ -355,10 +355,10 @@ class ImapChanges(
             if (d.uidValidity != validity) return@folder emptyMap()
             val news = d.getMessagesByUID(uidNext, UIDFolder.MAXUID).filterNotNull().filter { !it.isExpunged }
             d.fetch(news.toTypedArray(), FetchProfile().apply { add(UIDFolder.FetchProfileItem.UID); add(FetchProfile.Item.ENVELOPE) })
-            val candidates = news.map { d.getUID(it) to (it as IMAPMessage).messageID?.let(::bare) }.filter { it.first >= uidNext }.sortedBy { it.first }.toMutableList()
+            val candidates = news.map { d.getUID(it) to (it as IMAPMessage).messageID?.let(::bareMessageId) }.filter { it.first >= uidNext }.sortedBy { it.first }.toMutableList()
             val out = HashMap<At, Pair<Long, Long>>()
             for (a in unknown.sortedBy { it.uid }) {
-                val id = a.node.messageId?.let(::bare) ?: continue
+                val id = a.node.messageId?.let(::bareMessageId) ?: continue
                 val hit = candidates.firstOrNull { it.second == id } ?: continue
                 candidates.remove(hit)
                 out[a] = validity to hit.first
@@ -367,8 +367,6 @@ class ImapChanges(
             if (left.isNotEmpty() && left.size == candidates.size) left.zip(candidates).forEach { (a, c) -> out[a] = validity to c.first }
             out
         }
-
-    private fun bare(messageId: String) = messageId.trim().removePrefix("<").removeSuffix(">").lowercase()
 
     /** After COPY and \Deleted: UID EXPUNGE of just [msgs]; without UIDPLUS, EXPUNGE only if nothing else is \Deleted. */
     private fun expunge(f: IMAPFolder, msgs: Array<Message>, uidPlus: Boolean) {

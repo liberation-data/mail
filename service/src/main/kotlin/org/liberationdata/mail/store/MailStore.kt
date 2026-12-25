@@ -10,6 +10,7 @@ import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.Misread
@@ -3346,5 +3347,5 @@ fun MessageNode.facts() = MessageFacts(
 /** How threads from headers differ from Gmail's threads in one account: see [MailStore.threadingComparison]. */
 data class ThreadingComparison(val threads: Int, val joined: Int, val unlinked: Int)
 
-/** A Message-ID as compared: without its angle brackets and spaces, in lower case. */
-fun bareMessageId(id: String): String = id.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+/** A Message-ID as compared, from the server or the store ([Headers.utf8]): without its angle brackets and spaces, in lower case. */
+fun bareMessageId(id: String): String = Headers.utf8(id).trim().removePrefix("<").removeSuffix(">").trim().lowercase()
