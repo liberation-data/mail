@@ -76,7 +76,7 @@ data class OneDate(val day: String, val sequence: Long, val askedAt: Long? = nul
 /** The other half of a repeating event changed from the date on [day] on (#618): its id. Kept as JSON ([OrganisedEventNode.goesOnFrom], [OrganisedEventNode.goesOnIn]). */
 data class LinkedEvent(val event: String, val day: String)
 
-/** Where a repeating event was ended for a new invitation to go on (#618): before [day], [own] its dates from there on that were changed or cancelled on their own. Kept as JSON ([OrganisedEventNode.splitAt]), for the new one if it hasn't gone yet. */
+/** Where a repeating event was ended for a new invitation to go on (#618): before [day], [own] its dates from there on that were changed or cancelled on their own (none when it is the last alone). Kept as JSON ([OrganisedEventNode.splitAt]), for the new one if it hasn't gone yet. */
 data class SplitAt(val day: String, val own: List<OneDate>)
 
 /** A date of a repeating event for the banner (#567): its [day] in the series, [date] as an answer to it names it, when it is now, and whether it was changed ([event], as New invitation sets it) or [cancelled] on its own; [times], how many are left from it on, itself counted, of one that ends after so many, and [first], when none before it is still on, so that from it on is all of them (#618). */
@@ -375,6 +375,8 @@ class Organised(
         // What they said of the dates that are gone goes with them.
         val guests = guests(kept).map { g -> g.copy(dates = g.dates.filterNot { over(ended, it.date) }) }
         val next = update(asked, ended, kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates, timed = whole)
+        // The last alone is changed as it is now (the page's restOf): what it says is all of it, whatever it was changed to on its own.
+        val alone = whole.repeat.until == day.toString() || (whole.repeat.times != null && whole.repeat.days(whole.first).last() == day)
         // By the day it was moved to, a guest would take such a one to stay.
         val moved = own.filter { d -> LocalDate.parse(d.day) >= day && d.event != null && LocalDate.parse(d.event.date) < day }
         // Those who had another version may have other words or another place than this: said as all of it.
@@ -383,7 +385,7 @@ class Organised(
             endedMoved = moved.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
             // Where it went on once, before it was given dates past that again, is no longer where it goes on.
             goesOnIn = next.goesOnIn.takeIf { !split || (linkedDay(it) ?: "") > day.toString() },
-            splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), own - dates.toSet())) else null,
+            splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), if (alone) emptyList() else own - dates.toSet())) else null,
             // From the last one left, not from [day]: the copy of a date it had on another weekday before may name a day between the two.
             splitFrom = if (split) listOfNotNull(next.splitFrom, left.last().plusDays(1).toString()).min() else next.splitFrom,
         )

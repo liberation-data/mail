@@ -311,6 +311,12 @@ describe('New Invitation, in its window', () => {
     expect(kept()).toBeNull()
     press(form(), 'Cancel')
 
+    // The same of one that ends on a day.
+    act(() => changeInvite({ ...series, planned: { ...planned, repeat: { every: 'weekly', until: '2100-01-19' } } } as unknown as Invite, '2100-01-19', true))
+    expect([field(form(), 'Date').value, field(form(), 'Where').value]).toEqual(['2100-01-20', 'Room 9'])
+    expect(within(form()).queryByLabelText('Until')).toBeNull()
+    press(form(), 'Cancel')
+
     act(() => changeInvite(series, '2099-12-29', true))
     expect(within(form()).queryByText(/Guests get two messages/)).toBeNull()
     expect(field(form(), 'Date').value).toBe('2099-12-22')

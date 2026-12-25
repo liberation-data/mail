@@ -980,6 +980,19 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed from its last date on, that one changed on its own before, and repeating again - it is as its window says, not as it was (#618)`() {
+        for ((n, series) in listOf(weekly, weekly.replace(""""until":"2027-06-29"""", """"times":28""")).withIndex()) {
+            val sendId = "splitlast-000$n-1"
+            assertEquals(200, invite(sendId, event = series).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            val last = weeklyFrom("2027-06-29").replace(Regex(""","repeat":\{.*?}"""), "")
+            assertEquals(200, changeDate("splitlast-000$n-2", eventId, 0, "2027-06-29", last.replace("Room 4", "Room 9")).first)
+            assertEquals(200, changeFrom("splitlast-000$n-3", eventId, 1, "2027-06-29", weeklyFrom("2027-06-29").replace("Room 4", "Room 2").replace(""""until":"2027-06-29"""", """"until":"2027-07-13"""")).first)
+            assertTrue("LOCATION:Room 2" in events(sent.last().second.calendar!!).single(), sent.last().second.calendar)
+        }
+    }
+
+    @Test
     fun `changed from its first date on - all of it is changed, with one mail (#618)`() {
         val sendId = "wholly-0000000-1"
         assertEquals(200, invite(sendId, event = weekly).first)
