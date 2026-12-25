@@ -1086,6 +1086,7 @@ textarea {
 
 /* The whole conversation, in the reader's place. */
 :not(.message-body) > .not-drawn {
+  box-sizing: border-box;
   align-content: start;
   block-size: 100%;
   padding: var(--desk-space-4);
