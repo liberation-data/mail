@@ -52,6 +52,19 @@ class RepeatTest {
     }
 
     @Test
+    fun `the days it falls on - a month or year without the day has none, and the first is counted (#567)`() {
+        fun days(first: String, r: Repeat, n: Int = 4) = r.days(LocalDate.parse(first)).take(n).map { it.toString() }.toList()
+        assertEquals(listOf("2027-02-27", "2027-02-28", "2027-03-01"), days("2027-02-27", Repeat(Repeat.DAILY, times = 3), 9))
+        assertEquals(listOf("2026-12-22", "2026-12-29", "2027-01-05"), days("2026-12-22", Repeat(Repeat.WEEKLY, until = "2027-01-11"), 9))
+        assertEquals(listOf("2027-01-31", "2027-03-31", "2027-05-31", "2027-07-31"), days("2027-01-31", Repeat(Repeat.MONTHLY)))
+        assertEquals(listOf("2026-12-22", "2027-01-26", "2027-02-23", "2027-03-23"), days("2026-12-22", Repeat(Repeat.MONTHLY_WEEKDAY)))
+        assertEquals(listOf("2026-12-31", "2027-01-28", "2027-02-25", "2027-03-25"), days("2026-12-31", Repeat(Repeat.MONTHLY_LAST)))
+        assertEquals(listOf("2028-02-29", "2032-02-29", "2036-02-29"), days("2028-02-29", Repeat(Repeat.YEARLY, times = 3), 9))
+        assertEquals(LocalDate.of(2999, 12, 28), Repeat(Repeat.DAILY).days(LocalDate.of(2999, 12, 25)).elementAt(3))
+        assertEquals(LocalDate.of(2999, 12, 31), Repeat(Repeat.MONTHLY).days(LocalDate.of(2026, 12, 31)).last())
+    }
+
+    @Test
     fun `the day it ends is in UTC for a meeting with times - the end of that day where the meeting is`() {
         val r = Repeat(Repeat.WEEKLY, until = "2027-03-23")
         assertEquals("FREQ=WEEKLY;BYDAY=TU;UNTIL=20270323T125959Z", rrule(InviteRequest.request(planned(r), now)))

@@ -931,6 +931,12 @@ data class OrganisedEventNode(
      * none. Kept, so Send again, or the next change, still tells them.
      */
     val untold: String? = null,
+    /** The dates of a repeating one changed or cancelled on their own (#567), as JSON ([org.liberationdata.mail.invites.OneDate]); null for none. [calendar] has them too. */
+    val dates: String? = null,
+    /** The day of the series its last version was about, when that was one date alone; null: all of it. */
+    val about: String? = null,
+    /** What the guests were sent then: that date's REQUEST or CANCEL. Null when they were sent [calendar]. */
+    val oneDate: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {

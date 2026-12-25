@@ -69,6 +69,9 @@ data class InviteJson(
     val unsure: Boolean = false,
     /** How an event sent from Mail repeats, on its copy in Sent and on a reply to it (#242). */
     val repeat: Repeat? = null,
+    /** Of a repeating one: its dates, to change or cancel one alone, and those that were; and, on the copy of one date's own change, the day it is about (#567). */
+    val dates: List<SeriesDateJson>? = null,
+    val day: String? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -169,9 +172,9 @@ class Invites(
         val account = Ids.accountOf(id) ?: return null
         val event = eventOf(account, invite)
         // Sent from Mail: who has answered what, as their replies say (counted as they come, those on disk not yet read first).
-        val sentHere = if (invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
-            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))
-        } else null
+        val organisedHere = if (invite.organizerParty?.let { normal(it.email) in own(account) } == true) store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid)) else null
+        if (organisedHere != null && invite.recurrenceId != null) sentDate(organisedHere, invite, event)?.let { return it }
+        val sentHere = organisedHere.takeIf { invite.recurrenceId == null }
         if (sentHere != null) sentCopy(sentHere, invite, event)?.let { return it }
         val ours = sentHere?.let(organised::current)
         val answered = store.inviteAnswer(event)
@@ -198,6 +201,7 @@ class Invites(
             sequence = ours?.sequence,
             planned = ours?.let(organised::event),
             unsure = ours?.let(organised::unsure) == true,
+            dates = ours?.let(organised::seriesDates)?.takeIf { it.isNotEmpty() },
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
@@ -212,8 +216,27 @@ class Invites(
         return when {
             organised.cancelled(e) -> copy.copy(cancelled = true, organised = e.id)
             invite.cancelled -> copy.copy(cancelled = false, why = "You took ${invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }.joinToString(", ") { it.name ?: it.email }} off this invitation.")
-            invite.sequence < e.sequence -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
+            invite.sequence < organised.wholeSequence(e) -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
             else -> null
+        }
+    }
+
+    /** The banner of a copy in Sent of one date's own change or cancellation (#567), [e]'s; null when it can't be told which date, or it isn't kept. */
+    private fun sentDate(kept: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
+        val e = organised.current(kept)
+        val (key, own) = organised.dateOf(e, invite) ?: return null
+        val copy = base(invite, event)
+        return when {
+            organised.cancelled(e) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
+            // One that may have gone, and did: not kept (#301), it is shown as it says.
+            own == null && invite.sequence > e.sequence -> null
+            // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
+            own == null || invite.sequence in own.sequence + 1..e.sequence -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
+            invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
+            else -> copy.copy(
+                organised = e.id, sequence = e.sequence, planned = organised.event(e), unsure = organised.unsure(e), dates = organised.seriesDates(e), day = own.day,
+                guestAnswers = organised.guestsFor(e, key, own).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) },
+            )
         }
     }
 

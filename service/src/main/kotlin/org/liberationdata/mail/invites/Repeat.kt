@@ -6,10 +6,12 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 /**
@@ -51,6 +53,25 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
         // (23:59:59 is skipped in Greenland the night its clocks go forward, and would be read back as the next day).
         val end = until?.let(LocalDate::parse)?.let { if (zone == null) DATE.format(it) else UTC.format(it.plusDays(1).atStartOfDay(zone).minusSeconds(1)) }
         return rule + (end?.let { ";UNTIL=$it" } ?: times?.let { ";COUNT=$it" }).orEmpty()
+    }
+
+    /** The days it falls on from [first], in order, as [rrule] says (#567); without an end when it has none, but for the years a meeting can be in. */
+    fun days(first: LocalDate): Sequence<LocalDate> {
+        val all = when (every) {
+            DAILY -> generateSequence(first) { it.plusDays(1) }
+            WEEKLY -> generateSequence(first) { it.plusWeeks(1) }
+            // A month or a year without the day has no meeting.
+            YEARLY -> generateSequence(first.year) { it + 1 }.map { YearMonth.of(it, first.monthValue) }.takeWhile { it.year <= LAST_YEAR }.mapNotNull { m -> first.dayOfMonth.takeIf(m::isValidDay)?.let(m::atDay) }
+            else -> generateSequence(YearMonth.from(first)) { it.plusMonths(1) }.takeWhile { it.year <= LAST_YEAR }.mapNotNull { m ->
+                when (every) {
+                    MONTHLY -> first.dayOfMonth.takeIf(m::isValidDay)?.let(m::atDay)
+                    MONTHLY_WEEKDAY -> m.atDay(1).with(TemporalAdjusters.dayOfWeekInMonth(nth(first), first.dayOfWeek))
+                    else -> m.atDay(1).with(TemporalAdjusters.lastInMonth(first.dayOfWeek))
+                }
+            }
+        }
+        val last = until?.let(LocalDate::parse)
+        return (times?.let(all::take) ?: all).takeWhile { it.year <= LAST_YEAR && (last == null || it <= last) }
     }
 
     /** The year of the last meeting from [first], or later than it; [MOST_YEARS] on at most, and for one that never ends. */
@@ -97,6 +118,8 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
         const val MAX_TIMES = 999
         /** How far on a series' time zone is written out for, when its changes have to be listed one by one ([Zones.vtimezone]). */
         const val MOST_YEARS = 30
+        /** The last year a meeting can be in ([Organised]). */
+        private const val LAST_YEAR = 2999
 
         private val DAYS = DayOfWeek.entries.associateWith { it.name.take(2) }
         private val NTH = listOf("first", "second", "third", "fourth")
