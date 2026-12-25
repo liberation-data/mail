@@ -7,7 +7,8 @@
  * app hands the event to the person's calendar app, which asks them (#289, invites.ts handOverAnswer), and the banner
  * offers Add to calendar again. A cancellation of an event handed over says to remove it there.
  *
- * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
+ * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, how it repeats
+ * (#242), an answer for one date alone under its guest's, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
  * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
@@ -17,7 +18,7 @@
 import { Button, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, guestSays, inviteWhen, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, datesSaid, guestSays, inviteRepeats, inviteWhen, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -86,6 +87,7 @@ function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[];
           <li key={g.email} data-answer={g.answer ?? 'none'}>
             <span className="invite-guest">{g.name ?? g.email}</span>
             <span className="invite-guest-answer">{guestSays(g)}</span>
+            {g.dates?.length ? <span className="invite-guest-dates">{datesSaid(g)}</span> : null}
           </li>
         ))}
       </ul>
@@ -97,6 +99,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
   if (invite.method === 'reply') return <ReplyBanner m={m} invite={invite} />
   const pending = pendingAnswer(items, m.id, invite.event)
   const { here, there } = inviteWhen(invite)
+  const repeats = inviteRepeats(invite)
   const title = invite.summary ?? '(no title)'
   const said = answerWords(invite, pending)
   const change = invite.organised ? pendingChange(items, invite.organised) : undefined
@@ -112,6 +115,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
           {here}
           {there && <span className="invite-there">{there}</span>}
         </p>
+        {repeats && <p className="invite-repeats">{repeats}</p>}
         {where && <p className="invite-where">{where}</p>}
         {invite.link && (
           <p className="invite-where">

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { Repeat } from './repeat'
 import { pictureFrom } from './pictureUrls'
 import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
@@ -1059,6 +1060,8 @@ export interface NewEvent {
   readonly zone?: string
   readonly location?: string
   readonly note?: string
+  /** How it repeats (#242); none for a single meeting. */
+  readonly repeat?: Repeat | null
 }
 
 /**

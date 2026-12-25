@@ -114,11 +114,68 @@ describe('New Invitation, in its window', () => {
     const form = open()()
     for (const label of ['What', 'Date', 'Start', 'End', 'All day', 'Where', 'Guests', 'Note']) expect(field(form, label)).toBeTruthy()
     expect(document.activeElement).toBe(field(form, 'What'))
-    expect(within(form).getAllByRole('button').map(b => b.textContent)).toEqual(['Cancel', 'Send'])
+    expect(within(form).getAllByRole('button').slice(-2).map(b => b.textContent)).toEqual(['Cancel', 'Send'])
+    expect(within(form).getByLabelText('Repeat').textContent).toContain('Doesn’t repeat')
     // All day: its first and last day, no times.
     fireEvent.click(field(form, 'All day'))
     expect(within(form).queryByLabelText('Start')).toBeNull()
     expect(field(form, 'Last day').value).toBe(field(form, 'First day').value)
+  })
+
+  /** Chooses [option] in the pop-up button [label]. */
+  const choose = async (form: HTMLElement, label: string, option: string) => {
+    fireEvent.click(within(form).getByLabelText(label))
+    fireEvent.click(await screen.findByRole('option', { name: option }))
+  }
+
+  it('Repeat (#242): said from the day chosen, ending on a day or after some times, and sent with the meeting', async () => {
+    const form = open()
+    fill(form())
+    expect(within(form()).queryByLabelText('Ends')).toBeNull()
+    await choose(form(), 'Repeat', 'Every month on the fourth Tuesday')
+    // Another day: the same choice, in that day's words; the month's fifth Tuesday is its last.
+    type(form(), 'Date', '2026-12-29')
+    expect(within(form()).getByLabelText('Repeat').textContent).toContain('Every month on the last Tuesday')
+    await choose(form(), 'Ends', 'On a day')
+    expect(field(form(), 'Until').value).toBe('2027-03-29')
+    type(form(), 'Until', '2026-12-01')
+    press(form(), 'Send')
+    expect(within(form()).getByText('It stops before it starts. Choose a later day.')).toBeTruthy()
+    expect(outbox.items).toHaveLength(0)
+    // Chosen again, the day offered is never one before the meeting.
+    await choose(form(), 'Ends', 'Never')
+    await choose(form(), 'Ends', 'On a day')
+    expect(field(form(), 'Until').value).toBe('2027-03-29')
+    await choose(form(), 'Ends', 'After a number of times')
+    type(form(), 'Times in all', '1')
+    expect(within(form()).getByText('Choose a number from 2 to 999.')).toBeTruthy()
+    type(form(), 'Times in all', '6')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    const { sendId, event } = outbox.items[0]!.message
+    expect(event!.repeat).toEqual({ every: 'monthlyLast', times: 6 })
+    // Undone: as it was set.
+    act(() => void reopen(sendId))
+    await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
+    expect(field(form(), 'Times in all').value).toBe('6')
+    await choose(form(), 'Repeat', 'Doesn’t repeat')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.event).not.toHaveProperty('repeat')
+  })
+
+  it('Change… on a repeating one (#242): as it repeats now; the same is nothing to send, another end is', async () => {
+    const weekly = { ...sentInvite, planned: { ...sentInvite.planned!, repeat: { every: 'weekly', until: '2027-06-29' } } } as Invite
+    act(() => changeInvite(weekly))
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    expect(within(form()).getByLabelText('Repeat').textContent).toContain('Every week on Tuesday')
+    expect(field(form(), 'Until').value).toBe('2027-06-29')
+    press(form(), 'Send')
+    expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
+    type(form(), 'Until', '2027-03-30')
+    press(form(), 'Send')
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message.event!.repeat).toEqual({ every: 'weekly', until: '2027-03-30' })
   })
 
   it('Return in a field never sends; Send does, once, into the Outbox, and the window closes', async () => {

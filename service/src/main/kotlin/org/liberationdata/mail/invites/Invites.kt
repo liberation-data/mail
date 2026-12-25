@@ -67,6 +67,8 @@ data class InviteJson(
     val planned: NewEvent? = null,
     /** A later version of it may have gone (#301): its guests may have that one, so even changed back to this it is sent. */
     val unsure: Boolean = false,
+    /** How an event sent from Mail repeats, on its copy in Sent and on a reply to it (#242). */
+    val repeat: Repeat? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -186,6 +188,7 @@ class Invites(
             else -> null
         }
         return base(invite, event).copy(
+            repeat = ours?.let { repeatOf(invite) },
             me = me?.let { PartyJson(it.party.email, it.party.name) },
             answer = kept?.answer ?: me?.let { Answer.ofPartstat(it.partstat)?.json },
             answeredAt = kept?.at?.let { ISO.format(Instant.ofEpochMilli(it)) },
@@ -195,7 +198,7 @@ class Invites(
             sequence = ours?.sequence,
             planned = ours?.let(organised::event),
             unsure = ours?.let(organised::unsure) == true,
-            guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) } },
+            guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
     }
@@ -205,7 +208,7 @@ class Invites(
      * cancellation of only those taken off it; or one changed since. Null for the newest, whose banner has everything.
      */
     private fun sentCopy(e: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
-        val copy = base(invite, event)
+        val copy = base(invite, event).copy(repeat = repeatOf(invite))
         return when {
             organised.cancelled(e) -> copy.copy(cancelled = true, organised = e.id)
             invite.cancelled -> copy.copy(cancelled = false, why = "You took ${invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }.joinToString(", ") { it.name ?: it.email }} off this invitation.")
@@ -238,8 +241,11 @@ class Invites(
         val m = store.messages(listOf(id)).firstOrNull() ?: return null
         val (e, reply) = organised.reply(m, store.attachmentsOf(listOf(id))[id].orEmpty()) ?: return null
         val invite = Invitation.read(e.calendar.toByteArray(), here()) ?: return null
-        return base(invite, eventOf(m.account, invite)).copy(method = "reply", organised = e.id, reply = reply)
+        return base(invite, eventOf(m.account, invite)).copy(method = "reply", organised = e.id, reply = reply, repeat = repeatOf(invite))
     }
+
+    /** How [invite], one Mail wrote, repeats (#242); null when it doesn't. */
+    private fun repeatOf(invite: Invitation): Repeat? = Planned.of(invite)?.repeat
 
     /** What every banner says of [invite]'s event. */
     private fun base(invite: Invitation, event: String): InviteJson {

@@ -1699,6 +1699,13 @@ img.quicklook-picture.photo {
   gap: var(--desk-field-gap);
 }
 
+/* How it repeats (#242), and what ends that, close under it. */
+.invite-repeat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
 /* A change of one set in another zone (#241): whose clock its times are, close under them. */
 .invite-times {
   display: flex;
@@ -2578,6 +2585,7 @@ button.attached-open:focus-visible {
   color: var(--desk-muted);
 }
 
+.invite-repeats,
 .invite-where,
 .invite-who {
   font-size: var(--desk-text-small);
@@ -2657,6 +2665,14 @@ button.attached-open:focus-visible {
 .invite-guests > li:not([data-answer='none']) > .invite-guest-answer {
   color: var(--desk-ink);
   font-weight: 500;
+}
+
+/* What they said of single dates of a repeating event (#242): under their row, the whole width. */
+.invite-guest-dates {
+  grid-column: 1 / -1;
+  padding-inline-start: var(--desk-space-3);
+  color: var(--desk-muted);
+  overflow-wrap: anywhere;
 }
 
 .invite-reply {

@@ -1,5 +1,6 @@
 package org.liberationdata.mail.invites
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.gmail.Ids
@@ -47,6 +48,9 @@ data class NewEvent(
     /** A place, or a meeting link. */
     val location: String? = null,
     val note: String? = null,
+    /** How it repeats (#242). Left out when it doesn't: what a try kept by an older Mail said ([EventTryNode.said]) is still the same. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val repeat: Repeat? = null,
 )
 
 /** An event organised here as the page had it when it was changed or cancelled (#241): its id, and the SEQUENCE it had. */
@@ -55,8 +59,8 @@ data class EventVersion(val event: String, val sequence: Long)
 /**
  * A guest of an event organised here, and their answer as their own replies say it (accepted, tentative, declined; null:
  * none yet), [at] the time of the reply that said it, [message] its message. [delegate]: who they passed it on to, as
- * their reply or the delegate's says (#244), which counts for nothing. Kept as JSON: one an older Mail wrote has no
- * [delegate], read as none.
+ * their reply or the delegate's says (#244), which counts for nothing. [dates]: their answers for single dates of a
+ * repeating event (#242), by date. Kept as JSON: one an older Mail wrote has no [delegate] or [dates], read as none.
  */
 data class Guest(
     val email: String,
@@ -66,25 +70,34 @@ data class Guest(
     val message: String? = null,
     val delegate: Party? = null,
     val delegatedAt: Long? = null,
+    val dates: List<DateAnswer> = emptyList(),
 )
 
-/** A guest as the banner shows them: [passedTo], who they passed the invitation on to, if they did. */
-data class GuestJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null)
+/** A guest's answer for one [date] of a repeating event ([dateOfSeries]): what, when their reply said it, and its message. */
+data class DateAnswer(val date: String, val answer: String, val at: Long, val message: String)
+
+/** [DateAnswer] as the banner shows it. */
+data class DateAnswerJson(val date: String, val answer: String)
+
+/** A guest as the banner shows them: [passedTo], who they passed the invitation on to, if they did; [dates], what they said of single dates (#242). */
+data class GuestJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val dates: List<DateAnswerJson> = emptyList())
 
 /**
  * A reply to an event organised here, as its banner shows it: who, and what they answered. A guest passing it on:
  * [passedTo], no answer. A delegate answering for a guest: their own address and answer, [answeredFor] the guest; it
- * isn't counted.
+ * isn't counted. [date]: the one date of a repeating event it is about (#242); none, all of it.
  */
-data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null)
+data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_NULL) val date: String? = null)
 
-/** A METHOD:REPLY's event: what Mail reads of a guest's answer. */
-data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>) {
+/** A METHOD:REPLY's event: what Mail reads of a guest's answer. [recurrenceId]: the one date it is about, as written, with the zones it may name (#242). */
+data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>, val recurrenceId: Prop? = null, val zones: Map<String, Component> = emptyMap()) {
     companion object {
         fun read(bytes: ByteArray): ReplyCalendar? = runCatching {
             val cal = ICalendar.parse(bytes) ?: return null
             if (cal.first("METHOD")?.value?.trim()?.uppercase(Locale.ROOT) != "REPLY") return null
-            val event = cal.children("VEVENT").firstOrNull() ?: return null
+            val events = cal.children("VEVENT")
+            // The answer to the whole of it, where one for a date comes with it.
+            val event = events.firstOrNull { it.first("RECURRENCE-ID") == null } ?: events.firstOrNull() ?: return null
             val uid = event.first("UID")?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             ReplyCalendar(
                 uid = uid,
@@ -94,6 +107,8 @@ data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: Lis
                     val name = a.param("CN")?.trim()?.takeIf { it.isNotEmpty() && !it.equals(email, ignoreCase = true) }
                     Attendee(Party(email, name), a.param("PARTSTAT")?.uppercase(Locale.ROOT) ?: "NEEDS-ACTION", a)
                 },
+                recurrenceId = event.first("RECURRENCE-ID"),
+                zones = Invitation.zonesOf(cal),
             )
         }.getOrNull()
     }
@@ -401,6 +416,7 @@ class Organised(
             note = e.note?.trim()?.take(MAX_NOTE)?.ifEmpty { null },
             organizer = Party(email, organizerName?.trim()?.ifEmpty { null }),
             guests = guests.map { Party(it.email, it.name?.trim()?.ifEmpty { null }) },
+            repeat = e.repeat?.checked(first),
         )
     }
 
@@ -435,15 +451,16 @@ class Organised(
     /**
      * What a reply says of guest [guest]: their [answer] ([Said.ANSWER], the one that counts), or that they passed the
      * invitation on to [delegate] ([Said.PASSED_ON]), or the delegate's own answer for them ([Said.FOR_GUEST], shown, not
-     * counted). [line]: the reply's ATTENDEE line it goes by.
+     * counted). [line]: the reply's ATTENDEE line it goes by. [date]: the one date of a repeating event it is about (#242).
      */
-    internal data class Heard(val guest: Int, val said: Said, val line: Attendee, val answer: Answer?, val delegate: Party?)
+    internal data class Heard(val guest: Int, val said: Said, val line: Attendee, val answer: Answer?, val delegate: Party?, val date: String? = null)
 
     /**
      * What [r] says of [e]'s [guests], by the From rule: only the ATTENDEE line whose address is the one the reply came
      * from is read. A guest's own line gives their answer; a guest's PARTSTAT=DELEGATED, and a delegate's own line
      * naming a guest in DELEGATED-FROM, only who it went to. A reply from anyone else for a guest (a forward, a line for
-     * another guest) says nothing.
+     * another guest) says nothing. One about a single date of a repeating event (#242) is an answer for that date alone;
+     * passed on for one, it says nothing.
      */
     private fun heard(e: OrganisedEventNode, guests: List<Guest>, r: SeenReply): Heard? {
         if (r.reply.uid != e.uid || r.reply.sequence < (e.askedAt ?: e.sequence)) return null
@@ -456,6 +473,12 @@ class Organised(
             return r.reply.attendees.firstOrNull { Invites.normal(it.party.email) == Invites.normal(email) }?.party ?: Party(email, null)
         }
         val own = guest(from)
+        val id = r.reply.recurrenceId
+        val event = id?.let { Invitation.read(e.calendar.toByteArray(), here()) }
+        if (id != null && event?.recurring == true) {
+            val date = dateOfSeries(id, r.reply.zones, event.start.zone ?: here(), event.allDay) ?: return null
+            return Heard(own ?: return null, Said.ANSWER, line, Answer.ofPartstat(line.partstat) ?: return null, null, date)
+        }
         if (own != null) {
             if (line.partstat == "DELEGATED") return named(line.prop.param("DELEGATED-TO"))?.let { Heard(own, Said.PASSED_ON, line, null, it) }
             return Answer.ofPartstat(line.partstat)?.let { Heard(own, Said.ANSWER, line, it, null) }
@@ -484,7 +507,7 @@ class Organised(
             val h = heard(e, guests, r) ?: return Count(true, e)
             val g = guests[h.guest]
             val next = when (h.said) {
-                Said.ANSWER -> if ((g.at != null && g.at > r.at) || (g.answer == h.answer!!.json && g.message == m.id)) g else g.copy(answer = h.answer.json, at = r.at, message = m.id)
+                Said.ANSWER -> if (h.date != null) dated(g, DateAnswer(h.date, h.answer!!.json, r.at, m.id)) else if ((g.at != null && g.at > r.at) || (g.answer == h.answer!!.json && g.message == m.id)) g else g.copy(answer = h.answer.json, at = r.at, message = m.id, dates = g.dates.filter { it.at > r.at })
                 else -> if ((g.delegatedAt != null && g.delegatedAt > r.at) || g.delegate == h.delegate) g else g.copy(delegate = h.delegate, delegatedAt = r.at)
             }
             if (next == g) return Count(true, e, h)
@@ -494,6 +517,16 @@ class Organised(
             runCatching { store.saveOrganisedEvent(kept) }.onSuccess { store.changes.publish(Changes.Kind.ANSWERS, setOf(kept.id)) }
             return Count(true, kept, h)
         }
+    }
+
+    /**
+     * [g] with their answer for one date of a repeating event (#242): the newest for it, unless they have answered for all
+     * of it since. The [MOST_DATES] latest at most.
+     */
+    private fun dated(g: Guest, a: DateAnswer): Guest {
+        val was = g.dates.firstOrNull { it.date == a.date }
+        if ((g.at != null && g.at > a.at) || (was != null && (was.at > a.at || was == a))) return g
+        return g.copy(dates = (g.dates.filter { it.date != a.date } + a).sortedByDescending { it.at }.take(MOST_DATES).sortedBy { it.date })
     }
 
     /**
@@ -548,7 +581,7 @@ class Organised(
         val g = guests(e)[h.guest]
         val name = h.line.party.name ?: m.fromName?.takeIf { it.isNotBlank() }
         return e to when (h.said) {
-            Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json)
+            Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json, date = h.date)
             Said.PASSED_ON -> ReplyJson(g.email, name ?: g.name, null, passedTo = h.delegate!!.let { PartyJson(it.email, it.name) })
             Said.FOR_GUEST -> ReplyJson(h.line.party.email, name, h.answer?.json, answeredFor = PartyJson(g.email, g.name))
         }
@@ -576,6 +609,8 @@ class Organised(
         const val MAX_TEXT = 2000
         const val MAX_NOTE = 20_000
         const val MAX_GUESTS = 100
+        /** The single dates of a repeating event one guest's answers are kept for ([dated]). */
+        private const val MOST_DATES = 100
         /** The calendar parts read for replies at a time ([countReplies]), and at most when a banner asks ([current]). */
         const val BATCH = 50
         private const val SEEN_KEPT = 4000
