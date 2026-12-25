@@ -545,6 +545,7 @@ class DraftUploader(
             if (m != null && server.adopt(m) != null) return Opened.SAME
             // Its newer version, if the sync has brought it: an Outlook draft keeps its id, others may keep their Message-ID.
             val now = (m?.messageId ?: messageId)?.let { server.find("<${Headers.utf8(it).trim().removeSurrounding("<", ">")}>") }
+                ?.takeIf { server.after(it, m?.providerId ?: from.substringAfter(":m:")) }
             val latest = now?.let(server::storedAs)?.let { store.heldAs(account, listOf(it)) }.orEmpty().firstOrNull { it != from && it != m?.id }
             return Opened(false, now != null, latest)
         } finally {

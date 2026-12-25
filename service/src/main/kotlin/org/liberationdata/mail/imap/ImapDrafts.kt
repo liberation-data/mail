@@ -164,6 +164,13 @@ class ImapDrafts(
 
     override fun storedAs(h: CopyHandle): String? = h.id
 
+    /** By their UIDs, as [state] tells a newer version (#611); under another UIDVALIDITY they say nothing. */
+    override fun after(h: CopyHandle, than: String): Boolean {
+        val (_, validity, uid) = h.id?.let(ImapFolders::parse) ?: return true
+        val (_, before, old) = ImapFolders.parse(than) ?: return true
+        return validity != before || uid > old
+    }
+
     /** The Drafts folder: as the sync found it, else as the server lists it now. */
     private fun folder(): String = ImapFolders.named(connection, store, account, FolderRole.DRAFTS) ?: throw NoDraftsFolder()
 

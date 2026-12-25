@@ -104,6 +104,9 @@ interface DraftServer {
     /** The provider id the sync stores the copy [h] under, if it is known. */
     fun storedAs(h: CopyHandle): String?
 
+    /** Whether [h], found by its Message-ID, can have been made after the draft stored under provider id [than]. IMAP keeps an older version beside a newer one. */
+    fun after(h: CopyHandle, than: String): Boolean = true
+
     /** The provider id the sync stores the draft under that is in copy [h]'s place now, changed elsewhere, if it can be told. */
     fun changedTo(h: CopyHandle): String? = find(h.messageId)?.let(::storedAs)
 

@@ -383,6 +383,32 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere, deleted there with an older version left beside it, is gone, not changed (#611)`() {
+        fun put(words: String) = folder("Drafts").appendMessage(
+            MimeMessage(null, "From: $email\r\nTo: tess@example.com\r\nSubject: Edited on the phone\r\nMessage-ID: <phone@example.com>\r\n\r\n$words\r\n".byteInputStream()),
+            Flags(Flags.Flag.DRAFT), Date(),
+        )
+        fun stored(uid: Long) = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).single { it.providerId.endsWith(".$uid") }
+        put("Hi")
+        put("Hi, again")
+        sync()
+        val (older, newer) = drafts().map { it.uid }.sorted()
+        val opened = stored(newer)
+        assertTrue(uploader().asOpened(id, opened.id, opened.messageId).same)
+        expunge(newer)
+        // Before the sync has seen it go, and after.
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+        sync()
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+        // One made since is the newer version, the older one still there.
+        put("Hi, once more")
+        sync()
+        val latest = stored(drafts().maxOf { it.uid })
+        assertEquals(DraftUploader.Opened(false, true, latest.id), uploader().asOpened(id, opened.id, opened.messageId))
+        assertTrue(drafts().any { it.uid == older })
+    }
+
+    @Test
     fun `a draft made elsewhere and changed there is found by the Message-ID it was read with, ending in any letter (#605)`() {
         for (theirId in listOf("phone@exämple", "phone@voilà")) for (reads in listOf("true", "false")) {
             // As Mail reads it, a character for each byte: the last of à is a no-break space.
