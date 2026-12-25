@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addPeople, ME } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { isDomainIcon, SOURCE, toThreads } from './source'
+import { isDomainIcon, SOURCE, toAttachment, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -128,6 +128,12 @@ describe('files, places and bodies from the service', () => {
       [undefined, false],
       [undefined, false],
     ])
+    // A Microsoft message's file has another address once another has its id (#600): a page shows a picture it has by that alone.
+    const ms = (name: string) => toAttachment({ id: 'microsoft:me@example.com:m:1:a:1', name, mimeType: 'image/png', size: 900, inline: false, local: true, thumb: true, kind: 'photo' })
+    expect(ms('a.png')).toEqual(ms('a.png'))
+    expect(ms('a.png').url).toMatch(/^\/api\/attachments\/microsoft%3Ame%40example.com%3Am%3A1%3Aa%3A1\/content\?f=/)
+    expect(ms('b.png').url).not.toBe(ms('a.png').url)
+    expect(ms('b.png').thumbUrl).not.toBe(ms('a.png').thumbUrl)
     // The kind is the service's alone (its FileKind, tested there): never the app's own reading of the type or name.
     // One the app doesn't know, or none (a service from before), is a file: Save… and Open, nothing drawn.
     const said = [

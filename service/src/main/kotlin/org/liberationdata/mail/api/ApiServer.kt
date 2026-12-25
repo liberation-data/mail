@@ -1667,7 +1667,8 @@ class ApiServer(
     private fun page(ex: HttpExchange, id: String, n: String, shown: Set<String>) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         if (FileKind.of(a.mimeType, a.name) != FileKind.PDF) return send(ex, 404, mapOf("error" to "not a PDF"))
-        sendPage(ex, "${a.id} ${a.says()}", n, cache(a, 3600)) { localFile(ex, id, shown)?.second }
+        // With when it was fetched: one just like another, which had its id before, says the same.
+        sendPage(ex, "${a.id} ${a.says()} ${a.fetchedAt}", n, cache(a, 3600)) { localFile(ex, id, shown)?.second }
     }
 
     /** Page [n] of the PDF kept in [pages] by [key], its file asked of [at] only when it has to be drawn; [at] answers itself when there is none. */

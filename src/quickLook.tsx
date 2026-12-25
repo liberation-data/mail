@@ -160,7 +160,8 @@ function PdfPages({ file }: { readonly file: Attachment }) {
   return (
     <div className="quicklook-pages">
       {Array.from({ length: pages.count }, (_, n) => (
-        <PdfPage key={n} id={file.id} n={n} of={pages.of} />
+        // With what tells the file from another under its id (source.ts), as its own address has.
+        <PdfPage key={n} url={`${pagesUrl(file.id, n)}${/\?.*$/.exec(file.url ?? '')?.[0] ?? ''}`} n={n} of={pages.of} />
       ))}
       {pages.of > pages.count && (
         <p className="desk-text-small desk-text-muted">The first {pages.count} of {pages.of} pages. Open shows them all.</p>
@@ -173,8 +174,8 @@ function PdfPages({ file }: { readonly file: Attachment }) {
  * One page, drawn by the service as it comes into view. One the service was too busy to draw is asked for again a few
  * times ([whenFree]); one that still can't be had says so in its place, rather than showing a broken picture.
  */
-function PdfPage({ id, n, of }: { readonly id: string; readonly n: number; readonly of: number }) {
-  const [src, setSrc] = useState(() => pagesUrl(id, n))
+function PdfPage({ url, n, of }: { readonly url: string; readonly n: number; readonly of: number }) {
+  const [src, setSrc] = useState(url)
   const [failed, setFailed] = useState(false)
   const asked = useRef(false)
   const live = useRef(true)
@@ -189,7 +190,7 @@ function PdfPage({ id, n, of }: { readonly id: string; readonly n: number; reado
   const retry = () => {
     if (asked.current) return setFailed(true)
     asked.current = true
-    void whenFree(pagesUrl(id, n), fetch, undefined, () => live.current)
+    void whenFree(url, fetch, undefined, () => live.current)
       .then(async res => (res?.ok ? res.blob() : null))
       .catch(() => null)
       .then(blob => {

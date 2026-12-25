@@ -165,14 +165,20 @@ const addresses = (people: readonly PersonJson[]): string => people.map(p => p.e
 
 const KINDS: ReadonlySet<Attachment['kind']> = new Set(['photo', 'pdf', 'text', 'file'])
 
+/**
+ * What follows the address of a Microsoft message's file: another file may have its id later (#600), and a page shows a
+ * picture it has shown again by its address alone, whatever the service said of keeping it.
+ */
+const toldApart = (a: AttachmentJson) => (a.id.startsWith('microsoft:') ? `?${new URLSearchParams({ f: [a.name, a.mimeType, a.size].join(' ') })}` : '')
+
 export function toAttachment(a: AttachmentJson): Attachment {
   return {
     id: a.id,
     name: a.name || 'Attachment',
     kind: KINDS.has(a.kind as Attachment['kind']) ? (a.kind as Attachment['kind']) : 'file',
     size: size(a.size),
-    url: fileUrl(a.id),
-    ...(a.thumb ? { thumbUrl: thumbUrl(a.id) } : {}),
+    url: fileUrl(a.id) + toldApart(a),
+    ...(a.thumb ? { thumbUrl: thumbUrl(a.id) + toldApart(a) } : {}),
     local: a.local,
     mimeType: a.mimeType ?? undefined,
     tags: [],
