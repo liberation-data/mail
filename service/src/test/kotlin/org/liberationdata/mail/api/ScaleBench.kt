@@ -516,7 +516,7 @@ class ScaleBench {
             stopped("joinStoredConversations") { stop -> store.joinStoredConversations(big, stop = stop) }
             stopped("joinStoredSubjects") { stop -> store.joinStoredSubjects(big, stop = stop) }
             // The search index built again with its dates: as the content fetch does (ContentFetcher.reindex), into
-            // a new index of its own, 100 bodies a page, each page read and indexed under the store's lock.
+            // a new index of its own, 100 bodies a page, each page read and indexed under the store's lock (its files with it there, below here).
             val again = dir.resolve("search-again.db")
             SearchIndex(again).use { idx ->
                 var n = 0
@@ -529,7 +529,7 @@ class ScaleBench {
                 say("pass: search index built again, $n bodies in $took ms (slowest page, the store's lock held: $slowest ms)")
             }
             for (f in listOf("search-again.db", "search-again.db-wal", "search-again.db-shm")) Files.deleteIfExists(dir.resolve(f))
-            // The files' search built again (once, when it has none): as ContentFetcher.reindex.
+            // The files' part of that, read alone: ContentFetcher.reindex does it with each page of bodies.
             run {
                 var slowest = 0L
                 var n = 0

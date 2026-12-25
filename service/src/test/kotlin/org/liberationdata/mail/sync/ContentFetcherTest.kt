@@ -894,11 +894,23 @@ class ContentFetcherTest {
                 assertEquals(6, index.fileCount())
                 assertEquals(listOf("${Ids.message(acct, "m2")}:a:1"), index.searchFiles("m2", 5, null, null).map { it.attachmentId })
             }
-            // One with its bodies and none of its files has those added, as before.
-            SearchIndex(dir.resolve("older.db")).use { index ->
-                index.index(store.bodies(store.bodyIds()).values)
-                index.builtInFull()
+        }
+    }
+
+    @Test
+    fun `an index built again has the file of a message with no words (#610)`() {
+        // As a scanner sends one: the file, and nothing else.
+        payloads["m2"] = Parts.part("", "application/pdf", filename = "scan.pdf", headers = mapOf("Content-Disposition" to "attachment"), attachmentId = "att-m2", size = 3)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            SearchIndex(dir.resolve("search.db")).use { index ->
+                fetcher(store, index, batch = 10).use { it.runOnce(acct) }
+                assertEquals(1, index.searchFiles("scan", 5, null, null).size)
+            }
+            assertTrue(store.bodies(listOf(Ids.message(acct, "m2"))).isEmpty())
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
                 fetcher(store, index).use { it.runOnce(acct) }
+                assertEquals(listOf(Ids.message(acct, "m2")), index.searchFiles("scan", 5, null, null).map { it.messageId })
                 assertEquals(6, index.fileCount())
             }
         }

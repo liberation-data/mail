@@ -2862,6 +2862,9 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Every body's id, in order: for building the search index again, a batch at a time by [bodies] ([passIds]). */
     fun bodyIds(): List<String> = passIds("MATCH (b:Body) RETURN b.id")
 
+    /** The id of each listed file's message, in order: beside [bodyIds], as a message that is only a file has no body. */
+    fun idsWithFiles(): List<String> = passIds("MATCH (a:Attachment) WHERE a.listed = true RETURN a.messageId")
+
     /** The ids of the messages whose snippet holds a `<`, in order: see [SnippetRepair]. */
     fun snippetIdsWithBracket(): List<String> = passIds("MATCH (m:Message) WHERE m.snippet CONTAINS '<' RETURN m.id")
 
