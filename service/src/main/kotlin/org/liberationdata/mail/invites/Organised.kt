@@ -279,19 +279,22 @@ class Organised(
      * Whether the date that [invite], a copy in Sent of one date's own change, is about may be one of a new invitation's now, which was to
      * go on from [e] (#618). By the day the copy itself names, as the series had it then: [e] may be at another time, in another zone or cancelled since.
      */
-    internal fun elsewhere(e: OrganisedEventNode, invite: Invitation): Boolean = e.splitFrom?.let { from ->
-        invite.recurrenceId?.value?.trim()?.take(8)?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }?.let { it >= LocalDate.parse(from) }
-    } == true
+    internal fun elsewhere(e: OrganisedEventNode, invite: Invitation): Boolean = e.splitFrom?.let { from -> dayNamed(invite)?.let { it >= LocalDate.parse(from) } } == true
+
+    /** The day [invite]'s own RECURRENCE-ID names. */
+    private fun dayNamed(invite: Invitation): LocalDate? = invite.recurrenceId?.value?.trim()?.take(8)?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }
 
     /**
      * The guests now of the date that [invite], a cancellation of one date of [e], is about, in the new invitation that went on from [e] and has
-     * it still (#618): it may have been one guest's alone (#619), the date going on for the others. Null when none has, or it is off there too.
+     * it still (#618): it may have been one guest's alone (#619), the date going on for the others. By its day, as [elsewhere]: the new one may be at
+     * another time. Null when none has a date on it, or it is off there too.
      */
     internal fun guestsElsewhere(e: OrganisedEventNode, invite: Invitation): List<Guest>? {
         val next = e.goesOnIn?.takeIf { elsewhere(e, invite) }?.let { runCatching { JSON.readValue<LinkedEvent>(it).event }.getOrNull() }?.let(store::organisedEvent) ?: return null
-        val (key, own) = dateOf(next, invite) ?: return null
-        if (cancelled(next) || over(next, key)) return guestsElsewhere(next, invite)
-        return if (own == null) guests(next) else if (own.event == null) null else guestsFor(next, key, own)
+        val day = dayNamed(invite)!!
+        val whole = whole(next)?.takeIf { w -> !cancelled(next) && (w.repeat?.days(w.first) ?: sequenceOf(w.first)).takeWhile { it <= day }.lastOrNull() == day } ?: return guestsElsewhere(next, invite)
+        val own = dates(next).firstOrNull { it.day == day.toString() } ?: return guests(next)
+        return if (own.event == null) null else guestsFor(next, whole.on(day).dateKey, own)
     }
 
     /** The day [json], a [LinkedEvent], says. */

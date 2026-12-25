@@ -1475,6 +1475,24 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `changed from a date on, to another time, day or no repeat - a copy of a cancellation says that date is off where the new invitation has none on that day, or has it off (#619)`() {
+        val whole = "You’ve changed the whole event since. The newest invitation is in Sent."
+        for ((n, event) in listOf(weeklyFrom("2027-01-19").replace("08:00", "08:30"), weeklyFrom("2027-01-20"), onDate("2027-01-19")).withIndex()) {
+            val id = weeklyEvent("alonemoved-0000$n-1")
+            fun copyOf(name: String, calendar: String) = message("$name$n", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", calendar, listOf("SENT"))
+            fun said(copy: String) = banner(copy)!!.let { it["cancelled"] to it["why"] }
+            assertEquals(200, guestsOn("alonemoved-0000$n-2", id, 0, "2027-01-26", "$sushila, cy@example.net").first)
+            val bo = copyOf("bo", sent.last().second.calendar!!)
+            assertEquals(200, changeFrom("alonemoved-0000$n-3", id, 1, "2027-01-19", event).first)
+            val cy = copyOf("cy", sent.first { it.second.to == "cy@example.net" && it.second.calendarMethod == "CANCEL" }.second.calendar!!)
+            assertEquals(if (n == 0) listOf(false to whole, false to "You took cy@example.net off this date.") else List(2) { true to null }, listOf(bo, cy).map(::said))
+            if (n > 0) continue
+            assertEquals(200, cancelDate("alonemoved-0000$n-4", OrganisedEventNode.idOf(acct, "alonemoved-0000$n-3@example.org"), 0, "2027-01-26").first)
+            assertEquals(List(2) { true to null }, listOf(bo, cy).map(::said))
+        }
+    }
+
+    @Test
     fun `guests of one date by a version that may have gone - told of what it is now (#619)`() {
         val id = weeklyEvent("alonelost-000000-1")
         lose = { true }
