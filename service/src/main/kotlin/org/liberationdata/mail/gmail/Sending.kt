@@ -407,6 +407,23 @@ class OnceOutbox(
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+        /** The messages an outbox that makes their copies in Sent itself is sending now, not yet taken by the server (#574). */
+        private val handing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** Sends [request] from [account] with [send], which makes its copy in Sent itself: it is [handing] until [taken]. */
+        fun <T> handing(account: String, request: SendRequest, send: () -> T): T {
+            val id = SendNode.idOf(account, request.sendId ?: return send())
+            handing += id
+            try {
+                return send()
+            } finally {
+                handing -= id
+            }
+        }
+
+        /** How many messages from [account] are being sent, not yet taken by the server: their copies in Sent aren't begun on. */
+        fun handing(account: String): Int = handing.count { it.startsWith(SendNode.idOf(account, "")) }
+
         /**
          * What is kept of the message [sendId]; null: nothing. The furthest it got from any account, [account]'s first: From
          * can be changed in one that may have gone. Not read (the store failing), nothing may be taken from that.
@@ -483,6 +500,8 @@ class OnceOutbox(
         fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true, digest: String? = request.digest(account)) {
             if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
             runCatching { keep(account, request, if (filed) SendNode.FILED else SendNode.SENT, id, digest) }
+            // Only now: at every moment it is one or the other.
+            request.sendId?.let { handing -= SendNode.idOf(account, it) }
         }
 
         /** [request]'s outbox has made its copy in Sent, or given up: one not made is left to [toFile]. */

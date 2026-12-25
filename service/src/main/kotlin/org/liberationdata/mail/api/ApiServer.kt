@@ -698,7 +698,7 @@ class ApiServer(
      *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy.
      *                                   JSON {unsaved: [draft id]}: its drafts Compose couldn't save, too large to keep (#445), counted too
      *   POST /api/accounts/<id>/copies  before signing out: makes the copies in its Sent still to be made, seconds at most, and
-     *                                   gives {notInSent}, how many messages that went still have none there (#571)
+     *                                   gives {notInSent, sending}, how many messages that went still have none there (#571), and how many are still being sent (#574)
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -768,7 +768,7 @@ class ApiServer(
                     notAsked(ex, rest.removeSuffix("/drafts"), e)
                 }
             ex.requestMethod == "POST" && rest.endsWith("/copies") ->
-                accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, mapOf("notInSent" to it)) } ?: send(ex, 404, mapOf("error" to "no such account"))
+                accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
