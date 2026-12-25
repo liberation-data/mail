@@ -587,19 +587,14 @@ class Accounts(
     }
 
     /** Whether sources of pictures on the web are asked; off forgets every picture they gave. */
-    fun setPictureServices(on: Boolean): PreferenceValues = changePictureServices { on }
-
-    /** First run's look at the settings is behind the person: the sources may be asked, unless that was set either way before. */
-    fun settingsSeen(): PreferenceValues = changePictureServices { it ?: true }
-
-    private fun changePictureServices(to: (Boolean?) -> Boolean): PreferenceValues {
+    fun setPictureServices(on: Boolean): PreferenceValues {
         var before: Boolean? = null
         val next = preferences.update {
             before = it.pictureServices
-            it.copy(pictureServices = to(before))
+            it.copy(pictureServices = on)
         }
         // On again meanwhile, from another window: what came since stays.
-        if (next.pictureServices == false) webPictures.forEach { if (preferences.get().pictureServices == false) it.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
+        if (!on) webPictures.forEach { if (preferences.get().pictureServices == false) it.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
         return next
     }
 

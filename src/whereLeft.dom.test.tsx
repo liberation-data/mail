@@ -63,7 +63,7 @@ describe('Mail opens where it was left', () => {
 
   beforeEach(() => {
     localStorage.clear()
-    localStorage.setItem('mail.firstLook', 'seen')
+    localStorage.setItem('mail.firstLook', 'seen 2')
     // More of it than a page in the Inbox, each conversation read unless it says not.
     mail = [...Array.from({ length: 6 }, (_, i) => ({ id: `gmail:${ADA}:t:in${i}`, place: 'inbox', minute: 100 - i })), ...['a', 'b', 'c'].map((x, i) => ({ id: `gmail:${ADA}:t:ar${x}`, place: 'archive', minute: 50 - i }))]
     accounts = [ADA]
@@ -469,7 +469,7 @@ describe('Mail opens where it was left', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => (inSight ? { top: 0, bottom: 10 } : { top: 0, bottom: 0 }) as DOMRect)
     const chosen = async () => {
       localStorage.clear()
-      localStorage.setItem('mail.firstLook', 'seen')
+      localStorage.setItem('mail.firstLook', 'seen 2')
       await start()
       await searchFor('elsewhere')
       await waitFor(() => expect(rows()).toHaveLength(1))
@@ -1092,7 +1092,7 @@ describe('Mail opens where it was left', () => {
   it('with nothing kept, or nothing readable, it opens as the first time', async () => {
     for (const kept of [null, 'not JSON', '{"place":3}']) {
       localStorage.clear()
-      localStorage.setItem('mail.firstLook', 'seen')
+      localStorage.setItem('mail.firstLook', 'seen 2')
       if (kept) localStorage.setItem(KEY, kept)
       await start()
       expect([heading(), selected()]).toEqual(['Inbox', ['in0']])

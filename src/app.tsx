@@ -53,8 +53,8 @@ import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
-import { FirstLook, firstLookToCome, sizeWindow, useFirstLook } from './firstLook'
-import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, usePictureServicesOnceSeen } from './settingsRows'
+import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
@@ -201,14 +201,9 @@ function title(id: string): string {
 function MailOrWelcome() {
   const accounts = useAccounts()
   const look = useFirstLook()
-  const nobody = Boolean(accounts && !signedIn(accounts))
-  useEffect(() => {
-    if (nobody) firstLookToCome()
-  }, [nobody])
-  const continued = usePictureServicesOnceSeen(SOURCE === 'service' && accounts !== null && !nobody && !look.due)
-  if (nobody) return <Welcome />
+  if (accounts && !signedIn(accounts)) return <Welcome />
   // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
-  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={() => { continued(); look.done() }} />
+  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
   return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
 }
 
@@ -538,7 +533,7 @@ function ServiceDownloads() {
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
-  const [demoServices, setDemoServices] = useState(true)
+  const [demoServices, setDemoServices] = useState(false)
   return (
     <div className="settings-rows">
       <LoadPictures />
