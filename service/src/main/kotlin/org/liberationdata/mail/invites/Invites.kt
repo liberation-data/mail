@@ -237,11 +237,11 @@ class Invites(
         val copy = base(invite, event)
         return when {
             // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
-            (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, key))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
+            (organised.cancelled(e) && (invite.cancelled || !organised.elsewhere(e, invite))) || (own != null && own.event == null) -> copy.copy(cancelled = true, organised = e.id)
             // One that may have gone, and did: not kept (#301), it is shown as it says.
             own == null && invite.sequence > e.sequence -> null
             // Cancelled with all after a date since (#617); as above.
-            organised.over(e, key) && (invite.cancelled || !organised.elsewhere(e, key)) -> copy.copy(cancelled = true, organised = e.id)
+            organised.over(e, key) && (invite.cancelled || !organised.elsewhere(e, invite)) -> copy.copy(cancelled = true, organised = e.id)
             // Nor is what one after its last change said, once the whole event was sent since: that date is as that has it.
             own == null || invite.sequence in own.sequence + 1..e.sequence -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
             invite.sequence < own.sequence -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")

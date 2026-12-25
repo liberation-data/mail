@@ -821,9 +821,9 @@ class ApiOrganisedTest {
         assertEquals(200, changeFrom("splitcopy-0000-5", eventId, 3, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""").first)
         assertEquals(listOf<Any?>(false, false, true), said())
         assertEquals("You’ve changed the whole event since. The newest invitation is in Sent.", banner(after)!!["why"])
-        // Nor is one cancelled with all after an earlier date since: only that the whole was changed is sure.
+        // One before it is, cancelled with all after an earlier date since.
         assertEquals(200, endFrom("splitcopy-0000-6", eventId, 4, "2027-01-05").first)
-        assertEquals(listOf<Any?>(false, false, true), said())
+        assertEquals(listOf<Any?>(true, false, true), said())
     }
 
     @Test
@@ -879,10 +879,13 @@ class ApiOrganisedTest {
     }
 
     @Test
-    fun `changed from a date on, then the first half set at a later time of day - that date's own copy still isn't called cancelled (#618)`() {
+    fun `changed from a date on, then the first half set at another time, in another zone or once only - that date's own copy still isn't called cancelled (#618)`() {
         val allDay = """{"summary":"Fair","date":"2026-12-22","allDay":true,"repeat":{"every":"weekly","until":"2027-06-29"}}"""
         val la = weekly.replace("Australia/Sydney", "America/Los_Angeles")
-        for ((n, series) in listOf(weekly to weekly.replace("08:00", "08:30"), allDay to la).withIndex()) {
+        // Of one each day, the date it was changed from is the very next after its last.
+        val daily = weekly.replace("weekly", "daily")
+        for ((n, series) in listOf(weekly to weekly.replace("08:00", "08:30"), allDay to la, daily to daily.replace("08:00", "08:30"),
+            daily to daily.replace("Australia/Sydney", "America/Los_Angeles"), daily to daily.replace(Regex(""","repeat":\{.*?}"""), ""), weekly to weekly.replace(""""until":"2027-06-29"""", """"times":3""")).withIndex()) {
             val (was, now) = series
             val sendId = "splitlater-000$n-1"
             assertEquals(200, invite(sendId, event = was).first)
@@ -891,8 +894,10 @@ class ApiOrganisedTest {
             val copy = sentCopy("later$n", n + 1L)
             assertEquals(200, changeFrom("splitlater-000$n-3", eventId, 1, "2027-01-19", was.replace("2026-12-22", "2027-01-19")).first)
             assertEquals(false, banner(copy)!!["cancelled"])
-            assertEquals(200, change("splitlater-000$n-4", eventId, 2, "Sushila Rao <sushila.rao@example.com>, bo@example.net", now.replace("2027-06-29", "2027-01-12")).first)
+            assertEquals(200, change("splitlater-000$n-4", eventId, 2, "Sushila Rao <sushila.rao@example.com>, bo@example.net", now.replace("2027-06-29", if (was == daily) "2027-01-18" else "2027-01-12")).first)
             assertEquals(false, banner(copy)!!["cancelled"], now)
+            assertEquals(200, cancel("splitlater-000$n-5", eventId, 3).first)
+            assertEquals(false, banner(copy)!!["cancelled"], "cancelled, $now")
         }
     }
 

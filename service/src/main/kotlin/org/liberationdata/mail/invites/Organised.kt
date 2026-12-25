@@ -24,6 +24,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.Locale
 import java.util.UUID
@@ -258,8 +259,13 @@ class Organised(
     /** The day [e] goes on from in another invitation (#618). Null for none, and while [e], given a later end since, has dates from then on itself. */
     fun goesOnIn(e: OrganisedEventNode): String? = linkedDay(e.goesOnIn)?.takeIf { day -> whole(e)?.let { w -> (w.repeat?.days(w.first) ?: sequenceOf(w.first)).none { it.toString() >= day } } == true }
 
-    /** Whether the date replies name [key], over in [e] ([over]), may be one of a new invitation's now, which was to go on from [e] (#618). */
-    internal fun elsewhere(e: OrganisedEventNode, key: String): Boolean = e.split == true && over(e, key)
+    /**
+     * Whether the date that [invite], a copy in Sent of one date's own change, is about may be one of a new invitation's now, which was to
+     * go on from [e] (#618). By the day the copy itself names, as the series had it then: [e] may be at another time, in another zone or cancelled since.
+     */
+    internal fun elsewhere(e: OrganisedEventNode, invite: Invitation): Boolean = e.splitFrom?.let { from ->
+        invite.recurrenceId?.value?.trim()?.take(8)?.let { runCatching { LocalDate.parse(it, DateTimeFormatter.BASIC_ISO_DATE) }.getOrNull() }?.let { it >= LocalDate.parse(from) }
+    } == true
 
     /** The day [json], a [LinkedEvent], says. */
     fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
@@ -378,7 +384,7 @@ class Organised(
             // Where it went on once, before it was given dates past that again, is no longer where it goes on.
             goesOnIn = next.goesOnIn.takeIf { !split || (linkedDay(it) ?: "") > day.toString() },
             splitAt = if (split) JSON.writeValueAsString(SplitAt(day.toString(), own - dates.toSet())) else null,
-            split = if (split) true else next.split,
+            splitFrom = if (split) listOfNotNull(next.splitFrom, day.toString()).min() else next.splitFrom,
         )
         return fresh(asked, ended, ends, kept, tries, said)
     }
@@ -536,7 +542,7 @@ class Organised(
             dates = own.takeIf { it.isNotEmpty() }?.let(JSON::writeValueAsString),
             goesOnFrom = kept?.goesOnFrom,
             goesOnIn = kept?.goesOnIn,
-            split = kept?.split,
+            splitFrom = kept?.splitFrom,
         )
     }
 
