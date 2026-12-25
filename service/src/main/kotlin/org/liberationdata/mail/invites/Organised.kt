@@ -531,7 +531,8 @@ class Organised(
     private fun planned(asked: SendRequest, e: NewEvent, account: String, organizerName: String?, own: Set<String>): Planned {
         val email = Ids.emailOf(account)
         val summary = e.summary.replace(Regex("\\s+"), " ").trim().take(MAX_SUMMARY).ifEmpty { throw SendRefusedException("Add what the meeting is, so nothing was sent.") }
-        val zone = e.zone?.trim()?.takeIf { '/' in it || it == "UTC" }?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: here()
+        // By any name Java has, with a slash or not (CET, EST5EDT): an event's own zone comes back from the page by its name (#577).
+        val zone = e.zone?.trim()?.takeIf { it in ZoneId.getAvailableZoneIds() }?.let(ZoneId::of) ?: here()
         val first = day(e.date) ?: throw SendRefusedException("Choose the meeting’s date, so nothing was sent.")
         val last = e.endDate?.takeIf { it.isNotBlank() }?.let { day(it) ?: throw SendRefusedException("Choose the meeting’s last day, so nothing was sent.") } ?: first
         val (start, end) = if (e.allDay) null to null else {
