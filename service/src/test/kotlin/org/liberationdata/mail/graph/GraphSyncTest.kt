@@ -566,6 +566,10 @@ class GraphSyncTest {
             "draft" to msg("m16").copy(mime = mixed(words.replace("<img src=\"cid:plan@x\">", ""), large), isDraft = true),
             // A picture no file is said to be.
             "picture" to msg("m17").copy(mime = mixed(words, large)),
+            "picture, unquoted" to msg("m18").copy(mime = mixed(words.replace("\"cid:plan@x\"", "cid:plan@x"), large)),
+            "signed, by its name" to msg("m19").copy(mime = mixed(large, part("Content-Type: application/octet-stream; name=\"smime.p7s\"\r\nContent-Disposition: attachment", 100))),
+            "PGP" to msg("m20").copy(mime = mixed(part("Content-Type: application/pgp-encrypted\r\nContent-Disposition: attachment", 10), large)),
+            "words beside" to msg("m21").copy(mime = mixed(large, part("Content-Type: text/plain; name=\"ATT00001.txt\"\r\nContent-Disposition: attachment", 100))),
         )
         cases.values.forEach { ms.deliver(it.copy(hasAttachments = true)) }
         sync()
@@ -580,9 +584,11 @@ class GraphSyncTest {
         // Nor where Graph won't list them.
         ms.deliver(msg("m1").copy(mime = mixed(large), hasAttachments = true))
         sync()
-        ms.refuseAttachments = true
-        assertEquals("a.pdf", GraphContent(graph).fetch(stored("m1")) { false }!!.attachments.single().name)
-        assertTrue(ms.requests.last().endsWith("m1/\$value"))
+        for (status in listOf(400, 403)) {
+            ms.refuseAttachments = status
+            assertEquals("a.pdf", GraphContent(graph).fetch(stored("m1")) { false }!!.attachments.single().name)
+            assertTrue(ms.requests.last().endsWith("m1/\$value"))
+        }
     }
 
     @Test
@@ -597,11 +603,51 @@ class GraphSyncTest {
         ms.served.set(0)
         assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size)
         assertEquals(big.toLong(), ms.served.get(), "the picture alone")
+        ms.refuseFiles = 403
+        assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size, "from the whole message, the file refused")
+        ms.refuseFiles = 0
         ms.hideContentIds = true
         assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size, "from the whole message")
         // Two of one name: whichever it was, by its part.
         val m2 = stored("m2")
         assertEquals(listOf('a', 'b'), content.fetch(m2) { false }!!.attachments.map { content.download(m2, node(m2, it)) { true }!!.first().toInt().toChar() })
+        // Two called the same here, of which Graph lists one so.
+        ms.deliver(msg("m3").copy(mime = mixed(file("other.pdf", fill = 'a'), file("a.pdf", fill = 'b')), hasAttachments = true, isDraft = true))
+        sync()
+        val m3 = stored("m3")
+        val same = content.fetch(m3) { false }!!.attachments.map { node(m3, it).copy(name = "a.pdf") }
+        assertEquals(listOf('a', 'b'), same.map { a -> GraphContent(graph) { same }.download(m3, a) { true }!!.first().toInt().toChar() })
+    }
+
+    @Test
+    fun `a message whose files are all pictures in its words keeps the same ones in the store when its HTML is fetched again (#240)`() {
+        val pictures = (0..3).map { part("Content-Type: image/png; name=\"p$it.png\"\r\nContent-ID: <p$it@x>\r\nContent-Disposition: inline; filename=\"p$it.png\"", 80_000) }
+        ms.deliver(msg("m1").copy(mime = mixed("Content-Type: text/html\r\n\r\n" + (0..3).joinToString("") { "<img src=\"cid:p$it@x\">" } + "\r\n", *pictures.toTypedArray()), hasAttachments = true))
+        sync()
+        val id = Ids.message(acct, "m1")
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        org.liberationdata.mail.sync.ContentFetcher(source, store, org.liberationdata.mail.store.ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { content ->
+            content.bodiesNow(listOf(id))
+            assertEquals(false, stored("m1").hasAttachments, "none listed")
+            store.forgetHtml(listOf(id))
+            content.bodiesNow(listOf(id))
+            assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), store.attachmentsOf(listOf(id))[id]!!.map { it.partId })
+            assertEquals(80_000, content.fileNow("$id:a:f.0")!!.second.toFile().length().toInt())
+        }
+    }
+
+    @Test
+    fun `a message of large files alone has no body, read apart as whole, and one of text its text (#240)`() {
+        ms.deliver(msg("m1").copy(mime = mixed(file("a.pdf")), hasAttachments = true))
+        ms.deliver(msg("m2").copy(mime = mixed("Content-Type: text/plain\r\n\r\nHello\r\n", file("a.pdf")), hasAttachments = true))
+        sync()
+        for ((id, text) in listOf("m1" to null, "m2" to "Hello")) {
+            val apart = GraphContent(graph).fetch(stored(id)) { false }!!
+            val whole = GraphContent(graph).fetch(stored(id).copy(hasAttachments = false)) { false }!!
+            assertEquals(listOf("f.0"), apart.attachments.map { it.partId })
+            assertEquals(text, apart.text?.trim())
+            assertEquals(listOf(whole.text, whole.html, whole.textApart), listOf(apart.text, apart.html, apart.textApart))
+        }
     }
 
     @Test
@@ -613,6 +659,14 @@ class GraphSyncTest {
         // Kept in another order than Graph lists them, and one it lists now that wasn't there.
         val held = listOf(node(m, first[2]).copy(partId = "f.0"), node(m, first[0]).copy(partId = "f.4"))
         assertEquals(listOf("plan.png" to "f.4", "a.pdf" to "f.5", "b.pdf" to "f.0"), GraphContent(graph) { held }.fetch(m) { false }!!.attachments.map { it.name to it.partId })
+        // Not to be read apart now (the store has it without files, as all are small pictures in its words; or Graph won't list them): the files it has.
+        val had = first.map { node(m, it) }
+        fun again(m: org.liberationdata.mail.store.MessageNode) = GraphContent(graph) { had }.fetch(m) { false }!!
+        assertEquals(first, again(m.copy(hasAttachments = false)).attachments)
+        ms.refuseAttachments = 400
+        assertEquals(first, again(m).attachments)
+        assertTrue("The plans." in again(m).html!!)
+        ms.refuseAttachments = 0
         // Read whole before this Mail: whole again, so its files aren't listed twice.
         val whole = listOf(node(m, first[1]).copy(partId = "2", providerAttachmentId = "2"))
         assertEquals(listOf("1", "2", "3"), GraphContent(graph) { whole }.fetch(m) { false }!!.attachments.map { it.partId })

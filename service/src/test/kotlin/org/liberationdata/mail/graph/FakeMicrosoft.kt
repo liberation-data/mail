@@ -284,7 +284,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                     val c = org.liberationdata.mail.gmail.MimeParts.walk(mimeOf(m))
                     // Graph takes scripts out of it unless told not to.
                     val whole = "outlook.allow-unsafe-html" in ex.requestHeaders.getFirst("Prefer").orEmpty()
-                    read["body"] = mapOf("contentType" to if (c.html != null) "html" else "text", "content" to (c.html?.let { if (whole) it else it.replace(Regex("<script.*?</script>"), "") } ?: c.text))
+                    read["body"] = mapOf("contentType" to if (c.html != null) "html" else "text", "content" to (c.html?.let { if (whole) it else it.replace(Regex("<script.*?</script>"), "") } ?: c.text.orEmpty()))
                     if (m.meeting) read["@odata.type"] = "#microsoft.graph.eventMessageRequest"
                 }
                 afterRead(m.id)
@@ -299,7 +299,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             }
             parts.size == 4 && parts[1] == "messages" && parts[3] == "attachments" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
-                if (refuseAttachments) return send(ex, 400, error("RequestBroker--ParseUri"))
+                if (refuseAttachments != 0) return send(ex, refuseAttachments, error("RequestBroker--ParseUri"))
                 val select = q["\$select"].orEmpty().split(',').map { it.substringAfterLast('/') }.toSet()
                 val all = attached(m)
                 val from = q["\$skip"]?.toInt() ?: 0
@@ -309,6 +309,7 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
                 })
             }
             parts.size == 6 && parts[1] == "messages" && parts[3] == "attachments" && parts[5] == "\$value" -> {
+                if (refuseFiles != 0) return send(ex, refuseFiles, error("ErrorAccessDenied"))
                 val part = messages[parts[2]]?.let { m -> attached(m).firstOrNull { it["id"] == parts[4] }?.let { org.liberationdata.mail.gmail.MimeParts.find(mimeOf(m), parts[4].removePrefix("att/")) } }
                     ?: return send(ex, 404, error("ErrorItemNotFound"))
                 val bytes = org.liberationdata.mail.gmail.MimeParts.bytes(part)
@@ -320,8 +321,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         }
     }
 
-    /** The list of a message's attachments is refused, as a question Graph doesn't take. */
-    @Volatile var refuseAttachments = false
+    /** The status the list of a message's attachments is refused with; 0: it isn't. */
+    @Volatile var refuseAttachments = 0
+    /** The status a file asked for by its id is refused with; 0: it isn't. */
+    @Volatile var refuseFiles = 0
     @Volatile var attachmentPage = 10
     /** Bytes given of messages' MIME and of files. */
     val served = java.util.concurrent.atomic.AtomicLong()

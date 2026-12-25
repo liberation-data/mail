@@ -169,7 +169,7 @@ class GraphClient(
     fun attachment(id: String, attachment: String, urgent: () -> Boolean = BACKGROUND): ByteArray? =
         request("$base/me/messages/${enc(id)}/attachments/${enc(attachment)}/\$value", urgent, later = true, missing = true, putsOff = true)?.body()
 
-    /** Message [id]'s `body` alone, its HTML as it was sent (Graph takes some of it out unless asked not to), and `isDraft`; null when it is gone. */
+    /** Message [id]'s `body` alone, its HTML as it was sent (Graph takes some of it out unless asked not to; of one sent as text it may make HTML), and `isDraft`; null when it is gone. */
     fun body(id: String, urgent: () -> Boolean = BACKGROUND): JsonNode? =
         request("$base/me/messages/${enc(id)}?\$select=body,isDraft", urgent, later = true, missing = true, putsOff = true, prefer = "outlook.allow-unsafe-html")?.let { json.readTree(it.body()) }
 
