@@ -208,4 +208,12 @@ class InvitesMatchTest {
         assertTrue(Invites.normal("ada.lovelace@example.org") != Invites.normal("adalovelace@example.org"))
         assertEquals("ada+x@example.org", Invites.normal("Ada+X@Example.org"))
     }
+
+    @Test
+    fun `a domain is one, with its letters or as DNS has it (#603)`() {
+        assertEquals(Invites.normal("Info@Exämple.org"), Invites.normal("info@XN--exmple-cua.org"))
+        assertEquals(Invites.normal("zoë@exämple.org"), Invites.normal("zoë@xn--exmple-cua.org"))
+        assertTrue(Invites.normal("info@exämple.org") != Invites.normal("info@example.org"))
+        assertTrue(Invites.normal("info@straße.de") != Invites.normal("info@strasse.de"))
+    }
 }

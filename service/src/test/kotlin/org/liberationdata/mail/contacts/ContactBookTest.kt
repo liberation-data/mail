@@ -56,6 +56,22 @@ class ContactBookTest {
     }
 
     @Test
+    fun `an address whose domain is written with its letters and as DNS has it is one person's (#603)`() {
+        val card = Contact(listOf("Zoë"), listOf("zoe@exämple.org", "zoe@xn--exmple-cua.org"), saved = true)
+        val book = ContactBook(listOf(source(who("Info", "info@xn--exmple-cua.org", written = 3), who("Kim", "kim@xn--exmple-cua.org")), source(who("The office", "info@exämple.org", written = 2), card)))
+        assertEquals(listOf("info@exämple.org"), book.emails("info"))
+        assertEquals(listOf("info@exämple.org"), book.emails("office"))
+        assertEquals(listOf("zoe@exämple.org"), book.emails("zoe"))
+        // One never seen with its letters is shown as it is written.
+        assertEquals(listOf("kim@xn--exmple-cua.org"), book.emails("kim"))
+        // In the field already, or one's own, whichever way.
+        for (a in listOf("info@exämple.org", "info@xn--exmple-cua.org")) {
+            assertEquals(emptyList(), book.emails("info", not = setOf(a)))
+            assertEquals(listOf("kim@xn--exmple-cua.org"), book.suggest("exmple", all, own = setOf(a), now = now).map { it.email })
+        }
+    }
+
+    @Test
     fun `not who is in the field already, and oneself only when no one else matches`() {
         val book = ContactBook(listOf(source(who("Mel", "mel@example.org"), who("Me", "me@example.com", written = 50))))
         assertEquals(listOf("mel@example.org"), book.emails("me"))

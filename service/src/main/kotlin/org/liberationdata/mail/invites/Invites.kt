@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.InviteAnswerNode
 import org.liberationdata.mail.store.MailStore
@@ -364,12 +365,12 @@ class Invites(
             return (type == "text/calendar" || type == "application/ics" || type == "application/x-ics" || named) && (a.size ?: 0) <= ICalendar.MOST_BYTES
         }
 
-        /** An address to compare: lower case; at Gmail, without dots or a +tag before the @, which Gmail ignores. */
+        /** An address to compare: lower case, its domain as DNS has it ([SmtpAddress.compared]); at Gmail, without dots or a +tag before the @, which Gmail ignores. */
         internal fun normal(email: String): String {
             val e = email.trim().lowercase(Locale.ROOT)
             val local = e.substringBeforeLast('@')
             val domain = e.substringAfterLast('@')
-            if (domain != "gmail.com" && domain != "googlemail.com") return e
+            if (domain != "gmail.com" && domain != "googlemail.com") return SmtpAddress.compared(e)
             return local.substringBefore('+').replace(".", "") + "@gmail.com"
         }
     }

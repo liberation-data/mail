@@ -1,6 +1,7 @@
 package org.liberationdata.mail.contacts
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import org.liberationdata.mail.imap.SmtpAddress
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.ln
@@ -117,16 +118,23 @@ class ContactBook(private val sources: List<ContactSource>) {
 
     @Volatile private var made: Made? = null
 
-    /** Everyone by address, made again only once a source has another list. */
+    /** Everyone by address as compared ([SmtpAddress.compared]), made again only once a source has another list. One written both ways is one, shown with the letters of its domain. */
     private fun entries(accounts: Set<String>): Map<String, Entry> {
         val lists = sources.map { it.people(accounts) }
         made?.takeIf { m -> m.of.size == lists.size && m.of.indices.all { m.of[it] === lists[it] } }?.let { return it.entries }
         val byAddress = HashMap<String, MutableList<Contact>>()
-        for (people in lists) for (c in people.sortedByDescending { it.last ?: 0 }) for (a in c.addresses) byAddress.getOrPut(a) { ArrayList(1) } += c
+        val lettered = HashMap<String, String>()
+        for (people in lists) for (c in people.sortedByDescending { it.last ?: 0 }) for (a in c.addresses) {
+            val key = SmtpAddress.compared(a)
+            if (key != a) lettered[key] = a
+            // Both ways on one card: they are counted once.
+            byAddress.getOrPut(key) { ArrayList(1) }.let { if (it.lastOrNull() !== c) it += c }
+        }
         // Most are as they were after one new message: folding everyone's names again would hold up a letter typed.
         val before = made?.entries.orEmpty()
-        val entries = byAddress.mapValues { (email, all) ->
-            before[email]?.takeIf { e -> e.of.size == all.size && all.indices.all { e.of[it] === all[it] } } ?: Entry(email, all)
+        val entries = byAddress.mapValues { (key, all) ->
+            val email = lettered[key] ?: key
+            before[key]?.takeIf { e -> e.email == email && e.of.size == all.size && all.indices.all { e.of[it] === all[it] } } ?: Entry(email, all)
         }
         made = Made(lists, entries)
         return entries
@@ -142,10 +150,11 @@ class ContactBook(private val sources: List<ContactSource>) {
         val words = Folded.words(typed)
         if (words.isEmpty()) return emptyList()
         val entries = entries(accounts)
-        val found = entries.values.asSequence().filter { it.email !in own && it.email !in not }.mapNotNull { e -> e.suggestion(words)?.let { Found(e.known, e.worth(now), e.often(now), it) } }
+        val left = (own + not).mapTo(HashSet(), SmtpAddress::compared)
+        val found = entries.entries.asSequence().filter { it.key !in left }.map { it.value }.mapNotNull { e -> e.suggestion(words)?.let { Found(e.known, e.worth(now), e.often(now), it) } }
             .sortedWith(compareByDescending<Found> { it.known }.thenByDescending { it.worth }.thenByDescending { it.often }.thenBy { it.who.email })
             .take(limit).map { it.who }.toList()
-        return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[it] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
+        return found.ifEmpty { (own - not).sorted().mapNotNull { (entries[SmtpAddress.compared(it)] ?: Entry(it, emptyList())).suggestion(words) }.take(limit) }
     }
 
     /** Everyone in an address book of [accounts] who has a name and an address there, each card once however many books hold it (#499). */

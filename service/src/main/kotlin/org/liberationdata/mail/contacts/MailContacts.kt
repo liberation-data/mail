@@ -1,6 +1,7 @@
 package org.liberationdata.mail.contacts
 
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MailStore.Heard
@@ -43,8 +44,8 @@ class MailContacts(
     /** [people], each by the best of what any account's mail says ([NamedBy]), however lately another was used. */
     private fun bestNames(people: List<Named>): List<Contact> {
         val best = HashMap<String, NamedBy>()
-        for (p in people) if (p.contact.names.isNotEmpty()) best.merge(p.contact.addresses.first(), p.by, ::minOf)
-        return people.map { p -> if (p.contact.names.isNotEmpty() && p.by > best.getValue(p.contact.addresses.first())) p.contact.copy(names = emptyList()) else p.contact }
+        for (p in people) if (p.contact.names.isNotEmpty()) best.merge(SmtpAddress.compared(p.contact.addresses.first()), p.by, ::minOf)
+        return people.map { p -> if (p.contact.names.isNotEmpty() && p.by > best.getValue(SmtpAddress.compared(p.contact.addresses.first()))) p.contact.copy(names = emptyList()) else p.contact }
     }
 
     /** Who calls someone what they are called here, the best first. */
