@@ -1658,6 +1658,14 @@ class ApiOrganisedTest {
         // One date of it alone.
         assertEquals(200, cancelDate("wrong-00000000-7", invited("wrong-00000000-6", event = weekly), 0, "2026-12-29").first)
         assertEquals("CANCEL" to "\"Sushila Rao\" <sushila.rao@example.com>", sent.last().second.let { it.calendarMethod to it.to })
+        // A date changed, or cancelled after a version that may have gone, asks every guest: refused, saying where to type it again.
+        val series = invited("wrong-0000000-12", event = weekly)
+        fun refusedDate(answer: Pair<Int, Map<String, Any?>>) = assertTrue(answer.first == 400 && "nothing was sent" in answer.second["error"] as String && "Choose Change… and All dates, type it again" in answer.second["error"] as String, "$answer")
+        refusedDate(changeDate("wrong-0000000-13", series, 0, "2027-01-05", moved))
+        lose = { true }
+        assertEquals(true, cancelDate("wrong-0000000-14", series, 0, "2026-12-29").second["uncertain"])
+        lose = { false }
+        refusedDate(cancelDate("wrong-0000000-15", series, 0, "2027-01-12"))
         // With no other guest nothing goes, nor is anything kept of it; their address typed again, it can be cancelled.
         val only = invited("wrong-00000000-8", "bo@example.net")
         val before = store.organisedEvent(only)

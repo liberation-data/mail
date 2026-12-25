@@ -206,6 +206,10 @@ class Organised(
         val before = dates(kept)
         val was = before.firstOrNull { it.day == day.toString() }
         if (was != null && was.event == null) throw SendRefusedException("That date was cancelled, so nothing was sent.")
+        // A REQUEST goes to every guest, and one date's window has no Guests to type an address read wrongly again in (#599).
+        if (e != null || tries.any { it.sequence > kept.sequence }) whole.guests.firstOrNull { Misread.looksSo(it.email) }?.let {
+            throw SendRefusedException("Mail read the letters of a guest's address wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Choose Change… and All dates, type it again and send that first.")
+        }
         val set = e?.let { dateSet(asked, whole, day, it, kept.account) }
         if (set != null) withLength(set, kept.sendId == asked.sendId || tries.any { it.press == asked.sendId })
         val unsettled = tries.filter { it.sequence > kept.sequence }.map(::next)

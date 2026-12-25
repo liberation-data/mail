@@ -232,11 +232,22 @@ describe('New Invitation, in its window', () => {
     let shown = show({ guestAnswers: [right, wrong] })
     fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
     expect(outbox.items).toHaveLength(0)
-    expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\) won’t be told\. Mail read the letters of this address wrongly/)).toBeTruthy()
+    expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\) won’t be told\. Mail read the letters of this address wrongly/).id).toBe(sheet().getAttribute('aria-describedby'))
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel event' }))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.toShown).toBe('Sushila Rao')
     expect(outbox.items[0]!.message.to).toBe('Sushila Rao <sushila.rao@example.com>')
+    act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
+    shown.unmount()
+
+    // A repeating one: said over its dates too, for one of them as for all.
+    const planned = { ...sentInvite.planned!, repeat: { every: 'weekly' } }
+    shown = show({ planned, day: '2099-12-29', dates: [{ day: '2099-12-29', date: 'x', start: '2099-12-29T08:00:00Z', end: '2099-12-29T09:00:00Z' }], guestAnswers: [wrong, right, { ...wrong, email: 'kai@exã¤mple.net', name: null }] })
+    fireEvent.click(shown.getByRole('button', { name: 'Cancel event…' }))
+    expect(within(sheet()).getByText(/^Bo Lind \(bo@exã¤mple\.net\), kai@exã¤mple\.net won’t be told\. .* these addresses wrongly, .* type them again/)).toBeTruthy()
+    fireEvent.click(within(sheet()).getByRole('button', { name: 'Cancel this date' }))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ to: 'Sushila Rao <sushila.rao@example.com>', cancel: { date: '2099-12-29' } })
     act(() => void outbox.takeBack(outbox.items[0]!.message.sendId))
     shown.unmount()
 

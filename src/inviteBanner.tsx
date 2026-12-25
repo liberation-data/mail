@@ -138,6 +138,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
         open={asking !== null}
         onDismiss={() => setAsking(null)}
         title={verb === 'change' ? 'Change all dates, or one?' : dates.length ? 'Cancel all dates, or one?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
+        description={warned ?? undefined}
         actions={
           <>
             <Button onClick={() => setAsking(null)}>{verb === 'change' ? 'Cancel' : 'Don’t cancel'}</Button>
@@ -160,7 +161,6 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
         }
       >
         <div className="invite-which">
-          {warned && <p>{warned}</p>}
           {dates.length > 0 && (
             <RadioGroup
               label="Which dates"
