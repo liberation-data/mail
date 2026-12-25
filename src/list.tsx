@@ -5,6 +5,7 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { calledIn } from './data'
 import type { Attachment, Thread } from './data'
+import { Drawn } from './drawn'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { latest, picturesOf } from './store'
@@ -215,7 +216,9 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Kept between draws that change no row, as most of a window's are: a long list's rows aren't gone through for them.
   const drawnRows = useMemo(
     () => rows.map(({ key, thread }) => (
-      <MessageRow key={key} row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
+      <Drawn key={key} of={thread} failed="Mail can’t show this message." instead={words => <RowNotDrawn row={key} id={thread.id} chosen={key === shown} handlers={handlers} words={words} />}>
+        <MessageRow row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
+      </Drawn>
     )),
     [rows, shown, actions, handlers, extra, badge, detail],
   )
@@ -394,6 +397,21 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
     </div>
   )
 }, (a, b) => sameProps(a, b))
+
+/** In place of a row that couldn't be drawn (#582): chosen, and deleted, as any other. */
+const RowNotDrawn = ({ row, id, chosen, handlers, words }: Pick<MessageRowProps, 'row' | 'chosen' | 'handlers'> & { readonly id: string; readonly words: string }) => (
+  <div id={`row-${row}`} data-thread={id} role="option" aria-selected={chosen} className="row" onClick={() => handlers.onSelect(id, row)}>
+    {/* As a row at rest is, so the selection's colours reach it. */}
+    <div className="swipe-content">
+      <div className="row-inner">
+        <div className="row-gutter" />
+        <div className="row-text">
+          <div className="row-snippet">{words}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+)
 
 function RowFiles({ files }: { files: readonly Attachment[] }) {
   const download = useDownloadChoice()
