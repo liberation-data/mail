@@ -931,9 +931,10 @@ textarea {
   align-items: center;
   column-gap: var(--desk-space-2);
   min-inline-size: 0;
-  /* A name wraps at its spaces; one with none breaks only where it must, rather than push the head (and "Sent from"
-     beside it) past the reader's edge (#622). */
-  overflow-wrap: break-word;
+  /* A name with no spaces wraps, rather than push the head (and "Sent from" beside it) past the reader's edge: anywhere,
+     as break-word would leave the name's flex items as wide as its longest word. A narrow card keeps its words whole by
+     putting the time under the name (#622). */
+  overflow-wrap: anywhere;
 }
 
 /* A name that opens its card (senderCard.tsx): it reads as the name it is, and shows it can be pressed. */
@@ -1075,18 +1076,20 @@ textarea {
 
 /* A narrow card (#622): the time goes under the name, so the name keeps its words whole instead of breaking letter by
    letter. */
-@container message (inline-size < 16rem) {
-  .message-head,
+@container message (max-inline-size: 16rem) {
+  .message-head {
+    grid-template-columns: auto 1fr;
+    row-gap: var(--desk-space-1);
+  }
+
   .message-head:has(.message-more) {
     grid-template-columns: auto 1fr auto;
-    row-gap: var(--desk-space-1);
   }
 
   .message-head time {
     grid-row: 2;
     grid-column: 2;
   }
-
 }
 
 .message-body {
@@ -2737,7 +2740,7 @@ button.attached-open:focus-visible {
 }
 
 /* A narrow card (#622): each guest's answer under their name, so names keep their words whole. */
-@container message (inline-size < 16rem) {
+@container message (max-inline-size: 16rem) {
   .invite-guests {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 0;
