@@ -649,7 +649,7 @@ class GraphSyncTest {
             store.forgetHtml(listOf(id))
             content.bodiesNow(listOf(id))
             assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), store.attachmentsOf(listOf(id))[id]!!.map { it.partId })
-            assertEquals(80_000, content.fileNow("$id:a:f.0")!!.second.toFile().length().toInt())
+            assertEquals(80_000, content.fileNow(store.attachmentsOf(listOf(id))[id]!!.first().id)!!.second.toFile().length().toInt())
         }
     }
 
@@ -842,6 +842,77 @@ class GraphSyncTest {
             assertEquals(listOf("f.0" to "a.pdf"), listed("m3").map { it.partId to it.name })
             assertTrue(listed("m3").single().localPath != null, "what was fetched is kept")
         }
+    }
+
+    @Test
+    fun `no file has the id of one before it, all of them gone since or the message synced again, and none is fetched ahead for ever (#600)`() {
+        val html = "Content-Type: text/html\r\n\r\n<p>Hi</p>\r\n"
+        val source = GraphContent(graph) { store.attachmentsOf(listOf(it))[it].orEmpty() }
+        val files = org.liberationdata.mail.store.ContentFiles(dir.resolve("data"))
+        org.liberationdata.mail.sync.ContentFetcher(source, store, files, null, concurrency = 1, log = {}).use { content ->
+            fun listed(m: String) = Ids.message(acct, m).let { store.attachmentsOf(listOf(it))[it].orEmpty() }
+            fun opened(m: String) = listed(m).map { a -> content.fileNow(a.id)?.second?.toFile()?.readBytes()?.first()?.toInt()?.toChar() }
+            fun read(m: String, vararg parts: String) {
+                if (ms.messages.containsKey(m)) ms.messages[m] = ms.messages.getValue(m).copy(mime = mixed(html, *parts))
+                else ms.deliver(msg(m).copy(mime = mixed(html, *parts), hasAttachments = true)).also { sync() }
+                store.forgetHtml(listOf(Ids.message(acct, m)))
+                content.bodiesNow(listOf(Ids.message(acct, m)))
+            }
+            // Its only file removed, then another put in where that was.
+            read("m1", file("a.pdf", 1000, 'a'))
+            val a = listed("m1").single()
+            read("m1")
+            assertEquals(emptyList(), listed("m1"))
+            read("m1", file("b.pdf", 1100, 'b'))
+            val b = listed("m1").single()
+            assertEquals("b.pdf" to a.partId, b.name to b.partId)
+            assertTrue(b.id != a.id)
+            // The message gone from here and come again, with another file.
+            store.deleteMessages(listOf(Ids.message(acct, "m1")))
+            ms.deliver(ms.messages.getValue("m1").copy(mime = mixed(html, file("c.pdf", 1200, 'c'))))
+            sync()
+            content.bodiesNow(listOf(Ids.message(acct, "m1")))
+            assertEquals("c.pdf", listed("m1").single().name)
+            assertTrue(listed("m1").single().id !in setOf(a.id, b.id))
+            // Not to be had where they were, as one before them went: had where they are, so fetched ahead again.
+            val nameless = { fill: Char, bytes: Int -> part("Content-Type: image/png\r\nContent-Disposition: attachment", bytes, fill) }
+            read("m2", file("a.pdf", 1000, 'a'), nameless('c', 900), nameless('d', 950))
+            ms.messages["m2"] = ms.messages.getValue("m2").copy(mime = mixed(html, nameless('c', 900), nameless('d', 950)))
+            assertEquals(listOf<Char?>(null, null, null), opened("m2"))
+            assertEquals(listOf<Boolean?>(true, true, true), listed("m2").map { it.failed })
+            content.bodiesNow(listOf(Ids.message(acct, "m2")))
+            assertEquals(listOf<Boolean?>(null, null), listed("m2").map { it.failed })
+            assertEquals(listOf<Char?>('c', 'd'), opened("m2"))
+            // Two of one name whose Content-IDs are others each time they are read: new ones each time, but asked for ahead once.
+            fun named(n: Int) = listOf('e', 'f').map { part("Content-Type: image/png\r\nContent-ID: <$it$n@x>\r\nContent-Disposition: attachment", 1000, it) }.toTypedArray()
+            read("m3", *named(1))
+            ms.messages["m3"] = ms.messages.getValue("m3").copy(mime = mixed(html, *named(2)))
+            assertEquals(listOf<Char?>(null, null), opened("m3"))
+            content.bodiesNow(listOf(Ids.message(acct, "m3")))
+            assertEquals(listOf<String?>("e2@x", "f2@x"), listed("m3").map { it.contentId })
+            assertEquals(listOf<Boolean?>(true, true), listed("m3").map { it.failed })
+        }
+    }
+
+    @Test
+    fun `a message read apart, then whole, has the files Graph lists now, one put in too (#600)`() {
+        ms.deliver(msg("m1").copy(mime = mixed(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'), file("large.pdf", fill = 'l')), hasAttachments = true))
+        sync()
+        val m = stored("m1")
+        val had = GraphContent(graph).fetch(m) { false }!!.attachments.map { node(m, it) }
+        assertEquals(listOf("f.0", "f.1", "f.2"), had.map { it.partId })
+        // The large one gone, a small one of its name put in, and words beside the body, which are no file.
+        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(file("a.pdf", 1000, 'a'), file("b.pdf", 1100, 'b'),
+            part("Content-Type: application/pdf; name=\"large.pdf\"\r\nContent-Disposition: attachment", 1200, 's'), file("e.pdf", 1300, 'e'),
+            part("Content-Type: text/plain; name=\"ATT00001.txt\"\r\nContent-Disposition: attachment", 100)))
+        val now = GraphContent(graph) { had }.fetch(m) { false }!!.attachments
+        assertEquals(listOf("a.pdf", "b.pdf", "large.pdf", "e.pdf"), now.map { it.name })
+        assertTrue(now[2].size < 2000, "the one there now, not the one before it")
+        assertEquals(now.size, now.map { it.partId }.toSet().size)
+        // One removed of two alike in name.
+        val twins = listOf(had[0], had[1].copy(name = "a.pdf"))
+        ms.messages["m1"] = ms.messages.getValue("m1").copy(mime = mixed(file("a.pdf", 1000, 'a')))
+        assertEquals(listOf("a.pdf"), GraphContent(graph) { twins }.fetch(m) { false }!!.attachments.map { it.name })
     }
 
     @Test
