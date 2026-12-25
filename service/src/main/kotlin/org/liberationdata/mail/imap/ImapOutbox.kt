@@ -56,7 +56,8 @@ import kotlin.concurrent.withLock
  * Bcc (#254): its people are given to SMTP in the envelope (RCPT TO) with To's and Cc's, and the bytes that go over SMTP
  * have no Bcc header ([Outgoing.written], `bcc` false), so no one it goes to can read who else it went to. The copy Mail
  * puts in Sent is the same bytes with the Bcc header added, as Apple Mail and Thunderbird keep it: that copy is the
- * person's own. A copy the server filed itself is what went over SMTP, without it.
+ * person's own. A copy the server filed itself is what went over SMTP, without it. An address whose domain went as DNS
+ * has it ([SmtpAddress]) is as typed in Mail's copy too.
  *
  * The copy in Sent. Some servers file what is sent over SMTP in Sent themselves (Zoho Mail; Gmail's IMAP), others
  * don't (iCloud Mail; most others), and a server's habit can change. So it is looked for, never assumed: after the

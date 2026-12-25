@@ -384,6 +384,8 @@ class ImapDraftsTest {
         val got = store.threads(acct, Place.DRAFTS, 10, null).single().let { store.messagesOf(listOf(it.id)) }.single()
         assertEquals(listOf("zoë@example.org"), got.toEmails)
         assertEquals(listOf(Address("田中@example.net", null)), uploader().bccOf(got))
+        // Stored before, its Message-ID a character for each byte.
+        assertEquals(listOf(Address("田中@example.net", null)), uploader().bccOf(got.copy(messageId = String(got.messageId!!.toByteArray(), Charsets.ISO_8859_1))))
     }
 
     @Test
