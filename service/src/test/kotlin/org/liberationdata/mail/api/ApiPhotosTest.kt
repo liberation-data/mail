@@ -17,6 +17,8 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
+import org.liberationdata.mail.pictures.DomainIcons
+import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
@@ -59,6 +61,8 @@ class ApiPhotosTest {
     private val accounts = Accounts(
         store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = Preferences(dir.resolve("preferences.json")), computerContacts = computer,
+        // The sources Mail asks on the web, never reached here: what they gave is put in the store by hand.
+        pictureSources = listOf(Gravatar(connect = { _, _ -> error("never asked") }), DomainIcons(connect = { _, _ -> error("never asked") })),
     )
     private val ada = Ids.account("ada@example.org")
     private val port = ServerSocket(0).use { it.localPort }
@@ -159,6 +163,37 @@ class ApiPhotosTest {
         assertEquals(null to null, pictures("uma"))
         assertEquals(200, raw("/api/pictures/$hash").statusCode())
         assertEquals(404, raw("/api/pictures/${web["real"]}").statusCode())
+    }
+
+    @Test
+    fun `with a domain's icon too - the photo still on its own field, the picture a logo, then Gravatar's, then the icon - and photos served with the web's sources off`() {
+        fun web(source: String, key: String, h: String) {
+            val id = WebPictureNode.idOf(ada, source, key)
+            store.saveWebPicture(WebPictureNode(id, ada, source, key, h, files.saveWebPicture(id, byteArrayOf(1, 2, 3)), 1, Long.MAX_VALUE))
+        }
+        val (gravatar, icon) = "b".repeat(64) to "c".repeat(64)
+        web(Gravatar.NAME, "uma@example.com", gravatar)
+        web(DomainIcons.NAME, "example.com", icon)
+        fun pictures(id: String) = messages().getValue(id).let { Triple(it.text("photo"), it.text("picture"), it.get("icon")?.asBoolean()) }
+        assertEquals(true, call("PUT", "/api/preferences", """{"settingsSeen":true}""").second["pictureServices"].asBoolean())
+        // Tess has no Gravatar: her domain's icon, marked as one, after her photo. Uma's Gravatar comes before the icon.
+        assertEquals(Triple(hash, icon, true), pictures("real"))
+        assertEquals(Triple(null, gravatar, null), pictures("uma"))
+        for (id in listOf("forged", "unsaid", "other", "lower")) assertEquals(Triple(null, null, null), pictures(id), id)
+        assertEquals(200, raw("/api/pictures/$icon?icon").statusCode())
+        // A verified logo comes before both.
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1"/></svg>""".toByteArray()
+        val logo = SenderPictures.hash(svg)
+        store.savePicture(PictureNode("$ada|example.com", ada, "example.com", logo, files.savePicture(ada, "example.com", svg), 1, Long.MAX_VALUE))
+        assertEquals(Triple(hash, logo, null), pictures("real"))
+        assertEquals(Triple(null, logo, null), pictures("uma"))
+        // The web's sources off: Gravatar's and the icon go and aren't served; the logo and the photo stay, and are.
+        assertEquals(false, call("PUT", "/api/preferences", """{"pictureServices":false}""").second["pictureServices"].asBoolean())
+        assertEquals(Triple(hash, logo, null), pictures("real"))
+        assertEquals(404, raw("/api/pictures/$icon").statusCode())
+        assertEquals(404, raw("/api/pictures/$gravatar").statusCode())
+        assertEquals(200, raw("/api/pictures/$logo").statusCode())
+        assertEquals(200, raw("/api/pictures/$hash").statusCode())
     }
 
     @Test

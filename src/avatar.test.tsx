@@ -85,6 +85,15 @@ describe('avatars', () => {
     expect(drawn(senderPictureUrl('a'.repeat(64)))).not.toContain('data-icon')
   })
 
+  it('show a photo before a domain\'s icon, the icon drawn as one only when it is shown', () => {
+    const icon = senderPictureUrl('c'.repeat(64), true)
+    expect(picturesInOrder({ photo, picture: icon }, true)).toEqual([photo, icon])
+    expect(picturesInOrder({ photo, picture: icon }, false)).toEqual([photo])
+    const html = renderToStaticMarkup(<Avatar id="news@example.com" photo={photo} picture={icon} />)
+    expect(html).toContain(`src="${photo}"`)
+    expect(html).not.toContain('data-icon')
+  })
+
   it('draw no picture once lookups are turned off, even one a thread loaded before names, so none is asked for', () => {
     const picture = `/api/pictures/${'b'.repeat(64)}`
     setPictureLookups(false)
