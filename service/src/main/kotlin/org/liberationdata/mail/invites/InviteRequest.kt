@@ -42,6 +42,8 @@ data class Planned(
     /** A repeating one's dates changed on their own (each with [replaces]), and the days of those cancelled. */
     val changed: List<Planned> = emptyList(),
     val without: List<LocalDate> = emptyList(),
+    /** Dates cancelled with all after a day (#617) that had been moved to before it (each with [replaces]): for the words alone. */
+    val gone: List<Planned> = emptyList(),
 ) {
     /** The date of a repeating one that falls on [day], as the series has it. */
     fun on(day: LocalDate): Planned {
@@ -257,6 +259,7 @@ object InviteRequest {
             if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
         }
         if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
+        if (p.gone.isNotEmpty()) add("Cancelled too:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
         if (kind == Kind.ENDED) add("The dates before that stay as they are.")
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
         if (kind.cancels) return@buildList
