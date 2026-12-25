@@ -283,6 +283,10 @@ function span(start: Date, end: Date, timeZone: string | undefined) {
   return `${day(start)}, ${time(start)} – ${day(end)}, ${time(end)}`
 }
 
+/** A zone's name, for a person: `Etc/GMT+10`, ten hours behind UTC for all its sign says, is "UTC-10:00" (#589). */
+export const zoneSaid = (zone: string) =>
+  zone.replace(/^Etc\/GMT([+-])([1-9]\d?)$/, (_, sign, hours) => `UTC${sign === '+' ? '-' : '+'}${hours.padStart(2, '0')}:00`).replace(/_/g, ' ')
+
 /**
  * When, in the reader's own zone ([timeZone], for tests), and in the event's when its clock says otherwise ("8:00 pm –
  * 9:00 pm W. Europe Standard Time"). An all-day event is its days, the same everywhere.
@@ -299,7 +303,7 @@ export function inviteWhen(invite: Pick<Invite, 'allDay' | 'start' | 'end' | 'st
   const here = span(start, end, timeZone)
   if (!invite.startLocal || wallIn(start, timeZone) === invite.startLocal.slice(0, 16)) return { here, there: null }
   const there = span(wallOf(invite.startLocal), wallOf(invite.endLocal ?? invite.startLocal), 'UTC')
-  return { here, there: invite.zone ? `${there} ${invite.zone.replace(/_/g, ' ')}` : there }
+  return { here, there: invite.zone ? `${there} ${zoneSaid(invite.zone)}` : there }
 }
 
 /** How an event sent from Mail repeats (#242), in words: "Every week on Tuesday, until Tue 23 Mar 2027". Null when it doesn't, or isn't Mail's. */

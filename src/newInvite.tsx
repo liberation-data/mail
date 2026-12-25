@@ -18,7 +18,7 @@ import { entryEnd, notAddressWords, readField } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
-import { changeKey, changing, whenOf } from './invites'
+import { changeKey, changing, whenOf, zoneSaid } from './invites'
 import { fieldShown } from './people'
 import { dayFrom, dayWords, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
 import type { RepeatEvery } from './repeat'
@@ -160,9 +160,10 @@ export function formProblems(f: InviteForm, own: readonly string[] = []): { read
 }
 
 /**
- * This computer's zone by its name. Set to a bare offset (`TZ=GMT+10`) it is `+10:00`, the sign the wrong way round:
- * `UTC-10:00`, then; or (`TZ=AEST-10`) it has none, and the service's is right. Never by this page's own clock, which in
- * Mail's window runs at +10:00 for the first, and at UTC for the second (#585).
+ * This computer's zone by its name. The app gives a computer set to a bare offset one at its start (electron/zone.cjs,
+ * #589). Without that, `TZ=GMT+10` is `+10:00` here, the sign the wrong way round: `UTC-10:00`, then; and `TZ=AEST-10`
+ * has no name, and the service's is right. Never by this page's own clock, which Chromium then runs at +10:00 for the
+ * first, and at UTC for the second (#585).
  */
 export function ownZone(): string | undefined {
   const name: string | undefined = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -315,7 +316,7 @@ export function NewInvitation() {
   const fromFixed = Boolean(restored?.maybe)
   // Its times are in the zone they were set in: one kept since before Mail stopped may be edited in another (#512).
   const zone = change?.event.zone ?? restored?.message.event?.zone
-  const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
+  const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zoneSaid(zone)}.` : null
 
   const first = dayFrom(form.date)
   const notKept = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? notKeptWords(change.own) : null
