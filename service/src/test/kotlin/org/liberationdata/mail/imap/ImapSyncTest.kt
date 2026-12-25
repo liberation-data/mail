@@ -819,6 +819,10 @@ class ImapSyncTest {
                 content.bodiesNow(listOf(right.id))
                 assertEquals(listOf(1 to 1, 1 to 1), found())
                 assertEquals(body.copy(fetchedAt = null), store.bodies(listOf(right.id)).getValue(right.id).copy(fetchedAt = null))
+                // Read rightly it has neither: it isn't found by what it had.
+                store.saveAddresses(acct, mapOf(right.id to mapOf("to" to email)), content::searchedBy)
+                assertEquals(listOf(null, null), store.bodies(listOf(right.id)).getValue(right.id).let { listOf(it.subject, it.sender) })
+                assertEquals(listOf(0 to 0, 0 to 0), found())
             }
         }
     }
