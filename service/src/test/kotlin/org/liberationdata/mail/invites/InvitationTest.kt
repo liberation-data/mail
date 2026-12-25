@@ -76,11 +76,23 @@ class InvitationTest {
             "dates that are none" to atZone(rules = "RDATE:" + ",".repeat(900_000) + "\r\n"),
             "dates on lines of their own" to atZone(rules = "RDATE:x\r\n".repeat(90_000)),
             "rules" to atZone(rules = block.repeat(900_000 / block.length)),
-            "days in a rule" to atZone(rules = "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=SU;BYMONTHDAY=" + "9,".repeat(440_000) + "1\r\n"),
+            "days in a rule" to atZone(rules = "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=SU;BYMONTHDAY=" + "4,5,".repeat(220_000) + "1\r\n"),
         )) assertTimeoutPreemptively(Duration.ofSeconds(5), { assertNull(read(calendar), what) }, what)
         // A place name given beside it: as long, it names no zone, and the rules are read.
         val named = atZone().replace("BEGIN:STANDARD", "X-LIC-LOCATION:" + "z/".repeat(400_000) + "\r\nBEGIN:STANDARD")
         assertTimeoutPreemptively(Duration.ofSeconds(5)) { assertEquals(at, read(named)?.start?.instant) }
+    }
+
+    @Test
+    fun `an event in a year the page can't show is not an invitation`() {
+        fun at(times: String) = read("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:year@example.com\r\n$times\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        assertNotNull(at("DTSTART:99981231T230000Z"))
+        for (times in listOf(
+            "DTSTART:+100001231T000000Z",
+            "DTSTART:-00011231T000000Z",
+            "DTSTART:20260715T140000Z\r\nDURATION:P9999999D",
+            "DTSTART;VALUE=DATE:20260715\r\nDURATION:P9999999D",
+        )) assertNull(at(times), times)
     }
 
     @Test

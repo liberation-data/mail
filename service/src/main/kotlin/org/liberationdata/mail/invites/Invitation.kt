@@ -91,6 +91,8 @@ data class Invitation(
             if ((start.date == null) != (end.date == null)) return null
             if (start.date != null && end.date!! < start.date) return null
             if (start.instant != null && end.instant!! < start.instant) return null
+            // Four figures in any zone: the page can't show other years.
+            if (listOf(start, end).any { (it.date ?: it.instant!!.atZone(ZoneOffset.UTC).toLocalDate()).year !in 1..9998 }) return null
             val text = { name: String -> event.first(name)?.value?.let(ICalendar::text)?.trim()?.takeIf { it.isNotEmpty() } }
             val location = text("LOCATION")
             return Invitation(
