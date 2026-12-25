@@ -387,6 +387,23 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a draft made elsewhere with a Message-ID outside ASCII is taken over, and its copy stays the draft's (#595)`() {
+        val m = MimeMessage(Session.getInstance(Properties()), ("From: $email\r\nTo: tess@example.com\r\nSubject: Plans\r\n" +
+            "Message-ID: <phone-utf8@exämple.org>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream())
+        folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+        sync()
+        val theirs = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+        val up = uploader()
+        for (rev in 1L..2L) {
+            store.saveDraftIfNewer(DraftNode(id = id, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Edited $rev", html = "<p>edited</p>", open = false, modifiedAt = 0, adopt = theirs.id))
+            // The second round checks the copy: not taken for one changed elsewhere, which would remove the draft here.
+            repeat(2) { up.round() }
+            assertNotNull(store.draft(id))
+            assertEquals(listOf("Edited $rev"), drafts().map { it.mimeMessage.subject })
+        }
+    }
+
+    @Test
     fun `a draft made elsewhere with a Bcc is read from the server as the page asks, and adopted by one still holding it, its copy keeping it (#254)`() {
         elsewhere("With a Bcc", "<phone-bcc@example.com>", bcc = "The Boss <boss@example.com>, ana@example.com")
         sync()

@@ -984,6 +984,13 @@ class ImapOutboxTest {
         assertEquals("MAIL FROM:<ada@xn--exmple-cua.org>", senders.single())
         assertEquals("<send-id-0123456789.mail@xn--exmple-cua.org>", sent().single().mimeMessage.getHeader("Message-ID").single())
         assertEquals(id, out.findSent(own, "send-id-0123456789"))
+        // One DNS has no such form of is in its Message-IDs as it is, and found by that.
+        val (takes, _) = smtpServer(afterData = "250 ok", utf8 = true)
+        val other = Ids.account("ada@straße.example", "imap")
+        val theirs = ImapOutbox(connection(settings.copy(smtpPort = takes)), store, other, log = {}, sentChecks = listOf(Duration.ofMillis(50)))
+        val sentId = theirs.send(other, hello().copy(sendId = "send-id-2222222222"))
+        assertEquals(sentId, theirs.findSent(other, "send-id-2222222222"))
+        senders.removeLast()
         // The envelope has the account's own address, whatever From says.
         val zoe = Ids.account("zoë@example.org", "imap")
         val e = assertFailsWith<SendRefusedException> { ImapOutbox(connection(settings.copy(smtpPort = port)), store, zoe, log = {}).send(zoe, hello().copy(fromAddress = "shop@example.net")) }

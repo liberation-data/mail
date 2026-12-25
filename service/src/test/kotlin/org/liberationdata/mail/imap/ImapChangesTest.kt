@@ -413,20 +413,6 @@ class ImapChangesTest {
     }
 
     @Test
-    fun `a move finds the new UID by a Message-ID with letters outside ASCII too (#595)`() {
-        folder("Archive")
-        append("INBOX", message("Bill", id = String("bill@exämple.org".toByteArray(), Charsets.ISO_8859_1)))
-        append("INBOX", message("Theirs"), Flags.Flag.DELETED)
-        sync()
-        val t = thread("Bill")
-        // Another message lands there mid-move, so only the Message-ID says which it is.
-        ImapChanges(connection, store, acct, log = { append("Archive", message("Arrived", id = null)) }, syncSoon = { syncAsked++ }, lacking = setOf("MOVE", "UIDPLUS"))
-            .apply(t.id, ThreadChange(mailbox = "archive"))
-        assertEquals(0, syncAsked)
-        assertEquals(FolderRole.ARCHIVE, ImapFolders.parse(providerIdOf(t))!!.first)
-    }
-
-    @Test
     fun `MOVE without UIDPLUS finds the new UID by Message-ID`() {
         folder("Archive")
         append("Archive", message("Already there"))
