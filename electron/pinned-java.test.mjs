@@ -79,7 +79,7 @@ describe('the pinned JDK (#558)', () => {
     const { steps } = workflow(name).jobs[job]
     const java = steps.filter(s => s.uses?.startsWith('actions/setup-java@'))
     expect(java).toHaveLength(1)
-    // Without force-download it looks in the runner's tool cache first; without cache-jdk: false, one from a cache once Gradle's is on.
+    // Without force-download it looks in the runner's tool cache first, then in Actions' cache, which cache-jdk: false keeps off when Gradle's is on.
     expect(java[0].with).toMatchObject({ distribution: 'jdkfile', 'jdk-file': '${{ steps.jdk.outputs.file }}', 'force-download': true, 'cache-jdk': false })
     const before = steps[steps.indexOf(java[0]) - 1]
     expect(before.id).toBe('jdk')
