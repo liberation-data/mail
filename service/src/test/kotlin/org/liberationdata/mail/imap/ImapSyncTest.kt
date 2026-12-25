@@ -709,6 +709,7 @@ class ImapSyncTest {
             org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from?.email, fromName = from?.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
         }
         store.saveFetched(acct, before)
+        for (m in before) if (m.from == null) store.execForTest("MATCH (m:Message {id: \$id}) SET m.fromEmail = null, m.fromName = null", mapOf("id" to m.node.id))
         assertEquals(before.map { it.node.id }.toSet(), all().values.filter { it.misread() }.map { it.id }.toSet())
         val asked = mutableListOf<String?>()
         val names = ImapNames(connection, store, acct)
