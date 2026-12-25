@@ -91,6 +91,8 @@ data class Invitation(
             if ((start.date == null) != (end.date == null)) return null
             if (start.date != null && end.date!! < start.date) return null
             if (start.instant != null && end.instant!! < start.instant) return null
+            // Four figures in any zone: the page can't show other years.
+            if (listOf(start, end).any { (it.date ?: it.instant!!.atZone(ZoneOffset.UTC).toLocalDate()).year !in 1..9998 }) return null
             val text = { name: String -> event.first(name)?.value?.let(ICalendar::text)?.trim()?.takeIf { it.isNotEmpty() } }
             val location = text("LOCATION")
             return Invitation(
@@ -137,6 +139,13 @@ data class Invitation(
         private val DATE = DateTimeFormatter.ofPattern("uuuuMMdd")
         private val LOCAL = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
 
+        /** The longest zone name read. The longest IANA name is 32 characters, Outlook's own under 100. */
+        internal const val MOST_ZONE_NAME = 255
+        /** The most of a VTIMEZONE read, in characters: one with a zone's whole history is some 20,000. */
+        internal const val MOST_ZONE = 64_000
+        /** The most RDATEs read in a VTIMEZONE: a whole history has some 250. */
+        internal const val MOST_ZONE_DATES = 1_000
+
         internal fun time(p: Prop, zones: Map<String, Component>, here: ZoneId): EventTime? {
             val v = p.value.trim()
             val dateOnly = p.param("VALUE")?.equals("DATE", ignoreCase = true) == true || (v.length == 8 && v.all(Char::isDigit))
@@ -149,6 +158,7 @@ data class Invitation(
             val tzid = p.param("TZID")?.trim()?.takeIf { it.isNotEmpty() }
                 // Floating: the same wall time wherever it is read.
                 ?: return EventTime(local.atZone(here).toInstant(), null, local, null, here)
+            if (tzid.length > MOST_ZONE_NAME) return null
             val zone = zoneOf(tzid, zones[tzid])
             if (zone != null) return EventTime(local.atZone(zone).toInstant(), null, local, tzid, zone)
             val offset = zones[tzid]?.let { offsetAt(it, local) } ?: return null
@@ -182,7 +192,7 @@ data class Invitation(
          * X-LIC-LOCATION. Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
          */
         internal fun zoneOf(tzid: String, vtimezone: Component?): ZoneId? {
-            fun iana(s: String): ZoneId? = s.trim().takeIf { '/' in it || it == "UTC" || it == "GMT" }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            fun iana(s: String): ZoneId? = s.trim().takeIf { it.length <= MOST_ZONE_NAME && ('/' in it || it == "UTC" || it == "GMT") }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
             iana(tzid)?.let { return it }
             Regex("([A-Za-z_]+/[A-Za-z0-9_+\\-]+(?:/[A-Za-z0-9_+\\-]+)?)$").find(tzid)?.groupValues?.get(1)?.let(::iana)?.let { return it }
             return vtimezone?.first("X-LIC-LOCATION")?.value?.let(::iana)
@@ -191,9 +201,10 @@ data class Invitation(
         /**
          * The offset a VTIMEZONE gives at [local]: that of the observance (STANDARD, DAYLIGHT) whose latest onset is at or
          * before it. Onsets from DTSTART, RDATE and yearly RRULEs by month and weekday (`BYMONTH=10;BYDAY=-1SU`, as
-         * Outlook and Apple write them, or BYMONTHDAY with BYDAY). Null for rules of another shape.
+         * Outlook and Apple write them, or BYMONTHDAY with BYDAY). Null for rules of another shape, or more of them than any zone has ([bounded]).
          */
         internal fun offsetAt(tz: Component, local: LocalDateTime): ZoneOffset? {
+            if (!bounded(tz)) return null
             var best: Pair<LocalDateTime, ZoneOffset>? = null
             var earliest: Pair<LocalDateTime, ZoneOffset>? = null
             for (o in tz.children.filter { it.name == "STANDARD" || it.name == "DAYLIGHT" }) {
@@ -219,6 +230,18 @@ data class Invitation(
                 }
             }
             return best?.second ?: earliest?.second
+        }
+
+        /** Whether [tz] is no longer than a time zone is: it is read again for each time in it, so what one costs is bounded here. */
+        private fun bounded(tz: Component): Boolean {
+            var length = 0
+            var dates = 0
+            for (o in tz.children) for (p in o.props) {
+                length += p.line.length
+                if (p.name == "RDATE") dates += 1 + p.value.count { it == ',' }
+                if (length > MOST_ZONE || dates > MOST_ZONE_DATES) return false
+            }
+            return true
         }
 
         /** The day a yearly rule falls on in [year]. */

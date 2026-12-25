@@ -263,10 +263,11 @@ export function meetingName(link: string): string {
       return ''
     }
   })()
+  const of = (domain: string) => host === domain || host.endsWith(`.${domain}`)
   if (host === 'meet.google.com') return 'Join with Google Meet'
-  if (host.endsWith('zoom.us')) return 'Join with Zoom'
+  if (of('zoom.us')) return 'Join with Zoom'
   if (host === 'teams.microsoft.com' || host === 'teams.live.com') return 'Join with Microsoft Teams'
-  if (host.endsWith('webex.com')) return 'Join with Webex'
+  if (of('webex.com')) return 'Join with Webex'
   return `Join at ${host || 'the meeting link'}`
 }
 

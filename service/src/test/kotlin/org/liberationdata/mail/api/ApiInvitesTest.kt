@@ -230,6 +230,10 @@ class ApiInvitesTest {
         val broken = message("b1", 1000, listOf("text/calendar" to "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n"))
         assertNull(invite(broken))
         assertEquals(400, answer(broken, "accepted", "5a0a6fa7-b1b3-9b6e").first)
+        // Nor one whose zone's name is longer, or whose year is later, than Mail reads.
+        val google = MadeUpInvites.google
+        assertNull(invite(message("b2", 1000, listOf("text/calendar" to google.replace("Australia/Sydney", "z".repeat(300))))))
+        assertNull(invite(message("b3", 1000, listOf("text/calendar" to google.replace("20261222T", "99991222T")))))
         assertEquals(1, sent.size)
     }
 

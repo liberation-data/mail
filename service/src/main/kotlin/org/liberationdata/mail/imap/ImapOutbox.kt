@@ -143,7 +143,9 @@ class ImapOutbox(
 
     private fun sizeOf(transport: SMTPTransport): Long = transport.getExtensionParameter("SIZE")?.trim()?.toLongOrNull()?.coerceAtLeast(0) ?: 0
 
-    override fun send(account: String, request: SendRequest): String {
+    override fun send(account: String, request: SendRequest): String = outcomes.handing(account, request) { sendNow(account, request) }
+
+    private fun sendNow(account: String, request: SendRequest): String {
         val started = System.nanoTime()
         val recipients = request.recipients()
         val host = settings.smtpHost
@@ -341,7 +343,7 @@ class ImapOutbox(
 
     /**
      * Before signing out, which forgets them (#571): every copy left unmade is made now, whenever it was last tried, and those
-     * on their way waited for, [millis] at most. What is left after is [OnceOutbox.Outcomes.notFiled]'s. Those not tried by then
+     * on their way, or of messages still being sent (#574), waited for, [millis] at most. What is left after is [OnceOutbox.Outcomes.notFiled]'s. Those not tried by then
      * still are, but not of a server Mail can't sign in to: signing out would wait for each in turn ([finish]). Never throws.
      */
     fun fileBefore(millis: Long) {
@@ -357,16 +359,21 @@ class ImapOutbox(
         }
     }
 
-    /** Whether a copy is on its way to Sent, or the next of several about to be. */
-    private fun busy() = outcomes.isFiling(account) || filingWaiting?.isAlive == true
+    /** Whether a copy is on its way to Sent, or about to be: the next of several, or that of a message still being sent (#574). */
+    private fun busy() = outcomes.handing(account) > 0 || filing()
+
+    private fun filing() = outcomes.isFiling(account) || filingWaiting?.isAlive == true
 
     /**
      * Waits, [millis] at most, for the copies on their way to Sent, before [ImapConnection.end]: cut off between looking
-     * for it there and putting it there, the copy of a message from an account signed out of would never be made.
+     * for it there and putting it there, the copy of a message from an account signed out of would never be made. [signedOut] of,
+     * the messages still being sent are waited for too (#574); signed in to again they aren't, as their copies are made after a round then ([fileWaiting]).
      */
-    fun finish(millis: Long) {
+    fun finish(millis: Long, signedOut: Boolean = false) {
         val until = System.nanoTime() + millis * 1_000_000
-        while (busy() && System.nanoTime() < until) Thread.sleep(20)
+        // One sent by the run before a sign-in again can't make its copy, its connection ended: made here once it has gone.
+        if (signedOut && outcomes.handing(account) > 0) fileBefore(millis)
+        while ((if (signedOut) busy() else filing()) && System.nanoTime() < until) Thread.sleep(20)
     }
 
     private fun fileNow(sent: SendNode) {
