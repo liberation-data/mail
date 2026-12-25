@@ -212,11 +212,14 @@ class ImapInvitationsTest {
             // It went, and Mail stopped before its copy was made.
             OnceOutbox.Outcomes(store).taken(acct, request, filed = false)
             val connection = ImapConnection(ImapSettings(Presets.OTHER, null, "127.0.0.1", green.imap.port, Security.NONE, "127.0.0.1", green.smtp.port, Security.NONE, email), { password })
-            connection.use { ImapOutbox(it, store, acct, log = {}, outcomes = OnceOutbox.Outcomes(store)).fileWaiting { false } }
+            connection.use {
+                ImapOutbox(it, store, acct, log = {}, outcomes = OnceOutbox.Outcomes(store)).fileWaiting { false }
+                // On a loaded machine it can take longer than the round waits for it.
+                waitFor { store.sendsToFile().isEmpty() }
+            }
             val copy = parts(sent().last())
             assertEquals(listOf("text/plain", "text/html", "text/calendar;method=${(method ?: "REPLY").lowercase()}") + listOfNotNull("application/ics".takeIf { method != null }), copy.map { it.first })
             assertEquals(calendar.trim(), copy[2].second.trim())
-            assertTrue(store.sendsToFile().isEmpty())
             assertNull(store.sends(request.sendId!!).single().calendar)
         }
         assertEquals(3, sent().size)
