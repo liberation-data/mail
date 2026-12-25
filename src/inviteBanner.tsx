@@ -13,7 +13,8 @@
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
  * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
  * is, and Cancel event puts its cancellation in the Outbox, where it waits for Undo (#241); while either is in the Outbox
- * both are held. Once cancelled, every copy of it says so. On a repeating one either asks first: all its dates, or one (#567).
+ * both are held. Once cancelled, every copy of it says so. On a repeating one either asks first: all its dates, or one (#567), or, to
+ * cancel, one and all after it (#617).
  */
 import { useState } from 'react'
 import { Button, PopUpButton, RadioGroup, Sheet, useToast } from '@liberation-data/desk/react'
@@ -100,7 +101,7 @@ function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[];
 
 /**
  * Change… and Cancel event on one sent from Mail; on a repeating one each asks first whether it is for all its dates or
- * one (#567), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
+ * one (#567; or, to cancel, one and all after it, #617), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
  * be sent to, and why, with a way to correct their addresses (#599).
  */
 function ChangeButtons({ invite, title, held }: { readonly invite: Invite; readonly title: string; readonly held: boolean }) {
@@ -108,10 +109,10 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
   const [asking, setAsking] = useState<'change' | 'cancel' | null>(null)
   // Kept as the sheet goes, so its words don't change on the way out.
   const [verb, setVerb] = useState<'change' | 'cancel'>('change')
-  const [which, setWhich] = useState<'all' | 'one'>('all')
+  const [which, setWhich] = useState<'all' | 'one' | 'after'>('all')
   const [day, setDay] = useState<string | null>(null)
   const untold = notToldWords(invite)
-  const warned = verb === 'cancel' ? untold : null
+  const warned = verb === 'cancel' ? notToldWords(invite, which === 'after') : null
   const press = (what: 'change' | 'cancel') => {
     if (!dates.length && !(what === 'cancel' && untold)) return what === 'change' ? changeInvite(invite) : cancelEvent(invite)
     const own = dates.find(d => d.day === invite.day)
@@ -123,9 +124,9 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
   }
   const go = () => {
     setAsking(null)
-    const only = which === 'one' ? day! : undefined
+    const only = which === 'all' ? undefined : day!
     if (verb === 'change') changeInvite(invite, only)
-    else cancelEvent(invite, only)
+    else cancelEvent(invite, only, which === 'after')
   }
   return (
     <>
@@ -137,7 +138,7 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
       <Sheet
         open={asking !== null}
         onDismiss={() => setAsking(null)}
-        title={verb === 'change' ? 'Change all dates, or one?' : dates.length ? 'Cancel all dates, or one?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
+        title={verb === 'change' ? 'Change all dates, or one?' : dates.length ? 'Cancel which dates?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
         description={warned ?? undefined}
         actions={
           <>
@@ -154,8 +155,8 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
               </Button>
             )}
             {/* A cancellation goes to everyone: Return doesn't press it (HIG §6). */}
-            <Button intent={verb === 'change' ? 'default' : undefined} disabled={held || (warned !== null && notTold(invite).all)} onClick={go}>
-              {verb === 'change' ? 'Change…' : !dates.length ? 'Cancel event' : which === 'one' ? 'Cancel this date' : 'Cancel all dates'}
+            <Button intent={verb === 'change' ? 'default' : undefined} disabled={held || (warned !== null && (which === 'after' || notTold(invite).all))} onClick={go}>
+              {verb === 'change' ? 'Change…' : !dates.length ? 'Cancel event' : which === 'one' ? 'Cancel this date' : which === 'after' ? 'Cancel these dates' : 'Cancel all dates'}
             </Button>
           </>
         }
@@ -170,10 +171,11 @@ function ChangeButtons({ invite, title, held }: { readonly invite: Invite; reado
               options={[
                 { value: 'all', label: 'All dates' },
                 { value: 'one', label: 'One date', description: 'The others stay as they are.' },
+                ...(verb === 'cancel' ? [{ value: 'after' as const, label: 'One date and all after it', description: 'Those before it stay as they are.' }] : []),
               ]}
             />
           )}
-          {which === 'one' && <PopUpButton label="Date" value={day} onChange={setDay} options={dates.map(d => ({ value: d.day, label: dateSaid(invite, d) }))} />}
+          {which !== 'all' && <PopUpButton label={which === 'one' ? 'Date' : 'From'} value={day} onChange={setDay} options={dates.map(d => ({ value: d.day, label: dateSaid(invite, d) }))} />}
         </div>
       </Sheet>
     </>

@@ -1046,6 +1046,8 @@ export interface EventVersion {
   readonly sequence: number
   /** One date of a repeating event alone (#567), by the day the series has it on, `2027-01-05`; none: all of it. */
   readonly date?: string
+  /** With date, to cancel: that date and all after it (#617). */
+  readonly after?: boolean
 }
 
 /**

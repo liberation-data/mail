@@ -446,21 +446,22 @@ export function notTold(invite: Invite): { readonly guests: readonly GuestAnswer
   return { guests, all: guests.length > 0 && guests.length === invite.guestAnswers!.length }
 }
 
-/** What Cancel event says of them, before anything is sent; null for none. */
-export function notToldWords(invite: Invite): string | null {
+/** What Cancel event says of them, before anything is sent; null for none. [after]: cancelling a date and all after it (#617), which is a change sent to every guest. */
+export function notToldWords(invite: Invite, after = false): string | null {
   const { guests, all } = notTold(invite)
   if (!guests.length) return null
   const [these, it] = guests.length === 1 ? ['this address', 'it'] : ['these addresses', 'them']
   const who = guests.map(g => (g.name ? `${g.name} (${g.email})` : g.email)).join(', ')
+  if (after) return `Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}: ${who}. To cancel from a date on, choose Change guests, type ${it} again and send that first.`
   return `${who} won’t be told. Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}. ${all ? 'There is no one else to tell, so' : 'To tell them too,'} choose Change guests, type ${it} again and send that first.`
 }
 
-/** Cancel event: its cancellation, or that of the one date of it on [day] (#567), goes into the Outbox, a send of its own, and waits there for Undo. */
-export function cancelEvent(invite: Invite, day?: string, box: Outbox = outbox, sendId: string = newSendId()) {
+/** Cancel event: its cancellation, or that of the one date of it on [day] (#567), and with [after] all after it (#617), goes into the Outbox, a send of its own, and waits there for Undo. */
+export function cancelEvent(invite: Invite, day?: string, after = false, box: Outbox = outbox, sendId: string = newSendId()) {
   if (!changeable(invite) || pendingChange(box.items, invite.organised!)) return
   const guests = (invite.guestAnswers ?? []).filter(g => !g.misread)
   box.add({
-    message: { to: guestsText(guests), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
+    message: { to: guestsText(guests), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
     route: '',
     toShown: guests.map(named).join(', '),
   })
