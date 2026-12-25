@@ -276,6 +276,23 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a Message-ID outside ASCII is kept as mail stored before has it, so replies still join it, and the rest is read as UTF-8 (#595)`() {
+        fun raw(subject: String, id: String, inReplyTo: String? = null) = MimeMessage(
+            session,
+            ("From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: $subject\r\nMessage-ID: <$id>\r\n" + inReplyTo?.let { "In-Reply-To: <$it>\r\n" }.orEmpty() +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Grüße", "plan@exämple.org"))
+        append("INBOX", raw("Antwort", "answer@example.com", inReplyTo = "plan@exämple.org"), at = 1_700_000_001_000)
+        sync()
+        val (plan, answer) = store.messages(store.held(acct).map { it.id }).sortedBy { it.at }
+        assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), listOf(plan.subject, plan.fromName, plan.fromEmail))
+        val before = String("plan@exämple.org".toByteArray(), Charsets.ISO_8859_1)
+        assertEquals(listOf(before, before), listOf(plan.messageId, answer.inReplyTo))
+        assertEquals(store.thread(plan.threadId)!!.conversationOf, store.thread(answer.threadId)!!.conversationOf)
+    }
+
+    @Test
     fun `a split stays when its message is found only a round after it left (#35)`() {
         val uid = splitPlan()
         expunge(uid)
