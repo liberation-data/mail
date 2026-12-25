@@ -578,12 +578,21 @@ class Accounts(
     fun setPictureLookups(on: Boolean): PreferenceValues {
         val next = preferences.update { it.copy(pictureLookups = on) }
         if (!on) {
-            pictures?.forgetAll() ?: files.delete(store.removePictures())
-            webPictures.forEach(WebPictures::forgetAll)
+            forgetPictures { pictures?.forgetAll() ?: files.deleteEach(store.removePictures()) }
+            for (web in webPictures) forgetPictures(web::forgetAll)
         } else {
             for (run in runs.values) run.syncSoon()
         }
         return next
+    }
+
+    /** Pictures turned off go. They are off whether or not that works: what is left, no longer shown, goes after the next sync round. */
+    private fun forgetPictures(work: () -> Unit) {
+        try {
+            work()
+        } catch (e: Exception) {
+            log("Sender pictures turned off couldn't be removed (${e.javaClass.simpleName}): tried again after the next sync")
+        }
     }
 
     /** Whether sources of pictures on the web are asked; off forgets every picture they gave. */
@@ -594,7 +603,7 @@ class Accounts(
             it.copy(pictureServices = on)
         }
         // On again meanwhile, from another window: what came since stays.
-        if (!on) webPictures.forEach { if (preferences.get().pictureServices == false) it.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
+        if (!on) for (web in webPictures) forgetPictures { if (preferences.get().pictureServices == false) web.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
         return next
     }
 
@@ -1544,7 +1553,7 @@ class Accounts(
             }
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
-            val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
+            val left = files.deleteEach(kept)
             if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
     }

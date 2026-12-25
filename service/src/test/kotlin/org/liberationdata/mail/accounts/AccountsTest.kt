@@ -124,6 +124,16 @@ class AccountsTest {
     }
 
     @Test
+    fun `sender pictures turned off are off though those kept can't be removed`() {
+        val accounts = accounts()
+        accounts.setPictureServices(true)
+        store.close()
+        assertFalse(accounts.setPictureServices(false).asksPictureServices())
+        assertFalse(accounts.setPictureLookups(false).pictureLookups)
+        assertEquals(1, logged.count { "couldn't be removed" in it })
+    }
+
+    @Test
     fun `a sender-picture lookup that throws, an Error included, is logged and never ends the sync round`() {
         val accounts = Accounts(
             store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,

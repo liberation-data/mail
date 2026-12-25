@@ -105,6 +105,9 @@ class ContentFiles(val root: Path) {
         for (rel in rels) resolve(rel)?.let(Files::deleteIfExists)
     }
 
+    /** The same, where one that can't be deleted keeps none of the others: how many are left, for [FileSweep] after the next start. */
+    fun deleteEach(rels: Collection<String>): Int = rels.count { runCatching { delete(listOf(it)) }.isFailure }
+
     /** The file at [rel], or null when it is gone (or [rel] points outside [root]). */
     fun file(rel: String): Path? = resolve(rel)?.takeIf { Files.isRegularFile(it) }
 

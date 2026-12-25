@@ -70,7 +70,7 @@ class WebPictures(
     fun refresh(account: String, stop: () -> Boolean = { false }): Int {
         val now = clock()
         if (!enabled()) {
-            // Mail may have stopped between its being turned off and the pictures' going.
+            // Mail may have stopped, or the store failed, between its being turned off and the pictures' going.
             tidy()
             return 0
         }
@@ -138,7 +138,7 @@ class WebPictures(
     /** Whether there are senders in [account] left to ask about, and it answers. */
     private fun isAsking(account: String): Boolean = clock().let { now -> !within(settledAt[account], now, SETTLED_MILLIS) && !within(failedAt, now, FAILED_MILLIS) }
 
-    /** While it is off, removes what a stop of Mail left as it was turned off. */
+    /** While it is off, removes what is left from before. */
     @Synchronized
     fun tidy() {
         if (!emptied && !enabled()) forgetAll()
@@ -147,7 +147,8 @@ class WebPictures(
     /** Turned off: every picture kept is forgotten, files and all. */
     @Synchronized
     fun forgetAll() {
-        files.delete(store.removeWebPictures(source.name, ::threadsOf))
+        val left = files.deleteEach(store.removeWebPictures(source.name, ::threadsOf))
+        if (left > 0) log("$left pictures from ${source.name} couldn't be deleted: tried again after the next start")
         settledAt.clear()
         emptied = true
     }

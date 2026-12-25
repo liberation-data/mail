@@ -220,6 +220,29 @@ class SenderPicturesTest {
     }
 
     @Test
+    fun `what was left as it was being turned off goes at the next round, and one file that can't be deleted keeps none of the others`() {
+        mail(ada, "m1", "a@example.com", pass("example.com"))
+        mail(bob, "m1", "a@example.com", pass("example.com"))
+        fun kept() = listOf(ada, bob).onEach { pictures.refresh(it) }.map { files.root.resolve(store.pictures(it).single().file!!) }
+        val first = kept()
+        on.set(false)
+        pictures.refresh(bob)
+        assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() } && first.none(Files::exists))
+        // On again and off, a folder with something in it where a file was: it can't be deleted.
+        for (stuck in 0..1) {
+            on.set(true)
+            val files = kept()
+            Files.delete(files[stuck])
+            Files.createDirectories(files[stuck].resolve("in it"))
+            on.set(false)
+            pictures.forgetAll()
+            assertTrue(!Files.exists(files[1 - stuck]))
+            assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() })
+            files[stuck].toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `signing out takes the account's pictures with it`() {
         mail(ada, "m1", "a@example.com", pass("example.com"))
         mail(bob, "m1", "a@example.com", pass("example.com"))
