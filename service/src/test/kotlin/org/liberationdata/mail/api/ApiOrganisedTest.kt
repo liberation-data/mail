@@ -821,9 +821,9 @@ class ApiOrganisedTest {
         assertEquals(200, changeFrom("splitcopy-0000-5", eventId, 3, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""").first)
         assertEquals(listOf<Any?>(false, false, true), said())
         assertEquals("You’ve changed the whole event since. The newest invitation is in Sent.", banner(after)!!["why"])
-        // Those cancelled with all after an earlier date are; the ones the other invitation has aren't.
+        // Nor is one cancelled with all after an earlier date since: only that the whole was changed is sure.
         assertEquals(200, endFrom("splitcopy-0000-6", eventId, 4, "2027-01-05").first)
-        assertEquals(listOf<Any?>(true, false, true), said())
+        assertEquals(listOf<Any?>(false, false, true), said())
     }
 
     @Test
@@ -859,6 +859,62 @@ class ApiOrganisedTest {
         assertEquals(502, changeFrom("splitlonger-00-4", eventId, 2, "2027-01-19", weeklyFrom("2027-01-19"), "bo@example.net").first)
         refuse = { false }
         assertEquals(listOf<Any?>(null, "2027-01-19"), said(sentCopy("s2", 2)))
+    }
+
+    @Test
+    fun `changed from a date on, then edited once both mails had gone - the dates changed on their own go by what it says now, as its window does (#618)`() {
+        val sendId = "splitedit-0000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        assertEquals(200, cancelDate("splitedit-0000-2", eventId, 0, "2027-02-02").first)
+        val event = weeklyFrom("2027-01-19")
+        // The answer to the first never came, so it is sent again: with another end, at another time, and back at its own.
+        val kept = listOf(event, event.replace("2027-06-29", "2027-05-25"), event.replace("08:00", "08:30"), event).mapIndexed { n, e ->
+            val (status, body) = changeFrom("splitedit-0000-3", eventId, 1, "2027-01-19", e, extra = if (n == 0) "" else ""","retry":true""")
+            assertEquals(200, status, "$body")
+            "EXDATE;TZID=Australia/Sydney:20270202T080000" in events(sent.last().second.calendar!!).single()
+        }
+        assertEquals(listOf(true, true, false, true), kept)
+        assertEquals(1, sent.count { it.second.subject.startsWith("Changed from ") })
+    }
+
+    @Test
+    fun `changed from a date on, then the first half set at a later time of day - that date's own copy still isn't called cancelled (#618)`() {
+        val allDay = """{"summary":"Fair","date":"2026-12-22","allDay":true,"repeat":{"every":"weekly","until":"2027-06-29"}}"""
+        val la = weekly.replace("Australia/Sydney", "America/Los_Angeles")
+        for ((n, series) in listOf(weekly to weekly.replace("08:00", "08:30"), allDay to la).withIndex()) {
+            val (was, now) = series
+            val sendId = "splitlater-000$n-1"
+            assertEquals(200, invite(sendId, event = was).first)
+            val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+            assertEquals(200, changeDate("splitlater-000$n-2", eventId, 0, "2027-01-19", was.replace("2026-12-22", "2027-01-19").replace(Regex(""","repeat":\{.*?}"""), "").replace(Regex("Planning|Fair"), "Review")).first)
+            val copy = sentCopy("later$n", n + 1L)
+            assertEquals(200, changeFrom("splitlater-000$n-3", eventId, 1, "2027-01-19", was.replace("2026-12-22", "2027-01-19")).first)
+            assertEquals(false, banner(copy)!!["cancelled"])
+            assertEquals(200, change("splitlater-000$n-4", eventId, 2, "Sushila Rao <sushila.rao@example.com>, bo@example.net", now.replace("2027-06-29", "2027-01-12")).first)
+            assertEquals(false, banner(copy)!!["cancelled"], now)
+        }
+    }
+
+    @Test
+    fun `changed from a date on, only its first mail gone, and changed again - its banner no longer waits for the other (#618)`() {
+        val sendId = "splitgiven-000-1"
+        assertEquals(200, invite(sendId, event = weekly).first)
+        val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
+        refuse = { it.subject.startsWith("Invitation: ") }
+        assertEquals(502, changeFrom("splitgiven-000-2", eventId, 0, "2027-01-19", weeklyFrom("2027-01-19")).first)
+        refuse = { false }
+        val copy = sentCopy("s1", 1)
+        assertEquals("2027-01-19", banner(copy)!!["goesOnUnsent"])
+        assertEquals(200, cancelDate("splitgiven-000-3", eventId, 1, "2027-01-05").first)
+        assertNull(banner(copy)!!["goesOnUnsent"])
+        // The new invitation can't be sent for what it was any more; its first mail did go.
+        val (status, body) = changeFrom("splitgiven-000-2", eventId, 0, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""")
+        assertEquals(400, status)
+        assertTrue("changed since, so nothing more was sent" in body["error"] as String, "$body")
+        // Nor one Mail doesn't have.
+        val gone = changeFrom("splitgiven-000-4", "none", 0, "2027-01-19", weeklyFrom("2027-01-19"))
+        assertEquals(400 to "This invitation is no longer in Mail, so nothing more was sent.", gone.first to gone.second["error"])
     }
 
     @Suppress("UNCHECKED_CAST")

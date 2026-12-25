@@ -194,8 +194,9 @@ class Organised(
         // Not of a version tried already, by a Mail from before this: that one may have gone.
         withLength(planned, kept?.sendId == asked.sendId || tries.any { it.press == asked.sendId })
         val sets = planned.copy(sequence = above(kept, tries))
-        val next = if (from == null || kept != null) update(asked, sets, kept, unsettled(kept, tries), account)
-            else update(asked, sets, null, unsettled(null, tries), account, from.datesOf(sets)).copy(goesOnFrom = JSON.writeValueAsString(LinkedEvent(from.event, from.day.toString())), goesOnIn = from.goesOnIn)
+        // Edited once it had gone, its dates are still those of the event it goes on from: another end alone drops none.
+        val set = update(asked, sets, kept, unsettled(kept, tries), account, from?.datesOf(sets))
+        val next = if (from == null || kept != null) set else set.copy(goesOnFrom = JSON.writeValueAsString(LinkedEvent(from.event, from.day.toString())), goesOnIn = from.goesOnIn)
         return fresh(asked, planned, next, kept, tries, said)
     }
 
@@ -257,8 +258,8 @@ class Organised(
     /** The day [e] goes on from in another invitation (#618). Null for none, and while [e], given a later end since, has dates from then on itself. */
     fun goesOnIn(e: OrganisedEventNode): String? = linkedDay(e.goesOnIn)?.takeIf { day -> whole(e)?.let { w -> (w.repeat?.days(w.first) ?: sequenceOf(w.first)).none { it.toString() >= day } } == true }
 
-    /** Whether the date replies name [key], over in [e] ([over]), is one of those a new invitation was to go on with (#618), not one cancelled. */
-    internal fun goesOn(e: OrganisedEventNode, key: String): Boolean = (goesOnUnsent(e) ?: goesOnIn(e))?.let { day -> whole(e)?.let { key >= it.on(LocalDate.parse(day)).dateKey } } == true
+    /** Whether a new invitation was to go on from [e] (#618), so that a date over in it ([over]) may be one of that one's now. */
+    fun split(e: OrganisedEventNode): Boolean = e.splitAt != null || e.goesOnIn != null
 
     /** The day [json], a [LinkedEvent], says. */
     fun linkedDay(json: String?): String? = json?.let { runCatching { JSON.readValue<LinkedEvent>(it).day }.getOrNull() }
@@ -500,12 +501,13 @@ class Organised(
      * [planned] as the next version of [kept] (null: none has gone that Mail knows of), [tries] being versions that may
      * have gone since. The answers so far stay, unless the time isn't what every one of those had, or one cancelled it:
      * then everyone is asked again, as Google does. [timed] is [planned], or, when that only ends sooner than [kept] (#617), as it was.
+     * [dates]: those changed or cancelled on their own, where they aren't just [kept]'s.
      */
-    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate> = kept?.let(::dates).orEmpty(), timed: Planned = planned): OrganisedEventNode {
+    private fun update(asked: SendRequest, planned: Planned, kept: OrganisedEventNode?, tries: List<Planned>, account: String, dates: List<OneDate>? = null, timed: Planned = planned): OrganisedEventNode {
         val was = kept?.let { Planned.of(it.calendar) ?: throw SendRefusedException(UNREADABLE) }
         val moved = (tries + listOfNotNull(was)).any { it.time != timed.time }
         // Moved, or repeating otherwise, from what it is, it has none of the dates changed on their own any more (#567). A try that may have gone doesn't count: this says all of it.
-        val own = if (kept != null && was?.time != timed.time) emptyList() else dates
+        val own = dates ?: kept?.takeIf { was?.time == timed.time }?.let(::dates).orEmpty()
         // So is one date alone, changed or cancelled by a try that may have gone: for those who had it, that date is another now (#567).
         val askAgain = moved || (kept != null && store.eventTries(kept.id).any { it.sequence > kept.sequence && (it.said == CANCELLING || next(it).about != null) })
         val before = kept?.let(::guests).orEmpty().associateBy { Invites.normal(it.email) }

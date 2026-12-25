@@ -260,7 +260,7 @@ object InviteRequest {
     fun subject(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): String =
         "${kind.subject}${from?.let { " ${DAY.format(it)}" }.orEmpty()}: ${p.summary} @ ${whenWords(p)}" + p.repeat?.let { ", ${it.rule(p.first).replaceFirstChar(Char::lowercase)}" }.orEmpty()
 
-    /** The invitation in words, for a person and for a mail app that shows no calendar part. [from]: the date [Kind.ENDED] cancels it from. */
+    /** The invitation in words, for a person and for a mail app that shows no calendar part. [from]: the date [Kind.ENDED] cancels it from, or [Kind.SPLIT] changes it from. */
     fun words(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): List<String> = buildList {
         add("${p.organizer.name ?: p.organizer.email} ${kind.says}${from?.let { " ${DAY.format(it)} on" }.orEmpty()}: ${p.summary}")
         // As the series has it, not "Was": moved before, the guests had it at another time than that.
