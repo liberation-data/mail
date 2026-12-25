@@ -663,6 +663,37 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `before signing out, a copy with files is tried whenever it was last (#571)`() {
+        folder("Sent")
+        val (a, _) = attach("a.bin", 300_000)
+        val lost = java.util.concurrent.atomic.AtomicInteger()
+        val port = slowToAppend(java.util.concurrent.CountDownLatch(1), java.util.concurrent.CountDownLatch(0), lost)
+        val out = ImapOutbox(connection(settings.copy(imapPort = port)), store, acct, log = { logged += it }, outcomes = unfiled(hello(a)), filesOf = files::forSending)
+        repeat(2) { out.fileWaiting { false } }
+        out.fileBefore(60_000)
+        assertEquals(2, lost.get())
+        assertEquals(1, store.sendsToFile().size)
+    }
+
+    @Test
+    fun `before signing out, a server that doesn't answer is waited for no longer than said, and not asked again for each copy after (#571)`() {
+        val socket = ServerSocket(0)
+        closers += { socket.close() }
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val held = java.util.concurrent.CopyOnWriteArrayList<java.net.Socket>()
+        Thread { while (true) { held += runCatching { socket.accept() }.getOrNull() ?: break; asked.incrementAndGet() } }.apply { isDaemon = true; start() }
+        for (n in 1..3) unfiled(hello().copy(sendId = "send-id-left-unmade-$n"))
+        val c = ImapConnection(settings.copy(imapPort = socket.localPort), { password }, readTimeoutMillis = 5_000).also { connections += it }
+        val out = ImapOutbox(c, store, acct, log = { logged += it }, outcomes = OnceOutbox.Outcomes(store))
+        out.fileBefore(500)
+        // Still at the first: it wasn't waited for to its end.
+        assertTrue(logged.isEmpty(), "$logged")
+        out.finish(60_000)
+        assertEquals(1, asked.get())
+        assertEquals(3, store.sendsToFile().size)
+    }
+
+    @Test
     fun `a line that dies as a copy with files goes to Sent leaves the message sent, and the copy is made once after (#146)`() {
         folder("Sent")
         store.saveAccount(org.liberationdata.mail.store.AccountNode(id = acct, provider = "imap", email = email))

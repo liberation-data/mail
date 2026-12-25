@@ -311,6 +311,9 @@ class ImapOutbox(
 
     @Volatile private var filingWaiting: Thread? = null
 
+    /** The last copy left unmade that was tried couldn't be, as Mail couldn't sign in: the server is away, or turned it down. */
+    @Volatile private var noSignIn = false
+
     /**
      * Makes the copies in Sent that a stop, or a lost connection, left unmade: asked by the sync after a round
      * that worked. Each is looked for first, as after a send; not there, it is made from the message as it was sent,
@@ -338,15 +341,18 @@ class ImapOutbox(
 
     /**
      * Before signing out, which forgets them (#571): every copy left unmade is made now, whenever it was last tried, and those
-     * on their way waited for, [millis] at most. What is left after is [OnceOutbox.Outcomes.notFiled]'s. Never throws.
+     * on their way waited for, [millis] at most. What is left after is [OnceOutbox.Outcomes.notFiled]'s. Those not tried by then
+     * still are, but not of a server Mail can't sign in to: signing out would wait for each in turn ([finish]). Never throws.
      */
     fun fileBefore(millis: Long) {
         val until = System.nanoTime() + millis * 1_000_000
         var tried = false
         while (System.nanoTime() < until && !connection.ended) {
             if (!busy()) {
-                if (tried || startWaiting({ connection.ended }) { true } == null) return
-                tried = true
+                if (tried) return
+                if (startWaiting({ connection.ended || (noSignIn && System.nanoTime() >= until) }) { true } != null) tried = true
+                // Else none is left to make, or the sync began on them just now: waited for, then those it left are tried.
+                else if (!busy()) return
             }
             Thread.sleep(20)
         }
@@ -382,7 +388,9 @@ class ImapOutbox(
             } else file(copy(request, sent, draft), Outgoing.messageIdFor(sent.sendId, email), listOf(Duration.ZERO))
             outcomes.taken(account, request, id, digest = sent.digest)
             notFiled.remove(sent.id)
+            noSignIn = false
         } catch (e: Exception) {
+            noSignIn = e is ImapSignInException
             couldNotFile(sent.id, sent.files.orEmpty())
             log("$service: the copy of a sent message couldn't be kept in Sent yet (${e.javaClass.simpleName})")
         } finally {

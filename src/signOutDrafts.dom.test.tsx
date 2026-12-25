@@ -10,7 +10,7 @@ describe('signing out of an account with drafts', () => {
   let answer: (init?: RequestInit) => Response | Promise<Response>
   let provider: string
   /** What it says of an IMAP account's copies in Sent. */
-  let copies: () => Response
+  let copies: () => Response | Promise<Response>
   /** What the service says of a draft saved; null: as it does when it takes it. */
   let saves: ((body: string) => Response | Promise<Response>) | null
   /** What it says of a file to send. */
@@ -246,5 +246,16 @@ describe('signing out of an account with drafts', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
     await vi.advanceTimersByTimeAsync(15_000)
     expect(within(await question()).getByText(UNKNOWN)).toBeTruthy()
+  })
+
+  it('an IMAP account’s copies never answered of, the same (#571)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    provider = 'imap'
+    copies = () => new Promise(() => {})
+    fireEvent.click(await open())
+    await waitFor(() => expect(asked).toHaveLength(2))
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect((await question()).textContent).toContain('Any copy that isn’t will be lost. The account’s mail on this computer')
   })
 })
