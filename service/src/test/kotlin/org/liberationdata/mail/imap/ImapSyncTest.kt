@@ -715,6 +715,23 @@ class ImapSyncTest {
         }
         again.run({ false }) {}
         assertEquals(5, asked.size, "once each")
+        // One whose sender wrote it so: asked for once a run, and not told of as changed. Nor are headers that didn't come taken for none.
+        val fine = right.values.single { it.subject == "Fine" }
+        append("INBOX", raw(misread("Grüße"), at = now - 5 * day), at = now - 5 * day)
+        sync()
+        val asWritten = all().values.single { it.misread() }
+        var told = 0
+        store.changes.listen { _, _ -> told++ }.use {
+            var reads = 0
+            fun run(headers: Map<String, String>?) = ImapAddressesAgain(store, acct, object : org.liberationdata.mail.sync.NamesSource {
+                override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = (headers?.let { h -> messages.associate { it.providerId to h } } ?: names.headers(messages)).also { reads++ }
+            }, opened, log = { error(it) }).run({ false }) {}
+            run(null)
+            run(emptyMap())
+            assertEquals(2, reads)
+        }
+        assertEquals(0, told)
+        assertEquals(listOf(asWritten, fine), store.messages(listOf(asWritten.id, fine.id)))
     }
 
     @Test

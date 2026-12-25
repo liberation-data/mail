@@ -14,6 +14,7 @@ import org.eclipse.angus.mail.smtp.SMTPAddressFailedException
 import org.eclipse.angus.mail.smtp.SMTPSendFailedException
 import org.eclipse.angus.mail.smtp.SMTPTransport
 import org.liberationdata.mail.gmail.Address
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.FilesOf
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -22,6 +23,7 @@ import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
+import org.liberationdata.mail.gmail.Recipients
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTime
@@ -428,7 +430,9 @@ class ImapOutbox(
     /** [request], as kept in [draft], as the message [sent] was: the same Message-ID, answering the same message, dated when it went. */
     private fun copy(request: SendRequest, sent: SendNode, draft: DraftNode): MimeMessage {
         val reply = request.inReplyTo?.let { store.answered(account, it, draft) }
-        val message = request.message(from(request), request.recipients(), reply?.messageId, reply?.references.orEmpty(), messageIdFor(sent.sendId), filesOf(request.attachments))
+        // Not [recipients], which refuses what may not go now: this went.
+        val to = Recipients(Addresses.parse(request.to), Addresses.parse(request.cc.orEmpty()), Addresses.parse(request.bcc.orEmpty()))
+        val message = request.message(from(request), to, reply?.messageId, reply?.references.orEmpty(), messageIdFor(sent.sendId), filesOf(request.attachments))
         val date = Instant.ofEpochMilli(sent.at).atZone(ZoneId.systemDefault())
         return mime(Session.getInstance(Properties()), Outgoing.written(message, date))
     }

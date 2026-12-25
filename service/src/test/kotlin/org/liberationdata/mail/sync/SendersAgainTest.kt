@@ -90,6 +90,21 @@ class SendersAgainTest {
     }
 
     @Test
+    fun `no more is looked for in the store at once for what was read already (#599)`() {
+        for (i in 1..3) old("m$i", i)
+        val limits = mutableListOf<Int>()
+        object : HeadersAgain<String>(store, acct, opened, { logged += it }, { now }, 1) {
+            override val what = "read"
+            override fun waiting(since: Long, limit: Int) = store.sendersToRead(acct, since, 1).also { limits += limit }
+            override fun waits(m: MessageNode) = m.senderToRead()
+            override fun read(m: MessageNode) = "example.net"
+            override fun store(read: Map<String, String?>) = store.saveSenders(read)
+        }.run({ false }) {}
+        assertEquals(4, limits.size)
+        assertEquals(1, limits.distinct().size, "$limits")
+    }
+
+    @Test
     fun `mail is read as it is opened, however old, before the account's work is up too, and what fails until it is read`() {
         for ((i, id) in listOf("a", "b", "c", "d").withIndex()) old(id, 100 + i)
         old("two", 200, "jo@example.net, cy@example.net")

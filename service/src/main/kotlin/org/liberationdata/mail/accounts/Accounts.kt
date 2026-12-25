@@ -206,7 +206,7 @@ class AccountRun(
     private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
     /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
     private val names: NamesAgain? = null,
-    /** A Gmail account's older mail, its sender checked again, on threads of its own: while the sync rests, and as it is opened. */
+    /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
     private val senders: HeadersAgain<*>? = null,
 ) {
     @Volatile var stopped = false

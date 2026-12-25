@@ -45,11 +45,12 @@ abstract class HeadersAgain<T : Any>(
             // Some at once: each time some are stored, open windows are told.
             for (some in left.chunked(AT_ONCE)) {
                 val failed = readNow(some, stop, rest, "trying again later")
-                // One read and no different isn't asked for again at once.
-                passed += some
-                if (failed.isEmpty()) continue
-                Thread.sleep(retryMillis)
-                readNow(failed, stop, rest, "passed over until Mail next starts")
+                if (failed.isNotEmpty()) {
+                    Thread.sleep(retryMillis)
+                    readNow(failed, stop, rest, "passed over until Mail next starts")
+                }
+                // Those that failed, and one read and no different, aren't asked for again. Not the rest: [waiting] is asked for as many more.
+                passed += runCatching { store.messages(some).filter(::waits).map { it.id } }.getOrDefault(some)
             }
         }
     }

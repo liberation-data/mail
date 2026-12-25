@@ -10,7 +10,7 @@ import java.util.concurrent.BlockingQueue
 /**
  * The addresses, names and subjects of mail stored before a header's UTF-8 was read as that over IMAP (#595), read again
  * (#599). They can't be put right from what is stored, as an address is made lower case. Asked for are only those that
- * look so ([Misread]): in recent mail, in any the suggestions come from, and in what is opened.
+ * look so ([Misread]): in recent mail, in any from or to such an address the suggestions have, and in what is opened.
  */
 class ImapAddressesAgain(
     store: MailStore,
@@ -29,5 +29,5 @@ class ImapAddressesAgain(
 
     override fun read(m: MessageNode) = source.headers(listOf(MailStore.Unnamed(m.id, m.providerId, m.toEmails.orEmpty(), m.ccEmails.orEmpty())))[m.providerId]
 
-    override fun store(read: Map<String, Map<String, String>?>) = store.saveAddresses(account, read.mapNotNull { (id, h) -> h?.let { id to it } }.toMap())
+    override fun store(read: Map<String, Map<String, String>?>) = store.saveAddresses(account, read.mapNotNull { (id, h) -> h?.takeIf { it.isNotEmpty() }?.let { id to it } }.toMap())
 }

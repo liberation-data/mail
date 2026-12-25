@@ -1419,13 +1419,15 @@ class MailStore(private val file: Path) : AutoCloseable {
         // Their texts alone as plain rows, which is several times quicker than as nodes.
         val texts = if (timeSpansKept) TimeSpans.newestFirst(since, null, System.currentTimeMillis()).flatMap { rows(TEXTS_IN_SPANS, mapOf("a" to account, "since" to since, "spans" to it)) }
         else rows(TEXTS_SINCE, mapOf("a" to account, "since" to since)).asSequence()
-        val recent = texts.filter { r -> r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { Misread.looksSo(it as String?) } else Misread.looksSo(v as String?)) } }.map { it["id"] as String }
+        fun looksSo(k: Any?, text: String?) = if (k in ADDRESSES_OF_TEXTS) Misread.looksSo(text) else Misread.textLooksSo(text)
+        val recent = texts.filter { r -> r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { looksSo(k, it as String?) } else looksSo(k, v as String?)) } }.map { it["id"] as String }
         return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
     }
 
-    /** The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. */
+    /** The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of. */
     fun saveAddresses(account: String, read: Map<String, Map<String, String>>) {
-        val again = messages(read.keys).filter { it.account == account && it.fetched == true }.map { m ->
+        val held = messages(read.keys).filter { it.account == account && it.fetched == true }
+        val again = held.map { m ->
             val p = Mapping.parse(account, GmailMessage(m.providerId, "", m.labelIds.orEmpty(), null, m.at, null, null, read.getValue(m.id)))
             ParsedMessage(
                 m.copy(
@@ -1435,7 +1437,8 @@ class MailStore(private val file: Path) : AutoCloseable {
                 p.from, p.to, p.cc,
             )
         }
-        saveFetched(account, again)
+        val before = held.toHashSet()
+        saveFetched(account, again.filter { it.node !in before })
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------
@@ -3087,6 +3090,9 @@ class MailStore(private val file: Path) : AutoCloseable {
 
         private const val TEXTS = "WHERE m.at >= \$since AND m.fetched = true " +
             "RETURN {id: m.id, s: m.subject, f: m.fromEmail, fn: m.fromName, t: m.toEmails, tn: m.toNames, c: m.ccEmails, cn: m.ccNames, r: m.replyToEmails}"
+
+        /** Those of [TEXTS] that are addresses, not names or a subject. */
+        private val ADDRESSES_OF_TEXTS = setOf("f", "t", "c", "r")
 
         /** [misread]'s, of recent mail. */
         internal const val TEXTS_IN_SPANS = "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) $TEXTS"

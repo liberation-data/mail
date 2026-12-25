@@ -107,7 +107,7 @@ fun SendRequest.addressed(toNamed: String = "To"): Recipients {
         throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
     }.onEach {
         // From mail stored before its letters were read right (#599), or a draft or suggestion made from it.
-        if (Misread.looksSo(it.email)) throw SendRefusedException("$which has an address whose letters Mail read wrongly: ${it.email}. Type it again, or open the message it is from and reply once more. Nothing was sent.")
+        if (Misread.looksSo(it.email)) throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
     }
     return Recipients(read(to, toNamed), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
