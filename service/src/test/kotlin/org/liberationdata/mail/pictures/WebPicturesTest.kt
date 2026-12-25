@@ -380,6 +380,8 @@ class WebPicturesTest {
         val kept = store.webPictures(ada).map { it.file!! }
         val told = mutableListOf<String>()
         store.changes.listen { _, ids -> told += ids }
+        // A folder with something in it where a file was can't be deleted: the others go all the same.
+        dir.resolve(kept[1]).let { Files.delete(it); Files.createDirectories(it.resolve("in it")) }
         web.forgetAll()
         assertTrue(kept.all { files.file(it) == null })
         assertEquals((1..3).map { Ids.thread(ada, "tm$it") }.toSet(), told.toSet())

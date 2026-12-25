@@ -240,6 +240,12 @@ class SenderPicturesTest {
             assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() })
             files[stuck].toFile().deleteRecursively()
         }
+        // What came since the last time they went goes at the next round too.
+        on.set(true)
+        val last = kept()
+        on.set(false)
+        pictures.refresh(ada)
+        assertTrue(listOf(ada, bob).all { store.pictures(it).isEmpty() } && last.none(Files::exists))
     }
 
     @Test
