@@ -9,7 +9,10 @@ import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
 import org.liberationdata.mail.gmail.Addresses
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.Misread
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.Collections
@@ -1400,6 +1403,39 @@ class MailStore(private val file: Path) : AutoCloseable {
         keepReadsOf(threadsOfMessages(domains.keys))
         // The rest look as they did.
         changed(Changes.Kind.CONTENT, threadsOfMessages(domains.filterValues { it != null }.keys))
+    }
+
+    // ---- addresses read again (#599) -----------------------------------------------------------------------------
+
+    /**
+     * Messages of [account], newest first, with an address, a name or a subject that looks misread ([MessageNode.misread]):
+     * those from [since] on, and any from or to someone the suggestions offer ([correspondents]) by such an address.
+     */
+    fun misread(account: String, since: Long): List<MessageNode> {
+        val people = rows(CORRESPONDENT_ROWS, mapOf("a" to account)).map { it["e"] as String }.filter(Misread::looksSo)
+        val theirs = people.chunked(500).flatMap { some ->
+            ids("UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] RETURN DISTINCT m.id", some)
+        }
+        // Their texts alone as plain rows, which is several times quicker than as nodes.
+        val texts = if (timeSpansKept) TimeSpans.newestFirst(since, null, System.currentTimeMillis()).flatMap { rows(TEXTS_IN_SPANS, mapOf("a" to account, "since" to since, "spans" to it)) }
+        else rows(TEXTS_SINCE, mapOf("a" to account, "since" to since)).asSequence()
+        val recent = texts.filter { r -> r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { Misread.looksSo(it as String?) } else Misread.looksSo(v as String?)) } }.map { it["id"] as String }
+        return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
+    }
+
+    /** The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. */
+    fun saveAddresses(account: String, read: Map<String, Map<String, String>>) {
+        val again = messages(read.keys).filter { it.account == account && it.fetched == true }.map { m ->
+            val p = Mapping.parse(account, GmailMessage(m.providerId, "", m.labelIds.orEmpty(), null, m.at, null, null, read.getValue(m.id)))
+            ParsedMessage(
+                m.copy(
+                    fromEmail = p.node.fromEmail, fromName = p.node.fromName, toEmails = p.node.toEmails, ccEmails = p.node.ccEmails,
+                    toNames = p.node.toNames, ccNames = p.node.ccNames, replyToEmails = p.node.replyToEmails, subject = p.node.subject, subjectKey = p.node.subjectKey,
+                ),
+                p.from, p.to, p.cc,
+            )
+        }
+        saveFetched(account, again)
     }
 
     // ---- splitting a conversation ------------------------------------------------------------------------------
@@ -3048,6 +3084,15 @@ class MailStore(private val file: Path) : AutoCloseable {
 
         private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
             "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"
+
+        private const val TEXTS = "WHERE m.at >= \$since AND m.fetched = true " +
+            "RETURN {id: m.id, s: m.subject, f: m.fromEmail, fn: m.fromName, t: m.toEmails, tn: m.toNames, c: m.ccEmails, cn: m.ccNames, r: m.replyToEmails}"
+
+        /** [misread]'s, of recent mail. */
+        internal const val TEXTS_IN_SPANS = "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) $TEXTS"
+
+        /** [misread]'s, in a store whose spans aren't kept yet. */
+        internal const val TEXTS_SINCE = "MATCH (m:Message {account: \$a}) $TEXTS"
 
         /** [sentBetween]. */
         internal const val SENT_IN_SPANS = "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) $WHICH_SENT"

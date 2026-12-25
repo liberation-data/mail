@@ -1551,8 +1551,8 @@ class ApiServer(
     private fun bodies(t: ThreadNode): List<BodyJson> {
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
-        // Any whose picture waits for this shows it a moment later, the window told.
-        accounts?.openedToRead(t.account, ms.filter { it.senderToRead() }.map { it.id })
+        // Any whose picture, or right addresses (#599), wait for this shows them a moment later, the window told.
+        accounts?.openedToRead(t.account, ms.filter { it.senderToRead() || it.misread() }.map { it.id })
         val bodies = store.bodies(ms.map { it.id })
         // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
         // fetched then, as Compose would open those first words as the whole of it.

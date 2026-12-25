@@ -1,5 +1,7 @@
 package org.liberationdata.mail.store
 
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Misread
 import org.drivine.annotation.FullTextIndex
 import org.drivine.annotation.NodeFragment
 import org.drivine.annotation.NodeId
@@ -181,6 +183,10 @@ data class MessageNode(
 ) {
     /** [dmarcDomain], if From was read strictly for it: what a picture is shown by. */
     fun provenDomain(): String? = dmarcDomain.takeIf { senderRead == SENDER_STRICTLY }
+
+    /** Whether an address, a name or the subject looks misread ([Misread]), IMAP mail's only: read again when opened ([org.liberationdata.mail.imap.ImapAddressesAgain]). */
+    fun misread(): Boolean = Ids.providerOf(account) == "imap" &&
+        (listOf(fromEmail, fromName, subject) + toEmails.orEmpty() + ccEmails.orEmpty() + replyToEmails.orEmpty() + toNames.orEmpty() + ccNames.orEmpty()).any(Misread::looksSo)
 
     /** Whether [dmarcDomain] waits for From to be read again. */
     fun senderToRead(): Boolean = dmarcDomain != null && senderRead != SENDER_STRICTLY

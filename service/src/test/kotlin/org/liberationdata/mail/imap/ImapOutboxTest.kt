@@ -1028,6 +1028,16 @@ class ImapOutboxTest {
     }
 
     @Test
+    fun `an address whose letters were read wrongly is refused in words, and nothing goes (#599)`() {
+        for (wrong in listOf(String("info@exämple.org".toByteArray(), Charsets.ISO_8859_1), String("田中@example.net".toByteArray(), Charsets.ISO_8859_1))) {
+            val e = assertFailsWith<SendRefusedException> { outbox().send(acct, hello().copy(to = "Zoë <$wrong>")) }
+            assertContains(e.message!!, "To has an address whose letters Mail read wrongly: ${wrong.lowercase()}.")
+        }
+        for (right in listOf("zoë@example.org", "田中@example.net", "info@straße.example", "info@paral·lel.example")) assertFalse(org.liberationdata.mail.gmail.Misread.looksSo(right), right)
+        assertTrue(received().isEmpty())
+    }
+
+    @Test
     fun `an account with no SMTP server, or an address that isn't one, is refused in words`() {
         val none = outbox(connection(settings.copy(smtpHost = null, smtpPort = null, smtpSecurity = null)))
         val request = SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-no-smtp-000")

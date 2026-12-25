@@ -661,6 +661,63 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `addresses stored before a header's UTF-8 was read as that are read again, recent or suggested or opened, and nothing else (#599)`() {
+        val now = System.currentTimeMillis()
+        val day = 24 * 3600_000L
+        // As it comes from elsewhere, its headers in UTF-8.
+        fun raw(subject: String, from: String = "Tess <tess@example.com>", to: String = email, replyTo: String? = null, at: Long) = MimeMessage(
+            session,
+            ("From: $from\r\nTo: $to\r\n" + replyTo?.let { "Reply-To: $it\r\n" }.orEmpty() + "Subject: $subject\r\nMessage-ID: <$at@example.com>\r\n" +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Recent", from = "Zoë <Info@Exämple.org>", at = now - day), at = now - day)
+        append("INBOX", raw("Reply", replyTo = "田中@example.net", at = now - 2 * day), at = now - 2 * day)
+        append("INBOX", raw("Grüße", at = now - 3 * day), at = now - 3 * day)
+        append("INBOX", raw("Fine", from = "Zoë <zoë@example.org>", at = now - 4 * day), at = now - 4 * day)
+        append("Sent", raw("Written", from = email, to = "Bo <bo@exämple.org>", at = now - 400 * day), Flags.Flag.SEEN, at = now - 400 * day)
+        append("INBOX", raw("Older", to = "$email, Kim <kim@exämple.org>", at = now - 500 * day), at = now - 500 * day)
+        sync()
+        fun all() = store.messages(store.held(acct).map { it.id }).associateBy { it.providerId }
+        val right = all()
+        assertEquals(6, right.size)
+        assertEquals(emptyList(), right.values.filter { it.misread() }.map { listOf(it.subject, it.fromName, it.fromEmail, it.toEmails, it.toNames, it.replyToEmails) }, "read right by the sync")
+        // As a Mail from before stored them.
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        val before = right.values.filter { it.subject != "Fine" }.map { m ->
+            fun some(emails: List<String>?, names: List<String>?) = emails.orEmpty().zip(names.orEmpty()) { e, n -> org.liberationdata.mail.gmail.Address(misread(e).lowercase(), misread(n).ifEmpty { null }) }
+            val from = org.liberationdata.mail.gmail.Address(misread(m.fromEmail!!).lowercase(), m.fromName?.let(::misread))
+            val to = some(m.toEmails, m.toNames)
+            org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from.email, fromName = from.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
+        }
+        store.saveFetched(acct, before)
+        assertEquals(before.map { it.node.id }.toSet(), all().values.filter { it.misread() }.map { it.id }.toSet())
+        val asked = mutableListOf<String?>()
+        val names = ImapNames(connection, store, acct)
+        val source = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = messages.forEach { m -> asked += right.getValue(m.providerId).subject }.let { names.headers(messages) }
+        }
+        val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+        val again = ImapAddressesAgain(store, acct, source, opened, log = { error(it) })
+        again.run({ false }) {}
+        assertEquals(listOf<String?>("Recent", "Reply", "Grüße", "Written"), asked, "newest first, none that is right")
+        assertEquals(right.filterValues { it.subject != "Older" }, all().filterValues { it.subject != "Older" }, "all as it would be stored now")
+        val (heard, written) = store.correspondents(acct)
+        assertEquals(listOf("bo@exämple.org"), written.map { it.email })
+        assertTrue("info@exämple.org" in heard.map { it.email } && heard.none { org.liberationdata.mail.gmail.Misread.looksSo(it.email) }, "$heard")
+        // The rest as it is opened.
+        opened += right.values.single { it.subject == "Older" }.id
+        val worker = kotlin.concurrent.thread { runCatching { again.whenOpened { false } } }
+        try {
+            val until = System.nanoTime() + 20_000_000_000
+            while (all() != right) { assertTrue(System.nanoTime() < until, "as opened"); Thread.sleep(10) }
+        } finally {
+            worker.interrupt(); worker.join(20_000)
+        }
+        again.run({ false }) {}
+        assertEquals(5, asked.size, "once each")
+    }
+
+    @Test
     fun `a message being moved as its names are read isn't taken for one that gives none (#376)`() {
         append("INBOX", message("In", to = "Ada at work <$email>"))
         sync()
