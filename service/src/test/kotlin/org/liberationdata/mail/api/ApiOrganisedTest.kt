@@ -1541,6 +1541,21 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `a repeating event changed from a date on that ends with that date, changed on its own before - it is as the window has it (#625)`() {
+        val id = weeklyEvent("keptcut-000000-1")
+        assertEquals(200, guestsOn("keptcut-000000-2", id, 0, "2027-01-19", "$sushila, cy@example.net", onDate("2027-01-19").replace("Room 4", "Room 9")).first)
+        sent.clear()
+        val cut = weeklyFrom("2027-01-19").replace(Regex(""""repeat":\{.*?}"""), """"repeat":{"every":"weekly","until":"2027-01-25"}""").replace("Room 4", "Room 2")
+        assertEquals(200, changeFrom("keptcut-000000-3", id, 1, "2027-01-19", cut).first)
+        val new = sent.map { it.second }.single { it.text.startsWith("ada.lovelace@example.org has invited you to") }
+        assertEquals("$sushila, bo@example.net", new.to.replace("\"", ""))
+        assertTrue("LOCATION:Room 2" in events(new.calendar!!).single(), new.calendar)
+        assertTrue("Except" !in new.text, new.text)
+        // Cy, who had that date alone, is told it is off.
+        assertEquals(listOf("CANCEL"), sent.filter { it.second.to == "cy@example.net" }.map { it.second.calendarMethod })
+    }
+
+    @Test
     fun `guests of one date by a version that may have gone - told of what it is now (#619)`() {
         val id = weeklyEvent("alonelost-000000-1")
         lose = { true }
