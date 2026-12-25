@@ -881,6 +881,30 @@ class ContentFetcherTest {
     }
 
     @Test
+    fun `an index built again has every file, though one was indexed before it began (#610)`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            seed(store)
+            fetcher(store, null, batch = 10).use { it.runOnce(acct) }
+            SearchIndex(dir.resolve("fresh.db")).use { index ->
+                val f = fetcher(store, index)
+                // As a message opened in the first moments has its own.
+                f.searchedBy(store.bodies(listOf(Ids.message(acct, "m6"))).values.toList())
+                assertEquals(1, index.fileCount())
+                f.use { it.runOnce(acct) }
+                assertEquals(6, index.fileCount())
+                assertEquals(listOf("${Ids.message(acct, "m2")}:a:1"), index.searchFiles("m2", 5, null, null).map { it.attachmentId })
+            }
+            // One with its bodies and none of its files has those added, as before.
+            SearchIndex(dir.resolve("older.db")).use { index ->
+                index.index(store.bodies(store.bodyIds()).values)
+                index.builtInFull()
+                fetcher(store, index).use { it.runOnce(acct) }
+                assertEquals(6, index.fileCount())
+            }
+        }
+    }
+
+    @Test
     fun `an index from before messages' times were kept is searched while it is dated again (#285)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             seed(store)

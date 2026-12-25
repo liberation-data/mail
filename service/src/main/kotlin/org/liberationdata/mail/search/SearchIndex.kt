@@ -154,7 +154,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     fun count(): Long = conn.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM doc").use { it.next(); it.getLong(1) } }
 
     /**
-     * Whether the index was built in full from the Body nodes (ContentFetcher), with their times: false for a new one, one
+     * Whether the index was built in full from the Body nodes and their files (ContentFetcher), with their times: false for a new one, one
      * from before times were kept, and one whose build was stopped part way, so each is built again.
      */
     @Synchronized
