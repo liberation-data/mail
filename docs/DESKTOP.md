@@ -12,7 +12,7 @@
 
 ## The computer's time zone (electron/zone.cjs)
 
-Where `TZ` is a bare offset (`GMT+10`, `AEST-10`, `<-03>3`), Chromium and Java read it wrongly or not at all, and the window would show wrong times (#589). So before anything else the app sets `TZ` to the zone of the same offset: `Etc/GMT+10` for whole hours, a place's that keeps it all year for the rest (`Asia/Kolkata` for `IST-5:30`). The window reads it, and the service is started with it. A service already running, which Mail joins, keeps the one it was started with. Left as they are: a zone's name, no `TZ` at all, one with a summer time of its own (`AEST-10AEDT,M10.1.0,M4.1.0/3`), and an offset no zone has; for those last two the window goes by `/etc/localtime`. Not on Windows, whose zone isn't in `TZ`.
+Where `TZ` is a bare offset (`GMT+10`, `AEST-10`, `<-03>3`), Chromium reads it wrongly or not at all, and the window would show wrong times (#589); Java reads `GMT+10` with the wrong sign too. So before anything else the app sets `TZ` to the zone of the same offset: `Etc/GMT+10` for whole hours, a place's that keeps it all year for the rest (`Asia/Kolkata` for `IST-5:30`). The window reads it, and the service is started with it. A service already running, which Mail joins, keeps the one it was started with. Left as they are: a zone's name, no `TZ` at all, one with a summer time of its own (`AEST-10AEDT,M10.1.0,M4.1.0/3`), and an offset no zone has; for those last two the window goes by `/etc/localtime`, or for whole hours (`XXX-15`, `GMT+13`) runs at UTC or with the wrong sign. Not on Windows, whose zone isn't in `TZ`.
 
 ## Starting, reusing and stopping the service (electron/service.cjs)
 

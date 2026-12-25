@@ -1,12 +1,12 @@
 // The zone Mail sets at its start where TZ is a bare offset (#589), and that Mail's window then keeps the computer's own
 // time: in Electron itself, as Node reads these otherwise. On Linux on an Xvfb screen of its own (xvfb-run.mjs), so no
 // window reaches the person's; skipped elsewhere.
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { XVFB_RUN } from './xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
@@ -21,6 +21,23 @@ describe('zoneFor', () => {
     [undefined, undefined], ['', undefined], ['UTC', undefined], ['Australia/Sydney', undefined], [':Europe/Oslo', undefined], ['Etc/GMT+10', undefined], ['EST5EDT', undefined],
     ['AEST-10AEDT,M10.1.0,M4.1.0/3', undefined], ['/etc/localtime', undefined], [':/etc/localtime', undefined],
   ])('%s: %s', (tz, zone) => expect(zoneFor(tz)).toBe(zone))
+
+  it('gives a zone at that offset all year, for every quarter of an hour it has one for', () => {
+    const year = new Date().getUTCFullYear()
+    const given = []
+    for (let ahead = -15 * 60; ahead <= 15 * 60; ahead += 15) {
+      const [h, m] = [Math.floor(Math.abs(ahead) / 60), Math.abs(ahead) % 60]
+      const zone = zoneFor(`XXX${ahead > 0 ? '-' : ''}${h}:${String(m).padStart(2, '0')}`)
+      if (!zone) continue
+      given.push(zone)
+      const wall = (time, timeZone) => new Date(time).toLocaleString('sv', { timeZone })
+      for (let month = 0; month < 12; month++) {
+        const time = Date.UTC(year, month, 15)
+        expect(wall(time, zone), zone).toBe(wall(time + ahead * 60_000, 'UTC'))
+      }
+    }
+    expect(given).toHaveLength(27 + 8) // whole hours from twelve behind to fourteen ahead, and the places
+  })
 })
 
 const FIXTURE = `
@@ -39,19 +56,42 @@ app.whenReady().then(async () => {
 `
 
 const canRun = process.platform === 'linux' && spawnSync('which', ['Xvfb']).status === 0
+// Each run's own process group, killed on every way out, as in frame-fit.test.mjs: no Xvfb or Electron is left behind.
+const groups = new Set()
+const sweep = () => {
+  for (const pid of groups) {
+    try { process.kill(-pid, 'SIGKILL') } catch { /* already gone */ }
+  }
+  groups.clear()
+}
+process.on('exit', sweep) // vitest ending the worker, whatever the test was doing
+afterAll(sweep)
+
+const run = (args, env) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'pipe'], detached: true })
+    let stderr = ''
+    child.stderr.on('data', chunk => (stderr += chunk))
+    groups.add(child.pid)
+    const timer = setTimeout(sweep, 60_000)
+    child.on('error', reject)
+    child.on('exit', code => {
+      clearTimeout(timer)
+      sweep()
+      resolve({ code, stderr: stderr.slice(-4000) })
+    })
+  })
 
 describe.runIf(canRun)('Mail’s window and what it starts, on a computer set to a bare offset', () => {
-  it.each([['GMT+10', -600], ['AEST-10', 600], ['<-03>3', -180], ['IST-5:30', 330]])('%s is %i minutes ahead of UTC', (tz, ahead) => {
+  it.each([['GMT+10', -600], ['AEST-10', 600], ['<-03>3', -180], ['IST-5:30', 330]])('%s is %i minutes ahead of UTC', async (tz, ahead) => {
     const dir = mkdtempSync(join(tmpdir(), 'mail-zone-'))
     try {
       writeFileSync(join(dir, 'main.cjs'), FIXTURE)
-      const { WAYLAND_DISPLAY: _, ...env } = process.env
-      const r = spawnSync(process.execPath, [XVFB_RUN, require('electron'), '--no-sandbox', '--ozone-platform=x11', join(dir, 'main.cjs')], {
-        env: { ...env, TZ: tz, ZONE_CJS: require.resolve('./zone.cjs'), ZONE_USER_DATA: join(dir, 'user-data'), ZONE_RESULT: join(dir, 'result.json') },
-        timeout: 60_000,
-        encoding: 'utf8',
+      const { WAYLAND_DISPLAY: _, ELECTRON_RUN_AS_NODE: __, ...env } = process.env
+      const r = await run([XVFB_RUN, require('electron'), '--no-sandbox', '--ozone-platform=x11', join(dir, 'main.cjs')], {
+        ...env, TZ: tz, ZONE_CJS: require.resolve('./zone.cjs'), ZONE_USER_DATA: join(dir, 'user-data'), ZONE_RESULT: join(dir, 'result.json'),
       })
-      expect(r.status, r.stderr).toBe(0)
+      expect(existsSync(join(dir, 'result.json')), `Electron exited (${r.code}) with no result:\n${r.stderr}`).toBe(true)
       expect(JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))).toEqual({ ahead: [ahead, ahead], child: ahead })
     } finally {
       rmSync(dir, { recursive: true, force: true })
