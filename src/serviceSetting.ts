@@ -19,7 +19,7 @@ export interface ServiceSetting<T extends object> {
 /** How long until the service is asked again what it has, after a change that failed, in ms: each time it can't be, the next, and then the last. */
 const AGAIN = [1000, 2000, 5000, 15_000]
 
-/** [ask]: null when there is none; it throws when it couldn't be asked, and what was known stays. [put]: as it then is, or an error in words; it never throws. [found]: told when, asked, the service has other than it last said. */
+/** [ask]: null when there is none; it throws when it couldn't be asked, and what was known stays. [put]: as it then is, or an error in words; it never throws. [found]: told what it last said and what it says now, the same or not, each time it is asked and has one. */
 export function serviceSetting<T extends object>(ask: () => Promise<T | null>, put: (change: Partial<T>) => Promise<T | null | string>, found?: (before: T, now: T) => void): ServiceSetting<T> {
   let said: T | null = null
   let unanswered: readonly Partial<T>[] = []

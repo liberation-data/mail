@@ -83,7 +83,7 @@ describe('who is in the address books (#499)', () => {
     vi.stubGlobal('fetch', vi.fn(async (_: string, init?: RequestInit) => {
       if (init?.method !== 'PUT') return Response.json({ available: true, on, failing: false })
       if (!keeps) return Response.json({ error: 'No.' }, { status: 500 })
-      on = false
+      on = (JSON.parse(String(init.body)) as { on: boolean }).on
       throw new TypeError('Failed to fetch')
     }))
     let now: ReturnType<typeof useComputerContacts> | undefined
@@ -103,6 +103,12 @@ describe('who is in the address books (#499)', () => {
     expect(await now![1](false)).toBe('Mail couldn’t reach its service.')
     await waitFor(() => expect(now![0]?.on).toBe(false))
     expect([savedPeople(), photos()]).toEqual([[], []])
+    // Turned on the same way: who is held is asked for again, and the photos there are, an account's, stay.
+    setSavedPeople([TESS])
+    replaceThreads([{ ...THREADS[0]!, messages: THREADS[0]!.messages.map(m => ({ ...m, photo })) }])
+    expect(await now![1](true)).toBe('Mail couldn’t reach its service.')
+    await waitFor(() => expect(now![0]?.on).toBe(true))
+    expect([savedPeople(), photos().length > 0]).toEqual([[], true])
   })
 
   it('is kept when the desktop has no contacts to read for now, or says late how they were before they were turned on (#561)', async () => {
