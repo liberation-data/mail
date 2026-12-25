@@ -49,6 +49,9 @@ describe('when, in words', () => {
     expect(inviteWhen(invite, 'Europe/London')).toEqual({ here: 'Mon 21 Dec, 9:00 pm – 10:00 pm', there: 'Tue 22 Dec, 8:00 am – 9:00 am Australia/Sydney' })
     // Outlook's zone names are said as they are written.
     expect(inviteWhen({ ...invite, zone: 'W. Europe Standard Time' }, 'Europe/London').there).toBe('Tue 22 Dec, 8:00 am – 9:00 am W. Europe Standard Time')
+    // Etc's names have the sign the other way round from how a person reads it (#589).
+    expect(inviteWhen({ ...invite, zone: 'Etc/GMT-11' }, 'Europe/London').there).toBe('Tue 22 Dec, 8:00 am – 9:00 am UTC+11:00')
+    expect(inviteWhen({ ...invite, zone: 'Etc/GMT+3' }, 'Europe/London').there).toBe('Tue 22 Dec, 8:00 am – 9:00 am UTC-03:00')
     // UTC as written: the reader's zone alone.
     expect(inviteWhen({ ...invite, startLocal: null, endLocal: null, zone: null }, 'Europe/London').there).toBeNull()
   })

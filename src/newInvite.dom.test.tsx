@@ -370,6 +370,11 @@ describe('New Invitation, in its window', () => {
     organizer: { email: 'ada.lovelace@example.org', name: 'Ada Lovelace' },
   } as unknown as Invite
 
+  it('Change… of one set in a zone named by its hours: said with the sign as a person reads it (#589)', () => {
+    act(() => changeInvite({ ...sentInvite, planned: { ...sentInvite.planned!, zone: 'Etc/GMT+10' } }))
+    expect(screen.getByText('Times are in UTC-10:00.')).toBeTruthy()
+  })
+
   it('Change… (#241): filled in as it is, in its own zone, one window; unchanged isn’t sent; a try that may have gone is named', async () => {
     act(() => changeInvite(sentInvite))
     act(() => changeInvite(sentInvite))

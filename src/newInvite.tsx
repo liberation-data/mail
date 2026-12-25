@@ -18,7 +18,7 @@ import { entryEnd, notAddressWords, readField } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
-import { changeKey, changing, whenOf } from './invites'
+import { changeKey, changing, whenOf, zoneSaid } from './invites'
 import { fieldShown } from './people'
 import { dayFrom, dayWords, everyFrom, MAX_TIMES, repeatChoices, untilFrom } from './repeat'
 import type { RepeatEvery } from './repeat'
@@ -316,7 +316,7 @@ export function NewInvitation() {
   const fromFixed = Boolean(restored?.maybe)
   // Its times are in the zone they were set in: one kept since before Mail stopped may be edited in another (#512).
   const zone = change?.event.zone ?? restored?.message.event?.zone
-  const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zone.replace(/_/g, ' ')}.` : null
+  const elsewhere = zone && !form.allDay && zone !== ownZone() ? `Times are in ${zoneSaid(zone)}.` : null
 
   const first = dayFrom(form.date)
   const notKept = change?.own && whenOf(eventOf(form, zone)) !== whenOf(change.event) ? notKeptWords(change.own) : null
