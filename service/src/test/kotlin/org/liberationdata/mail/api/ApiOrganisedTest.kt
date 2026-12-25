@@ -668,6 +668,14 @@ class ApiOrganisedTest {
         waitFor { dates(copy).last().size == 4 }
         assertEquals(Triple("accepted", "2027-01-18T21:00:00Z", listOf("2027-01-25T21:00:00Z" to "declined")), said(r2))
         assertEquals("accepted", answers(copy).last())
+        // All of it not answered yet, or passed on: the dates' own answers count still.
+        val r3 = message("r3", 2_000_000_300_000, bo, together(reply(uid, bo to "NEEDS-ACTION"), dated(uid, bo, "DECLINED", "RECURRENCE-ID:20270201T210000Z")))
+        assertEquals(Triple("declined", "2027-02-01T21:00:00Z", emptyList()), said(r3))
+        val passed = reply(uid, bo to "DELEGATED").replace("PARTSTAT=DELEGATED;", "PARTSTAT=DELEGATED;DELEGATED-TO=\"mailto:kai@example.com\";")
+        val r4 = message("r4", 2_000_000_400_000, bo, together(passed, dated(uid, bo, "TENTATIVE", "RECURRENCE-ID:20270208T210000Z")))
+        assertEquals(Triple(null, null, listOf("2027-02-08T21:00:00Z" to "tentative")), said(r4))
+        assertEquals(6, dates(copy).last().size)
+        assertEquals("accepted", answers(copy).last())
     }
 
     @Test
@@ -704,6 +712,10 @@ class ApiOrganisedTest {
         waitFor { answersOf(eventId).single().second != null }
         assertEquals(listOf(bo to "accepted"), answersOf(eventId))
         assertEquals("accepted", (banner(r1)!!["reply"] as Map<*, *>)["answer"])
+        // Nor does a date's stand in for the whole's when that says nothing.
+        val r2 = message("r2", 2_000_000_200_000, bo, reply(uid, bo to "NEEDS-ACTION").replace("END:VCALENDAR", no.substring(no.indexOf("BEGIN:VEVENT"))))
+        assertNull(banner(r2))
+        assertEquals(listOf(bo to "accepted"), answersOf(eventId))
     }
 
     @Test
