@@ -106,17 +106,158 @@ class GraphOutboxTest {
         assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
     }
 
+    private fun people(n: com.fasterxml.jackson.databind.JsonNode, field: String) = n.path(field).map { it.path("emailAddress").path("address").asText() }
+
     @Test
-    fun `a message with Bcc isn't sent from an Outlook account yet, in words, and nothing goes (#254)`() {
+    fun `a message with Bcc goes as fields, its people in bccRecipients alone, once, and is in Sent Items (#255)`() {
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Lunch", Instant.parse("2026-12-01T00:00:00Z"), conversation = "c-lunch", headers = listOf("References" to "<m0@example.com>")))
         sync()
-        val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, hello().copy(bcc = "boss@example.com")) }
-        assertEquals(GraphOutbox.BCC_REFUSED, e.message)
-        assertTrue(ms.sent.isEmpty())
-        assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
-        // Bcc emptied (commas alone are no one), it goes.
-        outbox().deliver(acct, hello().copy(bcc = " , "))
-        assertEquals(1, ms.sent.size)
+        val file = files.keep("Zoë’s plan.pdf", "%PDF-1.7 made up".byteInputStream())
+        val request = hello("send-id-0123456789", file.id).copy(html = "<p>Hi “Zoë”</p>", bcc = "Boss <boss@example.com>, eve@example.org", inReplyTo = Ids.message(acct, "m1"))
+        assertEquals("sentf1", outbox().deliver(acct, request).id)
+        assertTrue(ms.sent.isEmpty(), "not as MIME")
+        val m = ms.sentFields.single()
+        assertEquals(listOf("tess@example.com"), people(m, "toRecipients"))
+        assertEquals(listOf("bob@example.com"), people(m, "ccRecipients"))
+        assertEquals(listOf("boss@example.com", "eve@example.org"), people(m, "bccRecipients"))
+        // Nowhere anyone else could read them.
+        assertFalse("boss@" in (m.deepCopy<ObjectNode>().apply { remove("bccRecipients") }).toString())
+        assertEquals("Plans", m.path("subject").asText())
+        assertEquals("HTML" to "<p>Hi “Zoë”</p>", m.path("body").path("contentType").asText() to m.path("body").path("content").asText())
+        assertEquals(Outgoing.messageIdFor("send-id-0123456789", email), m.path("internetMessageId").asText())
+        assertEquals(listOf(Outgoing.SEND_ID to "send-id-0123456789"), m.path("internetMessageHeaders").map { it.path("name").asText() to it.path("value").asText() })
+        assertEquals(listOf("<m1@example.com>", "<m0@example.com> <m1@example.com>"), m.path("singleValueExtendedProperties").map { it.path("value").asText() })
+        val sentFile = m.path("attachments").single()
+        assertEquals(listOf("#microsoft.graph.fileAttachment", "Zoë’s plan.pdf", "application/pdf"), listOf("@odata.type", "name", "contentType").map { sentFile.path(it).asText() })
+        assertEquals("%PDF-1.7 made up", String(sentFile.path("contentBytes").binaryValue()))
+        assertEquals(SendNode.FILED, state("send-id-0123456789"))
+        val (answered, reply) = listOf("m1", "sentf1").map { store.messages(listOf(Ids.message(acct, it))).single() }
+        assertEquals(answered.threadId, reply.threadId)
+        assertEquals("m1@example.com", reply.inReplyTo)
+        assertTrue(outbox().deliver(acct, request).already)
+        assertEquals(1, ms.sentFields.size)
+        // Bcc emptied (commas alone are no one), it goes as MIME.
+        outbox().deliver(acct, hello("send-id-1111111111").copy(bcc = " , "))
         assertNull(ms.sent.single().getHeader("Bcc"))
+    }
+
+    @Test
+    fun `a message to Bcc alone goes, and one whose answer was lost is found by its send id, not sent again (#255)`() {
+        sync()
+        ms.rewriteMessageId = true
+        ms.fail = FakeMicrosoft.Fail.DROP
+        ms.failOnly = "/sendMail"
+        ms.failWrites.set(1)
+        val request = hello().copy(to = "", cc = null, bcc = "boss@example.com")
+        assertFailsWith<SendUncertainException> { outbox().deliver(acct, request) }
+        assertTrue(outbox().deliver(acct, request.copy(retry = true)).already)
+        assertEquals(listOf("boss@example.com"), people(ms.sentFields.single(), "bccRecipients"))
+    }
+
+    @Test
+    fun `with Bcc, a 401 and a 429 send once, a 5xx may have gone and is found, and one lost on its way is asked about (#255)`() {
+        sync()
+        fun sends() = ms.requests.count { it == "POST /me/sendMail" }
+        fun bcc(sendId: String) = hello(sendId).copy(bcc = "boss@example.com")
+        ms.expireAccess()
+        outbox().deliver(acct, bcc("send-id-bcc-401"))
+        assertEquals(1 to 2, ms.sentFields.size to sends())
+
+        ms.failOnly = "/sendMail"
+        ms.fail = FakeMicrosoft.Fail.THROTTLE
+        ms.retryAfter = "1"
+        ms.failWrites.set(1)
+        outbox().deliver(acct, bcc("send-id-bcc-429"))
+        assertEquals(2 to 4, ms.sentFields.size to sends())
+
+        ms.fail = FakeMicrosoft.Fail.ERROR
+        ms.failWrites.set(1)
+        assertFailsWith<SendUncertainException> { outbox().deliver(acct, bcc("send-id-bcc-500")) }
+        assertEquals(SendNode.LEFT, state("send-id-bcc-500"))
+        assertTrue(outbox().deliver(acct, bcc("send-id-bcc-500").copy(retry = true)).already)
+        assertEquals(3 to 5, ms.sentFields.size to sends())
+
+        ms.fail = FakeMicrosoft.Fail.LOST
+        ms.failWrites.set(1)
+        assertFailsWith<SendUncertainException> { outbox().deliver(acct, bcc("send-id-bcc-lost")) }
+        assertTrue(assertFailsWith<SendUncertainException> { outbox().deliver(acct, bcc("send-id-bcc-lost").copy(retry = true)) }.looked)
+        assertEquals(3 to 6, ms.sentFields.size to sends())
+        outbox().deliver(acct, bcc("send-id-bcc-lost").copy(retry = true, anyway = true))
+        assertEquals(4 to 7, ms.sentFields.size to sends())
+        assertTrue(ms.sent.isEmpty(), "never as MIME")
+    }
+
+    @Test
+    fun `an address that can't be given to Outlook as typed is refused before anything goes, and the message goes once it is put right (#255)`() {
+        sync()
+        // Reading the message back drops the control character: it would go to another address than the one typed.
+        for (typed in listOf(hello().copy(bcc = "eve@example.org, \u0001boss@example.com"), hello().copy(to = "\u0001tess@example.com", bcc = "boss@example.com"))) {
+            val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, typed) }
+            assertEquals(GraphOutbox.NOT_AS_TYPED, e.message)
+            assertEquals(SendNode.BEGUN, state("send-id-0123456789"))
+        }
+        assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
+        assertFalse(outbox().deliver(acct, hello().copy(bcc = "boss@example.com")).already)
+        assertEquals(listOf("boss@example.com"), people(ms.sentFields.single(), "bccRecipients"))
+    }
+
+    @Test
+    fun `files up to the limit go with Bcc, to a hundred people whose names hold commas (#255)`() {
+        sync()
+        val bytes = kotlin.random.Random(5).nextBytes(GraphOutbox.FILES_LIMIT.toInt())
+        val file = files.keep("at the limit.bin", bytes.inputStream()).id
+        val bcc = (1..100).joinToString("; ") { "\"Person, Zoë $it\" <person$it@example.com>" }
+        outbox().deliver(acct, hello("send-id-bcc-limit", file).copy(bcc = bcc))
+        val m = ms.sentFields.single()
+        assertEquals((1..100).map { "person$it@example.com" to "Person, Zoë $it" },
+            m.path("bccRecipients").map { it.path("emailAddress").path("address").asText() to it.path("emailAddress").path("name").asText() })
+        assertTrue(bytes.contentEquals(m.path("attachments").single().path("contentBytes").binaryValue()))
+    }
+
+    @Test
+    fun `a message with Bcc too long as fields is refused before anything goes (#255)`() {
+        sync()
+        // Each quote is two characters in JSON: within the limit as MIME, over it so.
+        val e = assertFailsWith<SendRefusedException> { outbox().deliver(acct, hello().copy(html = "\"".repeat(2_100_000), bcc = "boss@example.com")) }
+        assertTrue("nothing was sent" in e.message!!)
+        assertTrue("can send 3.8 MB at most" in e.message!!, e.message)
+        assertEquals(0, ms.requests.count { it == "POST /me/sendMail" })
+    }
+
+    @Test
+    fun `a message with Bcc goes as fields as it was written - any address To takes, names and a long subject in any script, no words (#255)`() {
+        sync()
+        val subject = "Zoë’s \"plans\" 計画 🎉 ".repeat(30).trim()
+        outbox().deliver(acct, hello().copy(
+            to = "\"Müller, \\\"Zoë\\\" 🎉\" <zoë@exämple.org>, a..b@example.com", cc = "bob@example.com", bcc = "dot.@example.net, bob@example.com",
+            subject = subject, text = "", html = "",
+        ))
+        val m = ms.sentFields.single()
+        assertEquals(listOf("zoë@exämple.org", "a..b@example.com"), people(m, "toRecipients"))
+        assertEquals("Müller, \"Zoë\" 🎉", m.path("toRecipients")[0].path("emailAddress").path("name").asText())
+        assertEquals(listOf("bob@example.com"), people(m, "ccRecipients"))
+        assertEquals(listOf("dot.@example.net", "bob@example.com"), people(m, "bccRecipients"))
+        assertEquals(subject, m.path("subject").asText())
+        assertEquals("", m.path("body").path("content").asText("none"))
+    }
+
+    @Test
+    fun `files of every kind go with Bcc whole and in order, an HTML one never taken for the body (#255)`() {
+        sync()
+        val given = listOf(
+            Triple("page.html", "<p>Not the body</p>".toByteArray(), "text/html"),
+            Triple("latin.txt", byteArrayOf(0x5a, 0x6f, 0xeb.toByte(), 0x0a), "application/octet-stream"),
+            Triple("kept.eml", "Subject: Kept\r\n\r\nHello\r\n".toByteArray(), "application/octet-stream"),
+            Triple("empty.txt", ByteArray(0), "text/plain"),
+            Triple("odd \"name\"; =?a?= 計画.bin", kotlin.random.Random(4).nextBytes(5000), "application/octet-stream"),
+        )
+        val ids = given.map { (name, bytes) -> files.keep(name, bytes.inputStream()).id }
+        outbox().deliver(acct, hello("send-id-0123456789", *ids.toTypedArray()).copy(html = "", bcc = "boss@example.com"))
+        val m = ms.sentFields.single()
+        assertEquals("", m.path("body").path("content").asText("none"))
+        val sent = m.path("attachments").toList()
+        assertEquals(given.map { it.first to it.third }, sent.map { it.path("name").asText() to it.path("contentType").asText() })
+        given.zip(sent).forEach { (g, s) -> assertTrue(g.second.contentEquals(s.path("contentBytes").binaryValue()), g.first) }
     }
 
     @Test

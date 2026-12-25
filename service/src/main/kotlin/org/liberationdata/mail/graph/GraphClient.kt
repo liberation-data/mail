@@ -181,6 +181,14 @@ class GraphClient(
         write("POST", "$base/me/sendMail", Base64.getEncoder().encode(mime), Write.ONCE, deadline, contentType = "text/plain")
     }
 
+    /**
+     * Sends a message given by its fields ([body], the JSON of [sendMail](https://learn.microsoft.com/en-us/graph/api/user-sendmail)),
+     * filed in Sent Items as [sendMime]'s is, and as it is, never tried again once it may have reached Graph.
+     */
+    fun sendFields(body: ByteArray, deadline: Long? = null) {
+        write("POST", "$base/me/sendMail", body, Write.ONCE, deadline)
+    }
+
     /** Makes a message in the account's Drafts from [fields] (JSON, as Graph's message resource): not safe to repeat blind. */
     fun createDraft(fields: Map<String, Any?>, deadline: Long? = null): JsonNode =
         write("POST", "$base/me/mailFolders/drafts/messages", json.writeValueAsBytes(fields), Write.ONCE, deadline)!!

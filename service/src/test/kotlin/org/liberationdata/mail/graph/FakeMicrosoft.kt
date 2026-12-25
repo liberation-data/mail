@@ -46,6 +46,9 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val extended: MutableMap<String, String> = mutableMapOf(),
     )
 
+    /** What sendMail was given as fields: each message's JSON. */
+    val sentFields = CopyOnWriteArrayList<com.fasterxml.jackson.databind.JsonNode>()
+
     /** What sendMail was given, each as the MIME Graph took. */
     val sent = CopyOnWriteArrayList<jakarta.mail.internet.MimeMessage>()
 
@@ -366,6 +369,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun write(ex: HttpExchange, parts: List<String>) {
         val body = ex.requestBody.readAllBytes()
         if (body.size > requestLimit) return send(ex, 413, error("RequestEntityTooLarge"))
+        // Graph reads sendMail's body as its Content-Type says: fields as JSON, MIME as text/plain (base64 has no brace).
+        if (parts.last() == "sendMail" && ex.requestHeaders.getFirst("Content-Type") != (if (body.firstOrNull() == '{'.code.toByte()) "application/json" else "text/plain")) {
+            return send(ex, 400, error("RequestBodyRead"))
+        }
         val failing = (failOnly == null || ex.requestURI.rawPath.endsWith(failOnly!!)) && failWrites.get() > 0 && failWrites.getAndDecrement() > 0
         if (failing && fail == Fail.THROTTLE) {
             retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
@@ -440,6 +447,26 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             }
             method == "POST" && parts == listOf("me", "sendMail") -> {
                 refuseSend?.let { (status, code) -> return status to error(code) }
+                // JSON: base64 has no brace.
+                if (body.firstOrNull() == '{'.code.toByte()) {
+                    val m = tree().path("message")
+                    // Graph takes no header of an app's that isn't named x-….
+                    if (m.path("internetMessageHeaders").any { !it.path("name").asText().startsWith("x-", ignoreCase = true) }) return 400 to error("InvalidInternetMessageHeader")
+                    sentFields.add(m)
+                    val given = m.path("internetMessageId").asText("").ifEmpty { "<made-${sentFields.size}@outlook.example>" }
+                    val inReplyTo = m.path("singleValueExtendedProperties").firstOrNull { it.path("id").asText() == "String 0x1042" }?.path("value")?.asText()
+                    deliver(
+                        Msg(
+                            id = "sentf${sentFields.size}", folder = folders.getValue("sentitems"), subject = m.path("subject").asText(), received = Instant.now(), isRead = true,
+                            conversation = messages.values.firstOrNull { inReplyTo != null && it.internetMessageId == inReplyTo }?.conversation ?: "conv-sentf${sentFields.size}", from = email,
+                            internetMessageId = if (rewriteMessageId) "<rewritten-f${sentFields.size}@outlook.example>" else given,
+                            headers = m.path("internetMessageHeaders").map { it.path("name").asText() to it.path("value").asText() },
+                            hasAttachments = !m.path("attachments").isEmpty,
+                            to = recipients(m.path("toRecipients")), cc = recipients(m.path("ccRecipients")), bcc = recipients(m.path("bccRecipients")),
+                        ),
+                    )
+                    return 202 to null
+                }
                 val raw = java.util.Base64.getMimeDecoder().decode(body)
                 val mime = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), raw.inputStream())
                 sent += mime
