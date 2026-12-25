@@ -99,6 +99,11 @@ export interface Invite {
   readonly dates?: readonly SeriesDate[] | null
   /** On the copy of one date's own change: the day of the series it is about. */
   readonly day?: string | null
+  /** Changed from a date on (#618): that day, on the invitation that goes on from an earlier one, and on the one that ends before it. */
+  readonly goesOnFrom?: string | null
+  readonly goesOnIn?: string | null
+  /** The day it ends before, when the new invitation from then on, which its guests were told of, hasn't gone. */
+  readonly goesOnUnsent?: string | null
 }
 
 /** A date of a repeating event sent from Mail (#567): its `day` in the series, when it is now, and `event`, as it was changed on its own, or `cancelled`. */
@@ -109,6 +114,10 @@ export interface SeriesDate {
   readonly end: string
   readonly event?: NewEvent | null
   readonly cancelled?: boolean
+  /** Of a series that ends after a number of times: how many are left from this one on, itself counted (#618). */
+  readonly times?: number
+  /** None before it is still on: from it on is all of them (#618). */
+  readonly first?: boolean
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -385,11 +394,11 @@ export interface ChangeStart {
   readonly account: string | undefined
   /** Its guests may have a later version (#301), so it is sent even if nothing here is changed. */
   readonly unsure: boolean
-  /** All of a repeating one: how many of its dates were changed or cancelled on their own (#567), which another time undoes. */
+  /** All of a repeating one, or a date and all after it (#618): how many of those dates were changed or cancelled on their own (#567), which another time undoes. */
   readonly own?: number
 }
-/** What a Change window is known by: its event, and the day when it is for one date alone (#567). */
-export const changeKey = ({ event, date }: EventVersion): string => (date ? `${date}/${event}` : event)
+/** What a Change window is known by: its event, and the day when it is for one date alone (#567), `+` after it with all after it (#618). */
+export const changeKey = ({ event, date, after }: EventVersion): string => (date ? `${date}${after ? '+' : ''}/${event}` : event)
 /** By [changeKey], for the window opened to change it (`invite:change:<key>`). */
 export const changing = new Map<string, ChangeStart>()
 
@@ -430,13 +439,35 @@ export function dateEvent(series: NewEvent, day: string): NewEvent {
   return { ...rest, date: day, endDate: new Date(at(day) + at(endDate) - at(series.date)).toISOString().slice(0, 10) }
 }
 
-/** Change…: the invitation's own window, filled in as it is now; for the one date of it on [day] (#567), or all of it. */
-export function changeInvite(invite: Invite, day?: string) {
+/** [invite]'s series from [day] on, as a series of its own (#618): with those left, when it ends after a number of times. The last alone is that date as it is now. */
+function restOf(invite: Invite, day: string): NewEvent {
+  const { repeat } = invite.planned!
+  const date = invite.dates?.find(d => d.day === day)
+  const left = repeat?.times ? date?.times : undefined
+  const rest = dateEvent(invite.planned!, day)
+  // The last of them alone doesn't repeat.
+  return !repeat || left === 1 || repeat.until === day ? (date?.event ?? rest) : { ...rest, repeat: left ? { ...repeat, times: left } : repeat }
+}
+
+/** What the banner says of an event changed from a date on (#618): on the invitation that goes on, and on the one that ends; none for any other. */
+export function splitWords(invite: Invite): readonly string[] {
+  const day = (d: string) => dayWords(dayFrom(d)!)
+  return [
+    ...(invite.goesOnFrom ? [`Goes on from an earlier invitation, which ends before ${day(invite.goesOnFrom)}.`] : []),
+    ...(invite.goesOnIn ? [`From ${day(invite.goesOnIn)}, it goes on in another invitation.`] : []),
+    ...(invite.goesOnUnsent ? [`It ends before ${day(invite.goesOnUnsent)}. Guests were told that a new invitation follows, and as far as Mail knows it hasn’t gone. If it isn’t in the Outbox, send one with New invitation.`] : []),
+  ]
+}
+
+/** Change…: the invitation's own window, filled in as it is now; for the one date of it on [day] (#567), [after] with all after it (#618), or all of it. */
+export function changeInvite(invite: Invite, day?: string, after = false) {
   if (!changeable(invite)) return
-  const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}) }
-  const own = (invite.dates ?? []).filter(d => d.event || d.cancelled).length
-  const event = day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
-  changing.set(changeKey(version), { version, event, guests: guestsText(invite.guestAnswers ?? []), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...(!day && own ? { own } : {}) })
+  // From the first still on is all of it.
+  if (after && invite.dates?.find(d => d.day === day)?.first) return changeInvite(invite)
+  const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }
+  const own = (invite.dates ?? []).filter(d => (d.event || d.cancelled) && (!day || d.day >= day)).length
+  const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
+  changing.set(changeKey(version), { version, event, guests: guestsText(invite.guestAnswers ?? []), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own ? { own } : {}) })
   openChange(changeKey(version))
 }
 
@@ -446,13 +477,13 @@ export function notTold(invite: Invite): { readonly guests: readonly GuestAnswer
   return { guests, all: guests.length > 0 && guests.length === invite.guestAnswers!.length }
 }
 
-/** What Cancel event says of them, before anything is sent; null for none. [after]: cancelling a date and all after it (#617), which is a change sent to every guest. */
-export function notToldWords(invite: Invite, after = false): string | null {
+/** What Cancel event says of them, before anything is sent; null for none. [after]: cancelling or changing ([what]) a date and all after it (#617, #618), which is sent to every guest. */
+export function notToldWords(invite: Invite, after = false, what: 'cancel' | 'change' = 'cancel'): string | null {
   const { guests, all } = notTold(invite)
   if (!guests.length) return null
   const [these, it] = guests.length === 1 ? ['this address', 'it'] : ['these addresses', 'them']
   const who = guests.map(g => (g.name ? `${g.name} (${g.email})` : g.email)).join(', ')
-  if (after) return `Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}: ${who}. To cancel from a date on, choose Change guests, type ${it} again and send that first.`
+  if (after) return `Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}: ${who}. To ${what} from a date on, choose Change guests, type ${it} again and send that first.`
   return `${who} won’t be told. Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}. ${all ? 'There is no one else to tell, so' : 'To tell them too,'} choose Change guests, type ${it} again and send that first.`
 }
 

@@ -954,6 +954,11 @@ data class OrganisedEventNode(
     val endedFrom: String? = null,
     /** Of the dates its last version cancelled so, whether or not that is all it said, those that had been moved to before that day, as JSON as [dates] is; null for none. */
     val endedMoved: String? = null,
+    /** When its last version ended a repeating one before a day, a new invitation going on from there (#618): that day and what the new one needs of it, as JSON ([org.liberationdata.mail.invites.SplitAt]); else null. */
+    val splitAt: String? = null,
+    /** The event this one goes on from, and the one that goes on from it (#618), as JSON ([org.liberationdata.mail.invites.LinkedEvent]); null for none. */
+    val goesOnFrom: String? = null,
+    val goesOnIn: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {

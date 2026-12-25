@@ -44,6 +44,8 @@ data class Planned(
     val without: List<LocalDate> = emptyList(),
     /** Dates cancelled with all after a day (#617) that had been moved to before it (each with [replaces]): for the words alone. */
     val gone: List<Planned> = emptyList(),
+    /** The day it now ends before, a new invitation going on from there (#618): for the words alone. */
+    val splitAt: LocalDate? = null,
 ) {
     /** The date of a repeating one that falls on [day], as the series has it. */
     fun on(day: LocalDate): Planned {
@@ -237,10 +239,22 @@ object InviteRequest {
         DATE_CANCELLED("Cancelled", "has cancelled one date of"),
         /** A repeating one cancelled from a date on (#617): sent as a change, the dates before it staying. */
         ENDED("Cancelled from", "has cancelled, from"),
+        /** A repeating one ended before a date, a new invitation going on from there (#618). */
+        SPLIT("Changed from", "has changed, from"),
         ;
 
         val cancels: Boolean get() = this == CANCELLED || this == REMOVED || this == DATE_CANCELLED
     }
+
+    /** What a new invitation that goes on from a repeating one, [was], ended before [day], says of that (#618): first in its description. */
+    fun continues(was: Planned, day: LocalDate): String = "This continues the earlier series “${was.summary}”, which ends before ${DAY.format(day)}."
+
+    /** [note] without what [continues] put first in it: said again of a later date, one changed so twice has only the last. */
+    fun withoutContinues(note: String): String? = note.replace(CONTINUES, "").ifEmpty { null }
+
+    private val CONTINUES = Regex("^This continues the earlier series “.*”, which ends before \\w{3} \\d{1,2} \\w{3} \\d{4}\\.(\\n\\n|$)")
+
+    fun dayWords(day: LocalDate): String = DAY.format(day)
 
     /** "Invitation: Planning @ Tue 22 Dec 2026 8:00 - 9:00 (AEDT)", as Google's own begin. */
     fun subject(p: Planned, kind: Kind = Kind.NEW, from: LocalDate? = null): String =
@@ -253,14 +267,15 @@ object InviteRequest {
         p.replaces?.takeIf { it.time != p.time }?.let { add("Instead of: ${whenWords(it)}") }
         add("When: ${whenWords(p)}")
         p.repeat?.let { add("Repeats: ${it.words(p.first).replaceFirstChar(Char::lowercase)}") }
-        if (kind == Kind.NEW || kind == Kind.CHANGED || kind == Kind.ENDED) {
+        if (kind == Kind.NEW || kind == Kind.CHANGED || kind == Kind.ENDED || kind == Kind.SPLIT) {
             // Its dates changed on their own, in order: said for a mail app that shows no calendar part.
             val own = p.changed.map { it.replaces!!.first to if (it.time == it.replaces.time) "changed" else "now ${whenWords(it)}" } + p.without.map { it to "cancelled" }
             if (own.isNotEmpty()) add("Except:\n" + own.sortedBy { it.first }.joinToString("\n") { (day, what) -> "${DAY.format(day)}: $what" })
         }
         if (kind == Kind.DATE_CHANGED || kind == Kind.DATE_CANCELLED) add("The other dates stay as they are.")
-        if (p.gone.isNotEmpty()) add("${if (kind == Kind.ENDED) "Cancelled too" else "Cancelled"}:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
-        if (kind == Kind.ENDED) add("The dates before that stay as they are.")
+        if (p.gone.isNotEmpty()) add("${if (p.splitAt != null) "No longer in this series" else if (kind == Kind.ENDED) "Cancelled too" else "Cancelled"}:\n" + p.gone.joinToString("\n") { "${DAY.format(it.replaces!!.first)}: was moved to ${whenWords(it)}" })
+        if (kind == Kind.ENDED || kind == Kind.SPLIT) add("The dates before that stay as they are.")
+        p.splitAt?.let { add("Those invited to the dates from ${DAY.format(it)} on get a new invitation.") }
         p.location?.let { add("Where: ${it.lines().joinToString(", ")}") }
         if (kind.cancels) return@buildList
         add("Guests: " + (listOf(p.organizer) + p.guests).joinToString(", ") { it.name ?: it.email })

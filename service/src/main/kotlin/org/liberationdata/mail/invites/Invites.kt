@@ -73,6 +73,11 @@ data class InviteJson(
     /** Of a repeating one: its dates, to change or cancel one alone, and those that were; and, on the copy of one date's own change, the day it is about (#567). */
     val dates: List<SeriesDateJson>? = null,
     val day: String? = null,
+    /** One sent from Mail that was changed from a date on (#618): that day, on the invitation that goes on from an earlier one, and on the one that ends before it. */
+    val goesOnFrom: String? = null,
+    val goesOnIn: String? = null,
+    /** The day it ends before, when the new invitation from then on hasn't gone ([Organised.goesOnUnsent]). */
+    val goesOnUnsent: String? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -204,6 +209,9 @@ class Invites(
             unsure = ours?.let(organised::unsure) == true,
             dates = ours?.let(organised::seriesDates)?.takeIf { it.isNotEmpty() },
             guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
+            goesOnFrom = ours?.let { organised.linkedDay(it.goesOnFrom) },
+            goesOnIn = ours?.let { organised.linkedDay(it.goesOnIn) },
+            goesOnUnsent = ours?.let(organised::goesOnUnsent),
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
     }

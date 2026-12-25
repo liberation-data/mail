@@ -1235,7 +1235,8 @@ class ApiServer(
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
-            sendAsked(asked) { status, body -> answer = status to body }
+            val say = { status: Int, body: Map<String, Any?> -> answer = status to body }
+            if (asked.change?.after == true) sendSplit(asked, say) else sendAsked(asked, send = say)
         } finally {
             changing.computeIfPresent(event) { _, held -> held.copy(tries = held.tries - 1).takeIf { it.tries > 0 } }
         }
@@ -1248,31 +1249,66 @@ class ApiServer(
     /** Whether an earlier try of [request] may have gone, or did ([OnceOutbox.Outcomes.mayHaveGone]). */
     private fun mayHaveGone(account: String?, request: SendRequest): Boolean = accounts?.mayHaveGone(account, request) ?: (outbox as? OnceOutbox)?.mayHaveGone(account, request) ?: false
 
-    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516). [from]: null, as the page names it. */
+    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516), or the first of a split's two mails, which goes by a send id of its own (#618). [from]: null, as the page names it. */
     private fun notSent(asked: SendRequest, from: String?, why: String?): Map<String, Any?> =
-        if (mayHaveGone(from ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull(), asked)) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
+        if (mayHaveGone(from ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull(), asked) || (asked.change?.after == true && invites.organised.endingMayHaveGone(asked))) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
 
-    /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
-    private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
+    /**
+     * Sends [asked], a change of a repeating event from one of its dates on (#618): the event ended before it, then the new invitation
+     * that goes on from there ([Organised.split]). When only the first went, the answer says so, and asked again sends the second alone.
+     */
+    private fun sendSplit(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
+        val version = asked.change!!
+        val from = store.organisedEvent(version.event)?.account?.takeIf { it in shown() } ?: return send(400, notSent(asked, null, "This invitation is no longer in Mail, so nothing more was sent."))
+        val split = try {
+            invites.organised.split(asked, asked.event!!, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
+        } catch (e: SendRefusedException) {
+            return send(400, notSent(asked, from, e.message))
+        }
+        // With no date before it, all of it is changed.
+        if (split == null) return sendAsked(asked.copy(change = version.copy(date = null, after = false)), send = send)
+        var ended: Pair<Int, Map<String, Any?>>? = null
+        sendAsked(split.endingAsked, split.ending) { status, body -> ended = status to body }
+        val (first, why) = ended!!
+        // It may have gone all the same, only those an earlier change took off not told: the new invitation goes too, and that is said after.
+        if (first != 200 && store.organisedEvent(version.event)?.sendId != split.ending.event.sendId) return send(first, why)
+        sendAsked(split.goesOnAsked, split.goesOn) { status, body ->
+            // Kept, it has gone, by this try or an earlier one: what is wrong then is with its change, or with telling those that took off.
+            if (status == 200 || store.organisedEvent(split.goesOn.event.id) != null) {
+                runCatching { invites.organised.link(split) }.onFailure { log("An invitation's two halves couldn't be linked (${it.javaClass.simpleName})") }
+                return@sendAsked if (status == 200 && first != 200) send(first, why) else send(status, body)
+            }
+            // Never as waiting for the keyring, which would say that nothing has gone. One looked for and not found, Send again may send twice: its own words say so.
+            send(status, body - setOf("locked", "keyring") + mapOf("uncertain" to true,
+                "error" to "Guests have been told that the event ends before ${split.dayWords}, but the new invitation from then on hasn't gone, as far as Mail knows: ${(body["error"] as? String).orEmpty().replace("Nothing was sent", "Nothing more was sent").replace("nothing was sent", "nothing more was sent")}${if (body["looked"] == true) "" else " Send again sends only what is missing."}"))
+        }
+    }
+
+    /** Who isn't a guest of an invitation from [account]: as the page has it, so not someone else they may send as, who is one (#275). */
+    private fun ownAddresses(account: String): Set<String> = accounts?.let { a -> (a.aliasesOf(account) + Ids.emailOf(account)).map(Invites::normal).toSet() } ?: invites.own(account)
+
+    /**
+     * Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one, [planned]
+     * when that is done already ([sendSplit]). [send]: given the answer, once, last.
+     */
+    private fun sendAsked(asked: SendRequest, planned: org.liberationdata.mail.invites.Organised.Plan? = null, send: (Int, Map<String, Any?>) -> Unit) {
         // Nothing goes now; but an earlier try of it may have, or did, and then it isn't said not to have (#516).
         fun refused(from: String?, why: String?, status: Int = 400) = notSent(asked, from, why).let { send(status, it) }
         // From the account that sent the invitation, whatever the page says.
         val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return refused(null, "This invitation is no longer in Mail, so nothing more was sent.") }
         val cancelling = asked.cancel?.let { version ->
-            try {
+            planned ?: try {
                 invites.organised.cancel(asked, version)
             } catch (e: SendRefusedException) {
                 return refused(changed, e.message)
             }
         }
-        val inviting = cancelling ?: asked.event?.let { event ->
+        val inviting = cancelling ?: planned ?: asked.event?.let { event ->
             val from = changed ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
                 ?: return refused(null, "Mail isn't signed in to any account.", 503)
             if (from !in shown()) return refused(from, "Mail isn't signed in to ${Ids.emailOf(from)}.")
             try {
-                // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
-                val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
             } catch (e: SendRefusedException) {
                 return refused(from, e.message)
             }
