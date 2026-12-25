@@ -44,7 +44,13 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
     override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
         val part = a.partId ?: return null
-        if (part.startsWith(APART)) return graph.attachment(m.providerId, a.providerAttachmentId ?: return null, urgent)
+        if (part.startsWith(APART)) {
+            a.providerAttachmentId?.let { id -> orWhole { graph.attachment(m.providerId, id, urgent) } }?.let { return it }
+            // Graph won't give it by the id it gave: from the MIME, where one there is sure to be it.
+            if (twin(a)) return null
+            val whole = mime(m, urgent) ?: return null
+            return MimeParts.walk(whole).attachments.singleOrNull { called(a, it.contentId, it.name) }?.let { MimeParts.find(whole, it.partId) }?.let(MimeParts::bytes)
+        }
         // One of a message read whole: by its id all the same where it is large, and Graph's list says which it is.
         if ((a.size ?: 0) > SMALL) listed(m, urgent)?.let { which(it, a) }?.let { orWhole { graph.attachment(m.providerId, it, urgent) } }?.let { return it }
         return mime(m, urgent)?.let { MimeParts.find(it, part) }?.let(MimeParts::bytes)
@@ -104,7 +110,7 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
         val mime = type(f)
         val name = f.path("name").asText("").lowercase(Locale.ROOT)
         return f.path("@odata.type").asText().endsWith("fileAttachment") && f.path("id").asText("").isNotEmpty() &&
-            !mime.startsWith("multipart/") && !mime.startsWith("message/") && "pkcs7" !in mime && "pgp" !in mime && "calendar" !in mime && mime != "application/ics" &&
+            !mime.startsWith("multipart/") && !mime.startsWith("message/") && "pkcs7" !in mime && "pgp" !in mime && "calendar" !in mime && mime != "application/ics" && mime != "application/x-ics" &&
             !name.endsWith(".ics") && !name.endsWith(".p7m") && !name.endsWith(".p7s") &&
             // Words beside the body (a list's footer, what follows a picture), which Exchange makes a file of.
             !((mime == "text/plain" || mime == "text/html") && (name.isBlank() || WORDS.matches(name)))
@@ -112,12 +118,16 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
     /** The id of the one in [listed] that is [a], read from the MIME; null unless it is sure to be. */
     private fun which(listed: List<JsonNode>, a: AttachmentNode): String? {
-        // Another of the message's files is called the same (two with no name, say), and Graph may list only one so.
-        if (held(a.messageId).any { it.id != a.id && if (a.contentId != null) a.contentId.equals(it.contentId, ignoreCase = true) else a.name == it.name }) return null
-        return listed.singleOrNull { f ->
-            if (a.contentId != null) a.contentId.equals(contentId(f), ignoreCase = true) else a.name != null && a.name == Mime.fileName(f.path("name").asText(""), null, null)
-        }?.takeIf(::plainFile)?.path("id")?.asText()
+        if (twin(a)) return null
+        return listed.singleOrNull { called(a, contentId(it), Mime.fileName(it.path("name").asText(""), null, null)) }?.takeIf(::plainFile)?.path("id")?.asText()
     }
+
+    /** Whether another of the message's files is called as [a] is (two with no name, say): one side may list only one so. */
+    private fun twin(a: AttachmentNode): Boolean = held(a.messageId).any { it.id != a.id && if (a.contentId != null) called(a, it.contentId, it.name) else a.name == it.name }
+
+    /** Whether a file with [contentId] and [name] is called as [a] is: by its Content-ID where [a] has one, else by its name. */
+    private fun called(a: AttachmentNode, contentId: String?, name: String?): Boolean =
+        if (a.contentId != null) a.contentId.equals(contentId, ignoreCase = true) else a.name != null && a.name == name
 
     private fun type(f: JsonNode) = f.path("contentType").asText("").substringBefore(';').trim().lowercase(Locale.ROOT)
 
@@ -132,7 +142,7 @@ class GraphContent(private val graph: GraphClient, private val held: (String) ->
 
         private val CID = Regex("""\bcid:([^"')\s>]+)""", RegexOption.IGNORE_CASE)
 
-        /** What Exchange calls a part of words with no name of its own (`ATT00001.txt`), in lower case. */
-        private val WORDS = Regex("""att\d+\.(txt|html?)""")
+        /** What Exchange or Outlook calls a part of words with no name of its own (`ATT00001.txt`, `ATT00001..txt`, `Untitled attachment 00001.txt`), in lower case. */
+        private val WORDS = Regex("""(att|untitled attachment )\d+\.{1,2}(txt|html?)""")
     }
 }

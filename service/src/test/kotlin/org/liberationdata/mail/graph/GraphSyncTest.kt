@@ -570,6 +570,9 @@ class GraphSyncTest {
             "signed, by its name" to msg("m19").copy(mime = mixed(large, part("Content-Type: application/octet-stream; name=\"smime.p7s\"\r\nContent-Disposition: attachment", 100))),
             "PGP" to msg("m20").copy(mime = mixed(part("Content-Type: application/pgp-encrypted\r\nContent-Disposition: attachment", 10), large)),
             "words beside" to msg("m21").copy(mime = mixed(large, part("Content-Type: text/plain; name=\"ATT00001.txt\"\r\nContent-Disposition: attachment", 100))),
+            "words beside, as Outlook names them" to msg("m22").copy(mime = mixed(large, part("Content-Type: text/plain; name=\"Untitled attachment 00012.txt\"\r\nContent-Disposition: attachment", 100))),
+            "words beside, two dots" to msg("m24").copy(mime = mixed(large, part("Content-Type: text/plain; name=\"ATT00001..txt\"\r\nContent-Disposition: attachment", 100))),
+            "calendar, by its type alone" to msg("m23").copy(mime = mixed(large, part("Content-Type: application/x-ics; name=\"event\"\r\nContent-Disposition: attachment", 100))),
         )
         cases.values.forEach { ms.deliver(it.copy(hasAttachments = true)) }
         sync()
@@ -589,6 +592,15 @@ class GraphSyncTest {
             assertEquals("a.pdf", GraphContent(graph).fetch(stored("m1")) { false }!!.attachments.single().name)
             assertTrue(ms.requests.last().endsWith("m1/\$value"))
         }
+        // But not where Graph won't answer anything now: asked again later, not read whole for it.
+        val m1 = stored("m1")
+        val quick = GraphContent(GraphClient(token, base = ms.base, log = {}, maxAttempts = 1))
+        val before = ms.requests.count { it.endsWith("m1/\$value") }
+        for (status in listOf(401, 408, 429, 502, 503, 504)) {
+            ms.refuseAttachments = status
+            assertEquals(status, assertFailsWith<GraphException> { quick.fetch(m1) { false } }.status)
+        }
+        assertEquals(before, ms.requests.count { it.endsWith("m1/\$value") })
     }
 
     @Test
@@ -603,8 +615,10 @@ class GraphSyncTest {
         ms.served.set(0)
         assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size)
         assertEquals(big.toLong(), ms.served.get(), "the picture alone")
-        ms.refuseFiles = 403
-        assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size, "from the whole message, the file refused")
+        for (status in listOf(403, 404)) {
+            ms.refuseFiles = status
+            assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size, "from the whole message, the file refused ($status)")
+        }
         ms.refuseFiles = 0
         ms.hideContentIds = true
         assertEquals(big, content.download(m1, node(m1, shown)) { true }!!.size, "from the whole message")
@@ -648,6 +662,19 @@ class GraphSyncTest {
             assertEquals(text, apart.text?.trim())
             assertEquals(listOf(whole.text, whole.html, whole.textApart), listOf(apart.text, apart.html, apart.textApart))
         }
+    }
+
+    @Test
+    fun `a file Graph won't give by its id comes from the message's MIME, where it is sure which it is (#240)`() {
+        ms.deliver(msg("m1").copy(mime = mixed(words, picture, file("a.pdf", fill = 'a'), file("b.pdf", fill = 'b'), file("b.pdf", fill = 'c')), hasAttachments = true))
+        sync()
+        val m = stored("m1")
+        val nodes = GraphContent(graph).fetch(m) { false }!!.attachments.map { node(m, it) }
+        val content = GraphContent(graph) { nodes }
+        ms.refuseFiles = 403
+        assertEquals(listOf('p', 'a', null, null), nodes.map { content.download(m, it) { true }?.first()?.toInt()?.toChar() })
+        ms.refuseFiles = 404
+        assertEquals('a', content.download(m, nodes[1]) { true }!!.first().toInt().toChar())
     }
 
     @Test
