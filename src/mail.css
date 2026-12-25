@@ -2611,7 +2611,8 @@ button.attached-open:focus-visible {
 
 .invite-repeats,
 .invite-where,
-.invite-who {
+.invite-who,
+.invite-reply-dates {
   font-size: var(--desk-text-small);
   color: var(--desk-muted);
   overflow-wrap: anywhere;

@@ -35,12 +35,14 @@ export interface GuestAnswer extends InviteParty {
  * A reply to an event sent from Mail: who answered, and what. A guest passing it on: `passedTo`, no answer. Someone
  * answering for a guest who passed it to them: their own address and answer, `answeredFor` the guest; not counted (#244).
  * `date`: the one date of a repeating event it is about (#242), as [GuestAnswer.dates]; none, all of it.
+ * `dates`: what the same reply answers of other single dates (#576).
  */
 export interface ReplyAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
   readonly passedTo?: InviteParty | null
   readonly answeredFor?: InviteParty | null
   readonly date?: string | null
+  readonly dates?: GuestAnswer['dates']
 }
 
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
@@ -350,8 +352,8 @@ export function guestSays(g: GuestAnswer): string {
 /** The day of one date of a repeating event, "Tue 5 Jan 2027", in the reader's zone ([timeZone], for tests). */
 const dateWords = (date: string, timeZone?: string) => dayWords(dayFrom(date.length === 10 ? date : wallIn(new Date(date), timeZone).slice(0, 10))!)
 
-/** What a guest said of single dates of a repeating event (#242): "Tue 5 Jan 2027: declined, Tue 12 Jan 2027: said maybe". Null for none. */
-export const datesSaid = (g: GuestAnswer, timeZone?: string): string | null =>
+/** What a guest, or one reply of theirs, said of single dates of a repeating event (#242): "Tue 5 Jan 2027: declined, Tue 12 Jan 2027: said maybe". Null for none. */
+export const datesSaid = (g: GuestAnswer | ReplyAnswer, timeZone?: string): string | null =>
   g.dates?.length ? g.dates.map(d => `${dateWords(d.date, timeZone)}: ${answeredWords[d.answer]}`).join(', ') : null
 
 /** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */

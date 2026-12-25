@@ -94,6 +94,11 @@ describe('the banner', () => {
     expect(replyWords(reply, 'Australia/Sydney')).toBe('Bo declined one date: Planning, Tue 5 Jan 2027 8:00')
     expect(replyWords({ ...reply, reply: { ...reply.reply!, answer: 'tentative' } }, 'Australia/Sydney')).toBe('Bo said maybe to one date: Planning, Tue 5 Jan 2027 8:00')
     expect(replyWords({ ...reply, allDay: true, start: '2026-12-31', reply: { ...reply.reply!, date: '2027-01-28' } }, 'America/Los_Angeles')).toBe('Bo declined one date: Planning, Thu 28 Jan 2027')
+    expect(banner(reply)).not.toContain('invite-reply-dates')
+    // One reply for the whole and single dates (#576): each said.
+    const several = banner({ ...weekly, method: 'reply', reply: { ...weekly.guestAnswers![0]! } })
+    expect(several).toContain('Bo accepted: Planning')
+    expect(several).toContain(`<p class="invite-reply-dates">${datesSaid(weekly.guestAnswers![0]!)}</p>`)
   })
 
   it('waiting for an answer: what, where, who, and the three answers, none pressed', () => {
