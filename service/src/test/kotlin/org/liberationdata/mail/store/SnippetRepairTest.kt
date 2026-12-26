@@ -94,6 +94,23 @@ class SnippetRepairTest {
     }
 
     @Test
+    fun `snippets with a preview's padding left as codes are made again, and ones with an ampersand and a semicolon but no code are left (#644)`() {
+        stored("m1", "20% off &zwnj; &#8199;&zwnj; Shop now", 1000)
+        stored("m2", "Tom & Jerry; R&D; today", 2000)
+        stored("m3", "Write &amp; or &lt;b&gt; &mdash; as text", 3000)
+        // A text/plain body kept, holding the codes too: its preview, decoded.
+        stored("m4", "Sale &zwnj; &#8199;&zwnj; today", 4000)
+        store.saveContent(listOf(body("m4", 4000, "Sale on &zwnj; &#8199;&zwnj; today only", true, null)))
+        assertEquals(2, SnippetRepair(store, files, index, logs::add).run())
+        val snippets = store.messages(listOf(mid("m1"), mid("m2"), mid("m3"), mid("m4"))).associate { it.providerId to it.snippet }
+        assertEquals("20% off Shop now", snippets["m1"])
+        assertEquals("Tom & Jerry; R&D; today", snippets["m2"])
+        assertEquals("Write &amp; or &lt;b&gt; &mdash; as text", snippets["m3"])
+        assertEquals("Sale on today only", snippets["m4"])
+        assertEquals("20% off Shop now", store.thread(tid("tm1"))!!.latestSnippet)
+    }
+
+    @Test
     fun `once a run has finished, later starts read nothing`() {
         stored("m1", "<p>Words</p><div", 1000)
         assertEquals(1, SnippetRepair(store, files, index, logs::add).run())

@@ -2,6 +2,7 @@ package org.liberationdata.mail.html
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Entities
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Tag
@@ -23,19 +24,29 @@ import java.util.IdentityHashMap
  * the head go, and so does anything hidden from the reader (`display:none`, `visibility:hidden`, `mso-hide:all`,
  * `hidden`) except a preheader: hidden words before the first visible ones, which senders write as the preview and
  * Gmail and Apple Mail show. Entities are decoded, and the invisible characters mail pads preheaders with are dropped.
+ *
+ * Codes for padding left in a snippet's text are decoded as it is made into one line ([line]), so the padding goes:
+ * senders write a preview's padding as codes (`&zwnj;`, `&#8199;`) in a text/plain part, or escaped once too often in
+ * their HTML (`&amp;zwnj;`); shown as codes they are noise, never words (#644). Any other code in the text (`&amp;`,
+ * `&lt;div&gt;` in a developer's mail) is what was written, and stays. The reader shows the message as it is.
  */
 object Snippets {
 
     const val LENGTH = 200
 
+    /** Padding characters, for [invisible], [space] and [padding]: ones that show as nothing, the joiners, and spaces. */
+    private const val INVISIBLE = "\u00AD\u034F\u200B\u2060\uFEFF"
+    private const val JOINERS = "\u200C\u200D"
+    private const val SPACES = "\\s\u00A0\u2007\u202F"
+
     /** The version of these rules: raise it when they change what a stored snippet or body would be, so it is made again ([org.liberationdata.mail.store.SnippetRepair]). */
-    const val RULES = 1
+    const val RULES = 2
 
     /** The most of a body read for its snippet: plenty for the start of its words, past even a long `<style>`. */
     const val MAX_INPUT = 512 * 1024
 
     /** Markup a text starts with (after spaces and padding): an element's tag, whole or cut off, a comment or a doctype. */
-    private val leadingMarkup = Regex("""^[\s\u00A0\u00AD\u034F\u200B-\u200D\u2060\uFEFF]*(?:<!(?:--|doctype\b)|</?([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>]|$))""", RegexOption.IGNORE_CASE)
+    private val leadingMarkup = Regex("""^[$SPACES$INVISIBLE$JOINERS]*(?:<!(?:--|doctype\b)|</?([a-zA-Z][a-zA-Z0-9]*)(?=[\s/>]|$))""", RegexOption.IGNORE_CASE)
     /** An element's tag with an attribute (`<div class=`), which prose's `<b>` or `<table>` hasn't. */
     private val tagWithAttribute = Regex("""<([a-zA-Z][a-zA-Z0-9]*)\s+[a-zA-Z_:][-\w:.]*\s*=""")
     /** An element's tag cut off at the end, as Gmail's 200 characters leave one: `… <table` or `… <div data`. */
@@ -47,8 +58,8 @@ object Snippets {
      * only outside a word or emoji, where it means nothing: inside one it joins an emoji or writes Persian (a low
      * surrogate before it is an emoji's: the look back sees a character, not a code point).
      */
-    private val invisible = Regex("[\u00AD\u034F\u200B\u2060\uFEFF]|(?<![\\p{L}\\p{M}\\p{So}\\p{Sk}\\uDC00-\\uDFFF&&[^\u034F]])[\u200C\u200D]|[\u200C\u200D](?![\\p{L}\\p{M}\\p{So}&&[^\u034F]])")
-    private val space = Regex("[\\s\u00A0\u2007\u202F]+")
+    private val invisible = Regex("[$INVISIBLE]|(?<![\\p{L}\\p{M}\\p{So}\\p{Sk}\\uDC00-\\uDFFF&&[^\u034F]])[$JOINERS]|[$JOINERS](?![\\p{L}\\p{M}\\p{So}&&[^\u034F]])")
+    private val space = Regex("[$SPACES]+")
 
     private fun known(name: String) = Tag.isKnownTag(name.lowercase())
 
@@ -74,7 +85,8 @@ object Snippets {
 
     /** A provider's snippet ([escaped]: HTML-escaped, as Gmail's are), as text; null when nothing visible is left. */
     fun ofProvider(snippet: String, escaped: Boolean = true): String? {
-        val s = if (escaped) unescape(snippet) else snippet
+        // Padding codes decoded first, so markup after them is still seen as markup.
+        val s = unpad(if (escaped) unescape(snippet) else snippet)
         return if (hasMarkup(s)) ofHtml(s) else line(s)
     }
 
@@ -106,23 +118,36 @@ object Snippets {
     private fun identitySet(): MutableSet<Element> = Collections.newSetFromMap(IdentityHashMap())
 
     private fun line(s: String): String? {
-        val one = s.replace(invisible, "").replace(space, " ").trim()
+        val one = unpad(s).replace(invisible, "").replace(space, " ").trim()
         var cut = one.take(LENGTH)
         // Not half a surrogate pair at the end.
         if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
         return cut.trimEnd().ifEmpty { null }
     }
 
-    private val entity = Regex("&(#\\d+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);")
+    /** A code in text, escaped once more (`&amp;zwnj;`) or not: decoded only when it stands for padding ([paddingOf]). */
+    private const val CODE = "(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});"
+    private val paddingCode = Regex("&(?:amp;)?$CODE")
+    private val padding = Regex("[$SPACES$INVISIBLE$JOINERS]+")
 
-    /** HTML-escaped text (Gmail's snippets: `&#39;`, `&amp;`) as text. */
-    fun unescape(s: String): String = entity.replace(s) { m ->
-        when (val e = m.groupValues[1]) {
-            "amp" -> "&"; "lt" -> "<"; "gt" -> ">"; "quot" -> "\""; "apos" -> "'"; "nbsp" -> " "
-            else -> {
-                val code = if (e.startsWith("#x")) e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
-                code?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
-            }
+    /** [s] with its codes for padding decoded. */
+    private fun unpad(s: String): String = if ('&' !in s) s else s.replace(paddingCode) { paddingOf(it) ?: it.value }
+
+    private fun paddingOf(m: MatchResult): String? = unescape("&${m.groupValues[1]};").takeIf { padding.matches(it) }
+
+    /** Whether [s] (a stored snippet) holds a code for padding, which [line] now decodes (#644): see [org.liberationdata.mail.store.SnippetRepair]. */
+    fun hasPaddingCode(s: String): Boolean = '&' in s && paddingCode.findAll(s).any { paddingOf(it) != null }
+
+    private val entity = Regex("&$CODE")
+
+    /** HTML-escaped text (Gmail's snippets: `&#39;`, `&amp;`) as text: any of HTML's named entities, or a code point by number. */
+    fun unescape(s: String): String = if ('&' !in s) s else entity.replace(s) { m ->
+        val e = m.groupValues[1]
+        if (e.startsWith("#")) {
+            val code = if (e[1] == 'x' || e[1] == 'X') e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
+            code?.takeIf { Character.isValidCodePoint(it) && it != 0 && it !in 0xD800..0xDFFF }?.let { String(Character.toChars(it)) } ?: m.value
+        } else {
+            Entities.getByName(e).ifEmpty { m.value }
         }
     }
 }
