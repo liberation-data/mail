@@ -44,6 +44,8 @@ class KeyringSecretsTest {
             secrets.delete(name)
         }
         assertNull(secrets.get(name))
+        // Looked for by release.yml on Windows: this test passes without trying anything where it isn't asked to.
+        println("The system keyring was tried")
     }
 
     /** As above, and on Linux alone. With two entries for one name java-keyring gives neither, and replaces and deletes neither. */
@@ -125,15 +127,17 @@ class KeyringSecretsTest {
     /** Credential Manager in memory: an entry over its limit is refused. [stop] is asked before each change, and may throw, as Mail stopping there or a refusal. */
     private class Limited(var stop: (String) -> Unit = {}) : Entries {
         val kept = sortedMapOf<String, String>()
-        override fun get(name: String) = kept[name]
+        /** Asked at each reading: one that fails is given as no entry, as java-keyring doesn't say which it was. */
+        var unread: (String) -> Boolean = { false }
+        override fun get(name: String) = if (unread(name)) null else kept[name]
         override fun set(name: String, value: String) {
             stop("set $name")
             if (value.toByteArray(Charsets.UTF_16LE).size > KeyringSecrets.WINDOWS_MAX_BYTES) throw PasswordAccessException("1783")
             kept[name] = value
         }
-        override fun delete(name: String) {
+        override fun delete(name: String): Boolean {
             stop("delete $name")
-            kept.remove(name)
+            return kept.remove(name) != null
         }
     }
 
@@ -220,6 +224,45 @@ class KeyringSecretsTest {
         secrets.put(ada, "a".repeat(3000))
         entries.kept.remove("$ada#a2")
         assertNull(secrets.get(ada))
+    }
+
+    @Test
+    fun `stopped anywhere in a sign-out, it is the sign-in still whole or none, never a part of it, and its entry goes last, so it can be done again`() {
+        val long = "a".repeat(3000)
+        var step = 0
+        while (true) {
+            val entries = Limited()
+            val secrets = windows(entries)
+            secrets.put(ada, long)
+            var left = step
+            entries.stop = { if (left-- <= 0) throw IllegalStateException("stopped") }
+            val stopped = runCatching { secrets.delete(ada) }.isFailure
+            entries.stop = {}
+            if (!stopped) break
+            assertTrue(secrets.get(ada).let { it == null || it == long }, "step $step")
+            assertTrue(ada in entries.kept, "step $step")
+            // Signed in to again, or out of.
+            secrets.put(ada, "b".repeat(5000))
+            assertEquals("b".repeat(5000), secrets.get(ada))
+            secrets.delete(ada)
+            assertEquals(emptySet<String>(), entries.kept.keys, "step $step")
+            step++
+        }
+        assertTrue(step > 2)
+    }
+
+    @Test
+    fun `a write that can't read the entry there, and is then refused, leaves the sign-in before as it was`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        val long = "a".repeat(3000)
+        secrets.put(ada, long)
+        entries.unread = { it == ada }
+        entries.stop = { if (it.startsWith("set") && it.endsWith("2")) throw PasswordAccessException("refused") }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "b".repeat(5000)) }
+        entries.unread = { false }
+        entries.stop = {}
+        assertEquals(long, secrets.get(ada))
     }
 
     @Test

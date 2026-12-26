@@ -264,7 +264,9 @@ jobs:
         working-directory: service
         env:
           MAIL_KEYRING_TEST: '1'
-        run: ./gradlew --no-daemon test --tests '*KeyringSecretsTest'
+        run: |
+          ./gradlew --no-daemon test --tests '*KeyringSecretsTest'
+          grep -q 'The system keyring was tried' build/test-results/test/TEST-*KeyringSecretsTest.xml || { echo '::error::The test passed without trying Credential Manager'; exit 1; }
 
       - name: Build the UI
         run: npm run build:electron

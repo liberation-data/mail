@@ -117,7 +117,8 @@ class KeyringSecrets internal constructor(
     override fun delete(name: String, ask: Boolean) {
         try {
             entries?.let { return it.delete(attributes(name), ask) }
-            keyring.delete(name)
+            // Already gone, most likely. KWallet isn't read again then: it may ask the person to open it each time.
+            if (!keyring.delete(name)) return
         } catch (e: Exception) {
             throw SecretNotRemovedException(e)
         }

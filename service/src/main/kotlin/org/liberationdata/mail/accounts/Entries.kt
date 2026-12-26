@@ -9,8 +9,8 @@ internal interface Entries {
     fun get(name: String): String?
     /** Throws [PasswordAccessException] if it isn't kept. */
     fun set(name: String, value: String)
-    /** One that isn't there is no matter. Throws [PasswordAccessException] where it can tell that it still is. */
-    fun delete(name: String)
+    /** False where the keyring says there is none, or refuses: which, it doesn't say. Throws [PasswordAccessException] where it is seen to be there still. */
+    fun delete(name: String): Boolean
 }
 
 /** java-keyring's, under [service]. */
@@ -23,10 +23,11 @@ internal class LibraryEntries(private val keyring: Keyring, private val service:
 
     override fun set(name: String, value: String) = keyring.setPassword(service, name, value)
 
-    override fun delete(name: String) = try {
+    override fun delete(name: String): Boolean = try {
         keyring.deletePassword(service, name)
+        true
     } catch (_: PasswordAccessException) {
-        // Already gone.
+        false
     }
 }
 
@@ -49,11 +50,14 @@ internal class LongEntries(private val of: Entries, private val maxBytes: Int) :
     }
 
     @Synchronized override fun set(name: String, value: String) {
-        val before = of.get(name)?.let(::partsOf)
+        val kept = of.get(name)
+        val before = kept?.let(::partsOf)
         val parts = cut(value, maxBytes)
         // A value that reads as a head (a password can be anything) is kept in a part, where it isn't taken for one.
         if (parts.size == 1 && partsOf(value) == null) of.set(name, value) else {
-            val set = SETS.first { it != before?.first }
+            // No entry given may be one that couldn't be read: parts that are there may be its own, and aren't written over.
+            val current = if (kept == null) SETS.firstOrNull { of.get(part(name, it, 1)) != null } else before?.first
+            val set = SETS.first { it != current }
             try {
                 parts.forEachIndexed { i, p -> of.set(part(name, set, i + 1), p) }
                 of.set(name, head(set, parts.size))
@@ -68,10 +72,11 @@ internal class LongEntries(private val of: Entries, private val maxBytes: Int) :
     }
 
     /** The parts first, while the entry by its name still says there is a sign-in to remove: cut short, it is tried again. */
-    @Synchronized override fun delete(name: String) {
+    @Synchronized override fun delete(name: String): Boolean {
         for (set in SETS) remove(name, set, MOST)
-        of.delete(name)
+        val there = of.delete(name)
         if (of.get(name) != null) throw PasswordAccessException("The entry wasn't deleted")
+        return there
     }
 
     private fun remove(name: String, set: Char, count: Int) = (1..count).map { part(name, set, it) }.forEach {

@@ -98,6 +98,7 @@ export interface AccountsJson {
 }
 
 interface Native {
+  platform?: unknown
   readonly startSignIn?: (contacts?: string | null, email?: string) => Promise<{ ok?: boolean; error?: string } | null>
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
@@ -467,11 +468,18 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   return { error: null, notice: notices.length ? notices.join(' ') : null }
 }
 
-/** Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there. */
+/**
+ * Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there.
+ * On Windows a long one is in several entries: that name, and others with # and more after it (#237).
+ */
 export const leftInKeyring = (entry: string): string => {
   const name = entry.slice(entry.indexOf('|') + 1)
   const email = name.replace(/^(imap|microsoft):/, '')
-  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
+  const what = `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in`
+  if (native()?.platform === 'win32') {
+    return `${what} Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “${entry}”, and any with “#” after that name.`
+  }
+  return `${what} your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */
