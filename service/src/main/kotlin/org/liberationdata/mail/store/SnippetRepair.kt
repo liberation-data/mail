@@ -15,7 +15,7 @@ import java.nio.file.Files
  * and indexed again for search.
  *
  * Safe to run at every start: once a run has finished, a file in the data directory ([DONE], named for the rules' version) says so and later runs
- * read nothing (only mail stored before #27 needs it, and finding it reads every message and body). It reads [batch]
+ * read nothing (only mail stored before #27, or with padding codes before #644, needs it, and finding it reads every message and body). It reads [batch]
  * messages (or bodies) at a time and writes at most [maxBatches] batches of each a run (the rest at the next start);
  * only what changes is written, so its threads are summarised again (and the windows told) only then. It logs only how
  * many it changed.

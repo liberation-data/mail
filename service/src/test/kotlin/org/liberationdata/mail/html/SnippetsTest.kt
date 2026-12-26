@@ -51,6 +51,7 @@ class SnippetsTest {
         assertEquals("Use <b> for bold", Snippets.ofProvider("Use &lt;b&gt; for bold"))
         // Markup a part starts with is HTML, leading spaces or padding before it or not.
         assertTrue(Snippets.isHtml("\n  \u200B<div>x</div>"))
+        assertTrue(Snippets.isHtml("\u2007\u202F\u200C<table class=x>"))
         assertTrue(Snippets.isHtml("<!DOCTYPE html><p>x"))
     }
 
