@@ -128,7 +128,11 @@ class ScaleIndexesTest {
             pm.indexes.ensureRange("Attachment", "at")
             pm.indexes.ensure(FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
         }
-        MailStore(file).close()
+        val log = mutableListOf<String>()
+        MailStore(file, log::add).close()
+        assertEquals(listOf("Old indexes dropped: 2 (attachment time, body text)"), log)
+        MailStore(file, log::add).close()
+        assertEquals(1, log.size, "$log")
         assertEquals(now, made().filterNot { "drivine_ft_stats" in it }.toSet())
         // As drivine4j 12.1 left the bodies' text index: a record of it, and nothing made.
         DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
@@ -138,7 +142,8 @@ class ScaleIndexesTest {
                 st.execute("DROP TABLE drivine_ft_stats")
                 st.execute("""INSERT INTO drivine_schema (kind, label, properties, name, details) VALUES ('FULLTEXT_INDEX', 'Body', '["subject","sender","text"]', 'Body_subject_sender_text_fulltext', '{}')""")
                 assertEquals(1, records())
-                MailStore(file).close()
+                MailStore(file, log::add).close()
+                assertEquals("Old indexes dropped: 1 (body text)", log.last())
                 assertEquals(0, records())
             }
         }
