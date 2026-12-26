@@ -1141,6 +1141,7 @@ export function MailWindow({
     <Drawn failed="Mail can’t show this conversation." of={inReader?.messages ?? []}>
       <Reader
         thread={inReader}
+        account={hits ? null : account}
         leaving={inReader?.id !== thread?.id}
         wasUnread={Boolean(inReader && (inReader.unread || rowKept(inReader, kept)))}
         onReply={answerWith}

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Button, menuAction, useContextMenu, useDesk, useTextScale } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
+import { ConversationSummary } from './conversationSummary'
 import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
 import { Drawn } from './drawn'
@@ -324,6 +325,7 @@ export function Reader({
   actions,
   back,
   waiting = false,
+  account = null,
   leaving = false,
 }: {
   readonly thread: Thread | undefined
@@ -351,6 +353,8 @@ export function Reader({
    * selected", which would claim a state the window is about to leave (the list beside it says it is loading).
    */
   readonly waiting?: boolean
+  /** The one account whose own mailbox this is read in: its summary is then of that account's messages, as those shown are. */
+  readonly account?: string | null
   /**
    * Another conversation is chosen, and this one is still shown until the next is drawn (#520): its messages' frames are
    * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile, and the
@@ -490,12 +494,7 @@ export function Reader({
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
         </p>
       </header>
-      {thread.summary && (
-        <aside className="summary" aria-label="Summary">
-          <p>{thread.summary}</p>
-          <ModelNote job="summary" what="Summarised" />
-        </aside>
-      )}
+      <Drawn failed="Mail can’t show this conversation’s summary." of={thread.messages}><ConversationSummary thread={thread} account={account} leaving={leaving} /></Drawn>
       <ol className="messages" ref={list}>
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)

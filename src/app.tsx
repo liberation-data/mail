@@ -54,7 +54,7 @@ import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
 import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
-import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups } from './settingsRows'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, ServiceSummaries } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
@@ -519,7 +519,8 @@ function ReadingSettings() {
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
       {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
-      {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
+      {SOURCE === 'service' && modelDoes('summary') && <ServiceSummaries />}
+      {demo && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -649,7 +650,7 @@ const APP: DeskApp = {
       Open source under the Apache License 2.0. © 2026 Liberation Data.
     </>
   ),
-  note: SOURCE === 'service' ? 'An early build: the local models are still to come.' : 'A demo with made-up mail: the AI is simulated.',
+  note: SOURCE === 'service' ? 'An early build: a local model summarises long conversations, and more is to come.' : 'A demo with made-up mail: the AI is simulated.',
   settings: {
     layout: 'sidebar',
     appearance: { scheme: true, look: true },

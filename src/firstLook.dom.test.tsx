@@ -15,6 +15,8 @@ describe('the first look at what Mail does by default', () => {
   let changes: Promise<Response>[]
   /** Whether Gravatar may be asked, as the service has it; undefined: one from before there was the setting. */
   let pictureServices: boolean | undefined
+  /** Whether long conversations are summarised, as the service has it; undefined: one from before there was the setting. */
+  let summaries: boolean | undefined
   /** Whether this computer's contacts are read, as the service has it. */
   let contactsOn = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
@@ -28,6 +30,7 @@ describe('the first look at what Mail does by default', () => {
     answered = Promise.resolve()
     changes = []
     pictureServices = undefined
+    summaries = undefined
     contactsOn = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -39,7 +42,7 @@ describe('the first look at what Mail does by default', () => {
       }
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }) })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: contactsOn, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
@@ -57,6 +60,19 @@ describe('the first look at what Mail does by default', () => {
   }
   const mail = () => screen.findByRole('navigation', { name: 'Mailboxes' })
   const on = (el: HTMLElement) => el.getAttribute('aria-checked') ?? String((el as HTMLInputElement).checked)
+
+  it('has the switch for summaries of long conversations, which goes back when it is refused (#12)', async () => {
+    summaries = true
+    changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
+    await start()
+    const summarise = await screen.findByRole('switch', { name: /Summarise long conversations/ })
+    expect(on(summarise)).toBe('true')
+    fireEvent.click(summarise)
+    expect(on(summarise)).toBe('false')
+    await screen.findByText('The disk is full.')
+    expect(on(summarise)).toBe('true')
+    expect(puts).toEqual([{ url: '/api/preferences', body: { summaries: false } }])
+  })
 
   it('has the app’s window small from before the page is drawn until Continue, and never once it was seen (#507)', async () => {
     const told: boolean[] = []

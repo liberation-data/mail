@@ -106,8 +106,8 @@ import java.util.concurrent.TimeUnit
  *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
  *                                       its text too small to be among its files, when it has any; `apart`: true for a
  *                                       draft that says more than these (its plain text cut short, or apart from its HTML)
- *   GET /api/threads/<id>/summary       its conversation's summary by a local model ([Summaries]), and whether one is being
- *                                       written; POST has one written, or brought up to date, when it should be
+ *   GET /api/threads/<id>/summary       its conversation's summary by a local model ([Summaries]), whether one is being
+ *                                       written, and whether one would be if asked for (`due`); POST has one written, or brought up to date, when it should be
  *                                       ({again: true}: from the whole conversation again), and gives the same at once: a
  *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
  *                                       of that account's messages alone, as its own mailbox shows the conversation
@@ -553,7 +553,7 @@ class ApiServer(
             segments.size == 4 && segments[1] == "threads" && segments[3] == "summary" -> {
                 val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
-                send(ex, 200, summaries.read(t, shown, q["account"]?.let(::accountByAddress)))
+                send(ex, 200, summaries.read(t, shown, ownAddresses(shown), q["account"]?.let(::accountByAddress)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
@@ -843,8 +843,11 @@ class ApiServer(
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
         val shown = shown()
         val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
-        send(ex, 200, summaries.ask(t, shown, mine(shown).mapTo(HashSet()) { it.lowercase() }, only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
+        send(ex, 200, summaries.ask(t, shown, ownAddresses(shown), only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
     }
+
+    /** The reader's own addresses, as summaries know them. */
+    private fun ownAddresses(shown: Set<String>): Set<String> = mine(shown).mapTo(HashSet()) { it.lowercase() }
 
     /**
      * PUT /api/preferences: JSON with ownRepliesRead, name (text, or null for none) and/or downloadAttachments (all,

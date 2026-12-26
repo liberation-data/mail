@@ -16,8 +16,8 @@ import org.liberationdata.mail.store.ThreadNode
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.sync.ContentFetcher
 
-/** A conversation's summary, as GET /api/threads/<id>/summary gives it: null with none to show, and whether one is being written now. [id] is what a `summaries` event names it by. */
-data class SummaryView(val id: String, val summary: SummaryShown?, val writing: Boolean)
+/** A conversation's summary, as GET /api/threads/<id>/summary gives it: null with none to show, and whether one is being written now. [due]: one would be, if it were asked for. [id] is what a `summaries` event names it by. */
+data class SummaryView(val id: String, val summary: SummaryShown?, val writing: Boolean, val due: Boolean)
 
 /** A summary to show: plain text, the [model] that wrote it by name, when, from how many messages, and how many came since. */
 data class SummaryShown(val text: String, val model: String, val writtenAt: Long, val messages: Int, val newer: Int)
@@ -60,8 +60,12 @@ class Summaries(
     /** What a model failed at, as a hash of the words it was from: not tried again by itself until they are others (a body can change, or come late, under the same messages). */
     private val settled = HashMap<String, Int>()
 
-    /** The summary of [thread]'s conversation as it is now: of its messages in the accounts [shown], or in [only] that one, as its own mailbox shows them. */
-    fun read(thread: ThreadNode, shown: Set<String>, only: String? = null): SummaryView = asked(thread, shown, only).let(::view)
+    /** The summary of [thread]'s conversation as it is now: of its messages in the accounts [shown], or in [only] that one, as its own mailbox shows them. [mine]: the reader's own addresses. */
+    fun read(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null): SummaryView {
+        val asked = asked(thread, shown, only)
+        val due = want(asked, kept(asked), mine, again = false) != null
+        return view(asked, due)
+    }
 
     /** The same, having it written, or brought up to date, when it should be; [again]: from the whole conversation, whatever there is. [mine]: the reader's own addresses. */
     fun ask(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null, again: Boolean = false): SummaryView {
@@ -84,10 +88,10 @@ class Summaries(
         passed?.let(::told)
     }
 
-    private fun view(asked: Asked): SummaryView {
+    private fun view(asked: Asked, due: Boolean = false): SummaryView {
         // Before the summary is read: one kept in between would be neither there nor being written.
         val writing = synchronized(lock) { listOfNotNull(waiting, current).any { it.node.id == asked.id && it.run == run } }
-        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing)
+        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing, due && !writing)
     }
 
     /** The messages read are each there once, however many accounts and folders hold them. A summary of one account's part of a conversation is kept beside the whole's. */

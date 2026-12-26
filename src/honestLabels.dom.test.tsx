@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
 
 /*
- * What Mail says a model did (#103): with real mail (a made-up service) no model does anything yet, so none is named,
- * and what would be its work, or a switch that changes nothing, isn't there. The made-up mailbox shows what is planned.
+ * What Mail says a model did (#103): with real mail (a made-up service) models only summarise so far (#12), so none is
+ * named for anything else, and what would be its work, or a switch that changes nothing, isn't there. The made-up mailbox shows what is planned.
  */
 
 const message = (id: string, name: string, snippet: string) => ({

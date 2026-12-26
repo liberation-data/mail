@@ -29,7 +29,7 @@ export function ModelsStatusView({
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
   return (
     <div className="settings-rows models-status">
-      <Summary status={status} inUse={jobs.size > 0} />
+      <Summary status={status} />
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
@@ -49,20 +49,20 @@ export function ModelsStatusView({
   )
 }
 
-function Summary({ status, inUse }: { readonly status: ModelsStatus | null; readonly inUse: boolean }) {
+function Summary({ status }: { readonly status: ModelsStatus | null }) {
   if (!status) return <p className="signin-status bad" role="status">Mail couldn’t reach its service to ask about its models.</p>
   switch (status.state) {
     case 'running':
       return (
         <p className="desk-text-small desk-text-muted" role="status">
           Fornax4j{status.version ? ` ${status.version}` : ''} is running on this computer.{' '}
-          {inUse ? 'Its models do Mail’s AI here, and your' : 'Mail doesn’t use its models yet. Your'} mail is never sent anywhere to be read.
+          Its models do Mail’s AI here, and your mail is never sent anywhere to be read.
         </p>
       )
     case 'needs-update':
       return (
         <p className="signin-status bad" role="status">
-          This Fornax4j is newer than Mail can use. Update Liberation Mail to {inUse ? 'use' : 'see'} its models.
+          This Fornax4j is newer than Mail can use. Update Liberation Mail to use its models.
         </p>
       )
     default:
@@ -70,10 +70,7 @@ function Summary({ status, inUse }: { readonly status: ModelsStatus | null; read
         <div className="models-absent" role="status">
           <p className="models-absent-title">Fornax4j isn’t running</p>
           <p className="desk-text-small desk-text-muted">
-            {inUse
-              ? 'Mail’s AI runs on Fornax4j, on this computer.'
-              : 'Mail doesn’t use a model yet, so it works the same without it. What is planned will run on Fornax4j, on this computer.'}{' '}
-            {inUse ? 'Open' : 'To see its models here, open'} Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
+            Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
             Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds.
           </p>
           <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />

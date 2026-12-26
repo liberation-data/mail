@@ -147,6 +147,7 @@ describe('appHandler', () => {
     // Where the path isn't said there, it is named here, one for each such place in the file, in order: null for a
     // helper itself, whose calls are each found by their own path.
     const elsewhere = {
+      'conversationSummary.tsx': ['/api/threads/x/summary'],
       'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
       'sendFiles.ts': [null], // post
       'source.ts': [null], // postJson
@@ -197,7 +198,7 @@ describe('appHandler', () => {
     expect(refused).toEqual([])
   })
 
-  it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {
+  it('changes threads with the secret (POST /api/threads/change), and nothing by another path like it', async () => {
     const fetcher = vi.fn(async () => new Response('{"failed":[]}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
     const body = JSON.stringify({ threads: ['gmail:a@example.org:t:1'], unread: false })
@@ -213,6 +214,20 @@ describe('appHandler', () => {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks for a conversation’s summary with the secret (#12), and changes nothing else of a thread by its id', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const path = `/api/threads/${encodeURIComponent('gmail:ada@example.org:t:1')}/summary`
+    expect((await handle(new Request(`${ORIGIN}${path}?account=ada%40example.org`, { method: 'POST', body: '{"again":true}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(`${init.method} ${url}`).toBe(`POST http://127.0.0.1:6123${path}?account=ada%40example.org`)
+    expect(init.headers['x-mail-secret']).toBe('the-secret')
+    for (const [p, method] of [[path, 'PUT'], [path, 'DELETE'], [`${path}/x`, 'POST'], ['/api/threads/summary', 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${p}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   it('names or signs out of an account with the secret; a sign-in starts only in the app, never from the page', async () => {

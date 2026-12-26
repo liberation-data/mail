@@ -508,6 +508,8 @@ export interface Preferences {
    * before. A service from before gives none.
    */
   readonly pictureServices?: boolean
+  /** Settings › Reading › Summarise long conversations, by a local model. A service from before gives none. */
+  readonly summaries?: boolean
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */

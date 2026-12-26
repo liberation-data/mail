@@ -9,9 +9,9 @@ import { allThreads, replaceThreads, setFlagged } from './store'
 
 /* A part of a message that throws as it is drawn costs itself, not the window (#582). */
 
-const failing = vi.hoisted(() => new Set<'invite' | 'body' | 'files' | 'head' | 'row'>())
+const failing = vi.hoisted(() => new Set<'invite' | 'body' | 'files' | 'head' | 'row' | 'summary'>())
 /** [kept], throwing while [part] is failing. */
-const orThrow = vi.hoisted(() => <P extends object>(part: 'invite' | 'body' | 'files' | 'head' | 'row', Kept: ComponentType<P>) => (p: P) => {
+const orThrow = vi.hoisted(() => <P extends object>(part: 'invite' | 'body' | 'files' | 'head' | 'row' | 'summary', Kept: ComponentType<P>) => (p: P) => {
   if (failing.has(part)) throw new RangeError('made up')
   return <Kept {...p} />
 })
@@ -22,6 +22,10 @@ vi.mock('./inviteBanner', async real => {
 vi.mock('./plainView', async real => {
   const kept = await real<typeof import('./plainView')>()
   return { ...kept, PlainBody: orThrow('body', kept.PlainBody) }
+})
+vi.mock('./conversationSummary', async real => {
+  const kept = await real<typeof import('./conversationSummary')>()
+  return { ...kept, ConversationSummary: orThrow('summary', kept.ConversationSummary) }
 })
 vi.mock('./senderCard', async real => {
   const kept = await real<typeof import('./senderCard')>()
@@ -79,6 +83,20 @@ describe('a part of a message that can’t be drawn', () => {
     fireEvent.click(row(/Photos from the falls/))
     expect(words()).toEqual(['Mail can’t show the files in this message.'])
     expect(within(reader()).getByText(/The walk to the falls was worth every step/)).toBeTruthy()
+  })
+
+  it('its summary: its messages are still there, and a change to another conversation doesn’t try it again', () => {
+    failing.add('summary')
+    fireEvent.click(row(/Q1 roadmap/))
+    expect(words()).toEqual(['Mail can’t show this conversation’s summary.'])
+    expect(within(reader()).getByText('Answer to your invitation')).toBeTruthy()
+    const again = screen.getByRole('button', { name: 'Try again' })
+    const other = allThreads().find(t => /Your bike is ready/.test(t.subject))!
+    act(() => void setFlagged([other.id], !other.flagged))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBe(again)
+    failing.clear()
+    fireEvent.click(row(/Photos from the falls/))
+    expect(words()).toEqual([])
   })
 
   it('Try again leaves the keyboard on the window, not on the page', () => {
