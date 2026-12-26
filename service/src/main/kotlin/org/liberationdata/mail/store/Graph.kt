@@ -2,7 +2,6 @@ package org.liberationdata.mail.store
 
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Misread
-import org.drivine.annotation.FullTextIndex
 import org.drivine.annotation.NodeFragment
 import org.drivine.annotation.NodeId
 import org.drivine.annotation.RangeIndex
@@ -92,8 +91,8 @@ data class AccountNode(
  */
 @NodeFragment(labels = ["Message"])
 // By sender within an account: a sender's mail found by index (the first-time sender check, GET /api/sender; a search
-// narrowed to senders), not by reading every message of the account (#298). Drivine's SQL on SQLite looks up only an
-// equality by an index, so both are asked as one (`{account: …, fromEmail: …}`).
+// narrowed to senders), not by reading every message of the account (#298). Both are asked as one equality
+// (`{account: …, fromEmail: …}`): up to drivine4j 12.1, all that its SQL on SQLite looked up by an index.
 @RangeIndex(properties = ["account", "fromEmail"])
 // What the content fetch and the threading headers' reading take next, found by an equality ([Reads], #362).
 @RangeIndex(properties = ["account", "unbodiedSpan"])
@@ -262,7 +261,7 @@ data class ThreadNode(
  * A thread as one place lists it (#359): one for each place a summarised thread is in ([Listings.of]), kept with the
  * summary as it is saved ([MailStore.refreshThreads]). A list page reads them by account, place and [span], an
  * equality the index answers, a span at a time ([ListingSpanNode] says which hold any), instead of every thread of the
- * place: on SQLite, Drivine's SQL looks rows up by an index for an equality only, never for a range or an order.
+ * place: on SQLite, Drivine's SQL looked rows up by an index for an equality only (up to drivine4j 12.1), never for a range or an order.
  */
 @NodeFragment(labels = ["Listing"])
 @RangeIndex(properties = ["account", "place", "span"])
@@ -456,8 +455,11 @@ data class AttachmentNode(
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
     @RangeIndex val account: String? = null,
     val threadId: String? = null,
-    /** The message's time, epoch millis: what the 14-day preload and the Media grid go by. */
-    @RangeIndex val at: Long? = null,
+    /**
+     * The message's time, epoch millis: what the 14-day preload and the Media grid go by. Not indexed by itself: SQLite would take
+     * that index for a file's time before the one on account and span, and read every file ([RetiredIndexes]).
+     */
+    val at: Long? = null,
     /** The MIME part, and Gmail's attachmentId to fetch it by. */
     val partId: String? = null,
     val providerAttachmentId: String? = null,
@@ -490,10 +492,9 @@ data class AttachmentNode(
 /**
  * A message's body as text, for search and for a reader with no HTML: the text/plain part, or the words of the HTML.
  * The HTML itself is on disk ([ContentFiles], `htmlFile`), cleaned when it is shown. Subject and sender are here too,
- * so one full-text index finds a message by any of them.
+ * so the search index ([org.liberationdata.mail.search.SearchIndex]) is built again from these alone.
  */
 @NodeFragment(labels = ["Body"])
-@FullTextIndex(properties = ["subject", "sender", "text"])
 data class BodyNode(
     @NodeId @Unique val id: String,
     @RangeIndex val threadId: String,
