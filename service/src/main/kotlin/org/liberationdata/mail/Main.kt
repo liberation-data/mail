@@ -52,6 +52,8 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.StoreInUseException
+import org.liberationdata.mail.store.StoreLock
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
@@ -125,6 +127,13 @@ fun main(args: Array<String>) {
             printCounts(store, account)
         }
         "serve" -> {
+            OwnerOnly.dir(dataDir)
+            storeLock = try {
+                StoreLock.take(dbFile, ::say)
+            } catch (e: StoreInUseException) {
+                System.err.println(e.message)
+                exitProcess(STORE_IN_USE)
+            }
             val store = openStore()
             val port = opt("--port")?.toInt() ?: 5198
             val every = (opt("--every")?.toLong() ?: 120L) * 1000
@@ -292,6 +301,13 @@ fun main(args: Array<String>) {
         }
     }
 }
+
+/** The service's own, until it ends: kept here, as a lock nothing refers to is closed by the garbage collector. */
+@Suppress("unused")
+private var storeLock: StoreLock? = null
+
+/** What the service exits with when another has the store; the app tells it by this (STORE_IN_USE in electron/service.cjs). */
+private const val STORE_IN_USE = 75
 
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
