@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -142,6 +142,62 @@ describe('appHandler', () => {
     expect(patience('/api/threads')).toBe(60000)
   })
 
+  it('lets through every write the page makes (#656)', async () => {
+    // Each place in src/ that names a writing method, with the path beside it, and each call of a helper that posts.
+    // Where the path isn't said there, it is named here, one for each such place in the file, in order: null for a
+    // helper itself, whose calls are each found by their own path (a new helper's calls are to be looked for below too).
+    const elsewhere = {
+      'conversationSummary.tsx': ['/api/threads/x/summary'],
+      'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
+      'sendFiles.ts': [null], // post
+      'source.ts': [null], // postJson
+    }
+    const PATH = '(accountPath\\(\\w+\\)|\'[^\'\\n]+\'|`[^`\\n]+`)\\s*'
+    const src = new URL('../src/', import.meta.url)
+    const writes = []
+    const unread = {}
+    for (const name of readdirSync(src, { recursive: true }).filter(f => /\.[jt]sx?$/.test(f) && !/\.test\.[jt]sx?$/.test(f))) {
+      const file = name.replaceAll('\\', '/')
+      const text = readFileSync(new URL(file, src), 'utf8')
+      expect(text, `${file}: a write this test can't read`).not.toMatch(/sendBeacon|XMLHttpRequest/)
+      const found = (at, method, said) => {
+        const path = said?.replace(/['`]/g, '').replace(/^(\$\{)?accountPath\(\w+\)\}?/, '/api/accounts/x').replace(/\$\{[^}]*\}/g, 'x')
+        if (path?.startsWith('/api/')) writes.push([method, path])
+        else (unread[file] ??= []).push([method, `${file}:${text.slice(0, at).split('\n').length}`])
+      }
+      for (const m of text.matchAll(/(['"`])(POST|PUT|PATCH|DELETE)\1/g)) {
+        const before = text.slice(0, m.index)
+        const after = text.slice(m.index + m[0].length)
+        // A type that lists methods, or a look at which one it is: not a write.
+        if (/\|\s*$/.test(before) || /^\s*\|(?!\|)/.test(after) || /[!=]==\s*$/.test(before)) continue
+        const said = /\bwrite\(\s*\w+,\s*$/.test(before)
+          ? new RegExp(`^,\\s*${PATH}[,)]`).exec(after)
+          : new RegExp(`\\(\\s*${PATH},\\s*\\{\\s*method:\\s*$`).exec(before)
+        found(m.index, m[2], said?.[1])
+      }
+      for (const m of text.matchAll(/\b(?:postJson\(\s*\w+,|post\()\s*/g)) {
+        found(m.index, 'POST', new RegExp(`^${PATH}[,)]`).exec(text.slice(m.index + m[0].length))?.[1])
+      }
+    }
+    for (const file of new Set([...Object.keys(unread), ...Object.keys(elsewhere)])) {
+      const places = unread[file] ?? []
+      expect(places.length, `writes whose path is to be named here: ${places.map(([, at]) => at).join(', ') || file}`).toBe(elsewhere[file]?.length ?? 0)
+      places.forEach(([method], i) => elsewhere[file][i] && writes.push([method, elsewhere[file][i]]))
+    }
+    // Among them, one whose fetch isn't called fetcher.
+    expect(writes).toContainEqual(['PUT', '/api/contacts/computer'])
+    expect(writes).toContainEqual(['POST', '/api/conversations/split'])
+    expect(writes).toContainEqual(['POST', '/api/conversations/rejoin'])
+    expect(writes).toContainEqual(['DELETE', '/api/accounts/x'])
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher: async () => new Response('{}') })
+    const refused = []
+    for (const [method, path] of writes) {
+      const { status } = await handle(new Request(`${ORIGIN}${path}`, { method, body: '{}' }))
+      if (status !== 200) refused.push(`${method} ${path}`)
+    }
+    expect(refused).toEqual([])
+  })
+
   it('changes threads with the secret (POST /api/threads/change), and nothing by another path like it', async () => {
     const fetcher = vi.fn(async () => new Response('{"failed":[]}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
@@ -154,7 +210,7 @@ describe('appHandler', () => {
     expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/contacts/computer`, { method: 'PUT', body: '{"on":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
-    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(3)
