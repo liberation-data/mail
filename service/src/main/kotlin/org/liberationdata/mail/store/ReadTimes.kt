@@ -81,10 +81,15 @@ class ReadTimes(private val log: (String) -> Unit, private val slowNanos: Long =
             .limit(4).toList()
     }.asReversed().distinct().joinToString(" > ").ifEmpty { "unnamed" }
 
-    /** The indexes SQLite takes for [spec], by Drivine's names for them, and `every row` for a table read whole. */
+    /** The indexes SQLite takes for [spec], by Drivine's names for them; `every row of` one it goes through whole, and `every row` for a table read whole. */
     private fun indexes(pm: PersistenceManager, spec: QuerySpecification<*>): String? = runCatching {
-        pm.plan(spec).lines.mapNotNull { line ->
-            INDEX.find(line)?.let { it.groupValues[1] } ?: "every row".takeIf { WHOLE.containsMatchIn(line) }
+        val lines = pm.plan(spec).lines
+        // A subquery's rows are scanned too (a count's own `SCAN p2`): what they were found by is on its lines.
+        val subqueries = lines.mapNotNull { SUBQUERY.find(it)?.groupValues?.get(1) }.toSet()
+        lines.mapNotNull { line ->
+            val index = INDEX.find(line)?.groupValues?.get(1)
+            if (index != null) if (line.trimStart().startsWith("SCAN ")) "every row of $index" else index
+            else "every row".takeIf { WHOLE.find(line)?.let { it.groupValues[1] !in subqueries } == true }
         }.distinct().joinToString(", ").ifEmpty { null }
     }.getOrNull()
 
@@ -96,7 +101,8 @@ class ReadTimes(private val log: (String) -> Unit, private val slowNanos: Long =
         private const val PACKAGE = "org.liberationdata.mail.store"
         private val UNNAMED = setOf("access", "invoke", "invokeSuspend", "hasNext", "next", "accept", "apply")
         private val INDEX = Regex("""USING (?:COVERING )?INDEX drivine_(?:ix|uq)\d*_(\w+?)_[0-9a-f]+\b""")
-        private val WHOLE = Regex("""^\s*SCAN \w+$""")
+        private val WHOLE = Regex("""^\s*SCAN (\w+)(?: LEFT-JOIN)?$""")
+        private val SUBQUERY = Regex("""^\s*(?:CO-ROUTINE|MATERIALIZE) (\w+)$""")
 
         private fun ms(nanos: Long) = nanos / 1_000_000
         private fun count(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"

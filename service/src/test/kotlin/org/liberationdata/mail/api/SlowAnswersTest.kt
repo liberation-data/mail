@@ -94,7 +94,8 @@ class SlowAnswersTest {
         fun files(s: MailStore): String {
             log.clear()
             s.readTimes.answer({ "files" }) { s.filesBySpan(listOf(acct), null, null, 10).toList() }
-            return log.single()
+            // The server's own start reads beside it.
+            return log.single { it.startsWith("Slow answer") }
         }
         store.keepTimeSpans()
         val spans = files(store)
@@ -106,12 +107,26 @@ class SlowAnswersTest {
     }
 
     @Test
+    fun `a read of every row says so, and one that counts what an index found doesn't`() {
+        fun by(read: () -> Unit): String {
+            log.clear()
+            store.readTimes.answer({ "it" }, read)
+            return log.single { it.startsWith("Slow answer") }.substringAfter(", by ").substringBeforeLast(')')
+        }
+        // SQLite scans the count's own subquery (`SCAN p4`), not the messages.
+        assertEquals("MessageaccountfromEmail", by { store.sentBefore(acct, "ada@example.org", 9000) })
+        assertEquals("Threadid", by { store.thread(Ids.thread(acct, "t1")) })
+        // Every thread, by way of an index: no lookup in it.
+        assertEquals("every row of Threadid", by { store.rowsForTest("MATCH (t:Thread) RETURN {id: t.id}") })
+        assertEquals("every row", by { store.rowsForTest("MATCH (n) RETURN {n: count(n)}") })
+    }
+
+    @Test
     fun `the background's slow read is said once a run, and nothing is said of what isn't slow`() {
         fun said() = log.filter { it.startsWith("Slow read in the background: accounts ") }
-        assertEquals(1, said().size, "opening the store reads the accounts: $log")
-        assertTrue(Regex("""Slow read in the background: accounts \d+ ms \(\d+ rows?, by \w+\)""").matches(said().single()), "$log")
         repeat(3) { store.accounts() }
         assertEquals(1, said().size, "$log")
+        assertTrue(Regex("""Slow read in the background: accounts \d+ ms \(\d+ rows?, by every row of Accountid\)""").matches(said().single()), "$log")
         store(slow = 3_600_000_000_000, "other.db").use { other ->
             log.clear()
             other.accounts()
