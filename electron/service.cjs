@@ -281,7 +281,8 @@ function mailCommand(args) {
  *   { reuse: { pid, url, status } }   a serve that answers (status: its ready check's answer, or an older serve's
  *                                     status): the app shows its mail, and leaves it running at quit
  *   { busy: { pid, command } }        another Mail command (a sync in a terminal) is writing it: the app's own service
- *                                     starts with --no-sync, the API alone, so only one of them syncs
+ *                                     starts with --no-sync, the API alone, so only one of them syncs; beside a serve
+ *                                     that doesn't answer it is refused the store if that one stays (STORE_IN_USE)
  *   {}                                nobody: the app starts its own
  *
  * A process holding the file that is not the Mail service (a sqlite3 shell, Drivine Studio) is left out: it may read.

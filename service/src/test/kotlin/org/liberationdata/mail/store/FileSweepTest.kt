@@ -168,6 +168,18 @@ class FileSweepTest {
         }
     }
 
+    /** Nor the lock that keeps a second service off the store (#642), under its own name or another: a close would let one in. */
+    @Test
+    fun `the look for another database leaves the service its lock on the store`() {
+        StoreLock.take(dir.resolve("mail.db"), ::println).use {
+            val lock = dir.resolve("mail.db.lock")
+            assertEquals("held", lockFromAnotherProcess(lock), "the service holds its lock")
+            Files.createLink(dir.resolve("also.lock"), lock)
+            assertEquals(0, FileSweep(store, files).run())
+            assertEquals("held", lockFromAnotherProcess(lock), "the service lost its lock on the store")
+        }
+    }
+
     private fun lockFromAnotherProcess(file: Path): String {
         val source = dir.resolve("TryLock.java")
         Files.writeString(source, """

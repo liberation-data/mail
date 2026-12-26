@@ -13,6 +13,8 @@ import java.time.Duration
  * process ends, however it ends: the system lets go of it then. The file stays, and says nothing by being there.
  *
  * Never on the database's own files: SQLite's locks are on those, and closing any descriptor of theirs drops them (#297).
+ * This lock goes the same way on Linux and macOS: nothing else in the service may open its file ([FileSweep] leaves it shut),
+ * and a process that has it doesn't [take] it again.
  */
 class StoreLock private constructor(private val channel: FileChannel) : AutoCloseable {
     override fun close() = channel.close()

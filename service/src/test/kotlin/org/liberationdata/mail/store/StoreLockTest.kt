@@ -81,8 +81,9 @@ class StoreLockTest {
     fun `a second service says Mail is already running, ends with its own code, and never opens the store`() {
         holder()
         val second = java("org.liberationdata.mail.MainKt", "serve", "--port", "0", "--no-sync")
+        // Its end first: one let in would never end, nor would its output.
+        assertTrue(second.waitFor(60, TimeUnit.SECONDS), "the second service still runs")
         val output = second.inputReader().readText()
-        assertTrue(second.waitFor(60, TimeUnit.SECONDS))
         assertEquals(75, second.exitValue(), output)
         assertTrue("Another Mail service is already running on this mail." in output, output)
         assertFalse("Exception" in output, output)

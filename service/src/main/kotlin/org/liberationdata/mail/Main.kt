@@ -73,12 +73,13 @@ import kotlin.system.exitProcess
  *   mail-service serve [--port 5198]      the API on 127.0.0.1, syncing at start and every --every seconds (120),
  *                                         fetching bodies and files in the background
  *                      [--no-sync]        the API alone, over what is stored
+ *                                         One at a time on a store (store/StoreLock.kt): a second waits 10 s, then exits with 75
  *   mail-service status                   counts in the store
  *   mail-service models [--try]           whether Fornax4j runs on this computer, and each role's model; --try asks
  *                                         the chat and embedding models one small thing each
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
- * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
+ * bodies and files are beside it (bodies/, files/), and the search index (search.db) and serve's lock (mail.db.lock). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
