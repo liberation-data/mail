@@ -35,6 +35,7 @@ import org.liberationdata.mail.invites.ProviderCalendar
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.ofThisMessage
 import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
@@ -1268,11 +1269,14 @@ class ApiServer(
         // With no date before it, all of it is changed.
         if (split == null) return sendAsked(asked.copy(change = version.copy(date = null, after = false)), send = send)
         var ended: Pair<Int, Map<String, Any?>>? = null
-        sendAsked(split.endingAsked, split.ending) { status, body -> ended = status to body }
+        val missed = Missed()
+        sendAsked(split.endingAsked, split.ending, missed) { status, body -> ended = status to body }
         val (first, why) = ended!!
         // It may have gone all the same, only those an earlier change took off not told: the new invitation goes too, and that is said after.
         if (first != 200 && store.organisedEvent(version.event)?.sendId != split.ending.event.sendId) return send(first, why)
-        sendAsked(split.goesOnAsked, split.goesOn) { status, body ->
+        // Those of the first half not told are named with the second's, or beside why that didn't go.
+        sendAsked(split.goesOnAsked, split.goesOn, missed) { status, said ->
+            val body = missed.beside(said)
             // Kept, it has gone, by this try or an earlier one: what is wrong then is with its change, or with telling those that took off.
             if (status == 200 || store.organisedEvent(split.goesOn.event.id) != null) {
                 runCatching { invites.organised.link(split) }.onFailure { log("An invitation's two halves couldn't be linked (${it.javaClass.simpleName})") }
@@ -1284,14 +1288,45 @@ class ApiServer(
         }
     }
 
+    /** What a change that went still owes: the [mails] to some of its guests that couldn't go after it (#241, #619); of both halves of a split. */
+    private class Missed {
+        val mails = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
+        /** One was looked for in Sent, and not found ([SendUncertainException.looked]). */
+        var looked = false
+        /** One wasn't tried, as nothing goes just now ([ofThisMessage]), or its answer was lost: it may have gone, and Send again must look for it first. */
+        var unsettled = false
+
+        /** Whom Mail couldn't tell, and of what. */
+        private fun what(): String {
+            fun names(those: List<org.liberationdata.mail.invites.Organised.Owed>) = those.flatMap { it.guests }.map { it.name ?: it.email }.distinct().joinToString(", ")
+            val (dates, off) = mails.partition { it.mail != null }
+            return listOfNotNull(
+                off.takeIf { it.isNotEmpty() }?.let { "tell those you took off the invitation (${names(it)})" },
+                dates.takeIf { it.isNotEmpty() }?.let { "write to ${names(it)} about their date" },
+            ).joinToString(" or ")
+        }
+
+        /** Names everyone not told. `looked` only when none is [unsettled]: Send again is the word to send all of them, also a second time. */
+        fun answer(): Map<String, Any?> =
+            mapOf("error" to "The change was sent, but Mail couldn't ${what()}. Send again ${if (mails.none { it.mail != null }) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
+                if (looked && !unsettled) mapOf("looked" to true) else emptyMap()
+
+        /** [body], why a split's second mail didn't go, naming too those of its first half not told; `looked` only as in [answer], since Send again is for them as well. */
+        fun beside(body: Map<String, Any?>): Map<String, Any?> {
+            if (mails.isEmpty() || body == answer()) return body
+            val error = (body["error"] as? String).orEmpty().let { if (unsettled) it.removeSuffix(SENT_ANYWAY) else it }
+            return (if (unsettled) body - "looked" else body) + ("error" to "$error Mail also couldn't ${what()}.")
+        }
+    }
+
     /** Who isn't a guest of an invitation from [account]: as the page has it, so not someone else they may send as, who is one (#275). */
     private fun ownAddresses(account: String): Set<String> = accounts?.let { a -> (a.aliasesOf(account) + Ids.emailOf(account)).map(Invites::normal).toSet() } ?: invites.own(account)
 
     /**
      * Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one, [planned]
-     * when that is done already ([sendSplit]). [send]: given the answer, once, last.
+     * when that is done already ([sendSplit]). [missed]: gets the mails of a change that couldn't go. [send]: given the answer, once, last.
      */
-    private fun sendAsked(asked: SendRequest, planned: org.liberationdata.mail.invites.Organised.Plan? = null, send: (Int, Map<String, Any?>) -> Unit) {
+    private fun sendAsked(asked: SendRequest, planned: org.liberationdata.mail.invites.Organised.Plan? = null, missed: Missed = Missed(), send: (Int, Map<String, Any?>) -> Unit) {
         // Nothing goes now; but an earlier try of it may have, or did, and then it isn't said not to have (#516).
         fun refused(from: String?, why: String?, status: Int = 400) = notSent(asked, from, why).let { send(status, it) }
         // From the account that sent the invitation, whatever the page says.
@@ -1376,18 +1411,31 @@ class ApiServer(
                 val kept = runCatching { invites.organised.keep(plan) }
                     .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(plan.event)
                 // Those a change took off it, and guests of single dates (#619): told once the others have it. Not told, they are kept, and Send again tells them.
+                // One that can't go keeps none of the others from it (#628).
+                val waiting = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
+                var nothingGoes = false
                 for (owed in invites.organised.owed(kept, asked)) {
+                    // One that follows another is never tried before that has gone, so it surely hasn't.
+                    val follows = waiting.any { invites.organised.follows(owed, it) }
+                    if (nothingGoes || follows) {
+                        waiting += owed
+                        if (!follows) missed.unsettled = true
+                        continue
+                    }
                     try {
                         outbox.deliver(account, owed.send)
                     } catch (e: Exception) {
                         // The keyring locked by now too: held as not sent yet, it would say the change hadn't gone.
-                        log("A change of an invitation went; those taken off it couldn't be told (${e.javaClass.simpleName})")
-                        val what = owed.mail?.let { d -> "write to ${d.guests.joinToString(", ") { it.name ?: it.email }} about their date" } ?: "tell those you took off the invitation"
-                        return send(502, mapOf("error" to "The change was sent, but Mail couldn't $what. Send again ${if (owed.mail == null) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
-                            if (e is SendUncertainException && e.looked) mapOf("looked" to true) else emptyMap())
+                        log("A change of an invitation went; a mail to some of its guests couldn't (${e.javaClass.simpleName})")
+                        waiting += owed
+                        if (!ofThisMessage(e)) nothingGoes = true
+                        if (e is SendUncertainException) if (e.looked) missed.looked = true else missed.unsettled = true
+                        continue
                     }
                     runCatching { invites.organised.told(kept, owed) }
                 }
+                missed.mails += waiting
+                if (missed.mails.isNotEmpty()) return send(502, missed.answer())
                 return send(200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
@@ -1422,7 +1470,7 @@ class ApiServer(
             // Looked for, its words can name who it goes to (an address the server turned down): not logged.
             log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
             // Not found: nothing more will tell, so the person decides. Send again is then that decision.
-            if (e.looked) return send(502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
+            if (e.looked) return send(502, mapOf("error" to "${e.message}.$SENT_ANYWAY", "uncertain" to true, "looked" to true))
             send(502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
@@ -1846,6 +1894,10 @@ class ApiServer(
         /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
         private const val THUMB = -1
         private const val BUSY_DRAWING = "Mail is busy drawing other files. Try again in a moment."
+
+        /** What Send again does about a message looked for and not found ([SendUncertainException.looked]). */
+        private const val SENT_ANYWAY = " Send again in the Outbox sends it now, a second time if it did."
+
         /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */

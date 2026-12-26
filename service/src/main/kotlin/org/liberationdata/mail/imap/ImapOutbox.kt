@@ -257,7 +257,7 @@ class ImapOutbox(
                 val code = codes.first()
                 throw if (code == 552 && mail.hasFiles) SendRefusedException("$service turned the message down as too big (SMTP 552), so nothing was sent. Remove a file, or send it another way.")
                 else if (bad.isNotEmpty()) SendRefusedException("$service wouldn't send to ${bad.joinToString(", ")}. Check the address; nothing was sent.")
-                else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.")
+                else NotSentException("$service turned the message down (SMTP $code), so nothing was sent. Try again later, or send it from $service itself.", turnedDown = true)
             } catch (e: MessagingException) {
                 stoppedShort(mail)
                 // The connection went while the message was being handed over: it may have gone.
