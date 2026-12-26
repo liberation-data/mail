@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { StrictMode, useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -136,6 +137,20 @@ describe('a tile with no thumbnail yet', () => {
     into(1)
     rerender(<><Grid of={[1]} /><div id="again"><FileThumb file={photo(1)} className="again" /></div><Comes /></>)
     expect(document.querySelector('#again img')?.className).toBe('again photo')
+  })
+
+  it('says so in the middle of its place, in a message’s files too', () => {
+    const style = document.head.appendChild(document.createElement('style'))
+    style.textContent = readFileSync('src/mail.css', 'utf8')
+    try {
+      for (const className of ['tile-picture', 'row-thumb', 'file-picture']) {
+        const { container, unmount } = render(<FileThumb file={photo(1)} className={className} />)
+        expect(getComputedStyle(container.firstElementChild!).display, className).toBe('grid')
+        unmount()
+      }
+    } finally {
+      style.remove()
+    }
   })
 
   it('is only one the service makes: a thumbnail kept, or a file to send, loads as ever', () => {

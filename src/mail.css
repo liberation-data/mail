@@ -1281,7 +1281,7 @@ img.photo {
 }
 
 /* One still to come: its place, saying so, and the picture itself out of sight until it is whole. */
-.photo-coming {
+span.photo-coming {
   position: relative;
   display: grid;
   place-content: center;
