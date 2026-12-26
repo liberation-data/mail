@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -140,6 +140,40 @@ describe('appHandler', () => {
     expect(asked('not JSON')).toBe(60000)
     expect(patience('/api/outgoing')).toBe(5 * 60000)
     expect(patience('/api/threads')).toBe(60000)
+  })
+
+  it('lets through every write the page makes (#656)', async () => {
+    // Each place in src/ that writes, as its method and path; where the path isn't said there, it is given here.
+    const elsewhere = {
+      'drafts.ts': '/api/drafts/x',
+      'sendFiles.ts': '/api/outgoing',
+      // postJson itself: each call of it is found by its own path.
+      'source.ts': null,
+    }
+    const src = new URL('../src/', import.meta.url)
+    const writes = []
+    for (const file of readdirSync(src).filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
+      for (const line of readFileSync(new URL(file, src), 'utf8').split('\n')) {
+        const call = /\bwrite\(fetcher, '(\w+)', (accountPath\(id\)|'[^']+'|`[^`]+`)/.exec(line) ?? (/\bpostJson\(fetcher, ('[^']+')/.exec(line) && ['', 'POST', /'[^']+'/.exec(line)[0]])
+        const method = call?.[1] ?? /method: '(POST|PUT|DELETE)'/.exec(line)?.[1]
+        // The type of a function that writes, not a write.
+        if (!method || line.includes("'POST' | 'PUT'")) continue
+        const said = call?.[2] ?? /\(('\/api\/[^']+')/.exec(line)?.[1]
+        if (!said) expect(Object.keys(elsewhere), `${file} writes to a path to be named here: ${line.trim()}`).toContain(file)
+        const path = said ? said.replace(/['`]/g, '').replace(/\$\{accountPath\(id\)\}|accountPath\(id\)/, '/api/accounts/x').replace(/\$\{[^}]*\}/g, 'x') : elsewhere[file]
+        if (path) writes.push([method, path])
+      }
+    }
+    expect(writes).toContainEqual(['POST', '/api/conversations/split'])
+    expect(writes).toContainEqual(['POST', '/api/conversations/rejoin'])
+    expect(writes).toContainEqual(['DELETE', '/api/accounts/x'])
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher: async () => new Response('{}') })
+    const refused = []
+    for (const [method, path] of writes) {
+      const { status } = await handle(new Request(`${ORIGIN}${path}`, { method, body: '{}' }))
+      if (status !== 200) refused.push(`${method} ${path}`)
+    }
+    expect(refused).toEqual([])
   })
 
   it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {
