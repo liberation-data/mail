@@ -201,6 +201,18 @@ describe('what a release carries', () => {
     expect(pkg.build.deb.depends ?? pkg.build.rpm.depends).toBeUndefined()
   })
 
+  it('makes an AppImage that needs no FUSE 2, with our own launcher, and tries it before anything is uploaded (#639)', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Start the AppImage, with and without what its sandbox needs')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    expect(check.run).toContain('electron/build/linux/check-appimage.sh')
+    expect(pkg.build.toolsets.appimage).toBe('1.0.3')
+    expect(pkg.build.linux.extraFiles).toEqual([{ from: 'electron/build/linux/AppRun', to: 'AppRun' }])
+    // The packages' own launchers are electron-builder's.
+    for (const fpm of [pkg.build.deb.fpm, pkg.build.rpm.fpm]) expect(fpm[fpm.indexOf('--exclude') + 1]).toBe('opt/Liberation Mail/AppRun')
+  })
+
   it('hands a full release’s x86_64 packages to the package repository, when turned on', () => {
     const handing = load(readFileSync(new URL('../.github/workflows/packages.yml', import.meta.url), 'utf8'))
     // js-yaml reads the key `on` as true.
