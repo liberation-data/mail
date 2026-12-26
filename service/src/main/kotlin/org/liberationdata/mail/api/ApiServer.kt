@@ -112,7 +112,8 @@ import java.util.concurrent.TimeUnit
  *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
  *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
- *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
+ *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet).
+ *                                       ?make=1: a picture's is made now, its file downloaded first if need be (#658)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
  *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first:

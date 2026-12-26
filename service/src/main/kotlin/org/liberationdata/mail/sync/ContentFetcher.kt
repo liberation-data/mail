@@ -719,8 +719,8 @@ class ContentFetcher(
     /**
      * What a tile shows of a picture with no thumbnail yet (#658): made now, the file downloaded first if it isn't here. One
      * at a time for the account and paced as the background's, so whoever opens something waits behind one file at most, and
-     * the server isn't asked for a grid of them at once. A file Mail draws no thumbnail of (one only the window can read) is
-     * itself. Null when the provider no longer has it or it can't be drawn; an [IOException] as [fileNow]'s.
+     * the server isn't asked for a grid of them at once. A file Mail can draw no thumbnail of (one only the window can read) is
+     * itself. Null when the provider no longer has it, or drawing is too busy for now; an [IOException] as [fileNow]'s.
      */
     fun thumbNow(attachmentId: String): ForTile? = tiles.withLock {
         val was = store.attachment(attachmentId) ?: return null
@@ -732,8 +732,8 @@ class ContentFetcher(
         if (now.thumbPath?.let(files::file) == null && now.noThumb == null) thumbs.make(now, path)
         val made = store.attachment(attachmentId) ?: return null
         made.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
-        // Drawable and not drawn: damaged, or as large as a picture is let be. The window is no better placed to try.
-        if (Thumbnailer.drawable(made.mimeType, made.name)) null else ForTile(path, thumbnail = false)
+        // Not drawn, and won't be: the window may still read it (and shows its kind if not). It is here by now. Not said: ask again.
+        if (made.noThumb == null) null else ForTile(path, thumbnail = false)
     }
 
     /**

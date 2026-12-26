@@ -1298,6 +1298,11 @@ img.photo {
   opacity: 0;
 }
 
+/* Too small for the word: its label still says it. */
+.attached-thumb.photo-coming > span {
+  display: none;
+}
+
 /* A PDF's first page as its thumbnail: the top of the page, where its title is. */
 img.photo.page {
   object-position: top;

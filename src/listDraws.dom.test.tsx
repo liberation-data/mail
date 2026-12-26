@@ -184,6 +184,21 @@ describe('the list draws', () => {
     }
   })
 
+  it('a picture that can’t be had shows as its name (#658)', () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    try {
+      const photo: Attachment = { id: 'gone', name: 'beach.jpg', kind: 'photo', size: '2 MB', url: '/api/attachments/gone/content', local: false, tags: [] }
+      render(list([thread('a', {}, { attachments: [photo] })], { extra: t => t.messages.flatMap(m => m.attachments ?? []) }))
+      const files = option('a').querySelector('.row-files')!
+      expect(files.querySelector('[role=img]')!.getAttribute('aria-label')).toBe('beach.jpg, loading')
+      fireEvent.error(files.querySelector('img')!)
+      expect(files.querySelector('.row-file')!.textContent).toBe('beach.jpg')
+      expect(files.querySelector('img')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('files, a badge and a passage are drawn again as they change, and not for being made anew', () => {
     const Words = ({ text }: { text: string }) => <i>{text}</i>
     const file: Attachment = { id: 'f', name: 'plan.pdf', kind: 'pdf', size: '1 KB', tags: [] }

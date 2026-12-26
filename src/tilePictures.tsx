@@ -54,7 +54,8 @@ export function TilePicture({ src, className, alt, onError }: { readonly src: st
   const place = useRef<HTMLSpanElement>(null)
   const done = useRef<() => void>(undefined)
   useEffect(() => {
-    if (here.has(src)) return
+    // Another tile's of the same picture may have come since this one was drawn.
+    if (here.has(src)) return setState('here')
     const ask = () => {
       done.current ??= turns.take(() => setState('asked'))
     }

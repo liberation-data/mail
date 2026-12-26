@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { StrictMode, useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment } from './data'
 import { createTurns, forgetTilePictures, isMadeNow, TILES_AT_ONCE } from './tilePictures'
@@ -100,6 +101,31 @@ describe('a tile with no thumbnail yet', () => {
     into(5)
     into(6)
     expect(asked()).toEqual([3, 4, 5, 6].map(made))
+  })
+
+  it('drawn twice over, as in StrictMode, takes one turn, and with nothing to tell what is in view is asked for at once', () => {
+    render(<StrictMode><Grid of={[1, 2, 3, 4, 5]} /></StrictMode>)
+    for (const n of [1, 2, 3, 4, 5]) into(n)
+    expect(asked()).toEqual([1, 2, 3].map(made))
+    fireEvent.load(tile(1).querySelector('img')!)
+    expect(asked()).toEqual([1, 2, 3, 4].map(made))
+    cleanup()
+    vi.stubGlobal('IntersectionObserver', undefined)
+    render(<Grid of={[6, 7, 8, 9]} />)
+    expect(asked()).toEqual([6, 7, 8].map(made))
+    fireEvent.error(tile(6).querySelector('img')!)
+    expect(asked()).toEqual([7, 8, 9].map(made))
+  })
+
+  it('whose picture came in another tile just as it was drawn shows it', () => {
+    const Comes = () => {
+      useLayoutEffect(() => void fireEvent.load(tile(1).querySelector('img')!), [])
+      return null
+    }
+    const { rerender } = render(<Grid of={[1]} />)
+    into(1)
+    rerender(<><Grid of={[1]} /><div id="again"><FileThumb file={photo(1)} className="again" /></div><Comes /></>)
+    expect(document.querySelector('#again img')?.className).toBe('again photo')
   })
 
   it('is only one the service makes: a thumbnail kept, or a file to send, loads as ever', () => {

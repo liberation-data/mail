@@ -47,6 +47,8 @@ class TilePicturesTest {
     private val source = object : ContentSource {
         val bytes = ConcurrentHashMap<String, ByteArray>()
         val asked = ConcurrentHashMap<String, Boolean>()
+        /** Whether anyone waits for a file now, as asked while it is downloaded. */
+        val waitedFor = ConcurrentHashMap<String, () -> Boolean>()
         val now = AtomicInteger()
         val most = AtomicInteger()
         @Volatile var gate: CountDownLatch? = null
@@ -55,6 +57,7 @@ class TilePicturesTest {
         override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
             if (down) throw IOException("made up: down")
             val open = urgent()
+            waitedFor[a.id] = urgent
             asked[a.id] = open
             if (!open) most.accumulateAndGet(now.incrementAndGet(), ::maxOf)
             try {
@@ -130,6 +133,36 @@ class TilePicturesTest {
     }
 
     @Test
+    fun `one opened while a tile downloads it is waited for from then on, and downloaded once`() {
+        source.gate = CountDownLatch(1)
+        val tile = ask(1)
+        val until = System.nanoTime() + 10_000_000_000
+        while (source.waitedFor[id(1)] == null && System.nanoTime() < until) Thread.sleep(5)
+        assertEquals(false, source.waitedFor[id(1)]!!())
+        val opened = CompletableFuture.supplyAsync { content.fileNow(id(1)) }
+        while (!source.waitedFor[id(1)]!!() && System.nanoTime() < until) Thread.sleep(5)
+        assertTrue(source.waitedFor[id(1)]!!(), "the tile's download goes ahead now")
+        source.gate!!.countDown()
+        assertNotNull(opened.get(20, TimeUnit.SECONDS))
+        assertEquals(200, tile.get(20, TimeUnit.SECONDS).statusCode())
+        assertEquals(mapOf(id(1) to false), source.asked.toMap())
+    }
+
+    @Test
+    fun `a thumbnail gone from the disk is made again, from the file kept or one downloaded again`() {
+        assertEquals(200, ask(1).get().statusCode())
+        source.asked.clear()
+        val thumb = files.file(store.attachment(id(1))!!.thumbPath!!)!!
+        Files.delete(thumb)
+        assertEquals(200, ask(1).get().statusCode())
+        assertTrue(source.asked.isEmpty(), "its file is here")
+        Files.delete(files.file(store.attachment(id(1))!!.thumbPath!!)!!)
+        Files.delete(files.file(store.attachment(id(1))!!.localPath!!)!!)
+        assertEquals(200, ask(1).get().statusCode())
+        assertEquals(setOf(id(1)), source.asked.keys.toSet())
+    }
+
+    @Test
     fun `a picture Mail draws no thumbnail of is given itself, and safely`() {
         val got = ask(5).get()
         assertEquals(200, got.statusCode())
@@ -147,7 +180,8 @@ class TilePicturesTest {
         assertEquals(404, ask(1).get().statusCode())
         assertTrue(source.asked.isEmpty(), "gone is not asked for again")
         source.bytes[id(2)] = byteArrayOf(1, 2, 3)
-        assertEquals(404, ask(2).get().statusCode())
+        // Mail can't draw it: the window may, or shows its kind.
+        assertEquals(listOf<Byte>(1, 2, 3), ask(2).get().body().toList())
         assertEquals(404, ask(6).get().statusCode())
         assertFalse(source.asked.containsKey(id(6)))
         source.down = true

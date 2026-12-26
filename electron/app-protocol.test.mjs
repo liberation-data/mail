@@ -158,6 +158,8 @@ describe('appHandler', () => {
     expect(asked('{}')).toBe(60000)
     expect(asked('not JSON')).toBe(60000)
     expect(patience('/api/outgoing')).toBe(5 * 60000)
+    // A tile's picture waits for the downloads of those before it (#658).
+    expect(patience('/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
     expect(patience('/api/threads')).toBe(60000)
   })
 
