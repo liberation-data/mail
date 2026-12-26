@@ -1,0 +1,44 @@
+// Whether Mail's scroll bars float over the content (#205), asked of a stand-in for gsettings in a folder of its own,
+// the only one on PATH: never of this computer's desktop.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { overlayScrollbars } from './overlay-scrollbars.cjs'
+
+describe.skipIf(process.platform === 'win32')('scroll bars over the content', { timeout: 60_000 }, () => {
+  let dir
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'mail-overlay-'))))
+  afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+  const tool = then => writeFileSync(join(dir, 'gsettings'), `#!/bin/sh\necho "$@" > '${dir}/asked'\n${then}\n`, { mode: 0o755 })
+  const asked = () => readFileSync(join(dir, 'asked'), 'utf8').trim()
+  /** The limit is far past the app's own, so a busy machine's slow start isn't taken for no answer. */
+  const ask = (platform = 'linux', limit = 10_000) => overlayScrollbars({ platform, env: { PATH: dir }, limit })
+
+  it('on Linux by default, and while GNOME asks for them', () => {
+    tool('echo true')
+    expect(ask()).toBe(true)
+    expect(asked()).toBe('get org.gnome.desktop.interface overlay-scrolling')
+  })
+
+  it('not when GNOME says its scroll bars always show', () => {
+    tool('echo false')
+    expect(ask()).toBe(false)
+  })
+
+  it('on when there is no gsettings, no such key, or no answer in time', () => {
+    expect(ask()).toBe(true)
+    tool('echo "No such key" >&2; exit 1')
+    expect(ask()).toBe(true)
+    // One process, as gsettings is, so the limit's kill ends the answer.
+    tool('exec sleep 5')
+    expect(ask('linux', 200)).toBe(true)
+  })
+
+  it('never on a Mac or Windows, which have their own', () => {
+    tool('echo true')
+    expect(ask('darwin')).toBe(false)
+    expect(ask('win32')).toBe(false)
+  })
+})
