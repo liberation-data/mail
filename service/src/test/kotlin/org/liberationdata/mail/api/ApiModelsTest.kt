@@ -27,19 +27,21 @@ class ApiModelsTest {
     private val store = MailStore(dir.resolve("mail.db"))
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
-    private val checks = mutableListOf<Boolean>()
+    /** Each status asked: whether to look again, and whether a server may be started. */
+    private val checks = mutableListOf<Pair<Boolean, Boolean>>()
 
     private val models = object : Models {
         override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
         override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
-        override fun status(check: Boolean): ModelsStatus {
-            checks += check
+        override fun status(check: Boolean, start: Boolean): ModelsStatus {
+            checks += check to start
             return ModelsStatus(
                 if (check) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING,
                 if (check) "0.4.5" else null,
                 listOf(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = false),
                     RoleStatus("embed", "qwen3-embedding-0.6b", null, available = if (check) false else null, loaded = false)),
                 checked = 1234,
+                startedByMail = start,
             )
         }
     }
@@ -61,7 +63,7 @@ class ApiModelsTest {
     }
 
     @Test
-    fun `gives the status as found last, or found again with check=1, before any account is signed in`() {
+    fun `gives the status as found last, or found again (and Fornax4j started if installed) with check=1, before any account is signed in`() {
         val port = serve(models)
         val last = get(port, "/api/models")
         assertEquals(200, last.statusCode())
@@ -75,9 +77,11 @@ class ApiModelsTest {
         assertEquals("running", checked.path("state").asText())
         assertEquals("0.4.5", checked.path("version").asText())
         assertEquals(false, checked.path("roles")[1].path("available").asBoolean())
-        assertEquals(listOf(false, true), checks)
+        // Check again looks again, and may start Fornax4j with the launcher its install names.
+        assertEquals(listOf(false to false, true to true), checks)
+        assertEquals(true, checked.path("startedByMail").asBoolean())
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail"), checked.fieldNames().asSequence().toSet())
     }
 
     @Test

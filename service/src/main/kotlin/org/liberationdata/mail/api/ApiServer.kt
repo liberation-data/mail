@@ -517,7 +517,9 @@ class ApiServer(
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
-            return send(ex, 200, models.status(check = q["check"] == "1"))
+            // Check again (?check=1): looked for now, and started when none runs and Fornax4j's install names a launcher.
+            val again = q["check"] == "1"
+            return send(ex, 200, models.status(check = again, start = again))
         }
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))

@@ -36,6 +36,8 @@ export interface ModelsStatus {
   readonly version: string | null
   readonly roles: readonly RoleStatus[]
   readonly checked: number
+  /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
+  readonly startedByMail?: boolean
 }
 
 /** What each role does, in Settings' words, in the order shown. */
@@ -60,7 +62,7 @@ export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch)
 
 /**
  * The status while shown, asked again every [everyMs] (the service looks for Fornax4j every 30 s), and a check that
- * looks again now. `loaded` is false until the first answer.
+ * looks again now, and starts Fornax4j when it is installed and not running. `loaded` is false until the first answer.
  */
 export function useModelsStatus(
   fetcher: typeof fetch = fetch,

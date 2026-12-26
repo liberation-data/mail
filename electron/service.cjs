@@ -21,7 +21,8 @@ const DEFAULT_PORT = 5198;
 /** What the service exits with when another one has the store (Main.kt, #642). */
 const STORE_IN_USE = 75;
 /** The oldest Java the service runs on (service/build.gradle.kts jvmTarget), and what to do without it. */
-const MIN_JAVA = 21;
+// fornax-api, the service's client of Fornax4j, is built for Java 22.
+const MIN_JAVA = 22;
 const NEEDS_JAVA = `Mail needs Java ${MIN_JAVA} or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.`;
 
 /** The home folder of this user's account, as the system has it, whatever HOME says: what Java takes by itself. Null where the account has none. */
@@ -506,8 +507,8 @@ function jvmOptions({ env = process.env, version = null, platform = process.plat
  * home is the app's own home folder: where it isn't the account's ([account], sameHome), which Java takes whatever HOME says, the service
  * is told it, so both look for the mail in one place (#642). Only then: Java on Windows reads its command line in the
  * system's code page, which may not have every letter of a home folder's name. MAIL_JAVA_OPTS, after it, can set another.
- * With it goes the account's own, where Fornax4j, a Java program too, says where its server is (ServerDiscovery.kt), and
- * GNOME keeps its contacts' photos (GnomeContacts.kt). A person's own OAuth client may be there too (oauthClientFiles).
+ * With it goes the account's own, where GNOME keeps its contacts' photos (GnomeContacts.kt). (Fornax4j's client, fornax-api,
+ * asks the OS for the account's home itself.) A person's own OAuth client may be there too (oauthClientFiles).
  *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
