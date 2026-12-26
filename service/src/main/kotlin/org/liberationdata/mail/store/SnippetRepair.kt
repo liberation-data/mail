@@ -45,8 +45,8 @@ class SnippetRepair(
         for (some in store.snippetIdsWithBracket().chunked(batch)) {
             if (written >= maxBatches) break
             val page = store.messages(some)
-            // Markup, or an entity left as a code (#644).
-            val marked = page.filter { m -> m.snippet?.let { Snippets.hasMarkup(it) || Snippets.unescape(it) != it } == true }
+            // Markup, or padding left as a code (#644).
+            val marked = page.filter { m -> m.snippet?.let { Snippets.hasMarkup(it) || Snippets.hasPaddingCode(it) } == true }
             val bodies = store.bodies(marked.map { it.id })
             val fixed = marked.associate { m -> m.id to snippetOf(m.snippet!!, bodies[m.id]) }.filter { (id, s) -> s != marked.first { it.id == id }.snippet }
             if (fixed.isEmpty()) continue

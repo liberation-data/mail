@@ -25,9 +25,10 @@ import java.util.IdentityHashMap
  * `hidden`) except a preheader: hidden words before the first visible ones, which senders write as the preview and
  * Gmail and Apple Mail show. Entities are decoded, and the invisible characters mail pads preheaders with are dropped.
  *
- * Every snippet's entities are decoded once more as it is made into one line ([line]): senders write a preview's padding
- * as codes (`&zwnj;`, `&#8199;`) in a text/plain part, or escaped once too often in their HTML, and Gmail's snippet
- * escapes those again; shown as codes they are noise, never words (#644). The reader shows the message as it is.
+ * Codes for padding left in a snippet's text are decoded as it is made into one line ([line]), so the padding goes:
+ * senders write a preview's padding as codes (`&zwnj;`, `&#8199;`) in a text/plain part, or escaped once too often in
+ * their HTML (`&amp;zwnj;`); shown as codes they are noise, never words (#644). Any other code in the text (`&amp;`,
+ * `&lt;div&gt;` in a developer's mail) is what was written, and stays. The reader shows the message as it is.
  */
 object Snippets {
 
@@ -111,13 +112,21 @@ object Snippets {
     private fun identitySet(): MutableSet<Element> = Collections.newSetFromMap(IdentityHashMap())
 
     private fun line(s: String): String? {
-        // Twice: `&amp;zwnj;` is a padding joiner escaped once more.
-        val one = unescape(unescape(s)).replace(invisible, "").replace(space, " ").trim()
+        val one = s.replace(paddingCode) { paddingOf(it) ?: it.value }.replace(invisible, "").replace(space, " ").trim()
         var cut = one.take(LENGTH)
         // Not half a surrogate pair at the end.
         if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
         return cut.trimEnd().ifEmpty { null }
     }
+
+    /** A code in text, escaped once more (`&amp;zwnj;`) or not: decoded only when it stands for padding ([paddingOf]). */
+    private val paddingCode = Regex("&(?:amp;)?(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});")
+    private val padding = Regex("[\\s\u00A0\u00AD\u034F\u200B-\u200D\u2060\u2007\u202F\uFEFF]+")
+
+    private fun paddingOf(m: MatchResult): String? = unescape("&${m.groupValues[1]};").takeIf { padding.matches(it) }
+
+    /** Whether [s] (a stored snippet) holds a code for padding, which [line] now decodes (#644): see [org.liberationdata.mail.store.SnippetRepair]. */
+    fun hasPaddingCode(s: String): Boolean = '&' in s && paddingCode.findAll(s).any { paddingOf(it) != null }
 
     private val entity = Regex("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});")
 
@@ -126,7 +135,7 @@ object Snippets {
         val e = m.groupValues[1]
         if (e.startsWith("#")) {
             val code = if (e[1] == 'x' || e[1] == 'X') e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
-            code?.takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) } ?: m.value
+            code?.takeIf { Character.isValidCodePoint(it) && it != 0 && it !in 0xD800..0xDFFF }?.let { String(Character.toChars(it)) } ?: m.value
         } else {
             Entities.getByName(e).ifEmpty { m.value }
         }

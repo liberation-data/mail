@@ -97,10 +97,12 @@ class SnippetRepairTest {
     fun `snippets with a preview's padding left as codes are made again, and ones with an ampersand and a semicolon but no code are left (#644)`() {
         stored("m1", "20% off &zwnj; &#8199;&zwnj; Shop now", 1000)
         stored("m2", "Tom & Jerry; R&D; today", 2000)
+        stored("m3", "Write &amp; or &lt;b&gt; &mdash; as text", 3000)
         assertEquals(1, SnippetRepair(store, files, index, logs::add).run())
-        val snippets = store.messages(listOf(mid("m1"), mid("m2"))).associate { it.providerId to it.snippet }
+        val snippets = store.messages(listOf(mid("m1"), mid("m2"), mid("m3"))).associate { it.providerId to it.snippet }
         assertEquals("20% off Shop now", snippets["m1"])
         assertEquals("Tom & Jerry; R&D; today", snippets["m2"])
+        assertEquals("Write &amp; or &lt;b&gt; &mdash; as text", snippets["m3"])
         assertEquals("20% off Shop now", store.thread(tid("tm1"))!!.latestSnippet)
     }
 

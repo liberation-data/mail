@@ -126,6 +126,8 @@ class SnippetsTest {
         // Any of HTML's named ones, a hex code in capitals; not a number past Unicode, nor NUL, nor a word with & and ;.
         assertEquals("\u200C \u2007 \u2014 \u00E9", Snippets.unescape("&zwnj; &numsp; &mdash; &#XE9;"))
         assertEquals("&#1114112; &#0; R&D; next", Snippets.unescape("&#1114112; &#0; R&D; next"))
+        // Not half a surrogate pair.
+        assertEquals("&#xD800; &#56320;", Snippets.unescape("&#xD800; &#56320;"))
     }
 
     @Test
@@ -140,5 +142,16 @@ class SnippetsTest {
         assertEquals("Hi there", Snippets.ofProvider("Hi &zwnj;&#847; there", escaped = false))
         // Ordinary text with & and ; is left as it is.
         assertEquals("Tom & Jerry; R&D; 1 & 2", Snippets.ofPlain("Tom & Jerry; R&D; 1 & 2"))
+        // Other codes in the text are what was written, as a developer writes them: decoded no further, and no markup made.
+        assertEquals("Write &amp; or &lt;div&gt; &mdash; ok", Snippets.ofPlain("Write &amp; or &lt;div&gt; &mdash; ok"))
+        assertEquals("Write &amp; or &lt;div class=x&gt;", Snippets.ofProvider("Write &amp;amp; or &amp;lt;div class=x&amp;gt;"))
+        assertEquals("Write &lt;p&gt;", Snippets.ofHtml("<p>Write &amp;lt;p&amp;gt;</p>"))
+        assertTrue(Snippets.hasPaddingCode("Hi &amp;zwnj; &#8199;"))
+        assertFalse(Snippets.hasPaddingCode("Write &amp; or &lt;div&gt; &mdash; R&D;"))
+        // A body of nothing but ampersands and codes, as long as is read: no slow matching.
+        val codes = "&amp;&zwnj;&#8199;&bogus;&".repeat(Snippets.MAX_INPUT / 25) + "Words"
+        val started = System.nanoTime()
+        assertEquals("&amp; &bogus;&".repeat(Snippets.MAX_INPUT / 25).take(Snippets.LENGTH).trimEnd(), Snippets.ofPlain(codes))
+        assertTrue(System.nanoTime() - started < 2_000_000_000L)
     }
 }
