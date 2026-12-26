@@ -121,6 +121,8 @@ export interface SeriesDate {
   readonly times?: number
   /** None before it is still on: from it on is all of them (#618). */
   readonly first?: boolean
+  /** The last there is. */
+  readonly last?: boolean
   /** Who is invited to it, when that isn't just the series' guests (#619). */
   readonly guests?: readonly InviteParty[]
 }
@@ -401,6 +403,8 @@ export interface ChangeStart {
   readonly unsure: boolean
   /** All of a repeating one, or a date and all after it (#618): those of its dates changed or cancelled on their own (#567), which another time undoes. A number: how many, in one an older Mail kept (#512). */
   readonly own?: readonly OwnDate[] | number
+  /** A date and all after it (#618): the day of the one after it, where the service lists one; ended before that, it is one date alone, as the window shows it (#625). */
+  readonly next?: string | undefined
 }
 /** One of those: its day in the series, which one of the dates changed it is (the first is 1), and those invited to it and not the whole (#619): not kept, it is cancelled for them. */
 export interface OwnDate {
@@ -470,7 +474,7 @@ function restOf(invite: Invite, day: string): NewEvent {
   const left = repeat?.times ? date?.times : undefined
   const rest = dateEvent(invite.planned!, day)
   // The last of them alone doesn't repeat.
-  return !repeat || left === 1 || repeat.until === day ? (date?.event ?? rest) : { ...rest, repeat: left ? { ...repeat, times: left } : repeat }
+  return !repeat || left === 1 || repeat.until === day || date?.last ? (date?.event ?? rest) : { ...rest, repeat: left ? { ...repeat, times: left } : repeat }
 }
 
 /** What the banner says of an event changed from a date on (#618): on the invitation that goes on, and on the one that ends; none for any other. */
@@ -494,7 +498,7 @@ export function changeInvite(invite: Invite, day?: string, after = false) {
   const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
   // Of one date alone, or a series cut to its last, those invited to that date (#619).
   const guests = day && !event.repeat ? dayGuests(invite, day) : series
-  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own } : {}) })
+  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own, ...(after ? { next: invite.dates?.find(d => d.day > day!)?.day } : {}) } : {}) })
   openChange(changeKey(version))
 }
 

@@ -95,9 +95,9 @@ data class LinkedEvent(val event: String, val day: String)
 /** Where a repeating event was ended for a new invitation to go on (#618): before [day], [own] its dates from there on that were changed or cancelled on their own (none when it is the last alone). Kept as JSON ([OrganisedEventNode.splitAt]), for the new one if it hasn't gone yet. */
 data class SplitAt(val day: String, val own: List<OneDate>)
 
-/** A date of a repeating event for the banner (#567): its [day] in the series, [date] as an answer to it names it, when it is now, and whether it was changed ([event], as New invitation sets it) or [cancelled] on its own; [times], how many are left from it on, itself counted, of one that ends after so many, and [first], when none before it is still on, so that from it on is all of them (#618); [guests], who is invited to it, when not just the series' guests (#619). */
+/** A date of a repeating event for the banner (#567): its [day] in the series, [date] as an answer to it names it, when it is now, and whether it was changed ([event], as New invitation sets it) or [cancelled] on its own; [times], how many are left from it on, itself counted, of one that ends after so many, and [first], when none before it is still on, so that from it on is all of them (#618), and [last], the last there is (#625); [guests], who is invited to it, when not just the series' guests (#619). */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-data class SeriesDateJson(val day: String, val date: String, val start: String, val end: String, val event: NewEvent? = null, val cancelled: Boolean? = null, val times: Int? = null, val first: Boolean? = null, val guests: List<PartyJson>? = null)
+data class SeriesDateJson(val day: String, val date: String, val start: String, val end: String, val event: NewEvent? = null, val cancelled: Boolean? = null, val times: Int? = null, val first: Boolean? = null, val guests: List<PartyJson>? = null, val last: Boolean? = null)
 
 /**
  * A guest of an event organised here, and their answer as their own replies say it (accepted, tentative, declined; null:
@@ -219,10 +219,11 @@ class Organised(
 
     /** A repeating event [was], [event] its id, changed from [day] on (#618): [own], its dates from there on changed or cancelled on their own; [goesOnIn], the one it went on in already, from a later day, which the new one now goes on in. */
     private data class GoesOn(val event: String, val was: Planned, val day: LocalDate, val own: List<OneDate>, val goesOnIn: String?) {
-        /** Those of [own] the new invitation [p] keeps: all that are dates of it, when it is at the same time and repeats the same, as a change of the whole keeps them; else none. */
+        /** Those of [own] the new invitation [p] keeps: all that are dates of it, when it is at the same time and repeats the same, as a change of the whole keeps them; else none. Nor when it has only one date: that is what the window shows (#625). */
         fun datesOf(p: Planned): List<OneDate> {
             if (p.repeat?.every != was.repeat?.every || p.copy(repeat = null).time != was.on(day).time || (!p.allDay && p.zone.normalized() != was.zone.normalized())) return emptyList()
-            return own.filter { d -> LocalDate.parse(d.day).let { at -> p.repeat!!.days(p.first).takeWhile { it <= at }.lastOrNull() == at } }.map { d -> d.copy(sequence = 0, askedAt = null, extra = d.extra.map { Extra(Guest(it.guest.email, it.guest.name), 0) }) }
+            if (p.repeat!!.days(p.first).take(2).count() < 2) return emptyList()
+            return own.filter { d -> LocalDate.parse(d.day).let { at -> p.repeat.days(p.first).takeWhile { it <= at }.lastOrNull() == at } }.map { d -> d.copy(sequence = 0, askedAt = null, extra = d.extra.map { Extra(Guest(it.guest.email, it.guest.name), 0) }) }
         }
     }
 
@@ -550,7 +551,7 @@ class Organised(
         val guests = guests(kept).map { g -> g.copy(dates = g.dates.filterNot { over(ended, it.date) }) }
         val next = update(asked, ended, kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates, timed = whole)
         // The last alone is changed as it is now (the page's restOf): what it says is all of it, whatever it was changed to on its own.
-        val alone = whole.repeat.until == day.toString() || (whole.repeat.times != null && whole.repeat.days(whole.first).last() == day)
+        val alone = whole.repeat.endsOn(whole.first, day)
         // By the day it was moved to, a guest would take such a one to stay.
         val moved = own.filter { d -> LocalDate.parse(d.day) >= day && d.event != null && LocalDate.parse(d.event.date) < day }
         // Those who had another version may have other words or another place than this: said as all of it.
@@ -782,7 +783,7 @@ class Organised(
             fun iso(d: LocalDate?, t: java.time.LocalDateTime?) = d?.toString() ?: t!!.atZone(p.zone).toInstant().toString()
             return SeriesDateJson(day.toString(), whole.on(day).dateKey, iso(p.startDate, p.start), iso(p.endDate, p.end), o?.event, true.takeIf { o != null && o.event == null },
                 whole.repeat!!.times?.let { n -> n - whole.repeat.days(whole.first).takeWhile { it < day }.count() }, true.takeIf { day == first },
-                o?.takeIf { it.event != null && (it.extra.isNotEmpty() || it.off.isNotEmpty()) }?.let { d -> invited(guests(e).map { it.party }, d).map { PartyJson(it.email, it.name) } })
+                o?.takeIf { it.event != null && (it.extra.isNotEmpty() || it.off.isNotEmpty()) }?.let { d -> invited(guests(e).map { it.party }, d).map { PartyJson(it.email, it.name) } }, true.takeIf { whole.repeat.endsOn(whole.first, day) })
         }
         val coming = whole.repeat!!.days(whole.first).filter { it.toString() !in own }.dropWhile { end(whole.on(it)) <= now() }.take(COMING)
         return (coming.toList() + own.keys.map(LocalDate::parse)).sorted().map(::json)
