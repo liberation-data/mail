@@ -460,7 +460,9 @@ class ApiServer(
                 ex.requestURI.rawQuery.orEmpty().split('&').any { it.startsWith("place=") }
             if (placePage) firstPages!!.begin()
             try {
-                handle(ex)
+                // An events stream is open for as long as the window is: nothing to time.
+                if (ex.requestMethod != "GET" || ex.requestURI.rawPath == "/api/events") handle(ex)
+                else store.readTimes.answer({ asked(ex.requestURI) }) { handle(ex) }
             } catch (_: IOException) {
                 // The window went away mid-answer.
             } catch (e: Exception) {
@@ -488,6 +490,26 @@ class ApiServer(
         mailContacts.close()
         guestReplies.close()
     }
+
+    /**
+     * What [uri] asks for, for the log ([ReadTimes]): the API's own words (`threads place=media`, `media kind=photo with words`),
+     * never an id, an address or the words searched for.
+     */
+    private fun asked(uri: URI): String = runCatching {
+        val path = uri.rawPath.split('/').filter { it.isNotEmpty() }.drop(1)
+        val q = params(uri)
+        listOfNotNull(
+            path.firstOrNull()?.takeIf { WORD.matches(it) } ?: "something",
+            // An id, then what of it.
+            path.getOrNull(1)?.let { "…" },
+            path.getOrNull(2)?.takeIf { WORD.matches(it) },
+            q["place"]?.let(Place::of)?.let { "place=${it.id}" },
+            q["kind"]?.let(MediaKind::of)?.let { "kind=${it.id}" },
+            "with words".takeIf { !q["q"].isNullOrBlank() },
+            "by id".takeIf { q["ids"] != null },
+            "a page further down".takeIf { q["before"] != null || q["after"] != null },
+        ).joinToString(" ")
+    }.getOrDefault("something")
 
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
@@ -1939,6 +1961,8 @@ class ApiServer(
     }
 
     private companion object {
+        /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
+        private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
         private val OUTGOING_DRAWN = Regex("([^/]+)/(thumb|pages)(?:(?<=pages)/([^/]+))?")
         /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
