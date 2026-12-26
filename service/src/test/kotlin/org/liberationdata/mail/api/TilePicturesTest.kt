@@ -1,5 +1,6 @@
 package org.liberationdata.mail.api
 
+import jakarta.mail.MessagingException
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -55,10 +56,10 @@ class TilePicturesTest {
         val now = AtomicInteger()
         val most = AtomicInteger()
         @Volatile var gate: CountDownLatch? = null
-        @Volatile var down = false
+        @Volatile var down: Exception? = null
         override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? = null
         override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
-            if (down) throw IOException("made up: down")
+            down?.let { throw it }
             val open = urgent()
             waitedFor[a.id] = urgent
             asked[a.id] = open
@@ -322,9 +323,12 @@ class TilePicturesTest {
         assertEquals(listOf<Byte>(1, 2, 3), ask(2).get().body().toList())
         assertEquals(404, ask(6).get().statusCode())
         assertFalse(source.asked.containsKey(id(6)))
-        source.down = true
-        assertEquals(502, ask(3).get().statusCode())
-        source.down = false
+        // As Gmail's client says it, and as an IMAP connection does.
+        for (down in listOf(IOException("made up: down"), MessagingException("made up: down"))) {
+            source.down = down
+            assertEquals(502, ask(3).get().statusCode(), down.javaClass.simpleName)
+        }
+        source.down = null
         assertEquals(200, ask(3).get().statusCode())
         assertNull(store.attachment(id(6))?.localPath)
     }

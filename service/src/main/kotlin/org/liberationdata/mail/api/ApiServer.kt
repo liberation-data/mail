@@ -1786,7 +1786,8 @@ class ApiServer(
                 val tile = try {
                     // Its account isn't connected (signed out, or its password can't be read yet): the file itself, if it is here.
                     if (content != null) content.thumbNow(id) else a.localPath?.let { files?.file(it) }?.let { ContentFetcher.ForTile(it, thumbnail = false) }
-                } catch (_: IOException) {
+                } catch (_: Exception) {
+                    // Not only an IOException: an IMAP connection has its own.
                     return send(ex, 502, mapOf("error" to "the mail server did not answer"))
                 }
                 if (tile?.thumbnail == false) return serve(ex, tile.path, a.name ?: "attachment", a.mimeType, FileKind.PHOTO)
