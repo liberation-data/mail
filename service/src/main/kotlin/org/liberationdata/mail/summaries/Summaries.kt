@@ -42,7 +42,7 @@ class Summaries(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** A summary to write. */
-    private class Want(val node: SummaryNode, val summariser: Summariser, val run: Int) {
+    private class Want(val node: SummaryNode, val summariser: Summariser, val run: Int, val read: Int) {
         /** Its last try found the server busy with something else. */
         var busy = false
     }
@@ -57,18 +57,18 @@ class Summaries(
     private var queued = false
     /** Raised as summaries are turned off: one being written then isn't kept. */
     @Volatile private var run = 0
-    /** Too short, or what a model failed at, as the messages there were: not looked at again by itself until there are others. */
-    private val settled = HashMap<String, List<String>>()
+    /** What a model failed at, as a hash of the words it was from: not tried again by itself until they are others (a body can change, or come late, under the same messages). */
+    private val settled = HashMap<String, Int>()
 
     /** The summary of [thread]'s conversation as it is now: of its messages in the accounts [shown], or in [only] that one, as its own mailbox shows them. */
-    fun read(thread: ThreadNode, shown: Set<String>, only: String? = null): SummaryView = asked(thread, shown, only).let { view(it.id, kept(it)) }
+    fun read(thread: ThreadNode, shown: Set<String>, only: String? = null): SummaryView = asked(thread, shown, only).let(::view)
 
     /** The same, having it written, or brought up to date, when it should be; [again]: from the whole conversation, whatever there is. [mine]: the reader's own addresses. */
     fun ask(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null, again: Boolean = false): SummaryView {
         val asked = asked(thread, shown, only)
         want(asked, kept(asked), mine, again)?.let(::put)
         // Read again: it may have been made to stand for the messages that came since.
-        return view(asked.id, kept(asked))
+        return view(asked)
     }
 
     /** Settings › Reading › Summarise long conversations. Off: those kept are gone, and so is one being written. */
@@ -84,11 +84,11 @@ class Summaries(
         passed?.let(::told)
     }
 
-    private fun view(id: String, kept: Kept?) = SummaryView(
-        id,
-        kept?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) },
-        writing = synchronized(lock) { listOfNotNull(waiting, current).any { it.node.id == id && it.run == run } },
-    )
+    private fun view(asked: Asked): SummaryView {
+        // Before the summary is read: one kept in between would be neither there nor being written.
+        val writing = synchronized(lock) { listOfNotNull(waiting, current).any { it.node.id == asked.id && it.run == run } }
+        return SummaryView(asked.id, kept(asked)?.let { SummaryShown(it.node.text, it.node.modelTitle ?: it.node.model, it.node.writtenAt, it.node.covers.size, it.newer.size) }, writing)
+    }
 
     /** The messages read are each there once, however many accounts and folders hold them. A summary of one account's part of a conversation is kept beside the whole's. */
     private fun asked(thread: ThreadNode, shown: Set<String>, only: String?): Asked {
@@ -119,7 +119,6 @@ class Summaries(
         if (messages.size < MESSAGES || !again && kept != null && kept.newer.isEmpty()) return null
         val covers = messages.map(::keyOf)
         val started = synchronized(lock) {
-            if (!again && settled[asked.id] == covers) return null
             // Being written from these very messages already.
             if (listOfNotNull(waiting, current).any { it.node.id == asked.id && it.node.covers == covers && it.run == run }) return null
             run
@@ -127,6 +126,8 @@ class Summaries(
         // Opening the conversation has its bodies fetched: not before they are here.
         if (messages.any { it.bodyFetched == null } || !ready()) return null
         val texts = texts(messages, mine)
+        val read = texts.hashCode()
+        if (!again && synchronized(lock) { settled[asked.id] == read }) return null
         val node = SummaryNode(
             id = asked.id, conversation = thread.conversationOf, account = thread.account, threadId = thread.id, accounts = messages.map { it.account }.distinct(),
             covers = covers, coversTo = messages.last().at ?: 0, text = "", notes = "", model = "", writtenAt = 0,
@@ -139,13 +140,10 @@ class Summaries(
                 store.saveSummary(node.copy(text = kept.node.text, notes = kept.node.notes, model = kept.node.model, modelTitle = kept.node.modelTitle, writtenAt = kept.node.writtenAt, updates = kept.node.updates)) { wanted(started) }
                 return null
             }
-            return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added), started)
+            return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added), started, read)
         }
-        if (texts.sumOf { OwnWords.count(it.text) } < WORDS) {
-            synchronized(lock) { settle(asked.id, covers) }
-            return null
-        }
-        return Want(node, Summariser(null, texts.filter { it.text.isNotEmpty() }), started)
+        if (texts.sumOf { OwnWords.count(it.text) } < WORDS) return null
+        return Want(node, Summariser(null, texts.filter { it.text.isNotEmpty() }), started, read)
     }
 
     private fun texts(messages: List<MessageNode>, mine: Set<String>): List<OwnMessage> {
@@ -168,6 +166,9 @@ class Summaries(
     }
 
     private fun wanted(started: Int) = started == run && preferences.get().wantsSummaries()
+
+    /** Nor signed out of since: a busy server can have it wait for long. */
+    private fun wanted(want: Want) = wanted(want.run) && (want.node.accounts + want.node.account).distinct().all { store.account(it) != null }
 
     private fun put(want: Want) {
         val passed: Want?
@@ -197,17 +198,19 @@ class Summaries(
             if (current != null && waiting != null) null else current ?: waiting?.also { current = it; waiting = null }
         } ?: return ended()
         want.busy = false
+        if (!wanted(want)) return ended()
         val begun = clock()
         try {
-            val done = want.summariser.write(models) { wanted(want.run) } ?: return ended()
+            val done = want.summariser.write(models) { wanted(want) } ?: return ended()
             val node = want.node.copy(text = done.text, notes = done.notes, model = done.model.id, modelTitle = done.model.title, writtenAt = clock())
             if (store.saveSummary(node) { wanted(want.run) }) {
+                synchronized(lock) { settled.remove(node.id) }
                 log("Summarised a conversation: ${node.covers.size} messages, ${want.summariser.calls} calls, the last run ${(clock() - begun) / 1000} s")
             }
             ended()
         } catch (e: ModelsException.Busy) {
             want.busy = !e.timedOut
-            if (synchronized(lock) { waiting == null } && wanted(want.run)) throw e
+            if (synchronized(lock) { waiting == null } && wanted(want)) throw e
             // The one asked for since is a job of its own, or it would be given up for the tries this one had.
             ended()
         } catch (e: ModelsException.NoServer) {
@@ -227,7 +230,7 @@ class Summaries(
         synchronized(lock) {
             over = current
             current = null
-            if (gaveUp && over != null && !over.busy) settle(over.node.id, over.node.covers)
+            if (gaveUp && over != null && !over.busy) settle(over.node.id, over.read)
             more = waiting != null
             queued = more
         }
@@ -236,9 +239,9 @@ class Summaries(
     }
 
     /** Call with [lock]. */
-    private fun settle(id: String, covers: List<String>) {
+    private fun settle(id: String, read: Int) {
         if (settled.size >= REMEMBERED) settled.clear()
-        settled[id] = covers
+        settled[id] = read
     }
 
     private fun told(want: Want) = store.changes.publish(Changes.Kind.SUMMARIES, setOf(want.node.id))

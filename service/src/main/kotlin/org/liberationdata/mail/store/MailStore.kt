@@ -204,13 +204,22 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
         for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (s:Summary {id: id}) DETACH DELETE s", mapOf("ids" to batch.map { it.id }))
     }
 
-    /** Summaries nothing shows any more, gone: their thread is, or is in a conversation of another id since. How many. */
-    fun sweepSummaries(): Int = transaction {
-        val all = summaries()
-        val threads = all.map { it.threadId }.distinct().chunked(500).flatMap(::threadsById).associateBy { it.id }
-        val gone = all.filter { threads[it.threadId]?.conversationOf != it.conversation }
-        removeSummaries(gone)
-        gone.size
+    /**
+     * Summaries nothing shows any more, gone: their conversation is, or has another id since; or it no longer has a message
+     * they cover, whose words they would keep; or they are of one account's part of what is now all its own. How many.
+     * Each is looked at outside the lock, as this is background work.
+     */
+    fun sweepSummaries(): Int {
+        val gone = summaries().filter(::unshown)
+        if (gone.isEmpty()) return 0
+        return transaction { gone.filter { summary(it.id) == it }.also(::removeSummaries).size }
+    }
+
+    private fun unshown(s: SummaryNode): Boolean {
+        if (thread(s.threadId)?.conversationOf != s.conversation) return true
+        val threads = threadsById(conversationThreads(s.threadId))
+        if (s.id != s.conversation && threads.all { it.account in s.accounts }) return true
+        return !messagesOf(threads.map { it.id }).mapTo(HashSet()) { it.messageId ?: it.id }.containsAll(s.covers)
     }
 
     /** Every file the store knows of beside it, received mail's and senders' pictures (not the files to send): as paths [ContentFiles] gives. */

@@ -361,6 +361,59 @@ class SummariesTest {
     }
 
     @Test
+    fun `turned off, or signed out of, while the server is busy - the model isn't asked again`() {
+        ModelWork(models, retryMillis = 300, maxRetryMillis = 300).start().use { work ->
+            val summaries = Summaries(store, files, models, work, preferences)
+            models.answer = { throw ModelsException.Busy("now") }
+            for (stop in listOf({ summaries.set(false); summaries.set(true) }, { store.removeAccount(ada); Unit })) {
+                for (n in 1..3) put(n)
+                val asked = models.asked.size
+                told.clear()
+                assertTrue(summaries.ask(node(), setOf(ada), emptySet()).writing)
+                await("tried") { models.asked.size == asked + 1 }
+                stop()
+                await("let go") { told.isNotEmpty() }
+                assertEquals(asked + 1, models.asked.size)
+            }
+        }
+    }
+
+    @Test
+    fun `too short, or failed at, it is looked at again once its messages say something else`() {
+        put(1); put(2)
+        put(3, body = false)
+        store.markBodyless(listOf(Ids.message(ada, "m3")))
+        put(4, "Yes")
+        assertFalse(ask().writing, "300 words, with one that can't be had")
+        // It could be had after all.
+        put(3)
+        models.answer = { throw ModelsException.Failed("no") }
+        ask()
+        await("failed") { models.asked.size == 1 && !read().writing }
+        assertFalse(ask().writing)
+        put(4, "No, sorry")
+        models.answer = { "n" to "Now." }
+        ask()
+        await("written") { read().summary != null }
+        assertEquals(2, models.asked.size)
+    }
+
+    @Test
+    fun `one that failed, was written when the person asked, and is as it was then again isn't left without`() {
+        for (n in 1..3) put(n)
+        models.answer = { throw ModelsException.Failed("no") }
+        ask()
+        await("failed") { models.asked.size == 1 && !read().writing }
+        models.answer = { "n" to "s" }
+        written(again = true)
+        put(4, "More")
+        written()
+        store.deleteMessages(listOf(Ids.message(ada, "m4")))
+        assertNull(read().summary)
+        written()
+    }
+
+    @Test
     fun `mail with only HTML is read by its paragraphs, less what was quoted`() {
         put(1, words("one", 200))
         put(2, "flat words", html = "<p>${words("two", 200)}</p><p>${words("one", 200)}</p>")
@@ -380,6 +433,12 @@ class SummariesTest {
         assertEquals(kept, store.summary(kept.id))
         assertEquals(0, store.sweepSummaries())
         assertNull(store.summary("another"))
+        // Of Ada's part of a conversation that Bob has none of any more, and of a message no longer here.
+        store.saveSummary(kept.copy(id = "$ada|${kept.id}"))
+        assertEquals(1, store.sweepSummaries())
+        store.deleteMessages(listOf(Ids.message(ada, "m2")))
+        assertEquals(1, store.sweepSummaries())
+        assertNull(store.summary(kept.id))
         assertFalse(store.saveSummary(SummaryNode("x", "x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
     }
 }

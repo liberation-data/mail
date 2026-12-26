@@ -255,12 +255,12 @@ fun main(args: Array<String>) {
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
             }
-            // Summaries of conversations no longer here.
+            // Summaries of conversations or messages no longer here.
             Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
                     firstPages.await()
-                    store.sweepSummaries().takeIf { it > 0 }?.let { say("Removed $it summaries of conversations no longer here") }
-                }.onFailure { say("Removing summaries of conversations no longer here stopped: ${it.javaClass.simpleName}") }
+                    store.sweepSummaries().takeIf { it > 0 }?.let { say("Removed $it summaries of mail no longer here") }
+                }.onFailure { say("Removing summaries of mail no longer here stopped: ${it.javaClass.simpleName}") }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
