@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 
 /**
  * The real system keyring, only when asked (MAIL_KEYRING_TEST=1): a dummy entry under a test service name, written,
- * read and deleted. Off by default, as CI has no keyring and a developer's keyring isn't the tests' to touch.
+ * read and deleted. Off by default, as a developer's keyring isn't the tests' to touch; the release build asks on Windows.
  */
 class KeyringSecretsTest {
     @Test
@@ -262,6 +262,40 @@ class KeyringSecretsTest {
         assertFailsWith<SecretNotKeptException> { secrets.put(ada, "b".repeat(5000)) }
         entries.unread = { false }
         entries.stop = {}
+        assertEquals(long, secrets.get(ada))
+    }
+
+    @Test
+    fun `what half a sign-out left isn't mixed with a write that can't read the entry and then stops or is refused`() {
+        for (refused in listOf(false, true)) for (step in 0..4) {
+            val entries = Limited()
+            val secrets = windows(entries)
+            secrets.put(ada, "a".repeat(3000))
+            entries.stop = { if (it.endsWith("a2")) throw PasswordAccessException("refused") }
+            assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+            entries.unread = { it == ada }
+            var left = step
+            entries.stop = { if (left-- == 0 || (left < 0 && !refused)) if (refused) throw PasswordAccessException("refused") else throw IllegalStateException("stopped") }
+            // Four parts and the entry by its name: five changes, each of them stopped or refused in turn.
+            assertTrue(runCatching { secrets.put(ada, "c".repeat(5000)) }.isFailure)
+            entries.stop = {}
+            entries.unread = { false }
+            assertNull(secrets.get(ada), "refused $refused, step $step")
+            secrets.delete(ada)
+            assertEquals(emptySet<String>(), entries.kept.keys)
+        }
+    }
+
+    @Test
+    fun `a first write refused at its first entry removes nothing, as nothing may have been readable`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        val long = "a".repeat(3000)
+        secrets.put(ada, long)
+        entries.unread = { true }
+        entries.stop = { if (it.startsWith("set")) throw PasswordAccessException("refused") }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "b".repeat(5000)) }
+        entries.unread = { false }
         assertEquals(long, secrets.get(ada))
     }
 

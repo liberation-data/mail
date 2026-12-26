@@ -40,6 +40,10 @@ internal class LibraryEntries(private val keyring: Keyring, private val service:
  * one there, under the other letter; writing the entry by its name is then the one step that changes over, and the old parts go
  * after it. Stopped before that step the value is the old one, after it the new one, never a mix. Parts left over by a
  * stop are written over, or go with the sign-in ([delete] looks for all there can be).
+ *
+ * A keyring that can't give an entry says the same as one that has none. The entry by its name not given, then, the letter
+ * without parts is taken. Only where the old parts aren't given either, or both letters have some, and that same write then
+ * fails, may the one before be lost: the person signs in again.
  */
 internal class LongEntries(private val of: Entries, private val maxBytes: Int) : Entries {
     @Synchronized override fun get(name: String): String? {
@@ -55,15 +59,19 @@ internal class LongEntries(private val of: Entries, private val maxBytes: Int) :
         val parts = cut(value, maxBytes)
         // A value that reads as a head (a password can be anything) is kept in a part, where it isn't taken for one.
         if (parts.size == 1 && partsOf(value) == null) of.set(name, value) else {
-            // No entry given may be one that couldn't be read: parts that are there may be its own, and aren't written over.
-            val current = if (kept == null) SETS.firstOrNull { of.get(part(name, it, 1)) != null } else before?.first
-            val set = SETS.first { it != current }
+            // No entry given may be one that couldn't be read: parts that are there may be its own.
+            val set = if (kept != null) SETS.first { it != before?.first }
+            else SETS.firstOrNull { s -> (1..MOST).all { of.get(part(name, s, it)) == null } } ?: SETS.first()
+            var written = 0
             try {
-                parts.forEachIndexed { i, p -> of.set(part(name, set, i + 1), p) }
+                parts.forEachIndexed { i, p ->
+                    of.set(part(name, set, i + 1), p)
+                    written++
+                }
                 of.set(name, head(set, parts.size))
             } catch (e: PasswordAccessException) {
-                // What was kept is as it was.
-                runCatching { remove(name, set, parts.size) }
+                // What was kept is as it was. Only what was written here goes: any other part may be of one that couldn't be read.
+                runCatching { remove(name, set, written) }
                 throw e
             }
         }

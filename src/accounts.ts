@@ -98,7 +98,7 @@ export interface AccountsJson {
 }
 
 interface Native {
-  platform?: unknown
+  readonly platform?: unknown
   readonly startSignIn?: (contacts?: string | null, email?: string) => Promise<{ ok?: boolean; error?: string } | null>
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
