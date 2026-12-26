@@ -479,13 +479,13 @@ class Organised(
             }.distinctBy { Invites.normal(it.email) }
             val gone = knew.filter { !it.among(extras) && !it.among(whole) }
             val (invited, uninvited) = extras.filter { p -> !same || p.among(lost) || pending.any { !it.cancel && p.among(it.guests) } }.partition { it.among(knew) && !it.among(lost) && !it.among(uninvited(pending)) }
-            // They are sent the whole: that this date isn't theirs is said after.
+            // They are sent the whole: that this date isn't theirs is said after, above it ([highest]).
             val off = if (new?.event == null) emptyList() else base.guests.filter { p -> Invites.normal(p.email) in new.off && (!same || pending.any { it.cancel && p.among(it.guests) }) }
             val last = before.mapNotNull { it[d]?.event }.lastOrNull()?.let { was.on(day, it) } ?: was.on(day).copy(replaces = was.on(day))
             listOfNotNull(
                 invited.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.CHANGED, it, true) },
                 uninvited.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.NEW, it, true) },
-                off.takeIf { it.isNotEmpty() }?.let { dateMail(set!!, InviteRequest.Kind.DATE_REMOVED, it, false) },
+                off.takeIf { it.isNotEmpty() }?.let { dateMail(set!!.copy(sequence = base.sequence + 1), InviteRequest.Kind.DATE_REMOVED, it, false) },
                 gone.takeIf { it.isNotEmpty() }?.let { dateMail(last.copy(sequence = base.sequence), if (new?.event == null) InviteRequest.Kind.CANCELLED else InviteRequest.Kind.REMOVED, it, true) },
             ) + stillOff(owed) { it.among(whole) || it.among(extras) || it.among(gone) }
         }
@@ -588,7 +588,13 @@ class Organised(
     fun unsure(e: OrganisedEventNode): Boolean = store.eventTries(e.id).any { it.sequence > e.sequence }
 
     /** The SEQUENCE above every version of an event: the one kept, and those handed over since. */
-    private fun above(kept: OrganisedEventNode?, tries: List<EventTryNode>): Long = maxOf(kept?.sequence ?: -1, tries.maxOfOrNull { it.sequence } ?: -1) + 1
+    private fun above(kept: OrganisedEventNode?, tries: List<EventTryNode>): Long = maxOf(kept?.let(::highest) ?: -1, tries.maxOfOrNull { highest(next(it)) } ?: -1) + 1
+
+    /**
+     * The highest SEQUENCE anything of [e] may have gone with: its own, or, sent as the whole ([OrganisedEventNode.oneDate] null) with a guest
+     * off one of its dates (#619), the one after it. They are sent the whole, then the cancellation of that date, which a calendar may leave out unless it is above what it has (#631).
+     */
+    fun highest(e: OrganisedEventNode): Long = if (e.oneDate == null && dates(e).any { it.off.isNotEmpty() }) e.sequence + 1 else e.sequence
 
     /** The versions handed over after [kept], which may have gone. */
     private fun unsettled(kept: OrganisedEventNode?, tries: List<EventTryNode>): List<Planned> =
