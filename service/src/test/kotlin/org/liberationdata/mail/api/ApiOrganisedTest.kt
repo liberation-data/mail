@@ -1267,6 +1267,55 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `the cancellation of the whole lost, its guest's invitation to one date waiting for it - Send again sends both, in order (#628)`() {
+        val id = weeklyEvent("lostorder-000000-1")
+        assertEquals(200, guestsOn("lostorder-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        lose = { true }
+        assertEquals(502, change("lostorder-000000-3", id, 1, "$sushila, bo@example.net, cy@example.net", weekly.replace("Room 4", "Room 8")).first)
+        sent.clear()
+        fun press(extra: String = "") = change("lostorder-000000-4", id, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9"), extra = extra)
+        lose = { it.to == "cy@example.net" && it.calendarMethod == "CANCEL" }
+        assertNull(press().second["looked"])
+        // The one that waits surely hasn't gone: it doesn't keep Send again from being the word to send the other.
+        assertEquals(true, press(""","retry":true""").second["looked"])
+        lose = { false }
+        assertEquals(200, press(""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("cy@example.net" to "CANCEL", "cy@example.net" to "REQUEST"), sent.drop(1).map { it.second.to to it.second.calendarMethod })
+    }
+
+    @Test
+    fun `one mail looked for and another turned down - Send again is the word to send both (#628)`() {
+        val id = weeklyEvent("lostandno-000000-1")
+        assertEquals(200, guestsOn("lostandno-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        sent.clear()
+        fun press(extra: String = "") = change("lostandno-000000-3", id, 1, sushila, weekly.replace("08:00", "07:00"), extra = extra)
+        lose = { it.to == "bo@example.net" }
+        refuse = { it.to == "cy@example.net" }
+        assertNull(press().second["looked"])
+        val (_, body) = press(""","retry":true""")
+        assertTrue(body["looked"] == true && "(bo@example.net) or write to cy@example.net about their date" in body["error"] as String, "$body")
+        lose = { false }
+        refuse = { false }
+        assertEquals(200, press(""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("bo@example.net", "cy@example.net"), sent.drop(1).map { it.second.to })
+    }
+
+    @Test
+    fun `taken off with one whose address was read wrongly - only the one Send again tells is named (#628, #599)`() {
+        val wrong = String("bo@exämple.net".toByteArray(), Charsets.ISO_8859_1)
+        assertEquals(200, invite("wrongname-000000-1", "$sushila, bo@example.net, cy@example.net", meeting).first)
+        val e = store.organisedEvent(OrganisedEventNode.idOf(acct, "wrongname-000000-1@example.org"))!!
+        store.saveOrganisedEvent(e.copy(calendar = e.calendar.replace("bo@example.net", wrong), guests = e.guests.replace("bo@example.net", wrong)))
+        refuse = { it.to == "cy@example.net" }
+        val (status, body) = change("wrongname-000000-2", e.id, 0, sushila)
+        refuse = { false }
+        assertEquals(502, status)
+        assertTrue("those you took off the invitation (cy@example.net)." in body["error"] as String, "$body")
+        assertEquals(200, change("wrongname-000000-2", e.id, 0, sushila, extra = ""","retry":true""").first)
+        assertEquals("cy@example.net" to "CANCEL", sent.last().second.let { it.to to it.calendarMethod })
+    }
+
+    @Test
     fun `changed from a date on, a guest of each half who can't be written to - both are named (#628)`() {
         val id = weeklyEvent("bothhalf-000000-1")
         assertEquals(200, guestsOn("bothhalf-000000-2", id, 0, "2027-01-26", "$sushila, bo@example.net, cy@example.net").first)

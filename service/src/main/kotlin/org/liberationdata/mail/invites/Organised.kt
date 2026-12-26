@@ -667,7 +667,7 @@ class Organised(
         }
     }
 
-    /** A mail [e]'s last change still owes: to those taken off it ([mail] null), or guests of a single date (#619). */
+    /** A mail an event's last change still owes: to those taken off it ([mail] null), or guests of a single date (#619). [guests]: whom it goes to. */
     class Owed(val send: SendRequest, val mail: DateMail?, val guests: List<Party>)
 
     /**
@@ -680,8 +680,8 @@ class Organised(
     /** The mails [e]'s last change still owes, those that can go to anyone. Always the same sends, so each goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): List<Owed> {
         val removed = e.untold?.let(Planned::of)?.takeIf { told(it.guests).isNotEmpty() }
-        return listOfNotNull(removed?.let { Owed(message(asked, it, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false), null, it.guests) }) +
-            dateMailsOf(e).filter { !it.cancel || told(it.guests).isNotEmpty() }.map { m -> Owed(message(asked, e.account, m, derived(e.sendId, "date ${m.day} ${m.cancel} ${m.guests.first().email}", e.sequence), retry = false), m, m.guests) }
+        return listOfNotNull(removed?.let { Owed(message(asked, it, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false), null, told(it.guests)) }) +
+            dateMailsOf(e).filter { !it.cancel || told(it.guests).isNotEmpty() }.map { m -> Owed(message(asked, e.account, m, derived(e.sendId, "date ${m.day} ${m.cancel} ${m.guests.first().email}", e.sequence), retry = false), m, if (m.cancel) told(m.guests) else m.guests) }
     }
 
     /** The event a change or a cancellation names, as it is kept: refused when it has gone, was cancelled, or has changed since the page had it. */
