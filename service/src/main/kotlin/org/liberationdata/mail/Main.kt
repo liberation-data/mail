@@ -83,13 +83,14 @@ import kotlin.system.exitProcess
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
- * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). The models run in a separate
+ * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). ~ is the
+ * home folder of the user's account, whatever HOME says, or the one the app gives (-Duser.home, electron/service.cjs). The models run in a separate
  * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
  */
 
 private val home: Path = Path.of(System.getProperty("user.home"))
-private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
-private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
+private val dbFile: Path = System.getenv("MAIL_DB")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
+private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".config/mail/token.json")
 /** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
 private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
 /** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */

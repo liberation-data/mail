@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, openSync, closeSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, openSync, closeSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -41,6 +41,43 @@ describe('paths', () => {
   it('are the service’s defaults, or MAIL_DB and MAIL_TOKEN', () => {
     expect(paths({}, '/home/me')).toEqual({ db: '/home/me/.local/share/mail/mail.db', token: '/home/me/.config/mail/token.json' })
     expect(paths({ MAIL_DB: '/x/m.db', MAIL_TOKEN: '/y/t.json' }, '/home/me')).toEqual({ db: '/x/m.db', token: '/y/t.json' })
+  })
+})
+
+describe('the home folder (#642)', () => {
+  const info = homedir => () => ({ homedir })
+
+  it('is HOME’s, or the account’s own where HOME is no full path', () => {
+    expect(svc.homeFolder('/tmp/other', '/home/me')).toBe('/tmp/other')
+    expect(svc.homeFolder('', '/home/me')).toBe('/home/me')
+    expect(svc.homeFolder('here', '/home/me')).toBe('/home/me')
+    expect(svc.homeFolder('/home/me/', '/home/me')).toBe('/home/me')
+    expect(svc.accountHome(info('/home/me'))).toBe('/home/me')
+    expect(svc.accountHome(() => { throw new Error('no such user') })).toBeNull()
+  })
+
+  it('finds mail left in the account’s own, and says how to open it', () => {
+    const dir = scratch()
+    const [home, account] = [join(dir, 'other'), join(dir, 'me')]
+    const at = { env: {}, home, account }
+    expect(svc.mailElsewhere([], at)).toBeNull()
+    const { db } = paths({}, account)
+    mkdirSync(join(db, '..'), { recursive: true })
+    writeFileSync(db, '')
+    expect(svc.mailElsewhere([], at)).toEqual({ db, home })
+    // The new store, made by the service at its first start, has no account yet: still said.
+    mkdirSync(join(paths({}, home).db, '..'), { recursive: true })
+    writeFileSync(paths({}, home).db, '')
+    expect(svc.mailElsewhere([], at)).toEqual({ db, home })
+    expect(svc.mailElsewhere([{ email: 'ada@example.org', state: 'signed-in' }], at)).toBeNull()
+    expect(svc.mailElsewhere([], { ...at, env: { MAIL_DB: '/x/mail.db' } })).toBeNull()
+    expect(svc.mailElsewhere([], { ...at, home: account })).toBeNull()
+    const link = join(dir, 'link')
+    symlinkSync(account, link)
+    expect(svc.mailElsewhere([], { ...at, home: link })).toBeNull()
+    expect(svc.mailElsewhere(undefined, at)).toBeNull()
+    expect(svc.elsewhereNotice({ db: '/home/me/.local/share/mail/mail.db', home: '/tmp/other' }).detail)
+      .toBe('Mail was started with /tmp/other as its home folder, where no account is signed in yet. There is also mail in /home/me/.local/share/mail/mail.db.\n\nTo open that mail, quit Mail and start it with MAIL_DB set to /home/me/.local/share/mail/mail.db.')
   })
 })
 
@@ -217,7 +254,7 @@ describe('serviceCommand', () => {
   const jvmArgs = args => args.slice(0, args.indexOf('-cp'))
 
   it('bounds the JVM’s memory and gives unused heap back: -Xmx, G1 with a periodic collection, compact headers on 25', () => {
-    const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42, platform: 'darwin' })
+    const { args } = serviceCommand({ env: {}, roots: [staged('25.0.3')], port: 6000, parentPid: 42, platform: 'darwin', home: '/home/me', account: '/home/me' })
     expect(jvmArgs(args)).toEqual([
       '-XX:+UseG1GC', '-Xms64m', '-Xmx2g', '-XX:G1PeriodicGCInterval=60000', '-XX:MaxHeapFreeRatio=30', '-XX:MinHeapFreeRatio=10',
       '-XX:+UseCompactObjectHeaders', '--enable-native-access=ALL-UNNAMED', '-Djava.awt.headless=true',
@@ -237,6 +274,22 @@ describe('serviceCommand', () => {
       expect(args).toContain('-Xmx2g')
       expect(args).not.toContain('-XX:+UseCompactObjectHeaders')
     }
+  })
+
+  it('tells the service the app’s home folder only where it isn’t the account’s own, before MAIL_JAVA_OPTS (#642)', () => {
+    const args = (home, account) => serviceCommand({ env: { MAIL_JAVA_OPTS: '-Dx=1' }, roots: [staged('25')], port: 6000, parentPid: 42, home, account }).args
+    expect(args('/home/me', '/home/me').some(a => a.startsWith('-Duser.home'))).toBe(false)
+    const other = args('/tmp/an other', '/home/me')
+    expect(other).toContain('-Duser.home=/tmp/an other')
+    // Where Fornax4j, a Java program too, says where its server is.
+    expect(other).toContain('-Dmail.account.home=/home/me')
+    expect(other.indexOf('-Duser.home=/tmp/an other')).toBeLessThan(other.indexOf('-Dx=1'))
+    expect(args('/home/me', null)).toContain('-Duser.home=/home/me')
+    // The account's own by another path: nothing changes.
+    const [dir, link] = [scratch(), join(scratch(), 'link')]
+    symlinkSync(dir, link)
+    expect(args(link, dir).some(a => a.startsWith('-Duser.home'))).toBe(false)
+    expect(args(dir, `${dir}/`).some(a => a.startsWith('-Duser.home'))).toBe(false)
   })
 
   it('adds MAIL_JAVA_OPTS after its own flags, so they win; a collector named there replaces G1', () => {

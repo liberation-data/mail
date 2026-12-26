@@ -99,7 +99,7 @@ sealed interface Found {
 class ServerDiscovery(
     private val env: (String) -> String? = System::getenv,
     private val osName: String = System.getProperty("os.name") ?: "",
-    private val home: String = System.getProperty("user.home"),
+    private val home: String = accountHome(),
     /** This process's user, as the kernel has it ([processUid]); -1 where it can't be found, and then only root is trusted. */
     private val uid: Int = processUid(),
     /** This machine's host name, as gethostname() gives it, before [normalizeHost] (replaced in tests). */
@@ -356,6 +356,9 @@ class ServerDiscovery(
     fun findAndSay(before: Found?): Found = find().also { now -> if (before == null || words(now) != words(before)) log(words(now)) }
 
     companion object {
+        /** The account's own home folder, which Fornax4j's Java takes whatever HOME says: the app names it where it gives this service another (#642, electron/service.cjs). */
+        internal fun accountHome(property: (String) -> String? = System::getProperty): String = property("mail.account.home") ?: property("user.home")!!
+
         const val FORMAT = 1
         /** The data directory's folder that holds one folder per machine (fornax#939). */
         const val HOSTS = "hosts"
