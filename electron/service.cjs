@@ -18,6 +18,8 @@ const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
+/** What the service exits with when another one has the store (Main.kt, #642). */
+const STORE_IN_USE = 75;
 /** The oldest Java the service runs on (service/build.gradle.kts jvmTarget), and what to do without it. */
 const MIN_JAVA = 21;
 const NEEDS_JAVA = `Mail needs Java ${MIN_JAVA} or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.`;
@@ -175,9 +177,11 @@ function outputTail({ max = 40, width = 500, home = os.homedir(), platform = pro
 
 /**
  * Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said;
- * first, what to do when another program holds the database (SQLite's SQLITE_BUSY).
+ * first, what to do when another program holds the database (SQLite's SQLITE_BUSY). Another Mail service on the same mail
+ * is no fault of this one's: only that is said.
  */
 function exitedBeforeAnswer({ code, signal, port, output = '' }) {
+  if (code === STORE_IN_USE) return 'Another Mail is already running on this mail. Quit it, then try again.';
   const held = /SQLITE_BUSY|database is locked/.test(output) ? 'Another program is using Mail’s database. Close it, then try again.\n' : '';
   const why = `${held}The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
   return output ? `${why}. It said:\n${output}` : why;
@@ -277,7 +281,8 @@ function mailCommand(args) {
  *   { reuse: { pid, url, status } }   a serve that answers (status: its ready check's answer, or an older serve's
  *                                     status): the app shows its mail, and leaves it running at quit
  *   { busy: { pid, command } }        another Mail command (a sync in a terminal) is writing it: the app's own service
- *                                     starts with --no-sync, the API alone, so only one of them syncs
+ *                                     starts with --no-sync, the API alone, so only one of them syncs; beside a serve
+ *                                     that doesn't answer it is refused the store if that one stays (STORE_IN_USE)
  *   {}                                nobody: the app starts its own
  *
  * A process holding the file that is not the Mail service (a sqlite3 shell, Drivine Studio) is left out: it may read.
@@ -585,6 +590,7 @@ module.exports = {
   refusedIn,
   serviceCommand,
   serviceFiles,
+  STORE_IN_USE,
   serviceReady,
   serviceStatus,
   signInFromAccounts,

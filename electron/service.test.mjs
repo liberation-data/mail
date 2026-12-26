@@ -440,6 +440,13 @@ describe('outputTail and exitedBeforeAnswer', () => {
     expect(exitedBeforeAnswer({ code: null, signal: 'SIGKILL', port: 6000, output: '' })).toBe('The Mail service exited (SIGKILL) before it answered on port 6000')
   })
 
+  it('says only that another Mail runs on this mail, when the service was refused the store', () => {
+    expect(exitedBeforeAnswer({ code: svc.STORE_IN_USE, signal: null, port: 6000, output: 'Another Mail service is already running on this mail.' }))
+      .toBe('Another Mail is already running on this mail. Quit it, then try again.')
+    const main = readFileSync(new URL('../service/src/main/kotlin/org/liberationdata/mail/Main.kt', import.meta.url), 'utf8')
+    expect(main).toContain(`private const val STORE_IN_USE = ${svc.STORE_IN_USE}\n`)
+  })
+
   it('says first what to do when another program holds the database', () => {
     const output = 'Exception in thread "main" org.sqlite.SQLiteException: [SQLITE_BUSY] The database file is locked (database is locked)'
     expect(exitedBeforeAnswer({ code: 1, signal: null, port: 6000, output }))

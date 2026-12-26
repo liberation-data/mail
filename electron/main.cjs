@@ -291,6 +291,8 @@ async function startService() {
       lastError = error;
       (quit.underway ? log : logError)(error.message);
       await svc.stopChild(child);
+      // It has waited for the other one already.
+      if (ended?.code === svc.STORE_IN_USE) break;
     } finally {
       if (starting === child) starting = null;
     }

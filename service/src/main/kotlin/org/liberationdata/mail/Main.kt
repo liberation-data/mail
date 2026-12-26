@@ -52,6 +52,8 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.StoreInUseException
+import org.liberationdata.mail.store.StoreLock
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
@@ -71,12 +73,13 @@ import kotlin.system.exitProcess
  *   mail-service serve [--port 5198]      the API on 127.0.0.1, syncing at start and every --every seconds (120),
  *                                         fetching bodies and files in the background
  *                      [--no-sync]        the API alone, over what is stored
+ *                                         One at a time on a store (store/StoreLock.kt): a second waits 10 s, then exits with 75
  *   mail-service status                   counts in the store
  *   mail-service models [--try]           whether Fornax4j runs on this computer, and each role's model; --try asks
  *                                         the chat and embedding models one small thing each
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
- * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
+ * bodies and files are beside it (bodies/, files/), and the search index (search.db) and serve's lock (mail.db.lock). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
@@ -125,6 +128,13 @@ fun main(args: Array<String>) {
             printCounts(store, account)
         }
         "serve" -> {
+            OwnerOnly.dir(dataDir)
+            storeLock = try {
+                StoreLock.take(dbFile, ::say)
+            } catch (e: StoreInUseException) {
+                System.err.println(e.message)
+                exitProcess(STORE_IN_USE)
+            }
             val store = openStore()
             val port = opt("--port")?.toInt() ?: 5198
             val every = (opt("--every")?.toLong() ?: 120L) * 1000
@@ -292,6 +302,13 @@ fun main(args: Array<String>) {
         }
     }
 }
+
+/** The service's own, until it ends: kept here, as a lock nothing refers to is closed by the garbage collector. */
+@Suppress("unused")
+private var storeLock: StoreLock? = null
+
+/** What the service exits with when another has the store; the app tells it by this (STORE_IN_USE in electron/service.cjs). */
+private const val STORE_IN_USE = 75
 
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
