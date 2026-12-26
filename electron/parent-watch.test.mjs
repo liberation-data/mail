@@ -35,7 +35,7 @@ describe.runIf(process.platform === 'linux').each(ways)('the Mail service under 
       const { spawn } = require('child_process');
       const svc = require(${JSON.stringify(join(root, 'electron', 'service.cjs'))});
       const { command, args, env } = svc.serviceCommand({ roots: ${JSON.stringify(roots)}, port: ${port}, parentPid: process.pid, sync: false,
-        env: { ...process.env, MAIL_DB: ${JSON.stringify(db)}, MAIL_TOKEN: ${JSON.stringify(join(dir, 'token.json'))} } });
+        env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: ${JSON.stringify(db)}, MAIL_TOKEN: ${JSON.stringify(join(dir, 'token.json'))}, MAIL_OAUTH_CLIENT: ${JSON.stringify(join(dir, 'client_secret.json'))}, MAIL_MICROSOFT_CLIENT: ${JSON.stringify(join(dir, 'microsoft-client.json'))} } });
       const child = spawn(command, args, { env, stdio: 'ignore', detached: true });
       child.unref();
       process.stdout.write(String(child.pid));
