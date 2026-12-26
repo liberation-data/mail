@@ -145,7 +145,7 @@ describe('appHandler', () => {
   it('lets through every write the page makes (#656)', async () => {
     // Each place in src/ that names a writing method, with the path beside it, and each call of a helper that posts.
     // Where the path isn't said there, it is named here, one for each such place in the file, in order: null for a
-    // helper itself, whose calls are each found by their own path.
+    // helper itself, whose calls are each found by their own path (a new helper's calls are to be looked for below too).
     const elsewhere = {
       'conversationSummary.tsx': ['/api/threads/x/summary'],
       'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
@@ -210,7 +210,7 @@ describe('appHandler', () => {
     expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/contacts/computer`, { method: 'PUT', body: '{"on":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
-    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
     expect(fetcher).toHaveBeenCalledTimes(3)
