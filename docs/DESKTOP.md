@@ -232,13 +232,13 @@ Mail finds out that there is a new version the same way everywhere (#20, electro
 
 **Linux** never downloads or installs anything. How Mail was installed is, first, the installed-by-package marker (below); then electron-builder's `resources/package-type`, or an AppImage's `$APPDIR` when Mail runs from inside it; no package manager is asked.
 
-**Liberation Data's package repository** (packages.liberation-data.com, #490) serves Mail's x86_64 `.rpm` and `.deb`, signed, so `dnf upgrade` and `apt upgrade` bring each release. Add it once and install Mail from it:
+**Liberation Data's package repository** (packages.liberation-data.com, #490) serves Mail's x86_64 `.rpm` and `.deb`, signed, so `dnf upgrade` and `apt update && apt upgrade` bring each release. Add it once and install Mail from it:
 
 ```sh
 # Fedora, RHEL and other dnf systems
 sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo && sudo dnf install liberation-mail
 # Ubuntu (22.04+) and Debian (12+)
-sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources && sudo apt update && sudo apt install liberation-mail
+sudo apt update && sudo apt install -y curl && sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources && sudo apt update && sudo apt install liberation-mail
 ```
 
 On an older system make `/etc/apt/keyrings` first (`sudo install -d -m 0755 /etc/apt/keyrings`). The key is trusted for that repository alone (`Signed-By:`); the repository's README (liberation-data/packages) has the rest: earlier versions, removing it.
