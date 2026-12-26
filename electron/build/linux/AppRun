@@ -1,0 +1,44 @@
+#!/bin/sh
+# What the AppImage starts (#639), in place of electron-builder's: package.json's linux.extraFiles puts it in the app's
+# folder, which is copied over the one electron-builder writes. The .rpm and the .deb leave it out.
+#
+# Mail never starts without Chromium's sandbox. Some systems don't let a program they don't know make one, and an
+# AppImage can't be made known as a package can. Chromium stops at once then, and this says why. It isn't tried
+# beforehand: whether it may differs from one program to another (AppArmor), so only Mail itself can tell.
+app=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+
+# Not from a menu entry or the environment either.
+for arg do
+  shift
+  case $arg in --no-sandbox | --no-sandbox=* | -no-sandbox) ;; *) set -- "$@" "$arg" ;; esac
+done
+unset ELECTRON_DISABLE_SANDBOX
+
+started=$(date +%s)
+XDG_DATA_DIRS="$app/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+  LD_LIBRARY_PATH="$app/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$app/liberation-mail" "$@"
+status=$?
+
+setting() { cat "/proc/sys/$1" 2>/dev/null; }
+blocked() {
+  [ "$(setting kernel/apparmor_restrict_unprivileged_userns)" = 1 ] || [ "$(setting kernel/unprivileged_userns_clone)" = 0 ] ||
+    [ "$(setting user/max_user_namespaces)" = 0 ] || ! unshare -Ur true 2>/dev/null
+}
+# Ended by Chromium itself (SIGILL, SIGTRAP or SIGABRT), as it started.
+case $status in 132 | 133 | 134) ;; *) exit $status ;; esac
+if [ $(($(date +%s) - started)) -ge 15 ] || ! blocked; then exit $status; fi
+
+why="Mail can't start from its AppImage here.
+
+It opens mail in a sandbox, which keeps it apart from the rest of your computer. This system doesn't let an AppImage set one up, and Mail doesn't start without it.
+
+Install the .deb or the .rpm instead:
+https://github.com/liberation-data/mail/releases/latest"
+printf '%s\n' "$why" >&2
+if command -v zenity >/dev/null; then zenity --error --title="Liberation Mail" --text="$why"
+elif command -v kdialog >/dev/null; then kdialog --title "Liberation Mail" --error "$why"
+elif command -v xmessage >/dev/null; then xmessage -center "$why"
+elif command -v notify-send >/dev/null; then notify-send "Liberation Mail" "$why"
+fi >/dev/null 2>&1
+exit 1
