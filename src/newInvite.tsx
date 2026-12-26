@@ -51,6 +51,9 @@ export const fromDateWords = (day: string): string => `${dayWords(dayFrom(day)!)
 export const fromDateAgainWords = (day: string): string => `${dayWords(dayFrom(day)!)} and all dates after it change. Send sends guests what hasn’t gone yet.`
 /** Beside Send, once all of an event is given another time or repeat: its [n] dates changed on their own (#567) go by the new one, if they are still dates of it. */
 export const notKeptWords = (n: number): string => (n === 1 ? '1 date you changed or cancelled on its own won’t be kept.' : `${n} dates you changed or cancelled on their own won’t be kept.`)
+/** Beside Send, of the [n] dates changed on their own that stay so (#625); [more]: after [notKeptWords]. */
+export const keptWords = (n: number, more = false): string =>
+  n === 0 ? '' : more ? ` ${n} more ${n === 1 ? 'stays as it is.' : 'stay as they are.'}` : n === 1 ? '1 date you changed or cancelled on its own stays as it is.' : `${n} dates you changed or cancelled on their own stay as they are.`
 /** After it: [names], the first few of them, invited only to [n] of those [of] dates (#619). */
 export const aloneWords = (names: readonly string[], n: number, of: number): string => {
   const said = names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more`] : names
@@ -333,11 +336,14 @@ export function NewInvitation() {
   const now = eventOf(form, zone)
   const endless = (e: NewEvent) => whenOf(change?.version.after && e.repeat ? { ...e, repeat: { every: e.repeat.every } } : e)
   const { until, times } = now.repeat ?? {}
-  const dropped = endless(now) !== endless(change?.event ?? now) ? changedAlone : change?.version.after ? changedAlone.filter(d => (until ? d.day > until : times ? d.nth > times : false)) : []
+  const one = Boolean(until && change?.next && until < change.next)
+  const dropped = one || endless(now) !== endless(change?.event ?? now) ? changedAlone : change?.version.after ? changedAlone.filter(d => (until ? d.day > until : times ? d.nth > times : false)) : []
   // Those typed in Guests get the whole instead.
   const typed = new Set(readField(form.guests).emails.map(sameAddress))
   const alone = new Map(dropped.flatMap(d => d.alone).map(g => [sameAddress(g.email), g.name ?? g.email] as const).filter(([e]) => !typed.has(e)))
-  const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.filter(d => d.alone.some(g => alone.has(sameAddress(g.email)))).length, dropped.length) : '') : null
+  const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.filter(d => d.alone.some(g => alone.has(sameAddress(g.email)))).length, dropped.length) : '') : ''
+  // Of a date and all after it kept by an older Mail, without `next`, which stay isn't known.
+  const ownWords = notKept + (change?.version.after && !change.next ? '' : keptWords(changedAlone.length - dropped.length, dropped.length > 0))
   const send = () => {
     if (waiting) return
     setPressed(true)
@@ -442,7 +448,7 @@ export function NewInvitation() {
       </div>
       <div className="compose-foot">
         <span className="visually-hidden" role="status">{said}</span>
-        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : (notKept ?? '')}</span>
+        <span className="invite-unchanged" role="status">{waiting ? WAITING : unchanged ? NOTHING_CHANGED : ownWords}</span>
         <span className="grow" />
         <Button onClick={close}>Cancel</Button>
         {/* As Compose's: no default button, Return doesn't press it (#230, HIG §6); its key said where it is pressed. */}

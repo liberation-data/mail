@@ -972,8 +972,8 @@ class ApiOrganisedTest {
         val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
         assertEquals(200, cancelDate("splitfirst-000-2", eventId, 0, "2099-12-22").first)
         val copy = message("s1", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.first().second.calendar!!, listOf("SENT"))
-        assertEquals(listOf(listOf("2099-12-22", 4, null), listOf("2099-12-29", 3, true), listOf("2100-01-05", 2, null), listOf("2100-01-12", 1, null)),
-            (banner(copy)!!["dates"] as List<Map<String, Any?>>).map { d -> listOf(d["day"], d["times"], d["first"]) })
+        assertEquals(listOf(listOf("2099-12-22", 4, null, null), listOf("2099-12-29", 3, true, null), listOf("2100-01-05", 2, null, null), listOf("2100-01-12", 1, null, true)),
+            (banner(copy)!!["dates"] as List<Map<String, Any?>>).map { d -> listOf(d["day"], d["times"], d["first"], d["last"]) })
         // From the last: one alone, which doesn't repeat.
         assertEquals(200, changeFrom("splitfirst-000-3", eventId, 1, "2100-01-12", """{"summary":"Fair","date":"2100-01-12","allDay":true}""").first)
         val (ended, new) = sent.takeLast(2).map { events(it.second.calendar!!).single() }
@@ -981,9 +981,24 @@ class ApiOrganisedTest {
         assertTrue("DTSTART;VALUE=DATE:21000112" in new && new.none { it.startsWith("RRULE") }, "$new")
     }
 
+    @Suppress("UNCHECKED_CAST")
+    @Test
+    fun `the last date there is - marked where the end is a later day, never on one that goes on, nor on the last listed of a longer one (#625)`() {
+        fun last(n: Int, repeat: String): List<Any?> {
+            sent.clear()
+            assertEquals(200, invite("lastmark-0000$n-1", event = """{"summary":"Fair","date":"2099-12-22","allDay":true,"repeat":{$repeat}}""").first)
+            val copy = message("last$n", 2_000_000_000_000, "Ada Lovelace <ada.lovelace@example.org>", sent.single().second.calendar!!, listOf("SENT"))
+            return (banner(copy)!!["dates"] as List<Map<String, Any?>>).filter { it["last"] == true }.map { it["day"] }
+        }
+        assertEquals(listOf<Any?>("2100-01-12"), last(1, """"every":"weekly","until":"2100-01-15""""))
+        assertEquals(emptyList<Any?>(), last(2, """"every":"weekly""""))
+        assertEquals(emptyList<Any?>(), last(3, """"every":"daily","until":"2999-12-31""""))
+    }
+
     @Test
     fun `changed from its last date on, that one changed on its own before, and repeating again - it is as its window says, not as it was (#618)`() {
-        for ((n, series) in listOf(weekly, weekly.replace(""""until":"2027-06-29"""", """"times":28""")).withIndex()) {
+        // The end may be a later day than the last date (#625).
+        for ((n, series) in listOf(weekly, weekly.replace(""""until":"2027-06-29"""", """"times":28"""), weekly.replace("2027-06-29", "2027-07-02")).withIndex()) {
             val sendId = "splitlast-000$n-1"
             assertEquals(200, invite(sendId, event = series).first)
             val eventId = OrganisedEventNode.idOf(acct, "$sendId@example.org")
@@ -1694,6 +1709,21 @@ class ApiOrganisedTest {
         assertEquals(off, said())
         assertEquals(200, cancelDate("alonetwice-0000-6", OrganisedEventNode.idOf(acct, "alonetwice-0000-3@example.org"), 0, "2027-03-02").first)
         assertEquals(true to null, said())
+    }
+
+    @Test
+    fun `a repeating event changed from a date on that ends with that date, changed on its own before - it is as the window has it (#625)`() {
+        val id = weeklyEvent("keptcut-000000-1")
+        assertEquals(200, guestsOn("keptcut-000000-2", id, 0, "2027-01-19", "$sushila, cy@example.net", onDate("2027-01-19").replace("Room 4", "Room 9")).first)
+        sent.clear()
+        val cut = weeklyFrom("2027-01-19").replace(Regex(""""repeat":\{.*?}"""), """"repeat":{"every":"weekly","until":"2027-01-25"}""").replace("Room 4", "Room 2")
+        assertEquals(200, changeFrom("keptcut-000000-3", id, 1, "2027-01-19", cut).first)
+        val new = sent.map { it.second }.single { it.text.startsWith("ada.lovelace@example.org has invited you to") }
+        assertEquals("$sushila, bo@example.net", new.to.replace("\"", ""))
+        assertTrue("LOCATION:Room 2" in events(new.calendar!!).single(), new.calendar)
+        assertTrue("Except" !in new.text, new.text)
+        // Cy, who had that date alone, is told it is off.
+        assertEquals(listOf("CANCEL"), sent.filter { it.second.to == "cy@example.net" }.map { it.second.calendarMethod })
     }
 
     @Test

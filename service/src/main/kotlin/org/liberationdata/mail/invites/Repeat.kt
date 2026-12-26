@@ -74,6 +74,9 @@ data class Repeat(val every: String, val until: String? = null, val times: Int? 
         return (times?.let(all::take) ?: all).takeWhile { it.year <= LAST_YEAR && (last == null || it <= last) }
     }
 
+    /** Whether none of its days from [first] is after [day] (#625): its end may be a later day than its last. */
+    fun endsOn(first: LocalDate, day: LocalDate): Boolean = days(first).none { it > day }
+
     /** The year of the last meeting from [first], or later than it; [MOST_YEARS] on at most, and for one that never ends. */
     fun lastYear(first: LocalDate): Int {
         val most = first.year + MOST_YEARS

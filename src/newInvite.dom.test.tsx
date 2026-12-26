@@ -283,6 +283,38 @@ describe('New Invitation, in its window', () => {
     shown.unmount()
   })
 
+  it('a date changed on its own and all after it (#625): cut to that date alone, it isn’t kept; the last there is opens as it is now', async () => {
+    const day = (d: string, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, ...more })
+    const planned = { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly', until: '2100-01-15' } }
+    const { repeat: _, ...once } = planned
+    const own = (d: string) => ({ event: { ...once, date: d, location: 'Room 9' } })
+    const invite = {
+      ...sentInvite, planned, dates: [day('2099-12-22'), day('2099-12-29', own('2099-12-29')), day('2100-01-05'), day('2100-01-12', { ...own('2100-01-12'), last: true })],
+    } as unknown as Invite
+    const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
+    const said = () => form().querySelector('.invite-unchanged')!.textContent
+    act(() => changeInvite(invite, '2099-12-29', true))
+    await waitFor(() => expect(form()).toBeTruthy())
+    expect(said()).toBe('2 dates you changed or cancelled on their own stay as they are.')
+    type(form(), 'Until', '2100-01-05')
+    expect(said()).toBe('1 date you changed or cancelled on its own won’t be kept. 1 more stays as it is.')
+    type(form(), 'Until', '2100-01-04')
+    expect(said()).toBe('2 dates you changed or cancelled on their own won’t be kept.')
+    press(form(), 'Cancel')
+    act(() => changeInvite(invite, '2100-01-12', true))
+    await waitFor(() => expect(field(form(), 'Where').value).toBe('Room 9'))
+    expect(said()).toBe('')
+    press(form(), 'Cancel')
+    // All dates.
+    act(() => changeInvite(invite))
+    await waitFor(() => expect(field(form(), 'Date').value).toBe('2099-12-22'))
+    expect(said()).toBe('2 dates you changed or cancelled on their own stay as they are.')
+    type(form(), 'Start', '10:00')
+    expect(said()).toBe('2 dates you changed or cancelled on their own won’t be kept.')
+    press(form(), 'Cancel')
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeNull())
+  })
+
   it('a date and all after it, ended earlier: only the dates past the end are said not to be kept, and who was invited to them alone (#619)', async () => {
     const day = (d: string, times: number, more = {}) => ({ day: d, date: `${d}T08:00:00Z`, start: `${d}T08:00:00Z`, end: `${d}T09:00:00Z`, times, ...more })
     const planned = { ...sentInvite.planned!, date: '2099-12-22', repeat: { every: 'weekly', times: 6 } }
@@ -295,19 +327,24 @@ describe('New Invitation, in its window', () => {
     act(() => changeInvite(invite, '2099-12-29', true))
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
     await waitFor(() => expect(form()).toBeTruthy())
-    const kept = () => within(form()).queryByText(/won’t be kept/)?.textContent ?? null
-    const di = '1 date you changed or cancelled on its own won’t be kept. di@example.net, invited only to that date, will get a cancellation.'
-    expect(kept()).toBeNull()
+    const kept = () => within(form()).queryByText(/its own|their own/)?.textContent ?? null
+    const di = '1 date you changed or cancelled on its own won’t be kept. di@example.net, invited only to that date, will get a cancellation. 1 more stays as it is.'
+    const both = '2 dates you changed or cancelled on their own stay as they are.'
+    expect(kept()).toBe(both)
     // Tue 19 Jan is the fourth from Tue 29 Dec on.
     type(form(), 'Times in all', '4')
-    expect(kept()).toBeNull()
+    expect(kept()).toBe(both)
     type(form(), 'Times in all', '3')
     expect(kept()).toBe(di)
     await choose(form(), 'Ends', 'On a day')
     type(form(), 'Until', '2100-01-19')
-    expect(kept()).toBeNull()
+    expect(kept()).toBe(both)
     type(form(), 'Until', '2100-01-18')
     expect(kept()).toBe(di)
+    // Down to the first date alone, it is what the window shows, changed on its own or not (#625).
+    type(form(), 'Until', '2099-12-31')
+    expect(kept()).toMatch(/^2 dates you changed or cancelled on their own won’t be kept/)
+    type(form(), 'Until', '2100-01-18')
     type(form(), 'Start', '07:00')
     expect(kept()).toBe('2 dates you changed or cancelled on their own won’t be kept. cy@example.net and di@example.net, invited only to some of them, will get a cancellation.')
     press(form(), 'Cancel')
@@ -349,7 +386,7 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     // One of the two may have gone: it isn't said that guests get both. Kept by an older Mail, it says only how many dates are changed on their own (#619).
     const back = outbox.takeBack(sendId)!
-    const maybe = { ...back, changes: { ...back.changes!, own: 1 }, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    const maybe = { ...back, changes: { ...back.changes!, own: 1, next: undefined }, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
     takenBack.set(sendId, maybe)
     act(() => {
       const id = desk.openInstance('invite', { route: `outbox:${sendId}` })
@@ -357,8 +394,9 @@ describe('New Invitation, in its window', () => {
     })
     await waitFor(() => expect(within(form()).getByText('Tue 5 Jan 2100 and all dates after it change. Send sends guests what hasn’t gone yet.')).toBeTruthy())
     expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
+    // Which of them it has isn't known then: none is said to stay (#625).
     type(form(), 'Start', '08:00')
-    expect(within(form()).queryByText(/won’t be kept/)).toBeNull()
+    expect(within(form()).queryByText(/on its own/)).toBeNull()
     press(form(), 'Cancel')
     shown.unmount()
     const earlier = render(<ToastProvider><InviteBanner m={{ id: 'm-earlier' } as Message} invite={{ ...series, goesOnFrom: null, goesOnIn: '2100-01-05' }} items={[]} /></ToastProvider>)
