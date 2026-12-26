@@ -91,10 +91,12 @@ import kotlin.system.exitProcess
 private val home: Path = Path.of(System.getProperty("user.home"))
 private val dbFile: Path = System.getenv("MAIL_DB")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
 private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".config/mail/token.json")
+/** The account's own home folder, [home] unless the app gave another: a person's own OAuth clients may be there (#646). */
+private val accountHome: Path = Path.of(ServerDiscovery.accountHome())
 /** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
-private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
+private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home, accountHome)
 /** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */
-private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home)
+private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home, accountHome)
 
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4

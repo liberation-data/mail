@@ -144,6 +144,9 @@ class MicrosoftSignInTest {
         val bundled = dir.resolve("bundled.json")
         val env = { vars: Map<String, String> -> { name: String -> vars[name] } }
         assertEquals(listOf(own, bundled), microsoftClientFiles(env(mapOf("MAIL_BUNDLED_MICROSOFT_CLIENT" to bundled.toString())), home))
+        // With another home folder, the account's own is looked in too (#646).
+        val account = dir.resolve("account")
+        assertEquals(listOf(own, account.resolve(".config/mail/microsoft-client.json")), microsoftClientFiles(env(emptyMap()), home, account))
         assertEquals(listOf(bundled), microsoftClientFiles(env(mapOf("MAIL_MICROSOFT_CLIENT" to bundled.toString())), home))
         val logged = mutableListOf<String>()
         assertNull(findMicrosoftClient(listOf(own, bundled)) { logged += it })

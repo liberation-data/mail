@@ -507,7 +507,7 @@ function jvmOptions({ env = process.env, version = null, platform = process.plat
  * is told it, so both look for the mail in one place (#642). Only then: Java on Windows reads its command line in the
  * system's code page, which may not have every letter of a home folder's name. MAIL_JAVA_OPTS, after it, can set another.
  * With it goes the account's own, where Fornax4j, a Java program too, says where its server is (ServerDiscovery.kt), and
- * GNOME keeps its contacts' photos (GnomeContacts.kt).
+ * GNOME keeps its contacts' photos (GnomeContacts.kt). A person's own OAuth client may be there too (oauthClientFiles).
  *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
