@@ -729,7 +729,12 @@ class ContentFetcher(
         if (was.failed == true) return null
         val (_, path) = fileNow(attachmentId, urgent = false) ?: return null
         val now = store.attachment(attachmentId) ?: return null
-        if (now.thumbPath?.let(files::file) == null && now.noThumb == null) thumbs.make(now, path)
+        if (now.thumbPath?.let(files::file) == null && now.noThumb == null) try {
+            thumbs.make(now, path)
+        } catch (_: IOException) {
+            // Drawn and not kept, for want of room say: the file is here all the same.
+            return ForTile(path, thumbnail = false)
+        }
         val made = store.attachment(attachmentId) ?: return null
         made.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
         // Not drawn, and won't be: the window may still read it (and shows its kind if not). It is here by now. Not said: ask again.

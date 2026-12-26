@@ -203,6 +203,18 @@ class TilePicturesTest {
     }
 
     @Test
+    fun `a picture whose file is here is given though its thumbnail can't be kept`() {
+        val rel = files.saveFile(id(1), source.bytes[id(1)]!!)
+        store.setFile(id(1), rel)
+        // Nothing can be put where the thumbnail goes, as on a full disk.
+        Files.createDirectories(dir.resolve("data").resolve("$rel.thumb.jpg").resolve("in the way"))
+        val got = ask(1).get()
+        assertEquals(200, got.statusCode())
+        assertEquals(source.bytes[id(1)]!!.toList(), got.body().toList())
+        assertTrue(source.asked.isEmpty())
+    }
+
+    @Test
     fun `none for one that is gone, damaged or no picture, and a server that doesn't answer is said`() {
         source.bytes.remove(id(1))
         assertEquals(404, ask(1).get().statusCode())
