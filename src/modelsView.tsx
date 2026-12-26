@@ -34,10 +34,11 @@ export function ModelsStatusView({
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
   const working = status?.roles.filter(r => jobs.has(r.role)) ?? []
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
+  const installing = install && status?.state === 'not-running' && showsInstall(install.view)
   return (
     <div className="settings-rows models-status">
-      {install && status?.state === 'not-running' && showsInstall(install.view) ? <FornaxInstallView install={install} title="Fornax4j isn’t installed" /> : <Summary status={status} />}
-      {status?.state !== 'running' && status?.state !== 'needs-update' && (
+      {installing ? <FornaxInstallView install={install} title="Fornax4j isn’t installed" /> : <Summary status={status} />}
+      {!installing && status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
             {checking ? 'Checking…' : 'Check again'}

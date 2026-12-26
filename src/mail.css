@@ -2339,7 +2339,7 @@ button.attached-open:focus-visible {
 .fornax-install :is(p, ul) { margin: 0; }
 .fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .fornax-install-folder { overflow-wrap: anywhere; }
-.fornax-install-actions { display: flex; gap: var(--desk-space-2); justify-content: flex-end; }
+.fornax-install-actions { display: flex; gap: var(--desk-space-2); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
