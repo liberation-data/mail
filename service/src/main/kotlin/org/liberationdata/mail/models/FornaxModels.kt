@@ -224,7 +224,7 @@ class FornaxModels(
             status == 429 || code == "server_busy" || (status == 503 && code != "model_failed") ->
                 ModelsException.Busy("it has too much to do now${if (retryAfter != null) "; try again in $retryAfter s" else ""}.")
             code == "model_failed" -> ModelsException.Failed("$model failed while it worked.")
-            code == "context_length_exceeded" -> ModelsException.Failed("The text was too long for $model.")
+            code == "context_length_exceeded" -> ModelsException.TooLong(model)
             else -> ModelsException.Failed("Fornax4j refused the request ($status).")
         }
     }

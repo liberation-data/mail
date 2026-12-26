@@ -1,0 +1,303 @@
+package org.liberationdata.mail.summaries
+
+import org.liberationdata.mail.accounts.Preferences
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.models.ModelName
+import org.liberationdata.mail.models.ModelWork
+import org.liberationdata.mail.models.ModelsException
+import org.liberationdata.mail.models.ModelsStatus
+import org.liberationdata.mail.models.Priority
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.Changes
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.SummaryNode
+import org.liberationdata.mail.store.conversationOf
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** When a conversation's summary is written, kept, added to and gone, over a made-up store and a stand-in model. */
+class SummariesTest {
+    private val dir = Files.createTempDirectory("summaries")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val files = ContentFiles(dir)
+    private val models = StandIn { a -> "notes of ${a.path("messages").size()}" to "Ada waits for you." }
+    private val logs = ConcurrentLinkedQueue<String>()
+    private val work = ModelWork(models, { logs += it }, retryMillis = 20, maxRetryMillis = 20).start()
+    private val preferences = Preferences(null)
+    @Volatile private var now = 1_000_000L
+    private val summaries = Summaries(store, files, models, work, preferences, { logs += it }, { now })
+    private val told = ConcurrentLinkedQueue<String>()
+    private val ada = Ids.account("ada@example.org")
+    private val bob = Ids.account("bob@example.org")
+
+    init {
+        for (a in listOf(ada, bob)) store.saveAccount(AccountNode(id = a, provider = "gmail", email = Ids.emailOf(a)))
+        store.changes.listen { kind, ids -> if (kind == Changes.Kind.SUMMARIES) told += ids }
+    }
+
+    @AfterTest
+    fun stop() {
+        work.close()
+        store.close()
+        dir.toFile().deleteRecursively()
+        assertTrue(logs.none { "word" in it || "Ada" in it || "example" in it }, "words of the mail in the log: $logs")
+    }
+
+    private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
+
+    /** A message stored with its body, [n] days in. */
+    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n") {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", mapOf("from" to from, "message-id" to "<$messageId>")))))
+        val mid = Ids.message(acct, id)
+        if (body) store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, thread), BodyNode(id = mid, threadId = Ids.thread(acct, thread), account = acct, text = text, plain = html == null, htmlFile = html?.let { files.saveHtml(mid, it) }), emptyList())))
+    }
+
+    private fun node(thread: String = "t", acct: String = ada) = store.thread(Ids.thread(acct, thread))!!
+    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), again)
+    private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown)
+
+    private fun await(what: String, test: () -> Boolean) {
+        val until = System.currentTimeMillis() + 10_000
+        while (!test()) {
+            assertTrue(System.currentTimeMillis() < until, what)
+            Thread.sleep(5)
+        }
+    }
+
+    /** Asks, and waits for it to be written. */
+    private fun written(thread: String = "t", again: Boolean = false): SummaryShown {
+        assertTrue(ask(thread, again).writing)
+        await("written") { !read(thread).writing }
+        return assertNotNull(read(thread).summary)
+    }
+
+    @Test
+    fun `a long conversation is summarised when asked for, at background priority, naming the model, when, and from how many messages`() {
+        put(1)
+        put(2, from = "Ada <ADA@example.org>")
+        put(3)
+        assertEquals(SummaryView(node().conversationOf, null, false), read())
+        assertTrue(models.asked.isEmpty(), "reading asks nothing of a model")
+        assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
+        assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
+        assertEquals(listOf(Priority.BACKGROUND), models.priorities.toList())
+        assertEquals(listOf(node().conversationOf), told.toList())
+        // Asked again with nothing new: as kept.
+        assertFalse(ask().writing)
+        assertEquals(1, models.asked.size)
+        // A model with no name of its own goes by its id.
+        models.model = ModelName("qwen3-8b", null)
+        assertEquals("qwen3-8b", written(again = true).model)
+    }
+
+    @Test
+    fun `too short, in Quiet, in the Trash, or not all here yet - none is written`() {
+        put(1, words("a", 300), "two"); put(2, words("b", 300), "two")
+        put(3, "Yes", "short"); put(4, "No", "short"); put(5, words("c", 397), "short")
+        for (n in 6..8) put(n, thread = "quiet", labels = listOf("INBOX", "CATEGORY_PROMOTIONS"))
+        for (n in 9..11) put(n, thread = "trash", labels = listOf("TRASH"))
+        for (n in 12..14) put(n, thread = "coming", body = n != 13)
+        for (n in 15..17) put(n, thread = "draft", labels = listOf(if (n == 17) "DRAFT" else "INBOX"))
+        for (t in listOf("two", "short", "quiet", "trash", "coming", "draft")) assertFalse(ask(t).writing, t)
+        // One more word makes the second long.
+        put(18, "Agreed", "short")
+        assertTrue(ask("short").writing)
+    }
+
+    @Test
+    fun `none is asked for with no server, no model, or summaries turned off`() {
+        for (n in 1..3) put(n)
+        models.state = ModelsStatus.NOT_RUNNING
+        assertFalse(ask().writing)
+        models.state = ModelsStatus.RUNNING
+        for (missing in listOf(false, null)) {
+            models.available = missing
+            assertFalse(ask().writing)
+        }
+        models.available = true
+        written()
+        summaries.set(false)
+        assertNull(read().summary)
+        assertFalse(ask().writing)
+        assertNull(store.summary(node().conversationOf), "turned off, those kept are gone")
+        summaries.set(true)
+        assertNull(read().summary)
+        assertTrue(ask().writing)
+    }
+
+    @Test
+    fun `what came since is added to the notes, and the old summary shows meanwhile`() {
+        for (n in 1..3) put(n)
+        written()
+        put(4, "One more thing")
+        assertEquals(1, read().summary!!.newer)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "all four" to "Tess has one more thing." }
+        val meanwhile = ask()
+        assertTrue(meanwhile.writing)
+        assertEquals("Ada waits for you." to 1, meanwhile.summary!!.let { it.text to it.newer })
+        gate.countDown()
+        await("written") { !read().writing }
+        assertEquals(SummaryShown("Tess has one more thing.", "Qwen3 4B Instruct 2507", now, 4, 0), read().summary)
+        assertEquals(listOf("notes of 3"), models.asked.last().path("notes").map { it.asText() })
+        assertEquals(listOf("One more thing"), models.asked.last().path("messages").map { it.path("text").asText() })
+        // One that says nothing itself is covered with no model asked.
+        put(5, "")
+        assertFalse(ask().writing)
+        assertEquals(5 to 0, read().summary!!.let { it.messages to it.newer })
+        assertEquals(2, models.asked.size)
+    }
+
+    @Test
+    fun `the whole is read again when a message is gone or an older one turned up, after ten updates, and when asked`() {
+        for (n in 1..4) put(n)
+        fun wholeRead() = assertFalse(models.asked.last().has("notes"), "from the messages, not the notes")
+        written()
+        store.deleteMessages(listOf(Ids.message(ada, "m2")))
+        assertNull(read().summary, "a summary with words of a message no longer here isn't shown")
+        written()
+        wholeRead()
+        put(9, at = 1_000)
+        written()
+        wholeRead()
+        for (n in 10 until 10 + Summaries.UPDATES) {
+            put(n, "More $n")
+            written()
+            assertTrue(models.asked.last().has("notes"))
+        }
+        put(30, "The last")
+        written()
+        wholeRead()
+        written(again = true)
+        wholeRead()
+    }
+
+    @Test
+    fun `a busy model is tried again, and one that fails isn't asked again by itself until there is more`() {
+        for (n in 1..3) put(n)
+        var tries = 0
+        models.answer = { if (++tries < 3) throw ModelsException.Busy("now") else "n" to "At last." }
+        assertEquals("At last.", written().text)
+        models.answer = { throw ModelsException.Failed("no") }
+        put(4, "More")
+        ask()
+        await("given up") { !read().writing }
+        assertEquals("At last.", read().summary!!.text)
+        val asked = models.asked.size
+        assertFalse(ask().writing)
+        assertTrue(ask(again = true).writing)
+        await("asked, as the person asked") { models.asked.size == asked + 1 && !read().writing }
+        put(5, "And more")
+        assertTrue(ask().writing)
+    }
+
+    @Test
+    fun `a server gone meanwhile isn't waited for`() {
+        for (n in 1..3) put(n)
+        models.answer = { throw ModelsException.NoServer() }
+        ask()
+        await("let go") { !read().writing }
+        assertEquals(1, models.asked.size)
+        models.answer = { "n" to "Back." }
+        assertEquals("Back.", written().text)
+    }
+
+    @Test
+    fun `only the one asked for last waits its turn`() {
+        for ((i, t) in listOf("a", "b", "c", "d").withIndex()) for (n in 1..3) put(i * 10 + n, words("$t${n}x", 150), t)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        ask("a")
+        await("a begun") { models.asked.size == 1 }
+        ask("b"); ask("c")
+        assertTrue(ask("d").writing)
+        assertEquals(listOf(true, false, false, true), listOf("a", "b", "c", "d").map { read(it).writing })
+        gate.countDown()
+        await("a and d written") { listOf("a", "d").all { read(it).summary != null } }
+        assertEquals(2, models.asked.size)
+        assertNull(read("b").summary)
+        // Those passed over are said to be done with, for a window that shows one.
+        assertEquals(setOf("a", "b", "c", "d").map { node(it).conversationOf }.toSet(), told.toSet())
+    }
+
+    @Test
+    fun `asked for another while the model is busy, that one is written`() {
+        for (t in listOf("a", "b")) for (n in 1..3) put((if (t == "a") 0 else 10) + n, words("$t${n}x", 150), t)
+        models.answer = { a -> if (a.path("messages")[0].path("text").asText().startsWith("a")) throw ModelsException.Busy("now") else "n" to "s" }
+        ask("a")
+        await("a tried") { models.asked.isNotEmpty() }
+        ask("b")
+        await("b written") { read("b").summary != null }
+        assertFalse(read("a").writing)
+    }
+
+    @Test
+    fun `turned off, or signed out of, while it is written - it isn't kept`() {
+        for (n in 1..3) put(n)
+        for (stop in listOf({ summaries.set(false); summaries.set(true) }, { store.removeAccount(ada); Unit })) {
+            val conversation = node().conversationOf
+            val gate = CountDownLatch(1)
+            models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+            val asked = models.asked.size
+            ask()
+            await("begun") { models.asked.size == asked + 1 }
+            told.clear()
+            stop()
+            gate.countDown()
+            await("over") { told.isNotEmpty() }
+            assertNull(store.summary(conversation))
+        }
+    }
+
+    @Test
+    fun `a conversation in two accounts is read once, and signing out of either takes its summary`() {
+        for (n in 1..3) put(n)
+        put(1, acct = bob)
+        put(4, "Only Bob has this", acct = bob, thread = "t", messageId = "4@x")
+        // One conversation, by the first message, which both hold.
+        assertEquals(node().conversationOf, node(acct = bob).conversationOf)
+        assertEquals(4, written().messages)
+        assertEquals(4, models.asked.single().path("messages").size())
+        assertNull(read(shown = setOf(ada)).summary, "shown without Bob's, it isn't of what is shown")
+        val conversation = node().conversationOf
+        assertEquals(setOf(ada, bob), store.summary(conversation)!!.accounts.toSet())
+        store.removeAccount(bob)
+        assertNull(store.summary(conversation))
+    }
+
+    @Test
+    fun `mail with only HTML is read by its paragraphs, less what was quoted`() {
+        put(1, words("one", 200))
+        put(2, "flat words", html = "<p>${words("two", 200)}</p><p>${words("one", 200)}</p>")
+        put(3, words("three", 50))
+        written()
+        assertEquals(words("two", 200), models.asked.single().path("messages")[1].path("text").asText())
+    }
+
+    @Test
+    fun `summaries of threads gone, or in a conversation of another id since, are swept`() {
+        for (n in 1..3) put(n)
+        written()
+        val kept = store.summary(node().conversationOf)!!
+        store.saveSummary(kept.copy(id = "another"))
+        store.saveSummary(kept.copy(id = Ids.thread(ada, "gone"), threadId = Ids.thread(ada, "gone")))
+        assertEquals(2, store.sweepSummaries())
+        assertEquals(kept, store.summary(kept.id))
+        assertEquals(0, store.sweepSummaries())
+        assertNull(store.summary("another"))
+        assertFalse(store.saveSummary(SummaryNode("x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
+    }
+}

@@ -25,6 +25,7 @@ import org.drivine.annotation.Unique
  *   (:Listing), (:ListingSpan)                                             // the threads each place lists, by time ([ListingNode])
  *   (:ThreadPeople), (:Correspondent)                                      // who the mail is from and to ([CorrespondentNode])
  *   (:ThreadReads), (:UnbodiedSpan), (:DmarcDomain), (:AccountReads)        // what the sync's own reads find by an equality ([Reads])
+ *   (:Summary)                                                             // a long conversation's, by a local model ([SummaryNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -388,6 +389,35 @@ data class UnbodiedSpanNode(
     @NodeId @Unique val id: String,
     @RangeIndex val account: String,
     val span: Long,
+)
+
+/**
+ * The summary a local model wrote of a long conversation (#12, [org.liberationdata.mail.summaries.Summaries]): plain text, to
+ * show and never to act on. It goes with any account it has words of ([MailStore.removeAccount]); one that covers a message no
+ * longer in the conversation isn't shown, and is written again when the conversation is opened.
+ */
+@NodeFragment(labels = ["Summary"])
+data class SummaryNode(
+    /** The conversation's id ([conversationOf]) as it was written. */
+    @NodeId @Unique val id: String,
+    /** The account and thread it was asked for in. */
+    val account: String,
+    val threadId: String,
+    /** Every account with a message it covers. */
+    val accounts: List<String>,
+    /** The messages it covers: each one's Message-ID (a move between IMAP folders keeps that), or its id with none. */
+    val covers: List<String>,
+    /** When the latest of them is from. */
+    val coversTo: Long,
+    val text: String,
+    /** What the next summary is made from, with the messages that came since. */
+    val notes: String,
+    /** The model that wrote it: its id, and Fornax4j's name for it. */
+    val model: String,
+    val modelTitle: String? = null,
+    val writtenAt: Long,
+    /** How often it was added to since the whole conversation was read. */
+    val updates: Long = 0,
 )
 
 /** That every message and thread has its reads kept, by the rules of [id] ([Reads.KEPT]): a store from before them has none till [MailStore.keepReads] has run. */

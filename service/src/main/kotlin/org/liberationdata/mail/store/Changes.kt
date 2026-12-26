@@ -10,9 +10,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * (sync's NewMail, which sees to what counts), beside its [Kind.MAIL]: what the window's sound for new mail goes by. [Kind.ACCOUNTS] isn't the store's: its
  * ids are accounts whose sign-in stopped working, or works again (AccountRun), or whose aliases changed (#275), or all of them as their keyring is locked or unlocked, or gives late what starts one, for the window to say so.
  * [Kind.ANSWERS]'s ids are events organised here ([OrganisedEventNode]) whose guests' answers changed (#244), or a later version of which may have gone (#314), for a banner on the Sent copy shown.
+ * [Kind.SUMMARIES]'s ids are conversations whose model-written summary ([SummaryNode]) was written, or couldn't be.
  */
 class Changes {
-    enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS, ANSWERS }
+    enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS, ANSWERS, SUMMARIES }
 
     fun interface Listener {
         fun changed(kind: Kind, ids: Set<String>)
