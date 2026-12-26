@@ -32,8 +32,11 @@ describe.skipIf(process.platform === 'win32')('scroll bars over the content', { 
     tool('echo "No such key" >&2; exit 1')
     expect(ask()).toBe(true)
     // One process, as gsettings is, so the limit's kill ends the answer.
-    tool('exec sleep 5')
+    // By its path: PATH holds only the stand-in.
+    tool('exec /bin/sleep 30')
+    const from = Date.now()
     expect(ask('linux', 200)).toBe(true)
+    expect(Date.now() - from).toBeLessThan(20_000)
   })
 
   it('never on a Mac or Windows, which have their own', () => {
