@@ -585,7 +585,7 @@ class ApiServer(
                 publishCopy(ex, runCatching { invites.publishAnswered(event) }.getOrNull() ?: return send(ex, 404, mapOf("error" to "no such event")))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
-            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown, make = q["make"] == "1")
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
@@ -1748,11 +1748,24 @@ class ApiServer(
         return a to path
     }
 
-    /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
-    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
+    /**
+     * A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. [make]: a
+     * picture's is made now, its file downloaded first if need be, behind anything someone opens ([ContentFetcher.thumbNow]);
+     * a picture Mail can't make one of is given itself, as [file] gives it.
+     */
+    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>, make: Boolean = false) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: if (!make || FileKind.of(a.mimeType, a.name) != FileKind.PHOTO) null else {
+                val tile = try {
+                    contentOf(a.account ?: Ids.accountOf(id))?.thumbNow(id)
+                } catch (_: IOException) {
+                    return send(ex, 502, mapOf("error" to "the mail server did not answer"))
+                }
+                if (tile?.thumbnail == false) return serve(ex, tile.path, a.name ?: "attachment", a.mimeType, FileKind.PHOTO)
+                tile?.path
+            }
             ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }

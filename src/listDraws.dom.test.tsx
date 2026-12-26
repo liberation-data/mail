@@ -170,11 +170,11 @@ describe('the list draws', () => {
     render(list([thread('a', {}, { picture: '/api/pictures/x', attachments: [photo] })], { extra: t => t.messages.flatMap(m => m.attachments ?? []) }))
     try {
       expect(option('a').querySelector('.avatar img')).toBeTruthy()
-      expect(option('a').querySelector('.row-files img')).toBeTruthy()
+      expect(option('a').querySelector('.row-files .photo-coming')).toBeTruthy()
       act(() => setPictureLookups(false))
       expect(option('a').querySelector('.avatar img')).toBeNull()
       act(() => setDownloadChoice('opened'))
-      expect(option('a').querySelector('.row-files img')).toBeNull()
+      expect(option('a').querySelector('.row-files .photo-coming')).toBeNull()
       expect(option('a').querySelector('.row-files')!.textContent).toBe('beach.jpg')
     } finally {
       act(() => {

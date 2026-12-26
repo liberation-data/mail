@@ -1,0 +1,159 @@
+package org.liberationdata.mail.api
+
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.MessageContent
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.AttachmentNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
+import org.liberationdata.mail.store.Samples
+import org.liberationdata.mail.sync.ContentFetcher
+import org.liberationdata.mail.sync.ContentSource
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.URI
+import java.net.URLEncoder
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** The pictures of tiles whose files have no thumbnail yet (#658): made as they are asked for, one file at a time, behind what someone opens. */
+class TilePicturesTest {
+    private val dir = Files.createTempDirectory("tile-pictures")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val acct = Ids.account("me@example.com")
+    private val files = ContentFiles(dir.resolve("data"))
+    private val http = HttpClient.newHttpClient()
+
+    /** The provider: what each file is (none: it is gone), what was downloaded, and whether anyone was waiting for it. */
+    private val source = object : ContentSource {
+        val bytes = ConcurrentHashMap<String, ByteArray>()
+        val asked = ConcurrentHashMap<String, Boolean>()
+        val now = AtomicInteger()
+        val most = AtomicInteger()
+        @Volatile var gate: CountDownLatch? = null
+        @Volatile var down = false
+        override fun fetch(m: MessageNode, urgent: () -> Boolean): MessageContent? = null
+        override fun download(m: MessageNode, a: AttachmentNode, urgent: () -> Boolean): ByteArray? {
+            if (down) throw IOException("made up: down")
+            val open = urgent()
+            asked[a.id] = open
+            if (!open) most.accumulateAndGet(now.incrementAndGet(), ::maxOf)
+            try {
+                if (!open) gate?.await(20, TimeUnit.SECONDS)
+                return bytes[a.id]
+            } finally {
+                if (!open) now.decrementAndGet()
+            }
+        }
+    }
+    private val content = ContentFetcher(source, store, files, null, log = {})
+    private val port = ServerSocket(0).use { it.localPort }
+    private val server = ApiServer(store, null, port, content = content, files = files, log = {})
+
+    private fun id(n: Int) = "${Ids.message(acct, "m$n")}:a:1"
+
+    init {
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        store.saveFetched(acct, (1..6).map { Mapping.parse(acct, GmailMessage("m$it", "t$it", listOf("INBOX"), "s", 1000L * it, 100, "multipart/mixed", mapOf("from" to "ada@example.org", "subject" to "S"))) })
+        // m5's kind is one only the window can read; m6's is a PDF.
+        fun file(n: Int, name: String, type: String) =
+            MailStore.Content(Ids.message(acct, "m$n"), Ids.thread(acct, "t$n"), null, listOf(AttachmentNode(id(n), Ids.message(acct, "m$n"), acct, Ids.thread(acct, "t$n"), 1000L * n, "1", null, name, type, 3, listed = true)))
+        store.saveContent((1..4).map { file(it, "p$it.jpg", "image/jpeg") } + file(5, "p5.avif", "image/avif") + file(6, "p6.pdf", "application/pdf"))
+        for (n in 1..4) source.bytes[id(n)] = Samples.picture(800, 600)
+        source.bytes[id(5)] = "AVIF".toByteArray()
+        source.bytes[id(6)] = Samples.pdf(pages = 1)
+        server.start()
+    }
+
+    @OptIn(ExperimentalPathApi::class)
+    @AfterTest
+    fun stop() {
+        source.gate?.countDown()
+        server.stop()
+        content.close()
+        store.close()
+        dir.deleteRecursively()
+    }
+
+    private fun ask(n: Int, make: Boolean = true): CompletableFuture<HttpResponse<ByteArray>> = http.sendAsync(
+        HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/attachments/${URLEncoder.encode(id(n), Charsets.UTF_8)}/thumb${if (make) "?make=1" else ""}")).build(),
+        HttpResponse.BodyHandlers.ofByteArray(),
+    )
+
+    @Test
+    fun `a picture that isn't here is downloaded and its thumbnail made and given, once`() {
+        assertEquals(404, ask(1, make = false).get().statusCode())
+        assertTrue(source.asked.isEmpty(), "asked for as before, nothing is downloaded")
+        repeat(2) {
+            val got = ask(1).get()
+            assertEquals(200, got.statusCode())
+            assertEquals("image/jpeg", got.headers().firstValue("Content-Type").get())
+            assertEquals(256, javax.imageio.ImageIO.read(got.body().inputStream()).width)
+        }
+        assertEquals(mapOf(id(1) to false), source.asked.toMap(), "downloaded with nobody waiting for it")
+        assertNotNull(store.attachment(id(1))?.localPath)
+        assertNotNull(store.attachment(id(1))?.thumbPath)
+    }
+
+    @Test
+    fun `one file at a time however many are asked for, and one that someone opens goes ahead of them`() {
+        source.gate = CountDownLatch(1)
+        val tiles = (1..3).map { ask(it) }
+        val until = System.nanoTime() + 10_000_000_000
+        while (source.asked.isEmpty() && System.nanoTime() < until) Thread.sleep(5)
+        // Opened while the tiles are at their first: it waits for none of them.
+        assertNotNull(content.fileNow(id(4)))
+        assertEquals(true, source.asked[id(4)])
+        assertEquals(1, source.now.get())
+        source.gate!!.countDown()
+        for (t in tiles) assertEquals(200, t.get(20, TimeUnit.SECONDS).statusCode())
+        assertEquals(1, source.most.get())
+    }
+
+    @Test
+    fun `a picture Mail draws no thumbnail of is given itself, and safely`() {
+        val got = ask(5).get()
+        assertEquals(200, got.statusCode())
+        assertEquals("image/avif", got.headers().firstValue("Content-Type").get())
+        assertEquals("nosniff", got.headers().firstValue("X-Content-Type-Options").get())
+        assertTrue(got.headers().firstValue("Content-Security-Policy").get().startsWith("sandbox"))
+        assertEquals("AVIF", String(got.body()))
+    }
+
+    @Test
+    fun `none for one that is gone, damaged or no picture, and a server that doesn't answer is said`() {
+        source.bytes.remove(id(1))
+        assertEquals(404, ask(1).get().statusCode())
+        source.asked.clear()
+        assertEquals(404, ask(1).get().statusCode())
+        assertTrue(source.asked.isEmpty(), "gone is not asked for again")
+        source.bytes[id(2)] = byteArrayOf(1, 2, 3)
+        assertEquals(404, ask(2).get().statusCode())
+        assertEquals(404, ask(6).get().statusCode())
+        assertFalse(source.asked.containsKey(id(6)))
+        source.down = true
+        assertEquals(502, ask(3).get().statusCode())
+        source.down = false
+        assertEquals(200, ask(3).get().statusCode())
+        assertNull(store.attachment(id(6))?.localPath)
+    }
+}

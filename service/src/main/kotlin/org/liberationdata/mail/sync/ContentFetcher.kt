@@ -33,8 +33,10 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.withLock
 
 /**
  * Settings › Reading › Download attachments: which files are fetched ahead, before anyone opens them. Every file is
@@ -706,6 +708,32 @@ class ContentFetcher(
         if (path != null) thumbs.make(a, path)
         else writing { thumbs.forgetGone(a.id) }
         return store.attachment(a.id)?.thumbPath?.let(files::file)
+    }
+
+    /** One file at a time for the tiles ([thumbNow]), in the order asked. */
+    private val tiles = ReentrantLock(true)
+
+    /** A picture for a tile ([thumbNow]): its thumbnail, or the file itself where none can be made of it. */
+    data class ForTile(val path: Path, val thumbnail: Boolean)
+
+    /**
+     * What a tile shows of a picture with no thumbnail yet (#658): made now, the file downloaded first if it isn't here. One
+     * at a time for the account and paced as the background's, so whoever opens something waits behind one file at most, and
+     * the server isn't asked for a grid of them at once. A file Mail draws no thumbnail of (one only the window can read) is
+     * itself. Null when the provider no longer has it or it can't be drawn; an [IOException] as [fileNow]'s.
+     */
+    fun thumbNow(attachmentId: String): ForTile? = tiles.withLock {
+        val was = store.attachment(attachmentId) ?: return null
+        // Made while this waited its turn.
+        was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
+        if (was.failed == true) return null
+        val (_, path) = fileNow(attachmentId, urgent = false) ?: return null
+        val now = store.attachment(attachmentId) ?: return null
+        if (now.thumbPath?.let(files::file) == null && now.noThumb == null) thumbs.make(now, path)
+        val made = store.attachment(attachmentId) ?: return null
+        made.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
+        // Drawable and not drawn: damaged, or as large as a picture is let be. The window is no better placed to try.
+        if (Thumbnailer.drawable(made.mimeType, made.name)) null else ForTile(path, thumbnail = false)
     }
 
     /**
