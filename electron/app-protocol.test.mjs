@@ -143,27 +143,48 @@ describe('appHandler', () => {
   })
 
   it('lets through every write the page makes (#656)', async () => {
-    // Each place in src/ that writes, as its method and path; where the path isn't said there, it is given here.
+    // Each place in src/ that names a writing method, with the path beside it, and each call of a helper that posts.
+    // Where the path isn't said there, it is named here, one for each such place in the file, in order: null for a
+    // helper itself, whose calls are each found by their own path.
     const elsewhere = {
-      'drafts.ts': '/api/drafts/x',
-      'sendFiles.ts': '/api/outgoing',
-      // postJson itself: each call of it is found by its own path.
-      'source.ts': null,
+      'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
+      'sendFiles.ts': [null], // post
+      'source.ts': [null], // postJson
     }
+    const PATH = '(accountPath\\(\\w+\\)|\'[^\'\\n]+\'|`[^`\\n]+`)\\s*'
     const src = new URL('../src/', import.meta.url)
     const writes = []
-    for (const file of readdirSync(src).filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))) {
-      for (const line of readFileSync(new URL(file, src), 'utf8').split('\n')) {
-        const call = /\bwrite\(fetcher, '(\w+)', (accountPath\(id\)|'[^']+'|`[^`]+`)/.exec(line) ?? (/\bpostJson\(fetcher, ('[^']+')/.exec(line) && ['', 'POST', /'[^']+'/.exec(line)[0]])
-        const method = call?.[1] ?? /method: '(POST|PUT|DELETE)'/.exec(line)?.[1]
-        // The type of a function that writes, not a write.
-        if (!method || line.includes("'POST' | 'PUT'")) continue
-        const said = call?.[2] ?? /\(('\/api\/[^']+')/.exec(line)?.[1]
-        if (!said) expect(Object.keys(elsewhere), `${file} writes to a path to be named here: ${line.trim()}`).toContain(file)
-        const path = said ? said.replace(/['`]/g, '').replace(/\$\{accountPath\(id\)\}|accountPath\(id\)/, '/api/accounts/x').replace(/\$\{[^}]*\}/g, 'x') : elsewhere[file]
-        if (path) writes.push([method, path])
+    const unread = {}
+    for (const name of readdirSync(src, { recursive: true }).filter(f => /\.[jt]sx?$/.test(f) && !/\.test\.[jt]sx?$/.test(f))) {
+      const file = name.replaceAll('\\', '/')
+      const text = readFileSync(new URL(file, src), 'utf8')
+      expect(text, `${file}: a write this test can't read`).not.toMatch(/sendBeacon|XMLHttpRequest/)
+      const found = (at, method, said) => {
+        const path = said?.replace(/['`]/g, '').replace(/^(\$\{)?accountPath\(\w+\)\}?/, '/api/accounts/x').replace(/\$\{[^}]*\}/g, 'x')
+        if (path?.startsWith('/api/')) writes.push([method, path])
+        else (unread[file] ??= []).push([method, `${file}:${text.slice(0, at).split('\n').length}`])
+      }
+      for (const m of text.matchAll(/(['"`])(POST|PUT|PATCH|DELETE)\1/g)) {
+        const before = text.slice(0, m.index)
+        const after = text.slice(m.index + m[0].length)
+        // A type that lists methods, or a look at which one it is: not a write.
+        if (/\|\s*$/.test(before) || /^\s*\|(?!\|)/.test(after) || /[!=]==\s*$/.test(before)) continue
+        const said = /\bwrite\(\s*\w+,\s*$/.test(before)
+          ? new RegExp(`^,\\s*${PATH}[,)]`).exec(after)
+          : new RegExp(`\\(\\s*${PATH},\\s*\\{\\s*method:\\s*$`).exec(before)
+        found(m.index, m[2], said?.[1])
+      }
+      for (const m of text.matchAll(/\b(?:postJson\(\s*\w+,|post\()\s*/g)) {
+        found(m.index, 'POST', new RegExp(`^${PATH}[,)]`).exec(text.slice(m.index + m[0].length))?.[1])
       }
     }
+    for (const file of new Set([...Object.keys(unread), ...Object.keys(elsewhere)])) {
+      const places = unread[file] ?? []
+      expect(places.length, `writes whose path is to be named here: ${places.map(([, at]) => at).join(', ') || file}`).toBe(elsewhere[file]?.length ?? 0)
+      places.forEach(([method], i) => elsewhere[file][i] && writes.push([method, elsewhere[file][i]]))
+    }
+    // Among them, one whose fetch isn't called fetcher.
+    expect(writes).toContainEqual(['PUT', '/api/contacts/computer'])
     expect(writes).toContainEqual(['POST', '/api/conversations/split'])
     expect(writes).toContainEqual(['POST', '/api/conversations/rejoin'])
     expect(writes).toContainEqual(['DELETE', '/api/accounts/x'])
