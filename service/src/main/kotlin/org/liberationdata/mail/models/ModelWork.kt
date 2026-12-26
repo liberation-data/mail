@@ -24,7 +24,7 @@ class ModelWork(
     private val maxRetryMillis: Long = 600_000,
 ) : AutoCloseable {
     /** A named piece of work for [role]'s model (null: none named), and how often it has found the server busy. */
-    class Job(val name: String, val role: Role?, val run: (Models) -> Unit) {
+    class Job(val name: String, val role: Role?, val dropped: () -> Unit, val run: (Models) -> Unit) {
         internal var busy = 0
         internal var timeouts = 0
     }
@@ -38,14 +38,17 @@ class ModelWork(
 
     fun start(): ModelWork = apply { worker.start() }
 
-    /** Queues [job], named [name] (what kind of work: never its content), for [role]'s model; false when stopped or full. Never blocks. */
-    fun submit(name: String, role: Role? = null, job: (Models) -> Unit): Boolean {
+    /**
+     * Queues [job], named [name] (what kind of work: never its content), for [role]'s model; false when stopped or full. Never blocks.
+     * [dropped] is called, on the worker, when a job queued is given up: it failed, or its last try found the server busy.
+     */
+    fun submit(name: String, role: Role? = null, dropped: () -> Unit = {}, job: (Models) -> Unit): Boolean {
         if (stopping) return false
         if (queue.size >= capacity) {
             log("Model work: queue full, $name dropped")
             return false
         }
-        return queue.offerLast(Job(name, role, job))
+        return queue.offerLast(Job(name, role, dropped, job))
     }
 
     /** Jobs waiting, the one under way not counted. */
@@ -86,12 +89,14 @@ class ModelWork(
                 }
                 if (dropped != null) {
                     log("Model work: ${job.name}${job.role?.let { " (${it.json})" }.orEmpty()} dropped: $dropped")
+                    runCatching(job.dropped)
                 } else {
                     queue.offerFirst(job)
                     if (!pause(backoff(retryMillis, maxRetryMillis, job.busy + job.timeouts), untilWoken = false)) break
                 }
             } catch (e: Exception) {
-                log("Model work: ${job.name} failed: ${e.message ?: e.javaClass.simpleName}")
+                log("Model work: ${job.name} failed: ${(e as? ModelsException)?.message ?: e.javaClass.simpleName}")
+                runCatching(job.dropped)
             }
             if (Thread.interrupted() && stopping) break
         }

@@ -101,13 +101,16 @@ class ModelWorkTest {
         val ran = ConcurrentLinkedQueue<String>()
         ModelWork(models, log = { logs += it }, retryMillis = 50).start().use { work ->
             work.submit("busy once") { it.embed(listOf("x")); ran += "busy once" }
-            work.submit("broken") { throw ModelsException.NotAvailable("qwen3-vl-4b") }
+            work.submit("broken", dropped = { ran += "broken given up" }) { throw ModelsException.NotAvailable("qwen3-vl-4b") }
+            work.submit("a slip of Mail's own", dropped = { error("no matter") }) { error("words of a message") }
             work.submit("after") { ran += "after" }
-            await("all through") { ran.size == 2 }
+            await("all through") { ran.size == 3 }
         }
-        assertEquals(listOf("busy once", "after"), ran.toList())
-        assertEquals(1, logs.size)
-        assertTrue(logs.single().contains("broken") && logs.single().contains("qwen3-vl-4b"), logs.single())
+        assertEquals(listOf("busy once", "broken given up", "after"), ran.toList())
+        assertEquals(2, logs.size)
+        assertTrue(logs.first().contains("broken") && logs.first().contains("qwen3-vl-4b"), logs.first())
+        // Another kind of failure is named by its class alone: its message may hold words of the mail.
+        assertEquals("Model work: a slip of Mail's own failed: IllegalStateException", logs.last())
     }
 
     @Test

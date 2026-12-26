@@ -114,6 +114,8 @@ sealed class ModelsException(message: String) : RuntimeException(message) {
     class NotAvailable(val model: String) : ModelsException("The model $model isn’t on this computer. Get it in Fornax4j Studio’s Models window, or with fornax pull $model.")
     /** The server is busy, short of memory, or took too long ([timedOut]): worth asking again later. */
     class Busy(detail: String, val timedOut: Boolean = false) : ModelsException("Fornax4j is busy: $detail")
+    /** What was sent is more than the model can read at once. */
+    class TooLong(model: String) : ModelsException("The text was too long for $model.")
     /** Anything else: a refused request, a failed model, an answer Mail couldn't read. */
     class Failed(detail: String) : ModelsException(detail)
 }

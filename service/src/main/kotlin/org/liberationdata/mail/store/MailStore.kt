@@ -42,7 +42,7 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
-            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
+            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class, SummaryNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
         RetiredIndexes.drop(pm, log)
@@ -174,11 +174,52 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        removeSummaries(summaries().filter { id == it.account || id in it.accounts })
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
         val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
         removeOutgoing(free)
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
+    }
+
+    // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
+
+    fun summary(id: String): SummaryNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Summary {id: \$id}) RETURN properties(s)").bind(mapOf("id" to id)).transform(SummaryNode::class.java),
+    ).firstOrNull()
+
+    private fun summaries(): List<SummaryNode> = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN properties(s)").transform(SummaryNode::class.java))
+
+    /** Keeps [s] in place of the one before, unless [wanted] says no by now, or an account it has words of has been signed out of: then false. */
+    fun saveSummary(s: SummaryNode, wanted: () -> Boolean = { true }): Boolean = transaction {
+        val keep = wanted() && (s.accounts + s.account).distinct().all { account(it) != null }
+        if (keep) gom.save(s, nullPolicy = NullPolicy.CLEAR)
+        keep
+    }
+
+    /** All of them gone: how many there were. */
+    fun removeSummaries(): Int = transaction { summaries().also(::removeSummaries).size }
+
+    private fun removeSummaries(gone: List<SummaryNode>) {
+        for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (s:Summary {id: id}) DETACH DELETE s", mapOf("ids" to batch.map { it.id }))
+    }
+
+    /**
+     * Summaries nothing shows any more, gone: their conversation is, or has another id since; or it no longer has a message
+     * they cover, whose words they would keep; or they are of one account's part of what is now all its own. How many.
+     * Each is looked at outside the lock, as this is background work.
+     */
+    fun sweepSummaries(): Int {
+        val gone = summaries().filter(::unshown)
+        if (gone.isEmpty()) return 0
+        return transaction { gone.filter { summary(it.id) == it }.also(::removeSummaries).size }
+    }
+
+    private fun unshown(s: SummaryNode): Boolean {
+        if (thread(s.threadId)?.conversationOf != s.conversation) return true
+        val threads = threadsById(conversationThreads(s.threadId))
+        if (s.id != s.conversation && threads.all { it.account in s.accounts }) return true
+        return !messagesOf(threads.map { it.id }).mapTo(HashSet()) { it.messageId ?: it.id }.containsAll(s.covers)
     }
 
     /** Every file the store knows of beside it, received mail's and senders' pictures (not the files to send): as paths [ContentFiles] gives. */
@@ -1588,7 +1629,7 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
         count("MATCH (t:Thread {providerId: ${'$'}p}) WHERE t.account = ${'$'}a RETURN count(t)", mapOf("p" to thread.providerId, "a" to thread.account)) > 1
 
     /** Every thread of the conversation [threadId] is in, itself included. */
-    private fun conversationThreads(threadId: String): Set<String> {
+    internal fun conversationThreads(threadId: String): Set<String> {
         val c = thread(threadId)?.conversationOf ?: return setOf(threadId)
         return (pairs(MEMBERS_BY_CONVERSATION, listOf(c)) + pairs(MEMBERS_BY_ID, listOf(c))).map { it.second }.toSet() + threadId
     }

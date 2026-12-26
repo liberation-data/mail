@@ -49,6 +49,7 @@ import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.store.conversationOf
+import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -105,6 +106,11 @@ import java.util.concurrent.TimeUnit
  *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
  *                                       its text too small to be among its files, when it has any; `apart`: true for a
  *                                       draft that says more than these (its plain text cut short, or apart from its HTML)
+ *   GET /api/threads/<id>/summary       its conversation's summary by a local model ([Summaries]), and whether one is being
+ *                                       written; POST has one written, or brought up to date, when it should be
+ *                                       ({again: true}: from the whole conversation again), and gives the same at once: a
+ *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
+ *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
@@ -172,7 +178,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups, pictureServices: false until it is turned on}); PUT changes them
+ *                                       pictureLookups, pictureServices: false until it is turned on, summaries}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
@@ -394,6 +400,8 @@ class ApiServer(
     private val changeWithin: Duration = Duration.ofSeconds(45),
     /** Mail's local models, for GET /api/models; null: this service has none. */
     private val models: Models? = null,
+    /** Writes summaries of long conversations with [models]; null: this service has none. */
+    private val summaries: Summaries? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
     /** The files to send; null: this service keeps none. */
@@ -496,6 +504,7 @@ class ApiServer(
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -540,6 +549,11 @@ class ApiServer(
             segments.size == 4 && segments[1] == "threads" && segments[3] == "bodies" -> {
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
+            }
+            segments.size == 4 && segments[1] == "threads" && segments[3] == "summary" -> {
+                val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+                val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
+                send(ex, 200, summaries.read(t, shown, q["account"]?.let(::accountByAddress)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
@@ -820,9 +834,21 @@ class ApiServer(
         }
     }
 
+    /** POST /api/threads/<id>/summary {again?}: the secret, as it sets a model to work and changes what is kept. */
+    private fun askSummary(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for a summary."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(1024)) }.getOrNull() ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
+        val shown = shown()
+        val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
+        send(ex, 200, summaries.ask(t, shown, mine(shown).mapTo(HashSet()) { it.lowercase() }, only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
+    }
+
     /**
      * PUT /api/preferences: JSON with ownRepliesRead, name (text, or null for none) and/or downloadAttachments (all,
-     * recent or opened); gives them all. Needs the secret. A new download choice wakes each account's content fetch.
+     * recent or opened) and/or summaries; gives them all. Needs the secret. A new download choice wakes each account's content fetch.
      */
     private fun putPreferences(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
@@ -841,6 +867,9 @@ class ApiServer(
         if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
         val services = body.path("pictureServices")
         if (!services.isMissingNode && !services.isBoolean) return send(ex, 400, mapOf("error" to "pictureServices is true or false."))
+        val summarise = body.path("summaries")
+        if (!summarise.isMissingNode && !summarise.isBoolean) return send(ex, 400, mapOf("error" to "summaries is true or false."))
+        if (summarise.isBoolean) summaries?.set(summarise.asBoolean()) ?: accounts.preferences.update { it.copy(summaries = summarise.asBoolean()) }
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
         if (services.isBoolean) accounts.setPictureServices(services.asBoolean())
@@ -1796,7 +1825,7 @@ class ApiServer(
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
      * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, an `answers` event the events
-     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), and a comment every [heartbeatMillis] keeps the stream open.
+     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the summaries ([SummaryView.id]) that were written, or couldn't be (#12), and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
@@ -1824,6 +1853,7 @@ class ApiServer(
                 // By a name of its own: a page from before it takes any `threads` event for mail.
                 byKind.remove(Changes.Kind.ACCOUNTS)?.let { write("event: accounts\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 byKind.remove(Changes.Kind.ANSWERS)?.let { write("event: answers\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
+                byKind.remove(Changes.Kind.SUMMARIES)?.let { write("event: summaries\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 for ((kind, ids) in byKind) for (chunk in ids.chunked(200)) {
                     write("event: threads\ndata: ${json.writeValueAsString(mapOf("kind" to kind.name.lowercase(), "ids" to chunk))}\n\n")
                 }

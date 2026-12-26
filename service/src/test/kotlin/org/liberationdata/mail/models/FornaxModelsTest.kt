@@ -201,7 +201,7 @@ class FornaxModelsTest {
         refuse(503, "model_failed")
         assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
         refuse(400, "context_length_exceeded")
-        assertTrue(assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }.message!!.contains("too long"))
+        assertTrue(assertFailsWith<ModelsException.TooLong> { m.embed(listOf("x")) }.message!!.contains("too long"))
         refuse(500, null)
         assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
         // A reply that isn't the JSON asked for, or one cut off.

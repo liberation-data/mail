@@ -52,6 +52,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
+import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
@@ -195,7 +196,9 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
+            // Written only when a long conversation is opened, and only with a Fornax4j running (#12).
+            val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
+            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
@@ -251,6 +254,13 @@ fun main(args: Array<String>) {
                     firstPages.await()
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
+            }
+            // Summaries of conversations or messages no longer here.
+            Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.sweepSummaries().takeIf { it > 0 }?.let { say("Removed $it summaries of mail no longer here") }
+                }.onFailure { say("Removing summaries of mail no longer here stopped: ${it.javaClass.simpleName}") }
             }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.

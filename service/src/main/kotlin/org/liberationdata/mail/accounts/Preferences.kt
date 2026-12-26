@@ -49,6 +49,8 @@ data class PreferenceValues(
     val contactsOn: Set<String> = emptySet(),
     /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
     val computerContacts: Boolean? = null,
+    /** Settings › Reading › Summarise long conversations ([org.liberationdata.mail.summaries.Summaries]), as last set; null: never, so [SUMMARIES]. */
+    val summaries: Boolean? = null,
     /** The accounts whose other addresses their provider has given once, none or some ([Accounts.learnAliases]). Not in accounts.json, for the reason above. */
     val aliasesRead: Set<String> = emptySet(),
 ) {
@@ -58,8 +60,11 @@ data class PreferenceValues(
     /** The same, with its default. */
     fun wantsComputerContacts(): Boolean = computerContacts ?: COMPUTER_CONTACTS
 
+    /** The same, with its default. */
+    fun wantsSummaries(): Boolean = summaries ?: SUMMARIES
+
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true))
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true), "summaries" to wantsSummaries())
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT
@@ -67,6 +72,8 @@ data class PreferenceValues(
     companion object {
         /** Whether this computer's contacts are read before anyone has set it. */
         const val COMPUTER_CONTACTS = true
+        /** Whether long conversations are summarised before anyone has set it: only where Fornax4j runs, and only those opened. */
+        const val SUMMARIES = true
     }
 }
 
