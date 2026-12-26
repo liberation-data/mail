@@ -67,7 +67,7 @@ class SummariesTest {
 
     private fun node(thread: String = "t", acct: String = ada) = store.thread(Ids.thread(acct, thread))!!
     private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again)
-    private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown)
+    private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown, setOf("ada@example.org"))
 
     private fun await(what: String, test: () -> Boolean) {
         val until = System.currentTimeMillis() + 10_000
@@ -89,7 +89,7 @@ class SummariesTest {
         put(1)
         put(2, from = "Ada <ADA@example.org>")
         put(3)
-        assertEquals(SummaryView(node().conversationOf, null, false), read())
+        assertEquals(SummaryView(node().conversationOf, null, writing = false, due = true), read())
         assertTrue(models.asked.isEmpty(), "reading asks nothing of a model")
         assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
         assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
@@ -282,7 +282,7 @@ class SummariesTest {
                 drop()
                 gate.countDown()
                 await("both told of") { told.containsAll(listOf("a", "b").map { node(it).conversationOf }) }
-                assertFalse(summaries.read(node("b"), setOf(ada)).writing)
+                assertFalse(summaries.read(node("b"), setOf(ada), emptySet()).writing)
             }
         }
     }
@@ -355,8 +355,8 @@ class SummariesTest {
         val adas = ask(only = ada)
         assertEquals("$ada|$conversation", adas.id)
         assertTrue(adas.writing && adas.summary == null)
-        await("written") { !summaries.read(node(), setOf(ada, bob), ada).writing }
-        assertEquals(3, summaries.read(node(), setOf(ada, bob), ada).summary!!.messages)
+        await("written") { !summaries.read(node(), setOf(ada, bob), emptySet(), ada).writing }
+        assertEquals(3, summaries.read(node(), setOf(ada, bob), emptySet(), ada).summary!!.messages)
         assertEquals(4, read().summary!!.messages)
         assertEquals(0, store.sweepSummaries())
         // Where no other account has any of it, it is the same one.
@@ -426,6 +426,23 @@ class SummariesTest {
         store.deleteMessages(listOf(Ids.message(ada, "m4")))
         assertNull(read().summary)
         written()
+    }
+
+    @Test
+    fun `looked at, it says whether one is due, and has none written`() {
+        put(1); put(2)
+        assertFalse(read().due, "short")
+        put(3)
+        assertTrue(read().due)
+        assertFalse(read().writing)
+        assertEquals(0, models.asked.size)
+        assertFalse(ask().due, "asked for")
+        await("written") { read().summary != null && !read().writing }
+        assertFalse(read().due, "up to date")
+        put(4, "One more thing")
+        assertTrue(read().due, "newer mail")
+        models.state = ModelsStatus.NOT_RUNNING
+        assertFalse(read().due, "no server")
     }
 
     @Test

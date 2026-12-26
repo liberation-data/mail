@@ -7,6 +7,7 @@ import { SoundsToggle, Toggle } from '@liberation-data/desk/react'
 import { usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
 import { sounds } from './sounds'
+import { summariesChanged } from './summaryEvents'
 import { setPictureLookups } from './ui'
 
 /** Settings › Privacy › Load pictures from the web. */
@@ -63,6 +64,32 @@ export function ServicePictureLookups() {
           lookups={kept}
         />
       )}
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </>
+  )
+}
+
+/** Settings › Reading › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
+export function ServiceSummaries() {
+  const [prefs, save] = usePreferences()
+  const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.summaries
+  // A service from before the setting has none to change.
+  if (!prefs || kept === undefined) return null
+  return (
+    <>
+      <Toggle
+        checked={kept}
+        onChange={(on: boolean) =>
+          void save({ summaries: on }).then(said => {
+            setError(said)
+            // The conversation open shows its summary, or none, from now.
+            summariesChanged(null)
+          })
+        }
+        label="Summarise long conversations"
+        description="When you open one, by a model on this computer, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
+      />
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>
   )

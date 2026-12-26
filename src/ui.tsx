@@ -289,12 +289,12 @@ export const snippet = (m: Message) => {
 }
 
 /** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
-export function ModelNote({ job, what, children }: { readonly job: ModelJob; readonly what: string; readonly children?: ReactNode }) {
+export function ModelNote({ job, what, model = MODELS[job], children }: { readonly job: ModelJob; readonly what: string; readonly model?: string; readonly children?: ReactNode }) {
   if (!modelDoes(job)) return null
   return (
     <span className="model-note">
       <Icon name="sparkle" size={12} />
-      {what} by {MODELS[job]}, on this computer{children}
+      <span>{what} by {model}, on this computer{children}</span>
     </span>
   )
 }

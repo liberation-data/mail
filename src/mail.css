@@ -350,6 +350,10 @@ textarea {
   color: var(--desk-muted);
 }
 
+.model-note svg {
+  flex: none;
+}
+
 .quiet-banner {
   display: flex;
   align-items: center;
@@ -840,12 +844,38 @@ textarea {
   margin-block: var(--desk-space-4);
 }
 
+.summary-writing,
 .summary p {
   margin: 0 0 var(--desk-space-1);
   padding: var(--desk-space-3) var(--desk-space-4);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
   border-inline-start: 3px solid var(--desk-accent-mark);
+}
+
+/* About the room a summary takes, kept while it is written so the messages below hardly move. */
+.summary-writing {
+  min-block-size: 4lh;
+}
+
+.summary-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-1) var(--desk-space-2);
+}
+
+/* Beside the button, wrapping, until it is this narrow; then above it. */
+.summary-foot .model-note {
+  flex: 1 1 16rem;
+}
+
+.summary .summary-failed {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .messages {
