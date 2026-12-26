@@ -1,11 +1,15 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, ModelsStatus, RoleStatus } from './models'
+import { useFornaxInstall } from './fornaxInstall'
+import type { Install } from './fornaxInstall'
+import { FornaxInstallView, showsInstall } from './fornaxInstallView'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check } = useModelsStatus()
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} />
+  const install = useFornaxInstall(status?.state === 'not-running')
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} install={install} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -15,6 +19,7 @@ export function ModelsStatusView({
   checking,
   onCheck,
   jobs = JOBS_WITH_REAL_MAIL,
+  install,
 }: {
   readonly status: ModelsStatus | null
   readonly loaded: boolean
@@ -22,6 +27,8 @@ export function ModelsStatusView({
   readonly onCheck: () => void
   /** What the models do so far: the rest are listed as planned, and nobody is asked to download a model for them. */
   readonly jobs?: ReadonlySet<ModelJob>
+  /** The offer to install Fornax4j, where none runs. */
+  readonly install?: Install
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
@@ -29,7 +36,7 @@ export function ModelsStatusView({
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
   return (
     <div className="settings-rows models-status">
-      <Summary status={status} />
+      {install && status?.state === 'not-running' && showsInstall(install.view) ? <FornaxInstallView install={install} title="Fornax4j isn’t installed" /> : <Summary status={status} />}
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
