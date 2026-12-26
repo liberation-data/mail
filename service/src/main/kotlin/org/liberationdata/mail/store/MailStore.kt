@@ -31,7 +31,7 @@ import kotlin.concurrent.withLock
  * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
  * write's changed threads are published on [changes] once it commits.
  */
-class MailStore(private val file: Path) : AutoCloseable {
+class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoCloseable {
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
     private val gom = drivine.graphObjectManager(DB)
@@ -45,7 +45,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
-        RetiredIndexes.drop(pm)
+        RetiredIndexes.drop(pm, log)
     }
 
     override fun close() = drivine.close()

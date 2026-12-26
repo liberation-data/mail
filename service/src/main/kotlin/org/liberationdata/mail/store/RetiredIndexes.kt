@@ -15,8 +15,15 @@ import org.drivine.schema.RangeIndexSpec
  *   drivine4j 12.1 it was a record and nothing more; from 12.2 it is a second index of every body, written with each.
  */
 internal object RetiredIndexes {
-    private val SPECS = listOf(RangeIndexSpec("Attachment", "at"), FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
+    private val SPECS = mapOf(
+        "attachment time" to RangeIndexSpec("Attachment", "at"),
+        "body text" to FullTextIndexSpec("Body", listOf("subject", "sender", "text")),
+    )
 
-    /** How many were there. */
-    fun drop(pm: PersistenceManager): Int = SPECS.count(pm.indexes::drop)
+    /** How many were there. Logged, as Drivine has just warned that it leaves them in place. */
+    fun drop(pm: PersistenceManager, log: (String) -> Unit = {}): Int {
+        val dropped = SPECS.filterValues(pm.indexes::drop).keys
+        if (dropped.isNotEmpty()) log("Old indexes dropped: ${dropped.size} (${dropped.joinToString()})")
+        return dropped.size
+    }
 }

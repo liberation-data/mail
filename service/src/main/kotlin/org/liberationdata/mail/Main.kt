@@ -315,7 +315,7 @@ private const val STORE_IN_USE = 75
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
     OwnerOnly.dir(dir)
-    return MailStore(dbFile)
+    return MailStore(dbFile, ::say)
 }
 
 /** The models on the Fornax4j server found on this computer, each role's model as preferences.json says, else the default. */
