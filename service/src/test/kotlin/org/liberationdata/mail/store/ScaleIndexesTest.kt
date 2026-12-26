@@ -1,5 +1,10 @@
 package org.liberationdata.mail.store
 
+import org.drivine.connection.ConnectionProperties
+import org.drivine.connection.DataSourceMap
+import org.drivine.connection.DatabaseType
+import org.drivine.Drivine
+import org.drivine.schema.FullTextIndexSpec
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -18,7 +23,7 @@ import kotlin.test.assertTrue
 /**
  * What a mailbox ten times a heavy user's showed slow (#298, ScaleBench): reads that went through every message of an
  * account where an index finds the few they want, and the passes over the whole store, which read every row for each
- * batch. On SQLite, Drivine's SQL finds rows by an index for an equality only; SQLite's plan says SEARCH … USING INDEX
+ * batch. On SQLite, Drivine's SQL found rows by an index for an equality only (up to drivine4j 12.1); SQLite's plan says SEARCH … USING INDEX
  * for that, and SCAN for a read of every row (but of an UNWIND's list, a VIRTUAL TABLE, and of a co-routine's rows).
  */
 class ScaleIndexesTest {
@@ -99,6 +104,43 @@ class ScaleIndexesTest {
             assertEquals(4, store.count("MATCH (m:Message) WHERE m.idsRead = true RETURN count(m)", emptyMap()))
             store.setSnippets(mapOf(held()[0].id to null, held()[1].id to "made again"))
             assertEquals(listOf(null, "made again", "snippet 3", "snippet 4"), held().map { it.snippet })
+        }
+    }
+
+    @Test
+    fun `an older Mail's indexes that are none of the schema's now go as the store opens, and only those`() {
+        val file = dir.resolve("mail.db")
+        fun made(): Set<String> = DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT type || ' ' || name FROM sqlite_master").use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toSet() }
+            }
+        }
+        MailStore(file).close()
+        val now = made()
+        assertTrue(now.none { "Attachmentat_" in it || "Bodysubject" in it }, "$now")
+        Drivine(DataSourceMap(mapOf("mail" to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = "$file")))).use { drivine ->
+            val pm = drivine.persistenceManager("mail")
+            pm.indexes.ensureRange("Attachment", "at")
+            pm.indexes.ensure(FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
+            assertTrue(made().containsAll(now) && (made() - now).any { "Attachmentat_" in it } && (made() - now).any { "Bodysubject" in it }, "${made() - now}")
+            assertEquals(2, RetiredIndexes.drop(pm))
+            assertEquals(0, RetiredIndexes.drop(pm))
+            pm.indexes.ensureRange("Attachment", "at")
+            pm.indexes.ensure(FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
+        }
+        MailStore(file).close()
+        assertEquals(now, made().filterNot { "drivine_ft_stats" in it }.toSet())
+        // As drivine4j 12.1 left the bodies' text index: a record of it, and nothing made.
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                fun records() = st.executeQuery("SELECT count(*) FROM drivine_schema WHERE kind = 'FULLTEXT_INDEX'").use { rs -> rs.next(); rs.getInt(1) }
+                assertEquals(0, records())
+                st.execute("DROP TABLE drivine_ft_stats")
+                st.execute("""INSERT INTO drivine_schema (kind, label, properties, name, details) VALUES ('FULLTEXT_INDEX', 'Body', '["subject","sender","text"]', 'Body_subject_sender_text_fulltext', '{}')""")
+                assertEquals(1, records())
+                MailStore(file).close()
+                assertEquals(0, records())
+            }
         }
     }
 

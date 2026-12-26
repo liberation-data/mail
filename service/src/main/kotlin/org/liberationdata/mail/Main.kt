@@ -42,8 +42,6 @@ import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.OAuthToken
-import org.liberationdata.mail.search.DrivineSearch
-import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -82,8 +80,7 @@ import kotlin.system.exitProcess
  * bodies and files are beside it (bodies/, files/), and the search index (search.db) and serve's lock (mail.db.lock). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
- * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
- * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). ~ is the
+ * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls. ~ is the
  * home folder of the user's account, whatever HOME says, or the one the app gives (-Duser.home, electron/service.cjs). The models run in a separate
  * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
  */
@@ -146,7 +143,6 @@ fun main(args: Array<String>) {
             val every = (opt("--every")?.toLong() ?: 120L) * 1000
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
-            val search: Search = if (System.getenv("MAIL_SEARCH") == "drivine") DrivineSearch(store) else index
             val preferences = Preferences(dataDir.resolve("preferences.json"))
             // The local models, on a Fornax4j server found on this computer (never started by Mail), and the
             // background queue for model work nobody waits for.
@@ -199,7 +195,7 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
+            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()

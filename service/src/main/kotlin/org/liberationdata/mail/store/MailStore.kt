@@ -45,6 +45,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
+        RetiredIndexes.drop(pm)
     }
 
     override fun close() = drivine.close()
@@ -1085,7 +1086,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * The ids [cypher] gives (it returns one id a row), in order: what a pass over the whole store goes through, a batch
-     * at a time, each batch read by id. On SQLite, Drivine's SQL finds rows by an index for an equality only, never for a
+     * at a time, each batch read by id. On SQLite, Drivine's SQL found rows by an index for an equality only (up to drivine4j 12.1), never for a
      * range or an order (#298): a pass that asked for each batch as `id > $after ORDER BY id LIMIT n` read and sorted
      * every row it might take, every batch, and took time as the square of the mailbox (a minute and a half for an account
      * of 120,000 messages). The ids read once, and each batch by them, read each row once or twice.
@@ -1918,8 +1919,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         }
     }
 
-    // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but compiles
-    // `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND. An OR of two
+    // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but up to drivine4j
+    // 12.1 compiled `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND. An OR of two
     // keys (`WHERE n.a = x OR n.b = y`) is a scan too: two lookups, one by each key's index, instead ([joinConversations]).
 
     private fun threadsOfMessages(ids: Collection<String>): Set<String> = pm.query(
@@ -2140,7 +2141,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     // Each sync round and each start asked of an account's mail: what the content fetch takes next (fetched, no body,
     // newest first), how many messages wait for their threading headers, the domains its mail passed DMARC for, and how
     // its threads from headers differ from Gmail's. Each read every message of the account by the account index and
-    // filtered or sorted the rows (Drivine's SQL on SQLite looks rows up by an index for an equality only): 0.3 to 1.4 s
+    // filtered or sorted the rows (Drivine's SQL on SQLite looked rows up by an index for an equality only, up to drivine4j 12.1): 0.3 to 1.4 s
     // each at 300,000 messages. So what they find is kept as the mail is stored ([Reads]): two flags on each message,
     // and each thread's part of the account's sums, changed by the difference, all in the transaction that changes the
     // mail. Each read is then an equality, and costs what it finds.
@@ -2343,7 +2344,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- list pages (#359) ------------------------------------------------------------------------------------------
     //
-    // On SQLite, Drivine's SQL looks rows up by an index for an equality only: a range (`t.lastAt < $at`) and an ORDER BY
+    // On SQLite, Drivine's SQL looked rows up by an index for an equality only (up to drivine4j 12.1): a range (`t.lastAt < $at`) and an ORDER BY
     // use none, so a page read as one query of the Thread nodes read and sorted every thread of the place in the account
     // (about a second a page at 300,000 messages). Each place a thread is listed in has a Listing node instead, kept as
     // the summary is saved, with the span of time it is in; a page reads its place's listings by account, place and span
@@ -2953,10 +2954,6 @@ class MailStore(private val file: Path) : AutoCloseable {
             """.trimIndent(),
         ).bind(mapOf("a" to account, "since" to since, "n" to limit)).transform(AttachmentNode::class.java),
     )
-
-    /** Bodies matching [query] by Drivine's full-text index (BM25), best first, scores in [0, 1]. */
-    fun matching(query: String, topK: Int): List<Pair<BodyNode, Double>> =
-        gom.loadMatching(BodyNode::class.java, query, topK).map { it.value to it.score }
 
     data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long)
     data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)

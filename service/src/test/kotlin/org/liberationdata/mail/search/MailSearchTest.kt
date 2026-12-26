@@ -261,17 +261,6 @@ class MailSearchTest {
     }
 
     @Test
-    fun `Drivine's own index, which ranks by the words alone, is paged and narrowed too, each find with the passage it gave`() {
-        for (i in 1..7) mail("v$i", "heron$i", 10_000L + i, bo, "Good day. The heron of day $i.")
-        val by = MailSearch(store, DrivineSearch(store), batch = 2)
-        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000)
-        assertEquals((1..7).map { Ids.thread(acct, "heron$it") }.toSet(), all.map { it.thread.id }.toSet())
-        for (f in all) assertEquals("The heron of day ${f.messageId.substringAfterLast('v')}.", f.passage)
-        assertEquals(all, (0..8 step 3).flatMap { by.find(setOf(acct), "heron", Narrow(), 3, offset = it, now = 20_000) })
-        assertEquals(setOf("heron6", "heron7"), found("heron", Narrow(since = 10_006), by = by).toSet())
-    }
-
-    @Test
     fun `passages are made for the threads given, each its best message's, and for none found by a file's name (#361)`() {
         for (i in 1..9) mail("p$i", "heron$i", 10_000L + i, bo, "The heron of day $i", "plan$i.pdf" to "application/pdf")
         mail("pn", "byname", 10_100, bo, "Nothing of it", "heron.pdf" to "application/pdf")
