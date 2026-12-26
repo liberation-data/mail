@@ -9,11 +9,10 @@ import java.sql.PreparedStatement
 /*
  * Full-text search over message bodies, subjects and senders, ranked by BM25.
  *
- * The bodies are Body nodes in the graph, with Drivine's @FullTextIndex, and `MAIL_SEARCH=drivine` searches them
- * with `loadMatching`. On SQLite, drivine4j 12 keeps no index for it: each search reads every Body's text, which
- * measured 2-12 s a query over 30k bodies. So by default the same text is also kept in an SQLite FTS5 index in its
- * own file (search.db, beside mail.db), which answers in milliseconds, and is built again from the Body nodes when
- * it is missing. The graph stays the record; this file can be deleted at any time.
+ * The bodies are Body nodes in the graph. Their text is also kept in an SQLite FTS5 index in its own file (search.db,
+ * beside mail.db), which answers in milliseconds, and is built again from the Body nodes when it is missing. The graph
+ * stays the record; this file can be deleted at any time. (Drivine can index the bodies too, but knows no dates, files or
+ * passages, and keeps the index in mail.db.)
  *
  * A search with words ranks by one score (#285): the words' BM25 over one plus the message's age in months
  * ([SearchIndex.ranking]), so of two messages that match alike the newer comes first, and a recent one rises past old
@@ -35,30 +34,27 @@ fun interface Ranking {
 }
 
 /**
- * Where a search takes [since] and [until] (epoch millis: from, and before; null: any), an index that keeps no time for a
- * message gives it whatever they are: whoever asks looks at the message's own too.
+ * Where a search takes [since] and [until] (epoch millis: from, and before; null: any), a message the index has no time for
+ * is given whatever they are: whoever asks looks at the message's own too.
  */
 interface Search {
     /** The best [limit] messages for [query], best first, by the words alone. */
     fun search(query: String, limit: Int): List<SearchHit>
 
     /** As [search], of those times, with no passages where [passages] gives them. */
-    fun best(query: String, limit: Int, since: Long? = null, until: Long? = null): List<SearchHit> = search(query, limit)
+    fun best(query: String, limit: Int, since: Long? = null, until: Long? = null): List<SearchHit>
 
     /**
      * Every message for [query] of those times, by the one score a search ranks by (the words' relevance and how recent,
-     * as of [now]), with no passages where [passages] gives them. Where the index keeps no dates: by the words alone.
+     * as of [now]), with no passages where [passages] gives them.
      */
-    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null): Ranking {
-        var read = 0
-        return Ranking { n -> search(query, read + n).drop(read).also { read += it.size }.ifEmpty { null } }
-    }
+    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null): Ranking
 
     /** The passage around [query]'s words in each of [messageIds] whose text has one, by its id: those [best] and [ranking] left out. */
-    fun passages(query: String, messageIds: Collection<String>): Map<String, String> = emptyMap()
+    fun passages(query: String, messageIds: Collection<String>): Map<String, String>
 
-    /** The best [limit] files for [query], on messages of those times, best first; none where files aren't indexed. */
-    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null): List<FileHit> = emptyList()
+    /** The best [limit] files for [query], on messages of those times, best first. */
+    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null): List<FileHit>
 }
 
 /** FTS5's query for [words]: every word, the last a prefix (a search typed so far). Quoted, so nothing typed is syntax. */
