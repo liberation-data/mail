@@ -109,7 +109,8 @@ import java.util.concurrent.TimeUnit
  *   GET /api/threads/<id>/summary       its conversation's summary by a local model ([Summaries]), and whether one is being
  *                                       written; POST has one written, or brought up to date, when it should be
  *                                       ({again: true}: from the whole conversation again), and gives the same at once: a
- *                                       `summaries` event names the conversation once it is done, or couldn't be
+ *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
+ *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
  *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
@@ -552,7 +553,7 @@ class ApiServer(
             segments.size == 4 && segments[1] == "threads" && segments[3] == "summary" -> {
                 val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
-                send(ex, 200, summaries.read(t, shown))
+                send(ex, 200, summaries.read(t, shown, q["account"]?.let(::accountByAddress)))
             }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
@@ -842,7 +843,7 @@ class ApiServer(
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
         val shown = shown()
         val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
-        send(ex, 200, summaries.ask(t, shown, mine(shown).mapTo(HashSet()) { it.lowercase() }, again = body.path("again").asBoolean(false)))
+        send(ex, 200, summaries.ask(t, shown, mine(shown).mapTo(HashSet()) { it.lowercase() }, only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
     }
 
     /**
@@ -1824,7 +1825,7 @@ class ApiServer(
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
      * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, an `answers` event the events
-     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the conversations whose summary was written, or couldn't be (#12), and a comment every [heartbeatMillis] keeps the stream open.
+     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the summaries ([SummaryView.id]) that were written, or couldn't be (#12), and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")

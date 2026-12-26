@@ -15,7 +15,7 @@ data class OwnMessage(val key: String, val from: String, val at: Long, val text:
  *  - The quote of a reply is left out, as mail programs mark it (`>` lines, `blockquote`, Gmail's and Outlook's own), but
  *    only where the message it answers is in the conversation: else, and in a forward, the quote is all there is of it.
  *  - A paragraph an earlier message has said is left out, whoever quotes it and however: this needs no marks, and no words
- *    of any language ("On … wrote:"). Short ones stay, as "Thanks, Ada" is said anew each time.
+ *    of any language ("On … wrote:"). Short ones stay, as "Thanks, Ada" is said anew each time, but not inside a quote.
  *  - The signature after a `-- ` line is left out, and so are words the HTML hides.
  */
 class OwnWords {
@@ -29,12 +29,20 @@ class OwnWords {
             !text.isNullOrBlank() -> html(text, answersHeld)
             else -> emptyList()
         }
-        return paragraphs.filter { p -> key(p).let { it.length < SHORT || said.add(it) } }.joinToString("\n").trim()
+        var quoting = false
+        return paragraphs.filter { p ->
+            if (p == QUOTE) quoting = true
+            val new = said.add(key(p))
+            p != QUOTE && (new || !quoting && key(p).length < SHORT)
+        }.joinToString("\n").trim()
     }
 
     companion object {
         /** Letters and digits a paragraph needs for a second time to be a repeat. */
         const val SHORT = 40
+
+        /** Where an Outlook quote begins, as a paragraph of its own: a character no text has. */
+        private const val QUOTE = "\uFDD1"
 
         private val gap = Regex("[\\s\u00A0]+")
         private const val HIDDEN = "[hidden], [style~=(?i)display\\s*:\\s*none], [style~=(?i)visibility\\s*:\\s*hidden], [style~=(?i)mso-hide\\s*:\\s*all]"
@@ -43,7 +51,7 @@ class OwnWords {
         private fun key(p: String): String = p.lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
 
         private fun plain(text: String, unquoted: Boolean): List<String> {
-            var lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+            var lines = unsigned(text.replace("\r\n", "\n").replace('\r', '\n').split('\n'), unquoted)
             fun quoted(line: String) = line.trimStart().startsWith(">")
             if (unquoted) {
                 val kept = ArrayList<String>()
@@ -55,17 +63,31 @@ class OwnWords {
                 }
                 lines = kept
             } else lines = lines.map { it.trimStart().trimStart('>', ' ') }
-            val end = lines.indexOfFirst { it == "-- " || it == "--" }
-            if (end >= 0) lines = lines.take(end)
             return lines.joinToString("\n") { it.trim() }.split(Regex("\n{2,}")).map { it.replace(gap, " ").trim() }.filter { it.isNotEmpty() }
         }
 
-        /** Takes a paragraph of one or two lines that ends with a colon off the end of [lines]. */
+        /**
+         * [lines] less the signatures, each from its `-- ` line to where the quoting changes or, with quotes kept, a forward
+         * begins: a quote with its signature may be above what is new, and the reader's own above the quote.
+         */
+        private fun unsigned(lines: List<String>, unquoted: Boolean): List<String> {
+            var signed: Int? = null
+            return lines.filter { line ->
+                val depth = line.takeWhile { it == '>' || it == ' ' }.count { it == '>' }
+                val words = if (depth > 0) line.trimStart('>', ' ') else line
+                if (signed != null && (signed != depth || !unquoted && words.startsWith("-----"))) signed = null
+                if (signed == null && (words == "-- " || words == "--")) signed = depth
+                signed == null
+            }
+        }
+
+        /** Takes a paragraph of one or two lines that ends with a colon off the end of [lines]; of two, only the second where the first ends a sentence of its own. */
         private fun dropLead(lines: MutableList<String>) {
             var end = lines.size
             while (end > 0 && lines[end - 1].isBlank()) end--
             var start = end
-            while (start > 0 && lines[start - 1].isNotBlank()) start--
+            while (start > 0 && end - start <= 2 && lines[start - 1].isNotBlank()) start--
+            if (end - start == 2 && lines[start].trimEnd().last() in ".!?") start++
             if (end > start && end - start <= 2 && lines[end - 1].trimEnd().endsWith(":")) while (lines.size > start) lines.removeLast()
         }
 
@@ -73,9 +95,11 @@ class OwnWords {
             val doc = Jsoup.parse(html)
             doc.select(HIDDEN).remove()
             if (unquoted) {
-                // Outlook's: its header block, then everything after it.
-                doc.selectFirst("#divRplyFwdMsg")?.let { header -> (header.nextElementSiblings() + header).forEach(Element::remove) }
-                doc.select(".gmail_quote, .moz-cite-prefix, blockquote[type=cite]").remove()
+                // Outlook marks only its quote's header, and people answer inside what follows ("see below, in red"): from there on,
+                // whatever was said before goes, however short, and the rest stays. It renames the marks of older quotes (`x_`).
+                doc.select("[id$=divRplyFwdMsg]").forEach { it.replaceWith(Element("div").text(QUOTE)) }
+                // Gmail's div holds the answers written between the quoted parts too, so only the quoted parts of it go.
+                doc.select(".gmail_attr, blockquote.gmail_quote, .gmail_quote blockquote, .moz-cite-prefix, blockquote[type=cite]").remove()
             }
             doc.select(".gmail_signature, .moz-signature").remove()
             return HtmlSafety.text(doc.outerHtml()).lines().map { it.replace(gap, " ").trim() }.filter { it.isNotEmpty() }

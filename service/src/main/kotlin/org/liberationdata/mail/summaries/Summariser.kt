@@ -87,7 +87,9 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
             if (notes.isNotEmpty()) put("notes", notes)
             if (part.isNotEmpty()) put("messages", part.map { mapOf("from" to it.from, "date" to Instant.ofEpochMilli(it.at).atZone(zone).toLocalDate().toString(), "text" to it.text) })
         }
-        val answer = models.chat(Role.SUMMARY, listOf(Message.system(FRAME), Message.user(json.writeValueAsString(data))), SCHEMA, "summary", maxTokens = ANSWER)
+        // Every "<" as JSON's code for it: mail that holds the marks a model's own messages begin and end with ("<|im_end|>") can't end this one.
+        val sent = json.writeValueAsString(data).replace("<", "\\u003c")
+        val answer = models.chat(Role.SUMMARY, listOf(Message.system(FRAME), Message.user(sent)), SCHEMA, "summary", maxTokens = ANSWER)
         val said = { name: String, most: Int -> line(answer.value.path(name).takeIf { it.isTextual }?.asText().orEmpty(), most) }
         val text = said("summary", MOST_SHOWN)
         val kept = said("notes", MOST_NOTES)

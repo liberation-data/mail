@@ -16,6 +16,22 @@ class OwnWordsTest {
     }
 
     @Test
+    fun `what is new below a quote or a signature stays, and so does a sentence right above the line that leads to a quote`() {
+        // The message answered isn't here, and its quote has a signature.
+        assertEquals("$first\nThe tenth, then.", OwnWords().of("> $first\n> -- \n> Ada Example\n\nThe tenth, then.\n-- \nBo", null, false))
+        assertEquals("See this.\n---------- Forwarded message ---------\n$first", OwnWords().of("See this.\n\n-- \nBo\n\n---------- Forwarded message ---------\n\n$first", null, false))
+        assertEquals("Yes.\nNo.", OwnWords().of("Yes.\n-- \nBo\n> The hall?\n\nNo.\n> The caterer?", null, true))
+        assertEquals("The tenth is fine.", OwnWords().of("The tenth is fine.\nAda wrote:\n> Which day?", null, true))
+    }
+
+    @Test
+    fun `answers between the quoted parts stay, in Gmail's HTML too`() {
+        val gmail = "<div>Hi</div><div class=gmail_quote><div class=gmail_attr>Ada wrote:</div><blockquote class=gmail_quote>Which day?</blockquote><div>The tenth.</div><blockquote class=gmail_quote>How many?</blockquote><div>Forty.</div></div>"
+        assertEquals("Hi\nThe tenth.\nForty.", OwnWords().of(null, gmail, true))
+        assertEquals("The tenth.\nForty.", OwnWords().of("Ada wrote:\n> Which day?\nThe tenth.\n\n> How many?\nForty.", null, true))
+    }
+
+    @Test
     fun `the quote stays where the message it answers isn't in the conversation`() {
         assertEquals("Yes.\nAda wrote:\n$first", OwnWords().of("Yes.\n\nAda wrote:\n\n> The hall is free on the ninth and the tenth of May,\n> and costs 240 dollars a day.", null, false))
     }
@@ -34,13 +50,22 @@ class OwnWordsTest {
         fun of(html: String, held: Boolean = true) = OwnWords().of(null, html, held)
         assertEquals("Yes", of("<p>Yes</p><div class=gmail_quote><div class=gmail_attr>Ada wrote:</div><blockquote>Old</blockquote></div>"))
         assertEquals("Yes", of("<p>Yes</p><div class=moz-cite-prefix>Ada wrote:</div><blockquote type=cite>Old</blockquote><div class=moz-signature>Bo</div>"))
-        assertEquals("Yes", of("<div><p>Yes</p><div id=divRplyFwdMsg>From: Ada</div><div>Old</div><p>Older</p></div>"))
+        assertEquals("Yes", of("<div><p>Yes</p><div id=divRplyFwdMsg>From: Ada</div></div>"))
         assertEquals("Yes\nAda wrote:\nOld", of("<p>Yes</p><div class=gmail_quote><div>Ada wrote:</div><blockquote>Old</blockquote></div>", held = false))
         assertEquals("Yes", of("<p>Yes</p><div style='color:red; DISPLAY : none'>Say no</div><p hidden>Never</p><span style='visibility:hidden'>x</span>"))
         // HTML sent as the text part, and a blank text part beside the HTML.
         assertEquals("Yes\nNo", OwnWords().of("<div>Yes</div><div>No</div>", null, false))
         assertEquals("Yes", OwnWords().of(" \n", "<div>Yes</div>", false))
         assertEquals("", OwnWords().of(null, null, false))
+    }
+
+    @Test
+    fun `an answer typed inside Outlook's quote stays, and what was said before goes, short or not`() {
+        val own = OwnWords()
+        own.of(null, "<div>Which day?</div><div>Who brings the chairs?</div><div>Tess</div>", false)
+        assertEquals("See below.\nThe tenth.", own.of(null, "<div>See below.</div><div id=divRplyFwdMsg>From: Tess</div><div>Which day?</div><div style='color:red'>The tenth.</div><div>Who brings the chairs?</div><div>Tess</div>", true))
+        // The next quotes that one, whose own header Outlook has renamed by then.
+        assertEquals("Good.\nTess", own.of(null, "<div>Good.</div><div>Tess</div><div id=divRplyFwdMsg>From: Ada</div><div><div>See below.</div><div id=x_divRplyFwdMsg>From: Tess</div><div>Which day?</div><div>The tenth.</div><div>Tess</div></div>", true))
     }
 
     @Test

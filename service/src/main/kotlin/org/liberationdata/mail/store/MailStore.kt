@@ -184,8 +184,8 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
 
     // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
 
-    fun summary(conversation: String): SummaryNode? = pm.query(
-        QuerySpecification.withStatement("MATCH (s:Summary {id: \$id}) RETURN properties(s)").bind(mapOf("id" to conversation)).transform(SummaryNode::class.java),
+    fun summary(id: String): SummaryNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Summary {id: \$id}) RETURN properties(s)").bind(mapOf("id" to id)).transform(SummaryNode::class.java),
     ).firstOrNull()
 
     private fun summaries(): List<SummaryNode> = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN properties(s)").transform(SummaryNode::class.java))
@@ -208,7 +208,7 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
     fun sweepSummaries(): Int = transaction {
         val all = summaries()
         val threads = all.map { it.threadId }.distinct().chunked(500).flatMap(::threadsById).associateBy { it.id }
-        val gone = all.filter { threads[it.threadId]?.conversationOf != it.id }
+        val gone = all.filter { threads[it.threadId]?.conversationOf != it.conversation }
         removeSummaries(gone)
         gone.size
     }

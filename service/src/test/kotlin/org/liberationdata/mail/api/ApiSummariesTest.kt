@@ -91,9 +91,9 @@ class ApiSummariesTest {
         var line = lines.next()
         while (!line.startsWith("event:")) line = lines.next()
         assertEquals("event: summaries", line)
-        assertEquals(listOf(asked.path("conversation").asText()), json.readTree(lines.next().removePrefix("data: ")).path("ids").map { it.asText() })
+        assertEquals(listOf(asked.path("id").asText()), json.readTree(lines.next().removePrefix("data: ")).path("ids").map { it.asText() })
         val got = call("GET", path(ada), withSecret = false).second
-        assertEquals(setOf("conversation", "summary", "writing"), got.fieldNames().asSequence().toSet())
+        assertEquals(setOf("id", "summary", "writing"), got.fieldNames().asSequence().toSet())
         assertFalse(got.path("writing").asBoolean())
         assertEquals("Tess waits for the forms.", got.path("summary").path("text").asText())
         // What it was made from stays in the store.
@@ -102,6 +102,9 @@ class ApiSummariesTest {
         assertEquals("you", models.asked.single().path("messages")[1].path("from").asText())
         assertFalse(call("POST", path(ada), "{}").second.path("writing").asBoolean())
         assertTrue(call("POST", path(ada), """{"again": true}""").second.path("writing").asBoolean())
+        // An account that has none of it has no summary of it.
+        assertTrue(call("GET", path(ada) + "?account=bob@example.org").second.path("summary").isNull)
+        assertFalse(call("GET", path(ada) + "?account=ada@example.org").second.path("summary").isNull)
     }
 
     @Test

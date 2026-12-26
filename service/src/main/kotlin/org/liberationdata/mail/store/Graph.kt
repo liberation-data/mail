@@ -398,8 +398,10 @@ data class UnbodiedSpanNode(
  */
 @NodeFragment(labels = ["Summary"])
 data class SummaryNode(
-    /** The conversation's id ([conversationOf]) as it was written. */
+    /** [conversation]; for one account's part of a conversation that others have more of, `<account>|<conversation>`. */
     @NodeId @Unique val id: String,
+    /** The conversation's id ([conversationOf]) as it was written. */
+    val conversation: String,
     /** The account and thread it was asked for in. */
     val account: String,
     val threadId: String,

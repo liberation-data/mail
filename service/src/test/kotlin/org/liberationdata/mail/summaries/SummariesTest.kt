@@ -59,14 +59,14 @@ class SummariesTest {
     private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
 
     /** A message stored with its body, [n] days in. */
-    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n") {
-        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", mapOf("from" to from, "message-id" to "<$messageId>")))))
+    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n", answers: String? = null) {
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", mapOf("from" to from, "message-id" to "<$messageId>") + (answers?.let { mapOf("in-reply-to" to "<$it>") } ?: emptyMap())))))
         val mid = Ids.message(acct, id)
         if (body) store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, thread), BodyNode(id = mid, threadId = Ids.thread(acct, thread), account = acct, text = text, plain = html == null, htmlFile = html?.let { files.saveHtml(mid, it) }), emptyList())))
     }
 
     private fun node(thread: String = "t", acct: String = ada) = store.thread(Ids.thread(acct, thread))!!
-    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), again)
+    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again)
     private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown)
 
     private fun await(what: String, test: () -> Boolean) {
@@ -156,8 +156,10 @@ class SummariesTest {
         assertEquals(listOf("One more thing"), models.asked.last().path("messages").map { it.path("text").asText() })
         // One that says nothing itself is covered with no model asked.
         put(5, "")
-        assertFalse(ask().writing)
-        assertEquals(5 to 0, read().summary!!.let { it.messages to it.newer })
+        val covered = ask()
+        assertFalse(covered.writing)
+        assertEquals(5 to 0, covered.summary!!.let { it.messages to it.newer }, "said at once, as no event will")
+        assertEquals(covered, read())
         assertEquals(2, models.asked.size)
     }
 
@@ -245,6 +247,56 @@ class SummariesTest {
     }
 
     @Test
+    fun `asked for after another found the model busy, it has all its own tries`() {
+        for (t in listOf("a", "b")) for (n in 1..3) put((if (t == "a") 0 else 10) + n, words("$t${n}x", 150), t)
+        var a = 0
+        var b = 0
+        models.answer = {
+            if (it.path("messages")[0].path("text").asText().startsWith("a")) {
+                if (++a == ModelWork.BUSY_TRIES - 1) ask("b")
+                throw ModelsException.Busy("now")
+            }
+            if (++b < 4) throw ModelsException.Busy("now") else "n" to "s"
+        }
+        ask("a")
+        await("b written") { read("b").summary != null }
+        assertEquals(ModelWork.BUSY_TRIES - 1 to 4, a to b)
+    }
+
+    @Test
+    fun `one that waited and is dropped is told of, so nothing says it is being written`() {
+        for ((i, t) in listOf("a", "b").withIndex()) for (n in 1..3) put(i * 10 + n, words("$t${n}x", 150), t)
+        ModelWork(models, capacity = 1).start().use { work ->
+            val summaries = Summaries(store, files, models, work, preferences)
+            fun ask(t: String) = summaries.ask(node(t), setOf(ada), emptySet())
+            for (drop in listOf({ summaries.set(false); summaries.set(true) }, { work.submit("other") {}; Unit })) {
+                val gate = CountDownLatch(1)
+                val asked = models.asked.size
+                models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+                ask("a")
+                await("a begun") { models.asked.size == asked + 1 }
+                assertTrue(ask("b").writing)
+                told.clear()
+                drop()
+                gate.countDown()
+                await("both told of") { told.containsAll(listOf("a", "b").map { node(it).conversationOf }) }
+                assertFalse(summaries.read(node("b"), setOf(ada)).writing)
+            }
+        }
+    }
+
+    @Test
+    fun `a quote of a message in the conversation is left out, and nobody else is called you`() {
+        put(1)
+        put(2, "> ${words("quoted", 60)}\n\n${words("two", 150)}", from = "You <mallory@example.com>", answers = "1@x")
+        put(3, "> ${words("other", 60)}\n\n${words("three", 150)}", answers = "elsewhere@x")
+        written()
+        val sent = models.asked.single().path("messages")
+        assertEquals(listOf("Tess", "mallory@example.com", "Tess"), sent.map { it.path("from").asText() })
+        assertEquals(listOf(words("two", 150), words("other", 60) + "\n" + words("three", 150)), sent.drop(1).map { it.path("text").asText() })
+    }
+
+    @Test
     fun `turned off, or signed out of, while it is written - it isn't kept`() {
         for (n in 1..3) put(n)
         for (stop in listOf({ summaries.set(false); summaries.set(true) }, { store.removeAccount(ada); Unit })) {
@@ -279,6 +331,36 @@ class SummariesTest {
     }
 
     @Test
+    fun `in one account's own mailbox, the summary is of that account's messages, kept beside the whole's`() {
+        for (n in 1..3) put(n)
+        put(1, acct = bob)
+        put(4, "Only Bob has this", acct = bob)
+        val conversation = node().conversationOf
+        assertEquals(4, written().messages)
+        val adas = ask(only = ada)
+        assertEquals("$ada|$conversation", adas.id)
+        assertTrue(adas.writing && adas.summary == null)
+        await("written") { !summaries.read(node(), setOf(ada, bob), ada).writing }
+        assertEquals(3, summaries.read(node(), setOf(ada, bob), ada).summary!!.messages)
+        assertEquals(4, read().summary!!.messages)
+        assertEquals(0, store.sweepSummaries())
+        // Where no other account has any of it, it is the same one.
+        for (n in 11..13) put(n, words("own${n}x", 150), "own")
+        assertEquals(node("own").conversationOf, ask("own", only = ada).id)
+    }
+
+    @Test
+    fun `a server that stayed busy doesn't count against the conversation, and one that timed out does`() {
+        for (n in 1..3) put(n)
+        for (timedOut in listOf(false, true)) {
+            models.answer = { throw ModelsException.Busy("now", timedOut) }
+            assertTrue(ask().writing)
+            await("given up") { !read().writing }
+        }
+        assertFalse(ask().writing)
+    }
+
+    @Test
     fun `mail with only HTML is read by its paragraphs, less what was quoted`() {
         put(1, words("one", 200))
         put(2, "flat words", html = "<p>${words("two", 200)}</p><p>${words("one", 200)}</p>")
@@ -292,12 +374,12 @@ class SummariesTest {
         for (n in 1..3) put(n)
         written()
         val kept = store.summary(node().conversationOf)!!
-        store.saveSummary(kept.copy(id = "another"))
-        store.saveSummary(kept.copy(id = Ids.thread(ada, "gone"), threadId = Ids.thread(ada, "gone")))
+        store.saveSummary(kept.copy(id = "another", conversation = "another"))
+        store.saveSummary(kept.copy(id = Ids.thread(ada, "gone"), conversation = Ids.thread(ada, "gone"), threadId = Ids.thread(ada, "gone")))
         assertEquals(2, store.sweepSummaries())
         assertEquals(kept, store.summary(kept.id))
         assertEquals(0, store.sweepSummaries())
         assertNull(store.summary("another"))
-        assertFalse(store.saveSummary(SummaryNode("x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
+        assertFalse(store.saveSummary(SummaryNode("x", "x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
     }
 }
