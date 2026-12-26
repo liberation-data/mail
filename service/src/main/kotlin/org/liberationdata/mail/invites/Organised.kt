@@ -551,7 +551,7 @@ class Organised(
         val guests = guests(kept).map { g -> g.copy(dates = g.dates.filterNot { over(ended, it.date) }) }
         val next = update(asked, ended, kept.copy(guests = JSON.writeValueAsString(guests)), unsettled(kept, tries), kept.account, dates, timed = whole)
         // The last alone is changed as it is now (the page's restOf): what it says is all of it, whatever it was changed to on its own.
-        val alone = whole.repeat.until == day.toString() || (whole.repeat.times != null && whole.repeat.days(whole.first).last() == day)
+        val alone = whole.repeat.endsOn(whole.first, day)
         // By the day it was moved to, a guest would take such a one to stay.
         val moved = own.filter { d -> LocalDate.parse(d.day) >= day && d.event != null && LocalDate.parse(d.event.date) < day }
         // Those who had another version may have other words or another place than this: said as all of it.
@@ -770,7 +770,6 @@ class Organised(
         val whole = whole(e)?.takeIf { it.repeat != null && !cancelled(e) } ?: return emptyList()
         val own = dates(e).associateBy { it.day }
         val first = whole.repeat!!.days(whole.first).firstOrNull { d -> own[d.toString()].let { it == null || it.event != null } }
-        val last = whole.repeat.takeIf { it.until != null || it.times != null }?.days(whole.first)?.last()
         fun end(p: Planned) = p.endDate?.atStartOfDay(here())?.toInstant() ?: p.end!!.atZone(p.zone).toInstant()
         fun json(day: LocalDate): SeriesDateJson {
             val o = own[day.toString()]
@@ -778,7 +777,7 @@ class Organised(
             fun iso(d: LocalDate?, t: java.time.LocalDateTime?) = d?.toString() ?: t!!.atZone(p.zone).toInstant().toString()
             return SeriesDateJson(day.toString(), whole.on(day).dateKey, iso(p.startDate, p.start), iso(p.endDate, p.end), o?.event, true.takeIf { o != null && o.event == null },
                 whole.repeat!!.times?.let { n -> n - whole.repeat.days(whole.first).takeWhile { it < day }.count() }, true.takeIf { day == first },
-                o?.takeIf { it.event != null && (it.extra.isNotEmpty() || it.off.isNotEmpty()) }?.let { d -> invited(guests(e).map { it.party }, d).map { PartyJson(it.email, it.name) } }, true.takeIf { day == last })
+                o?.takeIf { it.event != null && (it.extra.isNotEmpty() || it.off.isNotEmpty()) }?.let { d -> invited(guests(e).map { it.party }, d).map { PartyJson(it.email, it.name) } }, true.takeIf { whole.repeat.endsOn(whole.first, day) })
         }
         val coming = whole.repeat!!.days(whole.first).filter { it.toString() !in own }.dropWhile { end(whole.on(it)) <= now() }.take(COMING)
         return (coming.toList() + own.keys.map(LocalDate::parse)).sorted().map(::json)

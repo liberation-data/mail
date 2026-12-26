@@ -342,7 +342,8 @@ export function NewInvitation() {
   const typed = new Set(readField(form.guests).emails.map(sameAddress))
   const alone = new Map(dropped.flatMap(d => d.alone).map(g => [sameAddress(g.email), g.name ?? g.email] as const).filter(([e]) => !typed.has(e)))
   const notKept = dropped.length ? notKeptWords(dropped.length) + (alone.size ? aloneWords([...alone.values()], dropped.filter(d => d.alone.some(g => alone.has(sameAddress(g.email)))).length, dropped.length) : '') : ''
-  const ownWords = notKept + keptWords(changedAlone.length - dropped.length, dropped.length > 0)
+  // Of a date and all after it kept by an older Mail, without `next`, which stay isn't known.
+  const ownWords = notKept + (change?.version.after && !change.next ? '' : keptWords(changedAlone.length - dropped.length, dropped.length > 0))
   const send = () => {
     if (waiting) return
     setPressed(true)

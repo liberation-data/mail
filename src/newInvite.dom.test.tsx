@@ -386,7 +386,7 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     // One of the two may have gone: it isn't said that guests get both. Kept by an older Mail, it says only how many dates are changed on their own (#619).
     const back = outbox.takeBack(sendId)!
-    const maybe = { ...back, changes: { ...back.changes!, own: 1 }, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
+    const maybe = { ...back, changes: { ...back.changes!, own: 1, next: undefined }, tries: 1, maybe: true, state: { k: 'failed', error: 'x', uncertain: true } } as const
     takenBack.set(sendId, maybe)
     act(() => {
       const id = desk.openInstance('invite', { route: `outbox:${sendId}` })
@@ -394,8 +394,9 @@ describe('New Invitation, in its window', () => {
     })
     await waitFor(() => expect(within(form()).getByText('Tue 5 Jan 2100 and all dates after it change. Send sends guests what hasn’t gone yet.')).toBeTruthy())
     expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
+    // Which of them it has isn't known then: none is said to stay (#625).
     type(form(), 'Start', '08:00')
-    expect(within(form()).queryByText(/won’t be kept/)).toBeNull()
+    expect(within(form()).queryByText(/on its own/)).toBeNull()
     press(form(), 'Cancel')
     shown.unmount()
     const earlier = render(<ToastProvider><InviteBanner m={{ id: 'm-earlier' } as Message} invite={{ ...series, goesOnFrom: null, goesOnIn: '2100-01-05' }} items={[]} /></ToastProvider>)
