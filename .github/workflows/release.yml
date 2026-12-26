@@ -525,7 +525,7 @@ jobs:
           done
           echo "The .deb: $header; no Provides, Conflicts, Breaks or Replaces."
 
-      # On clean systems, the oldest and newest of each kind the README names, with nothing but what the package names: a
+      # On clean systems, the oldest of each kind the README names and newer ones, with nothing but what the package names: a
       # library it forgets is on every desktop and on this runner, so only this finds it (#635).
       - name: Install the Linux packages on clean systems
         if: runner.os == 'Linux'

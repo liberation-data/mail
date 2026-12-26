@@ -1,6 +1,6 @@
 #!/bin/bash
 # Installs Mail's package on a clean system with only what it names (no recommended packages), and fails when a library
-# its files link to isn't there (#635): Electron's, the bundled Java's, the service's. Runs as root in a throwaway
+# its files link to isn't there, or is too old (#635): Electron's and the bundled Java's. Runs as root in a throwaway
 # container, with the folder of the .rpm and .deb as its argument (release.yml, "Install the Linux packages on clean systems").
 set -euo pipefail
 . /etc/os-release
@@ -22,6 +22,10 @@ done < <(find "$app" -type f -print0)
 # The app's own libraries find each other as they do when it runs.
 export LD_LIBRARY_PATH
 LD_LIBRARY_PATH=$(printf '%s\n' "${files[@]%/*}" | sort -u | paste -sd:)
-missing=$(for f in "${files[@]}"; do { ldd "$f" 2>/dev/null || true; } | sed -n "s|^[[:space:]]*\(.*\) => not found.*|\1, for ${f#"$app"/}|p"; done | sort -u)
+# "libx.so.1 => not found", or "…: /lib64/libc.so.6: version `GLIBC_2.38' not found (…)" with one too old; ldd failing counts too.
+missing=$(for f in "${files[@]}"; do
+  { ldd "$f" 2>/dev/null || echo "anything ldd can read => not found"; } \
+    | sed -n -e "s|^[[:space:]]*\(.*\) => not found.*|\1, for ${f#"$app"/}|p" -e "s|.*: \(.*: version .*\) not found.*|\1, for ${f#"$app"/}|p"
+done | sort -u)
 [ -z "$missing" ] || { printf 'On %s the package names nothing that brings:\n%s\n' "$PRETTY_NAME" "$missing"; exit 1; }
 echo "$PRETTY_NAME: installed, and all ${#files[@]} programs and libraries have what they link to."
