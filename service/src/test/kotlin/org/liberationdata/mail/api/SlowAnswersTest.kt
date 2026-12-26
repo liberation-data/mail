@@ -33,7 +33,7 @@ class SlowAnswersTest {
     private val server = ApiServer(store, null, port, log = {})
     private val http = HttpClient.newHttpClient()
 
-    private fun store(slow: Long, name: String): MailStore {
+    private fun store(slow: Long, name: String, log: MutableList<String> = this.log): MailStore {
         val times = ReadTimes({ log += it }, slowNanos = slow)
         return MailStore(dir.resolve(name), readTimes = times).also { s ->
             s.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
@@ -123,11 +123,13 @@ class SlowAnswersTest {
 
     @Test
     fun `the background's slow read is said once a run, and nothing is said of what isn't slow`() {
+        // Stores and logs of their own: the server's start reads its store's accounts too, on a thread of its own.
+        val log = CopyOnWriteArrayList<String>()
         fun said() = log.filter { it.startsWith("Slow read in the background: accounts ") }
-        repeat(3) { store.accounts() }
+        store(slow = 0, "background.db", log).use { own -> repeat(3) { own.accounts() } }
         assertEquals(1, said().size, "$log")
         assertTrue(Regex("""Slow read in the background: accounts \d+ ms \(\d+ rows?, by every row of Accountid\)""").matches(said().single()), "$log")
-        store(slow = 3_600_000_000_000, "other.db").use { other ->
+        store(slow = 3_600_000_000_000, "other.db", log).use { other ->
             log.clear()
             other.accounts()
             other.readTimes.answer({ "it" }) { other.placeCount(acct, Place.INBOX) }
