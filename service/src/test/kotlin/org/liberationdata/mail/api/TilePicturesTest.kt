@@ -173,6 +173,19 @@ class TilePicturesTest {
     }
 
     @Test
+    fun `a picture with no thumbnail whose file is here waits for no other's download`() {
+        assertEquals(200, ask(5).get().statusCode())
+        source.gate = CountDownLatch(1)
+        val tile = ask(1)
+        val until = System.nanoTime() + 10_000_000_000
+        while (source.asked[id(1)] == null && System.nanoTime() < until) Thread.sleep(5)
+        assertEquals("AVIF", String(ask(5).get(5, TimeUnit.SECONDS).body()))
+        assertFalse(tile.isDone)
+        source.gate!!.countDown()
+        assertEquals(200, tile.get(20, TimeUnit.SECONDS).statusCode())
+    }
+
+    @Test
     fun `none for one that is gone, damaged or no picture, and a server that doesn't answer is said`() {
         source.bytes.remove(id(1))
         assertEquals(404, ask(1).get().statusCode())

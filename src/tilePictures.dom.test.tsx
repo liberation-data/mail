@@ -103,6 +103,16 @@ describe('a tile with no thumbnail yet', () => {
     expect(asked()).toEqual([3, 4, 5, 6].map(made))
   })
 
+  it('whose file gains a thumbnail while it loads shows that, and its turn goes on', () => {
+    const files = [1, 2, 3, 4].map(photo)
+    const Files = ({ of }: { of: readonly Attachment[] }) => <>{of.map((f, i) => <div key={f.id} id={`t${i + 1}`}><FileThumb file={f} className="tile-picture" /></div>)}</>
+    const { rerender } = render(<Files of={files} />)
+    for (const n of [1, 2, 3, 4]) into(n)
+    rerender(<Files of={[{ ...files[0]!, thumbUrl: '/api/attachments/f1/thumb' }, ...files.slice(1)]} />)
+    expect(asked()).toEqual(['/api/attachments/f1/thumb', ...[2, 3, 4].map(made)])
+    expect(tile(1).textContent).toBe('')
+  })
+
   it('drawn twice over, as in StrictMode, takes one turn, and with nothing to tell what is in view is asked for at once', () => {
     render(<StrictMode><Grid of={[1, 2, 3, 4, 5]} /></StrictMode>)
     for (const n of [1, 2, 3, 4, 5]) into(n)

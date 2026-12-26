@@ -722,7 +722,7 @@ class ContentFetcher(
      * the server isn't asked for a grid of them at once. A file Mail can draw no thumbnail of (one only the window can read) is
      * itself. Null when the provider no longer has it, or drawing is too busy for now; an [IOException] as [fileNow]'s.
      */
-    fun thumbNow(attachmentId: String): ForTile? = tiles.withLock {
+    fun thumbNow(attachmentId: String): ForTile? = undrawnHere(attachmentId) ?: tiles.withLock {
         val was = store.attachment(attachmentId) ?: return null
         // Made while this waited its turn.
         was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
@@ -735,6 +735,10 @@ class ContentFetcher(
         // Not drawn, and won't be: the window may still read it (and shows its kind if not). It is here by now. Not said: ask again.
         if (made.noThumb == null) null else ForTile(path, thumbnail = false)
     }
+
+    /** The file of a picture known to have no thumbnail, if it is here: there is nothing to make, so it waits for no other's download. */
+    private fun undrawnHere(attachmentId: String): ForTile? =
+        store.attachment(attachmentId)?.takeIf { it.noThumb == true }?.localPath?.let(files::file)?.let { ForTile(it, thumbnail = false) }
 
     /**
      * The search index is built again from the Body nodes, their files with them, until it has been built in full
