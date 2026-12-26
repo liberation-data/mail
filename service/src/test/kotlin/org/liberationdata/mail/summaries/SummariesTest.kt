@@ -94,6 +94,8 @@ class SummariesTest {
         assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
         assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
         assertEquals(listOf(Priority.BACKGROUND), models.priorities.toList())
+        // Told of just after it stops being written.
+        await("told of") { told.isNotEmpty() }
         assertEquals(listOf(node().conversationOf), told.toList())
         // Asked again with nothing new: as kept.
         assertFalse(ask().writing)
@@ -232,7 +234,7 @@ class SummariesTest {
         assertEquals(2, models.asked.size)
         assertNull(read("b").summary)
         // Those passed over are said to be done with, for a window that shows one.
-        assertEquals(setOf("a", "b", "c", "d").map { node(it).conversationOf }.toSet(), told.toSet())
+        await("all told of") { told.toSet() == setOf("a", "b", "c", "d").map { node(it).conversationOf }.toSet() }
     }
 
     @Test
@@ -328,6 +330,19 @@ class SummariesTest {
         assertEquals(setOf(ada, bob), store.summary(conversation)!!.accounts.toSet())
         store.removeAccount(bob)
         assertNull(store.summary(conversation))
+    }
+
+    @Test
+    fun `of a message in two accounts, the copy whose body is here is read, whichever the reader shows`() {
+        for (n in 1..3) {
+            put(n, body = false)
+            put(n, words("bob${n}x", 150), acct = bob)
+        }
+        // One account's server refused its copy for good.
+        store.markBodyless(listOf(Ids.message(ada, "m2")))
+        assertTrue(ask(acct = bob).writing)
+        await("written") { read(acct = bob).summary != null }
+        assertEquals((1..3).map { words("bob${it}x", 150) }, models.asked.single().path("messages").map { it.path("text").asText() })
     }
 
     @Test

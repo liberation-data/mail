@@ -98,7 +98,8 @@ class Summaries(
         val messages = store.messagesOf(threads.map { it.id })
             .filter { m -> m.labelIds.orEmpty().none { it == Gmail.TRASH || it == Gmail.SPAM || it == Gmail.DRAFT } }
             .sortedWith(compareBy({ it.at ?: 0L }, { it.id }))
-            .distinctBy(::keyOf)
+            // Of several copies, one whose body is here: opening the conversation has only the copy it shows fetched.
+            .groupBy(::keyOf).values.map { copies -> copies.firstOrNull { it.bodyFetched == true } ?: copies.first() }
         return Asked(thread, if (threads.size == all.size) thread.conversationOf else "$only|${thread.conversationOf}", messages)
     }
 
