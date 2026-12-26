@@ -31,11 +31,11 @@ class StoreLockTest {
     private fun take(at: Path = db, patience: Duration = Duration.ZERO) = StoreLock.take(at, said::add, patience)
 
     /** Another JVM of these tests' classes, whose own home is [dir]. */
-    private fun java(main: String, vararg args: String): Process {
+    private fun java(main: String, vararg args: String, store: String = db.toString()): Process {
         val java = Path.of(System.getProperty("java.home"), "bin", "java").toString()
         return ProcessBuilder(listOf(java, "-Duser.home=$dir", "-cp", System.getProperty("java.class.path"), main) + args)
-            .also { it.environment().keys.removeIf { k -> k.startsWith("MAIL_") }; it.environment()["MAIL_DB"] = db.toString(); it.environment()["MAIL_SECRETS"] = "file" }
-            .redirectErrorStream(true).start().also(children::add)
+            .also { it.environment().keys.removeIf { k -> k.startsWith("MAIL_") }; it.environment()["MAIL_DB"] = store; it.environment()["MAIL_SECRETS"] = "file" }
+            .directory(Files.createDirectories(dir.resolve("work")).toFile()).redirectErrorStream(true).start().also(children::add)
     }
 
     private fun holder() = java("org.liberationdata.mail.store.StoreLockHolderKt", db.toString()).also { assertEquals("held", it.inputReader().readLine()) }
@@ -87,6 +87,15 @@ class StoreLockTest {
         assertEquals(75, second.exitValue(), output)
         assertTrue("Another Mail service is already running on this mail." in output, output)
         assertFalse("Exception" in output, output)
-        assertEquals(listOf("mail.db.lock"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList() })
+        assertEquals(setOf("mail.db.lock", "work"), Files.list(dir).use { files -> files.map { it.fileName.toString() }.toList().toSet() })
+    }
+
+    @Test
+    fun `the store is in the home folder the app gives, an empty MAIL_DB counting as none`() {
+        val status = java("org.liberationdata.mail.MainKt", "status", store = "")
+        assertTrue(status.waitFor(60, TimeUnit.SECONDS), "status still runs")
+        val output = status.inputReader().readText()
+        assertEquals(0, status.exitValue(), output)
+        assertTrue(Files.isRegularFile(dir.resolve(".local/share/mail/mail.db")), output)
     }
 }

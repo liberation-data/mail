@@ -183,4 +183,15 @@ class GnomeContactsTest {
         assertEquals(listOf(Path.of("/d/evolution"), Path.of("/c/evolution")), GnomeContacts.evolutionFolders(mapOf("XDG_DATA_HOME" to "/d", "XDG_CACHE_HOME" to "/c"), "/home/ada"))
         assertEquals(listOf(Path.of("/home/ada/.local/share/evolution"), Path.of("/home/ada/.cache/evolution")), GnomeContacts.evolutionFolders(mapOf("XDG_DATA_HOME" to "relative"), "/home/ada"))
     }
+
+    @Test
+    fun `the photos are looked for in the account's own home, also when the app gives Mail another (#642)`() {
+        val before = System.getProperty("mail.account.home")
+        System.setProperty("mail.account.home", "/home/ada")
+        try {
+            assertEquals(listOf(Path.of("/home/ada/.local/share/evolution"), Path.of("/home/ada/.cache/evolution")), GnomeContacts.evolutionFolders(emptyMap()))
+        } finally {
+            if (before == null) System.clearProperty("mail.account.home") else System.setProperty("mail.account.home", before)
+        }
+    }
 }
