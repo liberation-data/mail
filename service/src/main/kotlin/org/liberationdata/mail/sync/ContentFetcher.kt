@@ -666,7 +666,7 @@ class ContentFetcher(
     private fun fileOf(a: AttachmentNode, urgent: Boolean, forTile: Boolean = false): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
         try {
             // Fetched meanwhile by whoever held the lock.
-            val current = store.attachment(a.id) ?: return null
+            var current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
@@ -681,8 +681,12 @@ class ContentFetcher(
             }
             if (forTile && !kept(current)) {
                 thumbs.makeAlone(current, bytes)
-                putOff.worked(a.id)
-                return null
+                // Opened while it was drawn, it is kept after all, not downloaded again.
+                if (a.id !in filesWanted) {
+                    putOff.worked(a.id)
+                    return null
+                }
+                current = store.attachment(a.id) ?: return null
             }
             val rel = files.staging().use { staged ->
                 val rel = staged.file(a.id, bytes)
@@ -753,8 +757,11 @@ class ContentFetcher(
         }
     }
 
-    /** Whether file [a], downloaded for its tile, stays: someone opens it meanwhile, or it would be fetched ahead ([preload]). */
-    private fun kept(a: AttachmentNode): Boolean = a.id in filesWanted || Preload.wanted(a, clock(), download()) && freeSpace() >= Preload.FREE_FLOOR_BYTES
+    /**
+     * Whether file [a], downloaded for its tile, stays: someone opens it meanwhile, or it would be fetched ahead ([preload]).
+     * A path it still has is of one gone from the disk.
+     */
+    private fun kept(a: AttachmentNode): Boolean = a.id in filesWanted || Preload.wanted(a.copy(localPath = null), clock(), download()) && freeSpace() >= Preload.FREE_FLOOR_BYTES
 
     /**
      * The search index is built again from the Body nodes, their files with them, until it has been built in full

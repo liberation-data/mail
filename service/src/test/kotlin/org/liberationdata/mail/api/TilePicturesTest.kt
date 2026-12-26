@@ -10,6 +10,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Samples
+import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ContentSource
 import org.liberationdata.mail.sync.Download
@@ -186,6 +187,51 @@ class TilePicturesTest {
         assertEquals(200, tile.get(20, TimeUnit.SECONDS).statusCode())
         assertEquals(mapOf(id(1) to false), source.asked.toMap())
         assertNotNull(store.attachment(id(1))?.localPath, "opened, it is kept")
+    }
+
+    @Test
+    fun `one opened while its thumbnail is drawn is kept, not downloaded again`() {
+        // Both drawing turns taken, so the tile's waits for one, its file downloaded.
+        val drawing = CountDownLatch(1)
+        val busy = (1..Thumbnailer.CONCURRENT).map { CompletableFuture.runAsync { Thumbnailer.draw { drawing.await(20, TimeUnit.SECONDS) } } }
+        try {
+            val tile = ask(1)
+            val until = System.nanoTime() + 10_000_000_000
+            while ((source.asked[id(1)] == null || source.now.get() > 0) && System.nanoTime() < until) Thread.sleep(5)
+            val opened = CompletableFuture.supplyAsync { content.fileNow(id(1)) }
+            while (!source.waitedFor[id(1)]!!() && System.nanoTime() < until) Thread.sleep(5)
+            drawing.countDown()
+            assertNotNull(opened.get(20, TimeUnit.SECONDS))
+            assertEquals("image/jpeg", tile.get(20, TimeUnit.SECONDS).headers().firstValue("Content-Type").get())
+            assertEquals(mapOf(id(1) to false), source.asked.toMap(), "downloaded once, for the tile")
+            assertEquals(2, onDisk().size)
+        } finally {
+            drawing.countDown()
+            busy.forEach { it.join() }
+        }
+    }
+
+    @Test
+    fun `one gone from the disk that Download attachments keeps is kept again`() {
+        download = Download.ALL
+        store.setFile(id(1), files.saveFile(id(1), source.bytes[id(1)]!!))
+        Files.delete(files.file(store.attachment(id(1))!!.localPath!!)!!)
+        assertEquals(200, ask(1).get().statusCode())
+        assertNotNull(files.file(store.attachment(id(1))!!.localPath!!))
+    }
+
+    @Test
+    fun `signed out of, a tile's thumbnail goes, and one still downloading leaves nothing`() {
+        assertEquals(200, ask(1).get().statusCode())
+        source.gate = CountDownLatch(1)
+        val tile = ask(2)
+        val until = System.nanoTime() + 10_000_000_000
+        while (source.asked[id(2)] == null && System.nanoTime() < until) Thread.sleep(5)
+        content.close()
+        files.delete(store.removeAccount(acct))
+        source.gate!!.countDown()
+        assertEquals(404, tile.get(20, TimeUnit.SECONDS).statusCode())
+        assertEquals(emptyList(), onDisk())
     }
 
     @Test
