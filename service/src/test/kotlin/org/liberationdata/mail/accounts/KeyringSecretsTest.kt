@@ -136,7 +136,8 @@ class KeyringSecretsTest {
             kept[name] = value
         }
         override fun delete(name: String): Boolean {
-            stop("delete $name")
+            // Refused is given as none there, as [LibraryEntries] has it from java-keyring.
+            try { stop("delete $name") } catch (_: PasswordAccessException) { return false }
             return kept.remove(name) != null
         }
     }
@@ -216,14 +217,35 @@ class KeyringSecretsTest {
         val entries = Limited()
         val secrets = windows(entries)
         secrets.put(ada, "a".repeat(3000))
-        entries.stop = { if (it == "delete $ada#a2") throw PasswordAccessException("refused") }
-        assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+        for (left in listOf("$ada#a2", ada)) {
+            entries.stop = { if (it == "delete $left") throw PasswordAccessException("refused") }
+            assertFailsWith<SecretNotRemovedException>(left) { secrets.delete(ada) }
+        }
         entries.stop = {}
         secrets.delete(ada)
         assertTrue(entries.kept.isEmpty())
         secrets.put(ada, "a".repeat(3000))
         entries.kept.remove("$ada#a2")
         assertNull(secrets.get(ada))
+    }
+
+    @Test
+    fun `KWallet is read back after a write and a delete it says it made, and not after a delete it refuses, as it may ask the person each time`() {
+        if (!KeyringSecrets.LINUX) return
+        val entries = Limited()
+        val secrets = KeyringSecrets("Liberation Data Mail (test)", null, other = { entries }) { null }
+        var reads = 0
+        entries.unread = { reads++; false }
+        secrets.put(ada, "a password")
+        assertEquals(1, reads)
+        entries.stop = { throw PasswordAccessException("refused") }
+        secrets.delete(ada)
+        assertEquals(1, reads)
+        entries.stop = {}
+        secrets.delete(ada)
+        assertEquals(2, reads)
+        entries.unread = { true }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "a password") }
     }
 
     @Test
