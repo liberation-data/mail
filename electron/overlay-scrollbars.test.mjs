@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { overlayScrollbars } from './overlay-scrollbars.cjs'
+import { overlayScrollbars, switchOn } from './overlay-scrollbars.cjs'
 
 describe.skipIf(process.platform === 'win32')('scroll bars over the content', { timeout: 60_000 }, () => {
   let dir
@@ -40,5 +40,23 @@ describe.skipIf(process.platform === 'win32')('scroll bars over the content', { 
     tool('echo true')
     expect(ask('darwin')).toBe(false)
     expect(ask('win32')).toBe(false)
+  })
+
+  it('added to the features Mail was started with, not in their place', () => {
+    const commandLine = given => {
+      const switches = { 'enable-features': given }
+      return { switches, getSwitchValue: n => switches[n] ?? '', appendSwitch: (n, v) => (switches[n] = v) }
+    }
+    tool('echo true')
+    const bare = commandLine(undefined)
+    switchOn(bare, { platform: 'linux', env: { PATH: dir }, limit: 10_000 })
+    expect(bare.switches['enable-features']).toBe('OverlayScrollbar:mode/overlay')
+    const started = commandLine('WaylandWindowDecorations')
+    switchOn(started, { platform: 'linux', env: { PATH: dir }, limit: 10_000 })
+    expect(started.switches['enable-features']).toBe('WaylandWindowDecorations,OverlayScrollbar:mode/overlay')
+    tool('echo false')
+    const kept = commandLine('WaylandWindowDecorations')
+    switchOn(kept, { platform: 'linux', env: { PATH: dir }, limit: 10_000 })
+    expect(kept.switches['enable-features']).toBe('WaylandWindowDecorations')
   })
 })

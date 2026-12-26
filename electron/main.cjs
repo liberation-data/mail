@@ -13,7 +13,7 @@ const ownZone = process.platform === 'win32' ? undefined : require('./zone.cjs')
 if (ownZone) process.env.TZ = ownZone;
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 // Before the app is ready, as Chromium reads its features then: on Linux, scroll bars over the content (#205).
-if (require('./overlay-scrollbars.cjs').overlayScrollbars()) app.commandLine.appendSwitch('enable-features', 'OverlayScrollbar');
+require('./overlay-scrollbars.cjs').switchOn(app.commandLine);
 const { createOutboxGuard, keptUnsaid } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
