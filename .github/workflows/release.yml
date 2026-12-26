@@ -525,6 +525,17 @@ jobs:
           done
           echo "The .deb: $header; no Provides, Conflicts, Breaks or Replaces."
 
+      # On clean systems, the oldest and newest of each kind the README names, with nothing but what the package names: a
+      # library it forgets is on every desktop and on this runner, so only this finds it (#635).
+      - name: Install the Linux packages on clean systems
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          for image in ubuntu:22.04 ubuntu:24.04 debian:12 almalinux:9 fedora:45; do
+            docker run --rm -v "$PWD/release:/packages:ro" -v "$PWD/electron/build/linux/check-libraries.sh:/check.sh:ro" "$image" bash /check.sh /packages \
+              || { echo "::error::The package doesn't install, or lacks a library, on $image"; exit 1; }
+          done
+
       # The dmg itself: signed, notarized and stapled, so Gatekeeper passes the download opened offline too. notarytool's
       # verdict is read from its JSON, not its exit code alone, and on anything but Accepted its log is printed (Drivine's
       # action). Tracing stays off: the command lines carry the key, issuer and team ids.
