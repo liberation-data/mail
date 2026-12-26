@@ -48,8 +48,8 @@ class SecretNotRemovedException(cause: Throwable) : IllegalStateException("the s
  * Manager on Windows. Each secret is an entry of [service], named for its account.
  *
  * Credential Manager keeps at most [WINDOWS_MAX_BYTES] (CRED_MAX_CREDENTIAL_BLOB_SIZE) in an entry, and java-keyring
- * writes the value as UTF-16, two bytes a character: 1280 characters. [maxBytes] is that on Windows, else no limit;
- * a value over it is refused with the reason, rather than Credential Manager's bare error code.
+ * writes the value as UTF-16, two bytes a character: 1280 characters. [maxBytes] is that on Windows, else no limit; a value
+ * over it is kept in several entries ([LongEntries]), and one that is too long even so is refused with the reason.
  *
  * Secret Service is asked by [SecretService], for the same entries java-keyring makes there. With two for one name
  * java-keyring gives neither, replaces nor deletes either; here a write leaves one, the one just written, and a delete none.
@@ -62,7 +62,7 @@ class KeyringSecrets internal constructor(
     private val service: String,
     private val maxBytes: Int?,
     /** Where there is no Secret Service: the Keychain, Credential Manager, or KWallet by its own name. */
-    other: () -> Keyring = ::otherKeyring,
+    other: () -> Entries = { LibraryEntries(otherKeyring(), service) },
     secretService: () -> SecretService?,
 ) : Secrets {
     constructor(
@@ -70,7 +70,7 @@ class KeyringSecrets internal constructor(
         maxBytes: Int? = if (System.getProperty("os.name").startsWith("Windows")) WINDOWS_MAX_BYTES else null,
     ) : this(service, maxBytes, secretService = ::secretServiceHere)
 
-    private val keyring: Keyring by lazy(other)
+    private val keyring: Entries by lazy { other().let { if (maxBytes == null) it else LongEntries(it, maxBytes) } }
     /** Null where there is none: [keyring] then. */
     private val entries: SecretService? by lazy(secretService)
 
@@ -83,11 +83,7 @@ class KeyringSecrets internal constructor(
 
     override fun get(name: String): String? {
         entries?.let { return it.get(attributes(name)) }
-        return try {
-            keyring.getPassword(service, name)
-        } catch (_: PasswordAccessException) {
-            null
-        }
+        return keyring.get(name)
     }
 
     override fun state(): KeyringState = entries?.state() ?: KeyringState.OPEN
@@ -103,8 +99,8 @@ class KeyringSecrets internal constructor(
         check(value)
         try {
             entries?.let { return it.put("$service|$name", attributes(name), value) }
-            keyring.setPassword(service, name, value)
-            if (LINUX && keyring.getPassword(service, name) != value) throw PasswordAccessException("The keyring didn't keep the entry")
+            keyring.set(name, value)
+            if (LINUX && keyring.get(name) != value) throw PasswordAccessException("The keyring didn't keep the entry")
         } catch (e: PasswordAccessException) {
             throw SecretNotKeptException(e)
         } catch (e: KeyringNotOpenException) {
@@ -113,23 +109,18 @@ class KeyringSecrets internal constructor(
     }
 
     override fun check(value: String) {
-        val bytes = value.toByteArray(Charsets.UTF_16LE).size
-        if (maxBytes != null && bytes > maxBytes) {
-            throw SecretTooLargeException("Windows Credential Manager keeps at most $maxBytes bytes in an entry, and this one needs $bytes.")
+        if (maxBytes != null && LongEntries.cut(value, maxBytes).size > LongEntries.MOST) {
+            throw SecretTooLargeException("Mail keeps at most ${maxBytes * LongEntries.MOST} bytes in Windows Credential Manager, and this one needs ${value.length * 2}.")
         }
     }
 
     override fun delete(name: String, ask: Boolean) {
         try {
             entries?.let { return it.delete(attributes(name), ask) }
+            // Already gone, most likely. KWallet isn't read again then: it may ask the person to open it each time.
+            if (!keyring.delete(name)) return
         } catch (e: Exception) {
             throw SecretNotRemovedException(e)
-        }
-        try {
-            keyring.deletePassword(service, name)
-        } catch (_: PasswordAccessException) {
-            // Already gone.
-            return
         }
         if (LINUX && get(name) != null) throw SecretNotRemovedException(PasswordAccessException("KWallet didn't delete the entry"))
     }
@@ -258,8 +249,8 @@ class SignIns(secrets: Secrets, private val log: (String) -> Unit = {}) {
     @Synchronized fun peek(email: String): String? = secrets.peek(email)
 
     /**
-     * What of a Gmail [token] is kept: all of it, or, where the keyring can't hold that (Credential Manager's 2560
-     * bytes), all but the access token and its expiry, the one part that can be as long as 2048 characters by Google's
+     * What of a Gmail [token] is kept: all of it, or, where the keyring can't hold that (Credential Manager, in as many
+     * entries as Mail uses, [LongEntries]), all but the access token and its expiry, the one part that can be as long as 2048 characters by Google's
      * word (most are about 250). A run then gets a new one first ([org.liberationdata.mail.gmail.OAuthToken] refreshes a
      * token it lacks), and keeps it in memory. Too large even so, [put] says why.
      */

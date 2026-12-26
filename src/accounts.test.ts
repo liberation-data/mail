@@ -242,6 +242,15 @@ describe('signing out at Google', () => {
     expect((await signOut('gmail:ada@example.org', answer({ revoked: false, left: 'Liberation Data Mail|ada@example.org' }))).notice).toBe(
       `${leftInKeyring('Liberation Data Mail|ada@example.org')} ${NOT_REVOKED}`,
     )
+    // On Windows it can be several entries, in Credential Manager.
+    vi.stubGlobal('mailNative', { platform: 'win32' })
+    try {
+      expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
+        'Signed out, but the password for ada@example.org is still in Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “Liberation Data Mail|imap:ada@example.org”, and any with “#” after that name.',
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
