@@ -70,9 +70,23 @@ class SendRefusedException(message: String) : IllegalArgumentException(message)
 
 /**
  * A send that surely didn't go (the server couldn't be reached, or turned the message down before taking it): the
- * message says so in words for the person, never in the server's own (which can quote what was sent).
+ * message says so in words for the person, never in the server's own (which can quote what was sent). [turnedDown]: the
+ * server was reached and wouldn't take this message; another may go.
  */
-class NotSentException(message: String) : java.io.IOException(message)
+class NotSentException(message: String, val turnedDown: Boolean = false) : java.io.IOException(message)
+
+/**
+ * Whether [e] is about the one message that was tried, so another can be tried at once (#628): turned down, or looked for and not found.
+ * Not when nothing goes just now (no connection, a sign-in that ended, a limit), where each would be waited for in turn.
+ */
+internal fun ofThisMessage(e: Throwable): Boolean = when (e) {
+    // Sent again after a lost answer, and that failed: by why it did.
+    is SendUncertainException -> e.looked && e.cause?.let(::ofThisMessage) ?: true
+    is SendRefusedException -> true
+    is NotSentException -> e.turnedDown
+    is GmailException -> e.status in 400..499 && SyncProblem.of(e) == SyncProblem.FAILED
+    else -> false
+}
 
 /**
  * Why a try didn't go, from what it threw ([e]), with no full stop, for when an earlier try may have: without "nothing

@@ -667,13 +667,20 @@ class Organised(
     }
 
     /** A mail [e]'s last change still owes: to those taken off it ([mail] null), or guests of a single date (#619). */
-    class Owed(val send: SendRequest, val mail: DateMail?)
+    class Owed(val send: SendRequest, val mail: DateMail?, val guests: List<Party>)
+
+    /**
+     * Whether [owed] can't go before [other], which didn't (#628): both to one guest, about the same date or [other] about the whole
+     * event. A cancellation gone after the invitation that follows it would undo it.
+     */
+    fun follows(owed: Owed, other: Owed): Boolean = owed.guests.any { it.among(other.guests) } &&
+        (other.mail == null || other.mail.day == owed.mail?.day || Planned.of(other.mail.calendar)?.replaces == null)
 
     /** The mails [e]'s last change still owes, those that can go to anyone. Always the same sends, so each goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): List<Owed> {
         val removed = e.untold?.let(Planned::of)?.takeIf { told(it.guests).isNotEmpty() }
-        return listOfNotNull(removed?.let { Owed(message(asked, it, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false), null) }) +
-            dateMailsOf(e).filter { !it.cancel || told(it.guests).isNotEmpty() }.map { m -> Owed(message(asked, e.account, m, derived(e.sendId, "date ${m.day} ${m.cancel} ${m.guests.first().email}", e.sequence), retry = false), m) }
+        return listOfNotNull(removed?.let { Owed(message(asked, it, InviteRequest.Kind.REMOVED, e.untold, derived(e.sendId, "removed", e.sequence), retry = false), null, it.guests) }) +
+            dateMailsOf(e).filter { !it.cancel || told(it.guests).isNotEmpty() }.map { m -> Owed(message(asked, e.account, m, derived(e.sendId, "date ${m.day} ${m.cancel} ${m.guests.first().email}", e.sequence), retry = false), m, m.guests) }
     }
 
     /** The event a change or a cancellation names, as it is kept: refused when it has gone, was cancelled, or has changed since the page had it. */

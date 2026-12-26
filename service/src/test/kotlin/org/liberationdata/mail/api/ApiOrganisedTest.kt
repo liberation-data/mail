@@ -70,11 +70,13 @@ class ApiOrganisedTest {
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
     @Volatile private var refuse: (SendRequest) -> Boolean = { false }
     @Volatile private var lose: (SendRequest) -> Boolean = { false }
+    @Volatile private var offline: (SendRequest) -> Boolean = { false }
     @Volatile private var lock: (SendRequest) -> Boolean = { false }
     @Volatile private var signedOut = false
     private val inner = object : Outbox {
         override fun send(account: String, request: SendRequest): String {
-            if (refuse(request)) throw NotSentException("Turned down.")
+            if (refuse(request)) throw NotSentException("Turned down.", turnedDown = true)
+            if (offline(request)) throw NotSentException("Nothing was sent: the server couldn't be reached.")
             if (signedOut) throw SignInEndedException("invalid_grant")
             if (lose(request)) throw SendUncertainException("the connection was lost")
             if (lock(request)) throw KeyringNotOpenException(KeyringState.LOCKED)
@@ -1172,6 +1174,98 @@ class ApiOrganisedTest {
             assertEquals(listOf("cy@example.net") + (if (again) listOf("bo@example.net") else listOf("di@example.net", "bo@example.net")), mails().map { it.first })
             assertNull(store.organisedEvent(id)!!.dateMails)
         }
+    }
+
+    @Test
+    fun `one guest who can't be written to - the others are told all the same, and only that one is named (#628)`() {
+        val id = weeklyEvent("eachtold-000000-1")
+        refuse = { it.to == "bo@example.net" }
+        // Bo off the date, Cy and Di given it: Bo's is the last of them; then off the whole, and theirs off it too.
+        assertEquals(502, guestsOn("eachtold-000000-2", id, 0, "2027-01-05", "$sushila, cy@example.net").first)
+        sent.clear()
+        val whole = """{"summary":"Planning","date":"2026-12-29","start":"08:00","end":"09:00","zone":"Australia/Sydney","location":"Room 4","repeat":{"every":"weekly"}}"""
+        val (status, body) = change("eachtold-000000-3", id, 1, sushila, whole.replace("08:00", "07:00"))
+        assertEquals(502 to true, status to body["uncertain"])
+        assertEquals("The change was sent, but Mail couldn't tell those you took off the invitation (bo@example.net). Send again tells them, and sends nothing twice to the others.", body["error"])
+        assertEquals(listOf(sushila to "REQUEST", "cy@example.net" to "CANCEL"), sent.map { it.second.to.replace("\"", "") to it.second.calendarMethod })
+        refuse = { false }
+        sent.clear()
+        assertEquals(200, change("eachtold-000000-3", id, 1, sushila, whole.replace("08:00", "07:00"), extra = ""","retry":true""").first)
+        assertEquals(listOf("bo@example.net"), sent.map { it.second.to })
+        assertNull(store.organisedEvent(id)!!.untold)
+        assertNull(store.organisedEvent(id)!!.dateMails)
+    }
+
+    @Test
+    fun `nothing goes after the change - the first is tried and no other, and everyone not told is named (#628)`() {
+        val id = weeklyEvent("nonetold-000000-1")
+        assertEquals(200, guestsOn("nonetold-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        val tried = mutableListOf<String>()
+        offline = { r -> (r.calendarMethod == "CANCEL").also { if (it) tried += r.to } }
+        val (status, body) = change("nonetold-000000-3", id, 1, sushila, weekly.replace("08:00", "07:00"))
+        offline = { false }
+        assertEquals(502 to listOf("bo@example.net"), status to tried)
+        assertEquals("The change was sent, but Mail couldn't tell those you took off the invitation (bo@example.net) or write to cy@example.net about their date. Send again does, and sends nothing twice to the others.", body["error"])
+        sent.clear()
+        assertEquals(200, change("nonetold-000000-3", id, 1, sushila, weekly.replace("08:00", "07:00"), extra = ""","retry":true""").first)
+        assertEquals(listOf("bo@example.net", "cy@example.net"), sent.map { it.second.to })
+    }
+
+    @Test
+    fun `a mail after the change whose answer was lost - looked for, not found, and the others go meanwhile (#628)`() {
+        val id = weeklyEvent("lostafter-000000-1")
+        assertEquals(200, guestsOn("lostafter-000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        sent.clear()
+        fun press(extra: String = "") = change("lostafter-000000-3", id, 1, sushila, weekly.replace("08:00", "07:00"), extra = extra)
+        lose = { it.to == "bo@example.net" }
+        // The connection went: Cy's isn't tried, so Send again isn't yet the word to send Bo's a second time.
+        val (first, said) = press()
+        assertEquals(listOf(502, null), listOf(first, said["looked"]))
+        assertEquals(listOf(sushila), sent.map { it.second.to.replace("\"", "") })
+        val (second, then) = press(""","retry":true""")
+        lose = { false }
+        assertEquals(listOf(502, true), listOf(second, then["looked"]))
+        assertTrue("bo@example.net" in then["error"] as String && "cy@example.net" !in then["error"] as String, "$then")
+        assertEquals("cy@example.net", sent.last().second.to)
+        assertEquals(200, press(""","retry":true,"anyway":true""").first)
+        assertEquals(listOf("cy@example.net", "bo@example.net"), sent.drop(1).map { it.second.to })
+    }
+
+    @Test
+    fun `the cancellation of the whole not gone, for a guest of one date - its invitation waits for it, which would undo it (#628)`() {
+        val id = weeklyEvent("inorder-0000000-1")
+        assertEquals(200, guestsOn("inorder-0000000-2", id, 0, "2027-01-05", "$sushila, bo@example.net, cy@example.net").first)
+        // Cy invited to all of it, by a change that may have gone; then not.
+        lose = { true }
+        assertEquals(502, change("inorder-0000000-3", id, 1, "$sushila, bo@example.net, cy@example.net", weekly.replace("Room 4", "Room 8")).first)
+        lose = { false }
+        sent.clear()
+        refuse = { it.to == "cy@example.net" && it.calendarMethod == "CANCEL" }
+        val (status, body) = change("inorder-0000000-4", id, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9"))
+        refuse = { false }
+        assertEquals(502, status)
+        assertTrue("(cy@example.net) or write to cy@example.net about their date" in body["error"] as String, "$body")
+        assertEquals(listOf("REQUEST"), sent.map { it.second.calendarMethod })
+        sent.clear()
+        assertEquals(200, change("inorder-0000000-4", id, 1, "$sushila, bo@example.net", weekly.replace("Room 4", "Room 9"), extra = ""","retry":true""").first)
+        assertEquals(listOf("cy@example.net" to "CANCEL", "cy@example.net" to "REQUEST"), sent.map { it.second.to to it.second.calendarMethod })
+    }
+
+    @Test
+    fun `changed from a date on, a guest of each half who can't be written to - both are named (#628)`() {
+        val id = weeklyEvent("bothhalf-000000-1")
+        assertEquals(200, guestsOn("bothhalf-000000-2", id, 0, "2027-01-26", "$sushila, bo@example.net, cy@example.net").first)
+        sent.clear()
+        refuse = { it.to == "cy@example.net" && it.calendarMethod == "CANCEL" || it.to == "bo@example.net" }
+        val (status, body) = changeFrom("bothhalf-000000-3", id, 1, "2027-01-19", weeklyFrom("2027-01-19"))
+        refuse = { false }
+        assertEquals(502, status)
+        assertTrue("couldn't write to cy@example.net about their date" in body["error"] as String, "$body")
+        // The new one's own mails went, Cy's invitation to that date too.
+        assertEquals(listOf("REQUEST", "REQUEST", "REQUEST"), sent.map { it.second.calendarMethod })
+        sent.clear()
+        assertEquals(200, changeFrom("bothhalf-000000-3", id, 1, "2027-01-19", weeklyFrom("2027-01-19"), extra = ""","retry":true""").first)
+        assertEquals(listOf("cy@example.net" to "CANCEL"), sent.map { it.second.to to it.second.calendarMethod })
     }
 
     @Test
