@@ -8,14 +8,14 @@ import java.nio.file.Files
 
 /**
  * Snippets stored before [Snippets] made them all, which can hold markup (a Gmail snippet of a message whose text was
- * HTML, or an IMAP one from a text/plain part that was really HTML), made again: from the message's body when it is
- * kept, else from the stored snippet with its markup taken out. One left with nothing visible is cleared, so the body,
+ * HTML, or an IMAP one from a text/plain part that was really HTML) or a preview's padding as codes (`&zwnj;`, #644),
+ * made again: from the message's body when it is kept, else from the stored snippet with its markup taken out. One left with nothing visible is cleared, so the body,
  * when it comes, gives it one ([org.liberationdata.mail.sync.ContentFetcher]). Bodies kept from a text/plain part
  * that was really HTML are kept again as its words (as [org.liberationdata.mail.sync.ContentFetcher] now keeps them),
  * and indexed again for search.
  *
  * Safe to run at every start: once a run has finished, a file in the data directory ([DONE], named for the rules' version) says so and later runs
- * read nothing (only mail stored before #27 needs it, and finding it reads every message and body). It reads [batch]
+ * read nothing (only mail stored before #27, or with padding codes before #644, needs it, and finding it reads every message and body). It reads [batch]
  * messages (or bodies) at a time and writes at most [maxBatches] batches of each a run (the rest at the next start);
  * only what changes is written, so its threads are summarised again (and the windows told) only then. It logs only how
  * many it changed.
@@ -45,7 +45,8 @@ class SnippetRepair(
         for (some in store.snippetIdsWithBracket().chunked(batch)) {
             if (written >= maxBatches) break
             val page = store.messages(some)
-            val marked = page.filter { m -> m.snippet?.let(Snippets::hasMarkup) == true }
+            // Markup, or padding left as a code (#644).
+            val marked = page.filter { m -> m.snippet?.let { Snippets.hasMarkup(it) || Snippets.hasPaddingCode(it) } == true }
             val bodies = store.bodies(marked.map { it.id })
             val fixed = marked.associate { m -> m.id to snippetOf(m.snippet!!, bodies[m.id]) }.filter { (id, s) -> s != marked.first { it.id == id }.snippet }
             if (fixed.isEmpty()) continue
