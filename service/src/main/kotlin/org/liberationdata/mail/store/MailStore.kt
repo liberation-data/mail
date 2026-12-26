@@ -31,11 +31,16 @@ import kotlin.concurrent.withLock
  * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
  * write's changed threads are published on [changes] once it commits.
  */
-class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoCloseable {
+class MailStore(
+    private val file: Path,
+    log: (String) -> Unit = {},
+    /** What its reads take: the slow ones are logged. */
+    internal val readTimes: ReadTimes = ReadTimes(log),
+) : AutoCloseable {
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
     private val gom = drivine.graphObjectManager(DB)
-    private val pm = drivine.persistenceManager(DB)
+    private val pm = readTimes.timing(drivine.persistenceManager(DB))
 
     init {
         val catalog = SchemaCatalog.fromFragments(
@@ -2605,9 +2610,13 @@ class MailStore(private val file: Path, log: (String) -> Unit = {}) : AutoClosea
     fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis(), before: PageCursor? = null): Sequence<AttachmentNode> {
         val end = before?.at ?: until
         val within = within(accounts, since, end) + ("before" to before?.id.orEmpty())
-        return if (!timeSpansKept) sequence { yieldAll(files(NEWEST_FILES, within + ("n" to limit))) }
-        else TimeSpans.newestFirst(since, end, now).flatMap { files(FILES_IN_SPANS, within + ("spans" to it)) }.take(limit)
+        return if (!timeSpansKept) sequence { yieldAll(newestFiles(within, limit)) }
+        else TimeSpans.newestFirst(since, end, now).flatMap { filesInSpans(within, it) }.take(limit)
     }
+
+    // Apart by name, so the log says which of the two a slow page of Media took ([ReadTimes]).
+    private fun newestFiles(within: Map<String, Any?>, limit: Int) = files(NEWEST_FILES, within + ("n" to limit))
+    private fun filesInSpans(within: Map<String, Any?>, spans: List<Long>) = files(FILES_IN_SPANS, within + ("spans" to spans))
 
     private fun files(cypher: String, params: Map<String, Any?>): List<AttachmentNode> =
         // Made here: thousands read as nodes by Drivine take several times as long.
