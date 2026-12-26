@@ -7,18 +7,28 @@
 # beforehand: whether it may differs from one program to another (AppArmor), so only Mail itself can tell.
 app=${APPDIR:-$(dirname "$(readlink -f "$0")")}
 
-# Not from a menu entry or the environment either.
+# Not from a menu entry or the environment either. Chromium takes a switch with one dash or two, with a value or without,
+# and with spaces around it.
 for arg do
   shift
-  case $arg in --no-sandbox | --no-sandbox=* | -no-sandbox) ;; *) set -- "$@" "$arg" ;; esac
+  word=${arg#"${arg%%[![:space:]]*}"}
+  case ${word%%[=[:space:]]*} in
+    --no-sandbox | -no-sandbox | --disable-seccomp-filter-sandbox | -disable-seccomp-filter-sandbox) ;;
+    *) set -- "$@" "$arg" ;;
+  esac
 done
 unset ELECTRON_DISABLE_SANDBOX
 
 started=$(date +%s)
 XDG_DATA_DIRS="$app/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
   LD_LIBRARY_PATH="$app/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-  "$app/liberation-mail" "$@"
-status=$?
+  "$app/liberation-mail" "$@" &
+mail=$!
+# Asked to end, it asks Mail, and waits while Mail saves its drafts and quits. Ctrl+C reaches Mail by itself.
+trap 'kill -TERM $mail 2>/dev/null' TERM
+trap : INT
+while wait $mail; status=$?; kill -0 $mail 2>/dev/null; do :; done
+trap - TERM INT
 
 setting() { cat "/proc/sys/$1" 2>/dev/null; }
 blocked() {

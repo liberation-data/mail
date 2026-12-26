@@ -22,23 +22,29 @@ trap 'rule 0' EXIT
 export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" MAIL_SECRETS=file
 unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
 mkdir -p "$HOME" && mkdir -m700 "$XDG_RUNTIME_DIR"
-mail() { timeout 60 xvfb-run -a "$image" --no-sandbox --ozone-platform=x11 > "$dir/log" 2>&1; }
+# A zenity that only notes what it is to show: a real one would wait for somebody to close it.
+mkdir "$dir/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/shown"\n' "$dir" > "$dir/bin/zenity"
+chmod +x "$dir/bin/zenity"
+export PATH="$dir/bin:$PATH"
+mail=(timeout 120 xvfb-run -a "$image" --no-sandbox --ozone-platform=x11)
 
 # As Ubuntu has it.
 rule 1
-status=0; mail || status=$?
-[ "$status" = 1 ] && grep -q "Mail can't start from its AppImage here" "$dir/log" || fail "where it can't have its sandbox, it ended with $status and didn't say why"
+status=0; "${mail[@]}" > "$dir/log" 2>&1 || status=$?
+[ "$status" = 1 ] && grep -q "Mail can't start from its AppImage here" "$dir/log" && grep -q "Mail can't start from its AppImage here" "$dir/shown" || fail "where it can't have its sandbox, it ended with $status and didn't say why"
 echo "Without its sandbox it doesn't start, and says why."
 
 rule 0
-mail & run=$!
+"${mail[@]}" > "$dir/log" 2>&1 & run=$!
 sandboxed=
-for _ in $(seq 50); do
+for _ in $(seq 100); do
   sleep 1
   kill -0 $run 2>/dev/null || break
   for p in $(pgrep -f 'mount_.*type=renderer' || true); do
-    # Its system calls filtered, and in a user namespace of its own.
-    [ "$(awk '/^Seccomp:/ { print $2 }' "/proc/$p/status")" = 2 ] && [ "$(readlink "/proc/$p/ns/user")" != "$(readlink /proc/self/ns/user)" ] && sandboxed=yes
+    # Its system calls filtered, and in a user namespace of its own (one that can't be read doesn't count).
+    space=$(readlink "/proc/$p/ns/user" || true)
+    [ "$(awk '/^Seccomp:/ { print $2 }' "/proc/$p/status")" = 2 ] && [ -n "$space" ] && [ "$space" != "$(readlink /proc/self/ns/user)" ] && sandboxed=yes
   done
   [ -z "$sandboxed" ] || ! grep -q 'Window shown' "$dir/log" || break
 done
@@ -46,3 +52,6 @@ done
 echo "With it, it starts, and what shows the mail is in the sandbox, though told --no-sandbox."
 kill $run 2>/dev/null || true
 wait $run 2>/dev/null || true
+# Nothing of it is left running beside the steps after this one.
+for _ in $(seq 20); do pgrep -f '/\.mount_.*/liberation-mail' > /dev/null || exit 0; sleep 1; done
+fail "it still runs 20 s after it was told to quit"
