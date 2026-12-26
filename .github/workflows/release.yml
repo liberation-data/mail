@@ -257,6 +257,15 @@ jobs:
         working-directory: service
         run: ./gradlew --no-daemon test
 
+      # Credential Manager itself, which nothing else tries (#237): a made-up entry under a name of the test's own, short
+      # and longer than one entry holds, written, read back and removed. The runner's, gone with it.
+      - name: Test the sign-ins' keeping in Windows Credential Manager
+        if: runner.os == 'Windows'
+        working-directory: service
+        env:
+          MAIL_KEYRING_TEST: '1'
+        run: ./gradlew --no-daemon test --tests '*KeyringSecretsTest'
+
       - name: Build the UI
         run: npm run build:electron
 
