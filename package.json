@@ -108,6 +108,9 @@
       "owner": "liberation-data",
       "repo": "mail"
     },
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "directories": {
       "output": "release",
       "buildResources": "electron/build"
@@ -154,6 +157,12 @@
           "StartupWMClass": "liberation-mail"
         }
       },
+      "extraFiles": [
+        {
+          "from": "electron/build/linux/AppRun",
+          "to": "AppRun"
+        }
+      ],
       "extraResources": [
         {
           "from": "electron/dictionaries",
@@ -164,6 +173,8 @@
     "deb": {
       "packageName": "liberation-mail",
       "fpm": [
+        "--exclude",
+        "opt/Liberation Mail/AppRun",
         "--depends",
         "libasound2t64 | libasound2",
         "--depends",
@@ -174,6 +185,8 @@
     "rpm": {
       "packageName": "liberation-mail",
       "fpm": [
+        "--exclude",
+        "opt/Liberation Mail/AppRun",
         "--rpm-rpmbuild-define",
         "_build_id_links none",
         "--depends",

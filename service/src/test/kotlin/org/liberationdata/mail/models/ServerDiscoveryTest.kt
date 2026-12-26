@@ -74,6 +74,12 @@ class ServerDiscoveryTest {
          "token": "$token", "started": "2026-12-18T05:12:09Z"$extra}
     """.trimIndent()
 
+    @Test
+    fun `the server is looked for in the account's own home, also when the app gives Mail another (#642)`() {
+        assertEquals("/home/ada", ServerDiscovery.accountHome(mapOf("user.home" to "/home/ada")::get))
+        assertEquals("/home/ada", ServerDiscovery.accountHome(mapOf("user.home" to "/tmp/other", "mail.account.home" to "/home/ada")::get))
+    }
+
     @AfterTest
     fun noTokenLogged() {
         logs.forEach { assertFalse(token in it, "token in the log: $it") }

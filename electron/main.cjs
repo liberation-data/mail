@@ -176,11 +176,19 @@ function setSignIn(next) {
  * account's own Sign in again. (With no account signed in, the window itself asks to sign in.)
  */
 let told = new Set();
+/** The person's mail in their account's own home folder, when Mail works in another without an account (svc.mailElsewhere); said once a run. */
+let elsewhere = null;
+let toldElsewhere = false;
 function tellSignIn() {
   // Not on Mail's window while hidden, painting (handOver tells once it shows): a dialog there may never be seen. Once
   // it has shown, minimized or hidden too: the dialog is there when it comes back.
   // Nor over a question about quitting: once that is answered (askOutbox). Nor on a Mac's window that is closing: on the next.
   if (!mainShown() || E2E || quit.leaving || quit.asking) return;
+  if (elsewhere && !toldElsewhere) {
+    toldElsewhere = true;
+    void dialog.showMessageBox(mainWindow, svc.elsewhereNotice(elsewhere));
+    return;
+  }
   const untold = signIn.refused.filter(a => !told.has(a.email));
   // One signed in to again since is told again if that sign-in ends too.
   told = new Set(signIn.refused.map(a => a.email));
@@ -200,6 +208,9 @@ async function readAccounts() {
   try {
     const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
     const { accounts } = await res.json();
+    const found = svc.mailElsewhere(accounts);
+    if (found && !elsewhere) log(`No account in ${svc.paths().db} yet, and there is mail in ${found.db}, the account's own home folder: MAIL_DB opens that`);
+    elsewhere = found;
     setSignIn(svc.signInFromAccounts(accounts));
   } catch (error) {
     log('Could not read the accounts:', error.message);
@@ -291,6 +302,8 @@ async function startService() {
       lastError = error;
       (quit.underway ? log : logError)(error.message);
       await svc.stopChild(child);
+      // It has waited for the other one already.
+      if (ended?.code === svc.STORE_IN_USE) break;
     } finally {
       if (starting === child) starting = null;
     }
@@ -362,7 +375,8 @@ function watchSignIn() {
     if (!service.url) return;
     // The light status: without the counts, which take a while in a large mailbox, and without asking the keyring.
     const refused = svc.refusedIn(await svc.serviceStatus(service.url, 10000, { light: true }));
-    if (refused && refused.join() !== signIn.refused.map(a => a.email.toLowerCase()).join()) await readAccounts();
+    // Unknown: they couldn't be read at the start (readAccounts), so neither they nor mail elsewhere has been told.
+    if (signIn.state === 'unknown' || (refused && refused.join() !== signIn.refused.map(a => a.email.toLowerCase()).join())) await readAccounts();
   }, 30000);
   timer.unref();
 }

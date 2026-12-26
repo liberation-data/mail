@@ -18,15 +18,69 @@ const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
 const MAIN_CLASS = 'org.liberationdata.mail.MainKt';
 const WATCH_CLASS = 'MailParentWatch';
 const DEFAULT_PORT = 5198;
+/** What the service exits with when another one has the store (Main.kt, #642). */
+const STORE_IN_USE = 75;
 /** The oldest Java the service runs on (service/build.gradle.kts jvmTarget), and what to do without it. */
 const MIN_JAVA = 21;
 const NEEDS_JAVA = `Mail needs Java ${MIN_JAVA} or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.`;
 
+/** The home folder of this user's account, as the system has it, whatever HOME says: what Java takes by itself. Null where the account has none. */
+function accountHome(userInfo = os.userInfo) {
+  try {
+    return userInfo().homedir || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The home folder Mail works in, the service too (serviceCommand): HOME's where it is set to a full path (on Windows, USERPROFILE's), else the account's. */
+function homeFolder(home = os.homedir(), account = accountHome()) {
+  return path.resolve(path.isAbsolute(home) ? home : (account ?? home));
+}
+
+/** The file or folder a path leads to, its links followed and spelled as the disk has it (so letter case and Windows' short names don't matter); null when there is none. */
+function realOf(file) {
+  try {
+    return fs.realpathSync.native(file);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the home folder is the account's own, by another path too (Fedora Silverblue's /home is a link to /var/home). */
+function sameHome(home, account) {
+  if (!account) return false;
+  return home === path.resolve(account) || (realOf(home) ?? home) === realOf(account);
+}
+
 /** The database and the OAuth token, as the service finds them (service/src/main/kotlin/.../Main.kt). */
-function paths(env = process.env, home = os.homedir()) {
+function paths(env = process.env, home = homeFolder()) {
   return {
     db: env.MAIL_DB ? path.resolve(env.MAIL_DB) : path.join(home, '.local', 'share', 'mail', 'mail.db'),
     token: env.MAIL_TOKEN ? path.resolve(env.MAIL_TOKEN) : path.join(home, '.config', 'mail', 'token.json'),
+  };
+}
+
+/**
+ * The database in the account's own home folder, when Mail works in another (HOME) with no account in its store: before
+ * #642 the service took the account's home whatever HOME said, so a person's mail may be there. Null when there is none,
+ * when it is the same one by another path, or when MAIL_DB chose.
+ */
+function mailElsewhere(accounts, { env = process.env, home = homeFolder(), account = accountHome() } = {}) {
+  if (env.MAIL_DB || !account || !Array.isArray(accounts) || accounts.length) return null;
+  const { db } = paths({}, account);
+  const there = realOf(db);
+  return there && there !== realOf(paths({}, home).db) ? { db, home } : null;
+}
+
+/** What Mail says of a mailElsewhere, so nobody takes their mail for gone. */
+function elsewhereNotice({ db, home }) {
+  return {
+    type: 'info',
+    message: 'Mail has another mailbox on this computer',
+    detail: `Mail was started with ${home} as its home folder, where no account is signed in yet. There is also mail in ${db}.\n\nTo open that mail, quit Mail and start it with MAIL_DB set to ${db}.`,
+    buttons: ['Continue'],
+    defaultId: 0,
   };
 }
 
@@ -152,7 +206,7 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
  * sign-in moved into the keyring): each is "(an address)" here, since this error is shown, and may be pasted into a
  * public bug report. So is the home folder in a path, "~", as it is often the user's name (C:\Users\Jane Doe).
  */
-function outputTail({ max = 40, width = 500, home = os.homedir(), platform = process.platform } = {}) {
+function outputTail({ max = 40, width = 500, home = homeFolder(), platform = process.platform } = {}) {
   const lines = [];
   // The home folder as itself, not the start of another (/home/jo in /home/joe); with one separator or more between its
   // parts (C:\\Users\\jo in a Java string, //home/jo), and a space as itself or %20 (a file: URL); on Windows in any
@@ -175,9 +229,11 @@ function outputTail({ max = 40, width = 500, home = os.homedir(), platform = pro
 
 /**
  * Why the service is no use: it exited (code, or the signal that stopped it) before it answered, and what it last said;
- * first, what to do when another program holds the database (SQLite's SQLITE_BUSY).
+ * first, what to do when another program holds the database (SQLite's SQLITE_BUSY). Another Mail service on the same mail
+ * is no fault of this one's: only that is said.
  */
 function exitedBeforeAnswer({ code, signal, port, output = '' }) {
+  if (code === STORE_IN_USE) return 'Another Mail is already running on this mail. Quit it, then try again.';
   const held = /SQLITE_BUSY|database is locked/.test(output) ? 'Another program is using Mail’s database. Close it, then try again.\n' : '';
   const why = `${held}The Mail service exited (${signal ?? `code ${code}`}) before it answered on port ${port}`;
   return output ? `${why}. It said:\n${output}` : why;
@@ -277,7 +333,8 @@ function mailCommand(args) {
  *   { reuse: { pid, url, status } }   a serve that answers (status: its ready check's answer, or an older serve's
  *                                     status): the app shows its mail, and leaves it running at quit
  *   { busy: { pid, command } }        another Mail command (a sync in a terminal) is writing it: the app's own service
- *                                     starts with --no-sync, the API alone, so only one of them syncs
+ *                                     starts with --no-sync, the API alone, so only one of them syncs; beside a serve
+ *                                     that doesn't answer it is refused the store if that one stays (STORE_IN_USE)
  *   {}                                nobody: the app starts its own
  *
  * A process holding the file that is not the Mail service (a sqlite3 shell, Drivine Studio) is left out: it may read.
@@ -446,11 +503,17 @@ function jvmOptions({ env = process.env, version = null, platform = process.plat
  * archiveDir, when given, is where the archive of the service's classes is kept, which the JVM starts faster with
  * (class-archive.cjs): with the app's own runtime only. `makeArchive` is what is needed to make it when there is none.
  *
+ * home is the app's own home folder: where it isn't the account's ([account], sameHome), which Java takes whatever HOME says, the service
+ * is told it, so both look for the mail in one place (#642). Only then: Java on Windows reads its command line in the
+ * system's code page, which may not have every letter of a home folder's name. MAIL_JAVA_OPTS, after it, can set another.
+ * With it goes the account's own, where Fornax4j, a Java program too, says where its server is (ServerDiscovery.kt), and
+ * GNOME keeps its contacts' photos (GnomeContacts.kt).
+ *
  * packaged true (an installed app) drops MAIL_SECRETS=file unless MAIL_E2E is set too: an installed app keeps its
  * sign-ins in the system keyring, and a variable left in the environment never moves them into a file. The tests'
  * own runs (e2e.mjs, which sets both) and a service started from source keep it.
  */
-function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, archiveDir = null, logError, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion }) {
+function serviceCommand({ env = process.env, roots, port, parentPid, sync = true, secret = null, packaged = false, crashDir = null, archiveDir = null, logError, exists = fs.existsSync, readFile = fs.readFileSync, platform = process.platform, version = javaVersion, home = homeFolder(), account = accountHome() }) {
   const files = serviceFiles({ roots, exists, readFile });
   if (!files) {
     throw new Error('The Mail service is not built. Run `npm run service:build` (or `cd service && ./gradlew installDist`).');
@@ -460,6 +523,7 @@ function serviceCommand({ env = process.env, roots, port, parentPid, sync = true
   if (found !== null && found < MIN_JAVA) throw new Error(`${java} is Java ${found}. ${NEEDS_JAVA}`);
   const jvm = [
     ...(crashDir ? [`-XX:ErrorFile=${path.join(crashDir.replaceAll('%', '%%'), 'hs_err_pid%p.log')}`] : []), // The JVM reads %p as the pid, %% as %.
+    ...(sameHome(home, account) ? [] : [`-Duser.home=${home}`, ...(account ? [`-Dmail.account.home=${account}`] : [])]),
     ...jvmOptions({ env, version: found, platform }),
     '--enable-native-access=ALL-UNNAMED',
     '-Djava.awt.headless=true',
@@ -584,7 +648,12 @@ module.exports = {
   paths,
   refusedIn,
   serviceCommand,
+  accountHome,
+  elsewhereNotice,
+  homeFolder,
+  mailElsewhere,
   serviceFiles,
+  STORE_IN_USE,
   serviceReady,
   serviceStatus,
   signInFromAccounts,

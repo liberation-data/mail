@@ -95,11 +95,14 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
      * which ignores case, for a store opened as `mail.db`), as a close of any of them drops those locks just the same.
      * Their identity is taken at each look, through links. On Windows there is none (fileKey null), and no need: SQLite's
      * locks there are the handle's own, which a close of another handle leaves, so a second name is only looked into.
+     *
+     * Nor the service's own lock beside the store ([StoreLock], #642), which a close here would let go of in the same way; on
+     * Windows, where a locked file can't be read, it would be taken for another database.
      */
     private fun anotherStore(): Boolean {
-        val ours = setOf(store.path.fileName.toString(), SEARCH)
-        val held = listOf(store.path, files.root.resolve(SEARCH))
-            .flatMap { db -> listOf(db, db.resolveSibling("${db.fileName}-shm")) }
+        val lock = StoreLock.fileFor(store.path)
+        val ours = setOf(store.path.fileName.toString(), SEARCH, lock.fileName.toString())
+        val held = (listOf(store.path, files.root.resolve(SEARCH)).flatMap { db -> listOf(db, db.resolveSibling("${db.fileName}-shm")) } + listOf(lock))
             .mapNotNull { runCatching { Files.readAttributes(it, BasicFileAttributes::class.java).fileKey() }.getOrNull() }.toSet()
         return Files.newDirectoryStream(files.root).use { all ->
             all.any { f ->
