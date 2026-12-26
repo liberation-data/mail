@@ -252,7 +252,7 @@ class Invites(
             cancel = invite.cancelled,
             date = if (off || (own != null && own.event == null)) DateCopy.Date.OFF else if (own == null) DateCopy.Date.OF_SERIES else DateCopy.Date.OWN,
             version = when {
-                invite.sequence > e.sequence -> DateCopy.Version.UNKNOWN
+                invite.sequence > organised.highest(e) -> DateCopy.Version.UNKNOWN
                 own == null || invite.sequence > own.sequence -> DateCopy.Version.SINCE
                 invite.sequence == own.sequence -> DateCopy.Version.LAST
                 else -> DateCopy.Version.BEFORE
