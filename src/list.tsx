@@ -13,6 +13,7 @@ import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { archiveKey, Avatar, snippet, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isMadeNow, TilePicture } from './tilePictures'
 import { listRows, rowStep, shownRow } from './rows'
 import { LEAVING, useListMotion } from './listMotion'
 
@@ -414,6 +415,16 @@ const RowNotDrawn = ({ row, thread: t, chosen, handlers, words }: Pick<MessageRo
   </div>
 )
 
+/** A row's picture of a file: its thumbnail, or one made as the row comes into view; its name, where there is none to be had. */
+function RowPicture({ file: f, src }: { file: Attachment; src: string }) {
+  const [missing, setMissing] = useState<string | null>(null)
+  if (missing === src) return <RowFile file={f} />
+  if (isMadeNow(src)) return <TilePicture key={src} src={src} className="row-thumb" alt={f.name} onError={() => setMissing(src)} />
+  return <img src={src} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+}
+
+const RowFile = ({ file: f }: { file: Attachment }) => <span className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+
 function RowFiles({ files }: { files: readonly Attachment[] }) {
   const download = useDownloadChoice()
   return (
@@ -422,9 +433,9 @@ function RowFiles({ files }: { files: readonly Attachment[] }) {
         f.scene ? (
           <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
         ) : pictureUrl(f, download) ? (
-          <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+          <RowPicture key={f.id} file={f} src={pictureUrl(f, download)!} />
         ) : (
-          <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+          <RowFile key={f.id} file={f} />
         ),
       )}
     </div>

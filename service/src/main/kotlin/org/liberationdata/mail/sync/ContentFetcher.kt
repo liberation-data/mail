@@ -33,8 +33,10 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.withLock
 
 /**
  * Settings › Reading › Download attachments: which files are fetched ahead, before anyone opens them. Every file is
@@ -660,10 +662,11 @@ class ContentFetcher(
         return a to path
     }
 
-    private fun fileOf(a: AttachmentNode, urgent: Boolean): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
+    /** [a]'s file, downloaded unless it is here. [forTile]: only its thumbnail stays, and this is null, unless it is [kept]. */
+    private fun fileOf(a: AttachmentNode, urgent: Boolean, forTile: Boolean = false): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
         try {
             // Fetched meanwhile by whoever held the lock.
-            val current = store.attachment(a.id) ?: return null
+            var current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
@@ -675,6 +678,15 @@ class ContentFetcher(
                 }
                 putOff.worked(a.id)
                 return null
+            }
+            if (forTile && !kept(current)) {
+                thumbs.makeAlone(current, bytes)
+                // Opened while it was drawn, it is kept after all, not downloaded again.
+                if (a.id !in filesWanted) {
+                    putOff.worked(a.id)
+                    return null
+                }
+                current = store.attachment(a.id) ?: return null
             }
             val rel = files.staging().use { staged ->
                 val rel = staged.file(a.id, bytes)
@@ -707,6 +719,49 @@ class ContentFetcher(
         else writing { thumbs.forgetGone(a.id) }
         return store.attachment(a.id)?.thumbPath?.let(files::file)
     }
+
+    /** One file at a time for the tiles ([thumbNow]), in the order asked. */
+    private val tiles = ReentrantLock(true)
+
+    /** A picture for a tile ([thumbNow]): its thumbnail, or the file itself where none can be made of it. */
+    data class ForTile(val path: Path, val thumbnail: Boolean)
+
+    /**
+     * What a tile shows of a picture with no thumbnail yet (#658): made now, the file downloaded first if it isn't here. One
+     * at a time for the account and paced as the background's, so whoever opens something waits behind one file at most, and
+     * the server isn't asked for a grid of them at once. A file downloaded for this alone isn't kept, only its thumbnail
+     * ([kept]). With no thumbnail to be had, a file that is here is itself; one that isn't is never downloaded for that.
+     * Null when there is neither, or the provider no longer has it; an [IOException] as [fileNow]'s.
+     */
+    fun thumbNow(attachmentId: String): ForTile? {
+        val a = store.attachment(attachmentId) ?: return null
+        // Nothing to make, so it waits for no other's download.
+        if (a.noThumb == true || !Thumbnailer.drawable(a.mimeType, a.name)) return a.localPath?.let(files::file)?.let { ForTile(it, thumbnail = false) }
+        return tiles.withLock {
+            val was = store.attachment(attachmentId) ?: return null
+            // Made while this waited its turn.
+            was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
+            val here = was.localPath?.let(files::file)
+            if (here == null && was.failed == true) return null
+            val path = here ?: try {
+                fileOf(was, urgent = false, forTile = true)
+            } catch (e: SyncStoppedException) {
+                throw IOException("signed out of meanwhile", e)
+            }
+            if (here != null) try {
+                thumbs.make(was, here)
+            } catch (_: IOException) {
+                // Drawn and not kept, for want of room say.
+            }
+            store.attachment(attachmentId)?.thumbPath?.let(files::file)?.let { ForTile(it, thumbnail = true) } ?: path?.let { ForTile(it, thumbnail = false) }
+        }
+    }
+
+    /**
+     * Whether file [a], downloaded for its tile, stays: someone opens it meanwhile, or it would be fetched ahead ([preload]).
+     * A path it still has is of one gone from the disk.
+     */
+    private fun kept(a: AttachmentNode): Boolean = a.id in filesWanted || Preload.wanted(a.copy(localPath = null), clock(), download()) && freeSpace() >= Preload.FREE_FLOOR_BYTES
 
     /**
      * The search index is built again from the Body nodes, their files with them, until it has been built in full

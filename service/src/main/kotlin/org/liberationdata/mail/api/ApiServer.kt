@@ -112,7 +112,9 @@ import java.util.concurrent.TimeUnit
  *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
  *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
- *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
+ *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet).
+ *                                       ?make=1: a picture's is made now, its file downloaded first if need be, and kept
+ *                                       only if Download attachments would (#658); with none to be had, the file if it is here
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
  *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first:
@@ -607,7 +609,7 @@ class ApiServer(
                 publishCopy(ex, runCatching { invites.publishAnswered(event) }.getOrNull() ?: return send(ex, 404, mapOf("error" to "no such event")))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
-            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown, make = q["make"] == "1")
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
@@ -1770,11 +1772,27 @@ class ApiServer(
         return a to path
     }
 
-    /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
-    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
+    /**
+     * A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. [make]: a
+     * picture's is made now, its file downloaded first if need be, behind anything someone opens ([ContentFetcher.thumbNow]);
+     * a picture Mail can't make one of is given itself, as [file] gives it.
+     */
+    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>, make: Boolean = false) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: if (!make || FileKind.of(a.mimeType, a.name) != FileKind.PHOTO) null else {
+                val content = contentOf(a.account ?: Ids.accountOf(id))
+                val tile = try {
+                    // Its account isn't connected (signed out, or its password can't be read yet): the file itself, if it is here.
+                    if (content != null) content.thumbNow(id) else a.localPath?.let { files?.file(it) }?.let { ContentFetcher.ForTile(it, thumbnail = false) }
+                } catch (_: Exception) {
+                    // Not only an IOException: an IMAP connection has its own.
+                    return send(ex, 502, mapOf("error" to "the mail server did not answer"))
+                }
+                if (tile?.thumbnail == false) return serve(ex, tile.path, a.name ?: "attachment", a.mimeType, FileKind.PHOTO)
+                tile?.path
+            }
             ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }

@@ -6,6 +6,7 @@ import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isMadeNow, TilePicture } from './tilePictures'
 import { isDomainIcon } from './source'
 import { modelDoes } from './models'
 import type { ModelJob } from './models'
@@ -317,13 +318,17 @@ export const HasFiles = () => (
 
 /**
  * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),
- * else a picture itself (loaded lazily), else the file's kind. [large] (Quick Look) shows the whole picture.
+ * else one made as it comes into view (TilePicture), else the file's kind. [large] (Quick Look) shows the whole picture.
  */
 export function FileThumb({ file, className, large, onError }: { readonly file: Attachment; readonly className: string; readonly large?: boolean; readonly onError?: () => void }) {
   const download = useDownloadChoice()
+  // The one that couldn't be had: the file's kind stands for it.
+  const [missing, setMissing] = useState<string | null>(null)
   if (file.scene) return <Picture scene={file.scene} className={className} label={large ? file.caption : undefined} />
   const src = large ? file.url : pictureUrl(file, download)
-  if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
+  if (src && !large && isMadeNow(src)) {
+    if (missing !== src) return <TilePicture key={src} src={src} className={className} alt="" onError={() => { setMissing(src); onError?.() }} />
+  } else if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
     return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" onError={onError} />
   }
   return (

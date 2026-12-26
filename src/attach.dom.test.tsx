@@ -344,10 +344,10 @@ describe('dropping and pasting', () => {
     return dataTransfer
   }
 
-  it('a received file’s picture dragged onto a message attaches that file, once (#158)', async () => {
+  it.each(['thumb', 'thumb?make=1'])('a received file’s picture dragged onto a message attaches that file, once (#158): %s', async picture => {
     const theirs = THREADS.flatMap(t => t.messages.flatMap(m => m.attachments ?? []))[0]!
     const { form } = open()
-    const data = pictureDragged(`/api/attachments/${encodeURIComponent(theirs.id)}/thumb`)
+    const data = pictureDragged(`/api/attachments/${encodeURIComponent(theirs.id)}/${picture}`)
     expect(fireEvent.dragOver(form(), { dataTransfer: data })).toBe(false)
     expect(within(form()).getByText('Drop to attach')).toBeTruthy()
     const keep = vi.spyOn(fileBackend, 'keepReceived')
