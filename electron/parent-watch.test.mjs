@@ -66,7 +66,7 @@ describe.runIf(process.platform === 'linux').each(ways)('the Mail service under 
     const url = `http://127.0.0.1:${port}`
     const secret = 's'.repeat(64)
     const { command, args, env } = svc.serviceCommand({ roots, port, parentPid: process.pid, sync: false, secret,
-      env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json') } })
+      env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json') } })
     const child = spawn(command, args, { env, stdio: 'ignore' })
     try {
       await svc.waitForService(url, { timeoutMs: 60000, stopped: () => (child.exitCode === null && child.signalCode === null ? null : 'the service exited') })

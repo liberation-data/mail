@@ -22,8 +22,8 @@ done
 rule() { sudo sysctl -q -w "kernel.apparmor_restrict_unprivileged_userns=$1"; }
 trap 'rule 0' EXIT
 # The JVM takes user.home from the system's user account, not $HOME: without this, Mail's service would open the mail and
-# the sign-ins of whoever runs it.
-export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" MAIL_JAVA_OPTS="-Duser.home=$dir/home"
+# the sign-ins of whoever runs it. The app gives it the account's own as mail.account.home, looked in for an OAuth client (#646).
+export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" MAIL_JAVA_OPTS="-Duser.home=$dir/home -Dmail.account.home=$dir/home"
 unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME MAIL_DB MAIL_TOKEN
 mkdir -p "$HOME" && mkdir -m700 "$XDG_RUNTIME_DIR"
 # A zenity that only notes what it is to show: a real one would wait for somebody to close it.

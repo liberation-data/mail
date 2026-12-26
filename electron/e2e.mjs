@@ -148,7 +148,7 @@ async function runApp(dir, name, extraEnv = {}) {
     ...process.env,
     MAIL_DB: join(dir, 'mail.db'),
     MAIL_TOKEN: join(dir, 'token.json'),
-    MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'),
+    MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json'),
     MAIL_SECRETS: 'file',
     MAIL_E2E: result,
     ...(process.env.MAIL_E2E_SHOTS ? { MAIL_E2E_SHOT: join(process.env.MAIL_E2E_SHOTS, `electron-${name}.png`), MAIL_E2E_SPLASH_SHOT: join(process.env.MAIL_E2E_SHOTS, `electron-${name}-splash.png`) } : {}),
@@ -272,7 +272,7 @@ async function reused() {
   // A service started in a terminal, as `mail-service serve --no-sync` would be: no MailParentWatch pid, so it outlives
   // whatever started it.
   const { command, args, env } = svc.serviceCommand({ roots: [join(root, 'electron')], port, parentPid: '', sync: false,
-    env: { ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file' } })
+    env: { ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json'), MAIL_SECRETS: 'file' } })
   const service = spawn(command, args, { env, stdio: 'ignore' })
   try {
     await svc.waitForService(`http://127.0.0.1:${port}`, { stopped: () => (service.exitCode !== null ? 'the service exited' : null) })
@@ -309,11 +309,12 @@ async function bundledClient() {
   }
   const dir = mkdtempSync(join(base, 'mail-e2e-'))
   // The JVM takes user.home from the system's user account, not $HOME: a temp one keeps a client of the person's own
-  // (~/.config/mail/client_secret.json) out of it. MAIL_JAVA_OPTS is split on spaces (service.cjs jvmOptions).
+  // (~/.config/mail/client_secret.json) out of it, and mail.account.home too, which the app gives where HOME is another
+  // folder than the account's (#646). MAIL_JAVA_OPTS is split on spaces (service.cjs jvmOptions).
   assert.doesNotMatch(dir, /\s/, `the temp folder for user.home has no spaces: ${dir}`)
   const r = await runApp(dir, 'bundled-client', {
     MAIL_OAUTH_CLIENT: undefined,
-    MAIL_JAVA_OPTS: [process.env.MAIL_JAVA_OPTS, `-Duser.home=${dir}`].filter(Boolean).join(' '),
+    MAIL_JAVA_OPTS: [process.env.MAIL_JAVA_OPTS, `-Duser.home=${dir}`, `-Dmail.account.home=${dir}`].filter(Boolean).join(' '),
   })
   // Lines about the client file only: its path, never what is in it (GoogleSignIn.kt findOAuthClient).
   const about = text => text.split(/\r?\n/).filter(line => /Google client file|OAuth client in/.test(line))
@@ -344,7 +345,7 @@ async function triedAgain() {
   const db = join(dir, 'mail.db')
   const java = join(dir, 'java') // Not there yet.
   const env = {
-    ...process.env, MAIL_DB: db, MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file', MAIL_JAVA: java,
+    ...process.env, MAIL_DB: db, MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json'), MAIL_SECRETS: 'file', MAIL_JAVA: java,
     // The profile, which only a MAIL_E2E run keeps apart by itself, and the log.
     XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir,
   }
