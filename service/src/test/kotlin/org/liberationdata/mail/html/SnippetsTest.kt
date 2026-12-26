@@ -146,6 +146,10 @@ class SnippetsTest {
         assertEquals("Write &amp; or &lt;div&gt; &mdash; ok", Snippets.ofPlain("Write &amp; or &lt;div&gt; &mdash; ok"))
         assertEquals("Write &amp; or &lt;div class=x&gt;", Snippets.ofProvider("Write &amp;amp; or &amp;lt;div class=x&amp;gt;"))
         assertEquals("Write &lt;p&gt;", Snippets.ofHtml("<p>Write &amp;lt;p&amp;gt;</p>"))
+        // Markup after padding codes is still markup.
+        assertEquals("Hi there", Snippets.ofProvider("&amp;zwnj;&amp;#8199; <p>Hi</p><p>there</p>"))
+        // A decoded joiner inside a Persian word stays (it writes the word); &nbsp; between words is a space.
+        assertEquals("\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645 a b", Snippets.ofPlain("\u0645\u06CC&zwnj;\u062E\u0648\u0627\u0647\u0645 a&nbsp;b"))
         assertTrue(Snippets.hasPaddingCode("Hi &amp;zwnj; &#8199;"))
         assertFalse(Snippets.hasPaddingCode("Write &amp; or &lt;div&gt; &mdash; R&D;"))
         // A body of nothing but ampersands and codes, as long as is read: no slow matching.

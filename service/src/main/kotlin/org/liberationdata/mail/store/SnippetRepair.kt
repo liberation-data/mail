@@ -8,8 +8,8 @@ import java.nio.file.Files
 
 /**
  * Snippets stored before [Snippets] made them all, which can hold markup (a Gmail snippet of a message whose text was
- * HTML, or an IMAP one from a text/plain part that was really HTML), made again: from the message's body when it is
- * kept, else from the stored snippet with its markup taken out. One left with nothing visible is cleared, so the body,
+ * HTML, or an IMAP one from a text/plain part that was really HTML) or a preview's padding as codes (`&zwnj;`, #644),
+ * made again: from the message's body when it is kept, else from the stored snippet with its markup taken out. One left with nothing visible is cleared, so the body,
  * when it comes, gives it one ([org.liberationdata.mail.sync.ContentFetcher]). Bodies kept from a text/plain part
  * that was really HTML are kept again as its words (as [org.liberationdata.mail.sync.ContentFetcher] now keeps them),
  * and indexed again for search.
