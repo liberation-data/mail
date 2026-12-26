@@ -542,7 +542,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          for image in ubuntu:22.04 ubuntu:24.04 debian:12 almalinux:9 fedora:45; do
+          for image in ubuntu:22.04 ubuntu:24.04 debian:12 almalinux:9 fedora:45 opensuse/leap:16.0; do
             docker run --rm -v "$PWD/release:/packages:ro" -v "$PWD/electron/build/linux/check-libraries.sh:/check.sh:ro" "$image" bash /check.sh /packages \
               || { echo "::error::The package doesn't install, or lacks a library, on $image"; exit 1; }
           done
