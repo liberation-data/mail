@@ -12,6 +12,8 @@ import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Samples
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.ContentSource
+import org.liberationdata.mail.sync.Download
+import org.liberationdata.mail.sync.Preload
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.URI
@@ -68,7 +70,11 @@ class TilePicturesTest {
             }
         }
     }
-    private val content = ContentFetcher(source, store, files, null, log = {})
+    @Volatile private var download = Download.DEFAULT
+    @Volatile private var free = Long.MAX_VALUE
+    /** Three months after the mail's (all from the first seconds of 1970), and a day: none of it is recent. */
+    @Volatile private var now = 100 * 86_400_000L
+    private val content = ContentFetcher(source, store, files, null, log = {}, clock = { now }, download = { download }, freeSpace = { free })
     private val port = ServerSocket(0).use { it.localPort }
     private val server = ApiServer(store, null, port, content = content, files = files, log = {})
 
@@ -113,8 +119,41 @@ class TilePicturesTest {
             assertEquals(256, javax.imageio.ImageIO.read(got.body().inputStream()).width)
         }
         assertEquals(mapOf(id(1) to false), source.asked.toMap(), "downloaded with nobody waiting for it")
-        assertNotNull(store.attachment(id(1))?.localPath)
         assertNotNull(store.attachment(id(1))?.thumbPath)
+    }
+
+    /** What is on the disk under the files' folder. */
+    private fun onDisk() = Files.walk(dir.resolve("data").resolve("files")).use { all -> all.filter(Files::isRegularFile).map { it.fileName.toString() }.toList() }
+
+    @Test
+    fun `a file downloaded only for its tile isn't kept, its thumbnail is`() {
+        assertEquals(200, ask(1).get().statusCode())
+        assertNull(store.attachment(id(1))?.localPath)
+        assertEquals(1, onDisk().size)
+        assertTrue(onDisk().single().endsWith(".thumb.jpg"))
+        // Opened then, it is downloaded and kept, as ever.
+        assertNotNull(content.fileNow(id(1)))
+        assertNotNull(store.attachment(id(1))?.localPath)
+        assertEquals(200, ask(1).get().statusCode())
+    }
+
+    @Test
+    fun `it is kept where Download attachments keeps it, while there is room`() {
+        fun keptAfterAsking(n: Int): Boolean {
+            assertEquals(200, ask(n).get().statusCode())
+            assertNotNull(store.attachment(id(n))?.thumbPath)
+            return store.attachment(id(n))?.localPath != null
+        }
+        download = Download.OPENED
+        assertFalse(keptAfterAsking(1))
+        download = Download.ALL
+        free = Preload.FREE_FLOOR_BYTES - 1
+        assertFalse(keptAfterAsking(2))
+        free = Long.MAX_VALUE
+        assertTrue(keptAfterAsking(3))
+        download = Download.RECENT
+        now = 86_400_000L
+        assertTrue(keptAfterAsking(4))
     }
 
     @Test
@@ -146,10 +185,12 @@ class TilePicturesTest {
         assertNotNull(opened.get(20, TimeUnit.SECONDS))
         assertEquals(200, tile.get(20, TimeUnit.SECONDS).statusCode())
         assertEquals(mapOf(id(1) to false), source.asked.toMap())
+        assertNotNull(store.attachment(id(1))?.localPath, "opened, it is kept")
     }
 
     @Test
     fun `a thumbnail gone from the disk is made again, from the file kept or one downloaded again`() {
+        download = Download.ALL
         assertEquals(200, ask(1).get().statusCode())
         source.asked.clear()
         val thumb = files.file(store.attachment(id(1))!!.thumbPath!!)!!
@@ -163,7 +204,10 @@ class TilePicturesTest {
     }
 
     @Test
-    fun `a picture Mail draws no thumbnail of is given itself, and safely`() {
+    fun `a picture Mail draws no thumbnail of is given itself, and safely, if it is here, and never downloaded for its tile`() {
+        assertEquals(404, ask(5).get().statusCode())
+        assertTrue(source.asked.isEmpty())
+        assertNotNull(content.fileNow(id(5)))
         val got = ask(5).get()
         assertEquals(200, got.statusCode())
         assertEquals("image/avif", got.headers().firstValue("Content-Type").get())
@@ -174,7 +218,7 @@ class TilePicturesTest {
 
     @Test
     fun `a picture with no thumbnail whose file is here waits for no other's download`() {
-        assertEquals(200, ask(5).get().statusCode())
+        assertNotNull(content.fileNow(id(5)))
         source.gate = CountDownLatch(1)
         val tile = ask(1)
         val until = System.nanoTime() + 10_000_000_000
@@ -187,7 +231,7 @@ class TilePicturesTest {
 
     @Test
     fun `a picture whose file is here is given though its account isn't connected`() {
-        assertEquals(200, ask(5).get().statusCode())
+        assertNotNull(content.fileNow(id(5)))
         // As an account signed out of, or whose password can't be read yet: nothing fetches for it.
         val at = ServerSocket(0).use { it.localPort }
         val unconnected = ApiServer(store, null, at, content = null, files = files, log = {})
@@ -222,7 +266,13 @@ class TilePicturesTest {
         assertEquals(404, ask(1).get().statusCode())
         assertTrue(source.asked.isEmpty(), "gone is not asked for again")
         source.bytes[id(2)] = byteArrayOf(1, 2, 3)
-        // Mail can't draw it: the window may, or shows its kind.
+        repeat(2) { assertEquals(404, ask(2).get().statusCode()) }
+        assertEquals(setOf(id(2)), source.asked.keys.toSet())
+        assertEquals(true, store.attachment(id(2))?.noThumb)
+        assertEquals(emptyList(), onDisk())
+        // Opened, it is here: the window may draw it, or shows its kind.
+        source.asked.clear()
+        assertNotNull(content.fileNow(id(2)))
         assertEquals(listOf<Byte>(1, 2, 3), ask(2).get().body().toList())
         assertEquals(404, ask(6).get().statusCode())
         assertFalse(source.asked.containsKey(id(6)))

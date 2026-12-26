@@ -662,7 +662,8 @@ class ContentFetcher(
         return a to path
     }
 
-    private fun fileOf(a: AttachmentNode, urgent: Boolean): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
+    /** [a]'s file, downloaded unless it is here. [forTile]: only its thumbnail stays, and this is null, unless it is [kept]. */
+    private fun fileOf(a: AttachmentNode, urgent: Boolean, forTile: Boolean = false): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
         try {
             // Fetched meanwhile by whoever held the lock.
             val current = store.attachment(a.id) ?: return null
@@ -675,6 +676,11 @@ class ContentFetcher(
                     // Its message has other files now: read again, so those listed are right.
                     if (source.filesChange) store.readAgain(m.id)
                 }
+                putOff.worked(a.id)
+                return null
+            }
+            if (forTile && !kept(current)) {
+                thumbs.makeAlone(current, bytes)
                 putOff.worked(a.id)
                 return null
             }
@@ -719,28 +725,36 @@ class ContentFetcher(
     /**
      * What a tile shows of a picture with no thumbnail yet (#658): made now, the file downloaded first if it isn't here. One
      * at a time for the account and paced as the background's, so whoever opens something waits behind one file at most, and
-     * the server isn't asked for a grid of them at once. With no thumbnail to be had, a file that is here is itself.
-     * Null when the provider no longer has it; an [IOException] as [fileNow]'s.
+     * the server isn't asked for a grid of them at once. A file downloaded for this alone isn't kept, only its thumbnail
+     * ([kept]). With no thumbnail to be had, a file that is here is itself; one that isn't is never downloaded for that.
+     * Null when there is neither, or the provider no longer has it; an [IOException] as [fileNow]'s.
      */
-    fun thumbNow(attachmentId: String): ForTile? = undrawnHere(attachmentId) ?: tiles.withLock {
-        val was = store.attachment(attachmentId) ?: return null
-        // Made while this waited its turn.
-        was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
-        if (was.failed == true) return null
-        val (_, path) = fileNow(attachmentId, urgent = false) ?: return null
-        val now = store.attachment(attachmentId) ?: return null
-        if (now.thumbPath?.let(files::file) == null && now.noThumb == null) try {
-            thumbs.make(now, path)
-        } catch (_: IOException) {
-            // Drawn and not kept, for want of room say.
+    fun thumbNow(attachmentId: String): ForTile? {
+        val a = store.attachment(attachmentId) ?: return null
+        // Nothing to make, so it waits for no other's download.
+        if (a.noThumb == true || !Thumbnailer.drawable(a.mimeType, a.name)) return a.localPath?.let(files::file)?.let { ForTile(it, thumbnail = false) }
+        return tiles.withLock {
+            val was = store.attachment(attachmentId) ?: return null
+            // Made while this waited its turn.
+            was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
+            val here = was.localPath?.let(files::file)
+            if (here == null && was.failed == true) return null
+            val path = here ?: try {
+                fileOf(was, urgent = false, forTile = true)
+            } catch (e: SyncStoppedException) {
+                throw IOException("signed out of meanwhile", e)
+            }
+            if (here != null) try {
+                thumbs.make(was, here)
+            } catch (_: IOException) {
+                // Drawn and not kept, for want of room say.
+            }
+            store.attachment(attachmentId)?.thumbPath?.let(files::file)?.let { ForTile(it, thumbnail = true) } ?: path?.let { ForTile(it, thumbnail = false) }
         }
-        // The file is here by now: with no thumbnail, whatever the reason, it is given itself, for the window to try.
-        store.attachment(attachmentId)?.thumbPath?.let(files::file)?.let { ForTile(it, thumbnail = true) } ?: ForTile(path, thumbnail = false)
     }
 
-    /** The file of a picture known to have no thumbnail, if it is here: there is nothing to make, so it waits for no other's download. */
-    private fun undrawnHere(attachmentId: String): ForTile? =
-        store.attachment(attachmentId)?.takeIf { it.noThumb == true }?.localPath?.let(files::file)?.let { ForTile(it, thumbnail = false) }
+    /** Whether file [a], downloaded for its tile, stays: someone opens it meanwhile, or it would be fetched ahead ([preload]). */
+    private fun kept(a: AttachmentNode): Boolean = a.id in filesWanted || Preload.wanted(a, clock(), download()) && freeSpace() >= Preload.FREE_FLOOR_BYTES
 
     /**
      * The search index is built again from the Body nodes, their files with them, until it has been built in full
