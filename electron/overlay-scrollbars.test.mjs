@@ -36,6 +36,8 @@ describe.skipIf(process.platform === 'win32')('scroll bars over the content', { 
     tool('exec /bin/sleep 30')
     const from = Date.now()
     expect(ask('linux', 200)).toBe(true)
+    // At least the limit, so the answer came from the timeout, not from a sleep that failed to start.
+    expect(Date.now() - from).toBeGreaterThanOrEqual(190)
     expect(Date.now() - from).toBeLessThan(20_000)
   })
 
