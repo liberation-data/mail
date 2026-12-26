@@ -1760,8 +1760,10 @@ class ApiServer(
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
             ?: if (!make || FileKind.of(a.mimeType, a.name) != FileKind.PHOTO) null else {
+                val content = contentOf(a.account ?: Ids.accountOf(id))
                 val tile = try {
-                    contentOf(a.account ?: Ids.accountOf(id))?.thumbNow(id)
+                    // Its account isn't connected (signed out, or its password can't be read yet): the file itself, if it is here.
+                    if (content != null) content.thumbNow(id) else a.localPath?.let { files?.file(it) }?.let { ContentFetcher.ForTile(it, thumbnail = false) }
                 } catch (_: IOException) {
                     return send(ex, 502, mapOf("error" to "the mail server did not answer"))
                 }

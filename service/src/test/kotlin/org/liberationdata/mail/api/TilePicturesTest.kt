@@ -97,8 +97,8 @@ class TilePicturesTest {
         dir.deleteRecursively()
     }
 
-    private fun ask(n: Int, make: Boolean = true): CompletableFuture<HttpResponse<ByteArray>> = http.sendAsync(
-        HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/attachments/${URLEncoder.encode(id(n), Charsets.UTF_8)}/thumb${if (make) "?make=1" else ""}")).build(),
+    private fun ask(n: Int, make: Boolean = true, at: Int = port): CompletableFuture<HttpResponse<ByteArray>> = http.sendAsync(
+        HttpRequest.newBuilder(URI("http://127.0.0.1:$at/api/attachments/${URLEncoder.encode(id(n), Charsets.UTF_8)}/thumb${if (make) "?make=1" else ""}")).build(),
         HttpResponse.BodyHandlers.ofByteArray(),
     )
 
@@ -183,6 +183,23 @@ class TilePicturesTest {
         assertFalse(tile.isDone)
         source.gate!!.countDown()
         assertEquals(200, tile.get(20, TimeUnit.SECONDS).statusCode())
+    }
+
+    @Test
+    fun `a picture whose file is here is given though its account isn't connected`() {
+        assertEquals(200, ask(5).get().statusCode())
+        // As an account signed out of, or whose password can't be read yet: nothing fetches for it.
+        val at = ServerSocket(0).use { it.localPort }
+        val unconnected = ApiServer(store, null, at, content = null, files = files, log = {})
+        unconnected.start()
+        try {
+            val got = ask(5, at = at).get()
+            assertEquals(200, got.statusCode())
+            assertEquals("AVIF", String(got.body()))
+            assertEquals(404, ask(1, at = at).get().statusCode())
+        } finally {
+            unconnected.stop()
+        }
     }
 
     @Test
