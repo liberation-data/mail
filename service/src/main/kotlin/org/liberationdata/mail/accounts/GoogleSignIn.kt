@@ -180,17 +180,22 @@ fun oauthClientAt(file: Path, then: String = "signing in is off until it's repla
  * Where Mail's OAuth client may be, in the order they are tried (#40):
  *
  *   MAIL_OAUTH_CLIENT                     when set, that file alone (a test's, or one person's choice)
- *   ~/.config/mail/client_secret.json     a person's own client, as before installers carried one: theirs wins
+ *   ~/.config/mail/client_secret.json     a person's own client, as before installers carried one: theirs wins; then the one
+ *                                         in the account's own home folder ([account]), where the app gives Mail another (#646)
  *   MAIL_BUNDLED_OAUTH_CLIENT             the client the installer carries (resources/service/oauth-client.json),
  *                                         which the desktop app passes (electron/service.cjs)
  */
-fun oauthClientFiles(env: (String) -> String?, home: Path): List<Path> {
+fun oauthClientFiles(env: (String) -> String?, home: Path, account: Path = home): List<Path> {
     env("MAIL_OAUTH_CLIENT")?.takeIf { it.isNotEmpty() }?.let { return listOf(Path.of(it)) }
     return listOfNotNull(
-        home.resolve(".config/mail/client_secret.json"),
+        *ownFiles("client_secret.json", home, account),
         env("MAIL_BUNDLED_OAUTH_CLIENT")?.takeIf { it.isNotEmpty() }?.let(Path::of),
     )
 }
+
+/** A person's own [name] in Mail's settings folder: in [home], then in the [account]'s own home where that is another. */
+internal fun ownFiles(name: String, home: Path, account: Path): Array<Path> =
+    listOf(home, account).map { it.resolve(".config/mail").resolve(name) }.distinct().toTypedArray()
 
 /**
  * The first of [files] that holds a desktop client, or null (no sign-in, as without a client file). A file that is there

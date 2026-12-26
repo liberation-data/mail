@@ -54,6 +54,21 @@ class OAuthClientFilesTest {
     }
 
     @Test
+    fun `with another home folder, a person's own client in the account's own is found after that one's, before the bundled (#646)`() {
+        val account = dir.resolve("account")
+        val there = account.resolve(".config/mail/client_secret.json")
+        val bundle = env("MAIL_BUNDLED_OAUTH_CLIENT" to bundled.toString())
+        fun found() = findOAuthClient(oauthClientFiles(bundle, home, account)) {}?.clientId?.substringBefore('.')
+        client(bundled, "bundled")
+        client(there, "there")
+        assertEquals(listOf(own, there, bundled), oauthClientFiles(bundle, home, account))
+        assertEquals("there", found())
+        client(own, "own")
+        assertEquals("own", found())
+        assertEquals(listOf(chosen), oauthClientFiles(env("MAIL_OAUTH_CLIENT" to chosen.toString()), home, account))
+    }
+
+    @Test
     fun `the bundled client signs in when the person has none`() {
         client(bundled, "bundled")
         val log = mutableListOf<String>()
