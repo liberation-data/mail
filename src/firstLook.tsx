@@ -7,7 +7,7 @@ import { Button } from '@liberation-data/desk/react'
 import { ComputerContactsSetting } from './accountsView'
 import { hasSignIn, useAccounts } from './accounts'
 import { FirstRunPicture } from './firstRunPicture'
-import { LoadPictures, MailSounds, ServicePictureLookups } from './settingsRows'
+import { LoadPictures, MailSounds, ServicePictureLookups, ServiceSummaries } from './settingsRows'
 import { AutomaticUpdates } from './updatesView'
 
 /** Kept in the page's storage on this computer after Continue. */
@@ -87,6 +87,7 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
             <ComputerContactsSetting />
             <LoadPictures />
             <ServicePictureLookups />
+            <ServiceSummaries />
             <AutomaticUpdates />
             <MailSounds />
           </div>

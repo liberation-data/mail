@@ -369,6 +369,23 @@ describe('the service, live', () => {
     stop()
   })
 
+  it('summaries written (#12) are told by event, and as any after the stream opens again', async () => {
+    const { onSummaries } = await import('./summaryEvents')
+    const { f } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const told = vi.fn()
+    const off = onSummaries(told)
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    listeners.summaries!({ data: JSON.stringify({ ids: ['c:1'] }) })
+    expect(told).toHaveBeenLastCalledWith(['c:1'])
+    listeners.open!({})
+    expect(told).toHaveBeenLastCalledWith(null)
+    off()
+    stop()
+  })
+
   it('all that is held is asked for again when whose mail is the person’s changed (#275), and not for another change of an account', async () => {
     const { f, asked } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
     await source.loadFromService(f)

@@ -10,10 +10,10 @@ import { SOURCE } from './source'
 export type ModelJob = 'understand' | 'answer' | 'quiet' | 'summary' | 'draft' | 'embed' | 'vision'
 
 /**
- * What the models do with real mail: nothing yet. Each job is added here by the work that makes it real, and its
- * labels, buttons and settings come with it; until then real mail shows none of them, and names no model (#103).
+ * What the models do with real mail: summaries of long conversations (#12). Each other job is added here by the work that makes it real, and its
+ * labels, buttons and settings come with it; until then real mail shows nothing of it, and names no model for it (#103).
  */
-export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>([])
+export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>(['summary'])
 
 /** Whether a model does this in what is shown: the made-up mailbox shows all that is planned, as if it did. */
 export const modelDoes = (job: ModelJob): boolean => SOURCE === 'fake' || JOBS_WITH_REAL_MAIL.has(job)
