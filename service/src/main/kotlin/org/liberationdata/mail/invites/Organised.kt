@@ -670,11 +670,11 @@ class Organised(
     class Owed(val send: SendRequest, val mail: DateMail?, val guests: List<Party>)
 
     /**
-     * Whether [owed] can't go before [other], which didn't (#628): both to one guest, about the same date or [other] about the whole
-     * event. A cancellation gone after the invitation that follows it would undo it.
+     * Whether [owed] can't go before [other], which didn't (#628): both to one guest, about the same date or [other] the cancellation of
+     * the whole. A cancellation gone after the invitation that follows it would undo it.
      */
     fun follows(owed: Owed, other: Owed): Boolean = owed.guests.any { it.among(other.guests) } &&
-        (other.mail == null || other.mail.day == owed.mail?.day || Planned.of(other.mail.calendar)?.replaces == null)
+        (other.mail == null || other.mail.day == owed.mail?.day)
 
     /** The mails [e]'s last change still owes, those that can go to anyone. Always the same sends, so each goes once. */
     fun owed(e: OrganisedEventNode, asked: SendRequest): List<Owed> {

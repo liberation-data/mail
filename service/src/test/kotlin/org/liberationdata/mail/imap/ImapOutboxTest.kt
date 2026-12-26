@@ -955,6 +955,8 @@ class ImapOutboxTest {
         val (port, handed) = smtpServer(afterData = "554 5.7.1 rejected: spam")
         val e = assertFailsWith<NotSentException> { outbox(connection(settings.copy(smtpPort = port))).send(acct, SendRequest(to = "tess@example.com", subject = "Hello", text = "Hi.", html = "<p>Hi.</p>", sendId = "send-id-turned-down")) }
         assertContains(e.message!!, "SMTP 554")
+        // This message only: another may go (#628).
+        assertTrue(e.turnedDown)
         assertFalse("spam" in e.message!!)
         assertEquals(1, handed.get())
     }

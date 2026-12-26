@@ -2,6 +2,8 @@ package org.liberationdata.mail.gmail
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import org.liberationdata.mail.accounts.KeyringNotOpenException
+import org.liberationdata.mail.accounts.KeyringState
 import java.io.IOException
 
 /** Whether another mail is tried after one that didn't go (#628). */
@@ -17,6 +19,7 @@ class OfThisMessageTest {
             IOException("no route") to false,
             IllegalStateException("the sign-in couldn't be checked") to false,
             SignInEndedException("invalid_grant") to false,
+            KeyringNotOpenException(KeyringState.LOCKED) to false,
             GmailException(400, "invalid argument") to true,
             GmailException(401, "unauthorized") to false,
             limit to false,

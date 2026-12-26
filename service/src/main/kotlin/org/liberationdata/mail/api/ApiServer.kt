@@ -1274,8 +1274,9 @@ class ApiServer(
         val (first, why) = ended!!
         // It may have gone all the same, only those an earlier change took off not told: the new invitation goes too, and that is said after.
         if (first != 200 && store.organisedEvent(version.event)?.sendId != split.ending.event.sendId) return send(first, why)
-        // Those of the first half not told are named with the second's.
-        sendAsked(split.goesOnAsked, split.goesOn, missed) { status, body ->
+        // Those of the first half not told are named with the second's, or beside why that didn't go.
+        sendAsked(split.goesOnAsked, split.goesOn, missed) { status, said ->
+            val body = missed.beside(said)
             // Kept, it has gone, by this try or an earlier one: what is wrong then is with its change, or with telling those that took off.
             if (status == 200 || store.organisedEvent(split.goesOn.event.id) != null) {
                 runCatching { invites.organised.link(split) }.onFailure { log("An invitation's two halves couldn't be linked (${it.javaClass.simpleName})") }
@@ -1292,19 +1293,29 @@ class ApiServer(
         val mails = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
         /** One was looked for in Sent, and not found ([SendUncertainException.looked]). */
         var looked = false
-        /** Some weren't tried: nothing goes just now ([ofThisMessage]). */
-        var untried = false
+        /** One wasn't tried, as nothing goes just now ([ofThisMessage]), or its answer was lost: it may have gone, and Send again must look for it first. */
+        var unsettled = false
 
-        /** Names everyone not told. `looked` only when each was tried: Send again is the word to send all of them, also a second time. */
-        fun answer(): Map<String, Any?> {
+        /** Whom Mail couldn't tell, and of what. */
+        private fun what(): String {
             fun names(those: List<org.liberationdata.mail.invites.Organised.Owed>) = those.flatMap { it.guests }.map { it.name ?: it.email }.distinct().joinToString(", ")
             val (dates, off) = mails.partition { it.mail != null }
-            val what = listOfNotNull(
+            return listOfNotNull(
                 off.takeIf { it.isNotEmpty() }?.let { "tell those you took off the invitation (${names(it)})" },
                 dates.takeIf { it.isNotEmpty() }?.let { "write to ${names(it)} about their date" },
             ).joinToString(" or ")
-            return mapOf("error" to "The change was sent, but Mail couldn't $what. Send again ${if (dates.isEmpty()) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
-                if (looked && !untried) mapOf("looked" to true) else emptyMap()
+        }
+
+        /** Names everyone not told. `looked` only when none is [unsettled]: Send again is the word to send all of them, also a second time. */
+        fun answer(): Map<String, Any?> =
+            mapOf("error" to "The change was sent, but Mail couldn't ${what()}. Send again ${if (mails.none { it.mail != null }) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
+                if (looked && !unsettled) mapOf("looked" to true) else emptyMap()
+
+        /** [body], why a split's second mail didn't go, naming too those of its first half not told; `looked` only as in [answer], since Send again is for them as well. */
+        fun beside(body: Map<String, Any?>): Map<String, Any?> {
+            if (mails.isEmpty() || body == answer()) return body
+            val error = (body["error"] as? String).orEmpty().let { if (unsettled) it.removeSuffix(SENT_ANYWAY) else it }
+            return (if (unsettled) body - "looked" else body) + ("error" to "$error Mail also couldn't ${what()}.")
         }
     }
 
@@ -1404,8 +1415,11 @@ class ApiServer(
                 val waiting = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
                 var nothingGoes = false
                 for (owed in invites.organised.owed(kept, asked)) {
-                    if (nothingGoes || waiting.any { invites.organised.follows(owed, it) }) {
+                    // One that follows another is never tried before that has gone, so it surely hasn't.
+                    val follows = waiting.any { invites.organised.follows(owed, it) }
+                    if (nothingGoes || follows) {
                         waiting += owed
+                        if (!follows) missed.unsettled = true
                         continue
                     }
                     try {
@@ -1415,13 +1429,12 @@ class ApiServer(
                         log("A change of an invitation went; a mail to some of its guests couldn't (${e.javaClass.simpleName})")
                         waiting += owed
                         if (!ofThisMessage(e)) nothingGoes = true
-                        if (e is SendUncertainException && e.looked) missed.looked = true
+                        if (e is SendUncertainException) if (e.looked) missed.looked = true else missed.unsettled = true
                         continue
                     }
                     runCatching { invites.organised.told(kept, owed) }
                 }
                 missed.mails += waiting
-                if (nothingGoes) missed.untried = true
                 if (missed.mails.isNotEmpty()) return send(502, missed.answer())
                 return send(200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
@@ -1457,7 +1470,7 @@ class ApiServer(
             // Looked for, its words can name who it goes to (an address the server turned down): not logged.
             log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
             // Not found: nothing more will tell, so the person decides. Send again is then that decision.
-            if (e.looked) return send(502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
+            if (e.looked) return send(502, mapOf("error" to "${e.message}.$SENT_ANYWAY", "uncertain" to true, "looked" to true))
             send(502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
@@ -1881,6 +1894,10 @@ class ApiServer(
         /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
         private const val THUMB = -1
         private const val BUSY_DRAWING = "Mail is busy drawing other files. Try again in a moment."
+
+        /** What Send again does about a message looked for and not found ([SendUncertainException.looked]). */
+        private const val SENT_ANYWAY = " Send again in the Outbox sends it now, a second time if it did."
+
         /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */
