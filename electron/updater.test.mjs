@@ -187,6 +187,20 @@ describe('what a release carries', () => {
     for (const part of ['usr/share/liberation-mail/installed-by-package', 'dpkg-deb', 'rpm -qlp', 'obsoletes conflicts', 'Provides Conflicts Breaks Replaces', '--provides', '--requires']) expect(check.run).toContain(part)
   })
 
+  it('installs the Linux packages on clean systems before anything is uploaded, and names the libraries electron-builder leaves out (#635)', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Install the Linux packages on clean systems')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    expect(check.run).toContain('electron/build/linux/check-libraries.sh')
+    expect(existsSync(new URL('./build/linux/check-libraries.sh', import.meta.url))).toBe(true)
+    // Added to electron-builder's own list, which `depends` would replace. Each under its names: Debian 13 and Ubuntu 24.04's, and openSUSE's.
+    const named = fpm => fpm.flatMap((a, i) => (a === '--depends' ? [fpm[i + 1]] : []))
+    expect(named(pkg.build.deb.fpm)).toEqual(['libasound2t64 | libasound2', 'libgbm1'])
+    expect(named(pkg.build.rpm.fpm)).toEqual(['(alsa-lib or libasound2)', '(mesa-libgbm or libgbm1)'])
+    expect(pkg.build.deb.depends ?? pkg.build.rpm.depends).toBeUndefined()
+  })
+
   it('hands a full release’s x86_64 packages to the package repository, when turned on', () => {
     const handing = load(readFileSync(new URL('../.github/workflows/packages.yml', import.meta.url), 'utf8'))
     // js-yaml reads the key `on` as true.
