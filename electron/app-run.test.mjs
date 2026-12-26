@@ -74,19 +74,29 @@ describe.skipIf(process.platform !== 'linux')('the AppImage’s launcher', () =>
     expect(shown()).toBeNull()
   })
 
-  it('passes on being asked to end, and waits for Mail to have quit', async () => {
+  it.each(['SIGTERM', 'SIGHUP'])('passes on being asked to end (%s), and waits for Mail to have quit', async signal => {
     script('liberation-mail', `trap 'sleep 0.3; echo saved; exit 0' TERM\n: > "${dir}/up"\nwhile :; do sleep 0.1; done`)
     const launcher = spawn(RUN, [], { env: env(), stdio: ['ignore', 'pipe', 'inherit'] })
     let out = ''
     launcher.stdout.on('data', data => { out += data })
     const closed = new Promise(resolve => launcher.on('close', resolve))
     const exited = new Promise(resolve => launcher.on('exit', resolve))
-    await expect.poll(() => existsSync(join(dir, 'up'))).toBe(true)
-    launcher.kill('SIGTERM')
+    await expect.poll(() => existsSync(join(dir, 'up')), { timeout: 4000 }).toBe(true)
+    launcher.kill(signal)
     const status = await exited
     await closed
     expect(status).toBe(0)
     expect(out).toBe('saved\n')
     expect(shown()).toBeNull()
+  })
+
+  it('waits for Mail after a Ctrl+C, which Mail hears itself', async () => {
+    script('liberation-mail', `: > "${dir}/up"\nwhile [ ! -e "${dir}/go" ]; do sleep 0.1; done\nexit 7`)
+    const launcher = spawn(RUN, [], { env: env(), stdio: 'ignore' })
+    const exited = new Promise(resolve => launcher.on('exit', (status, signal) => resolve(status ?? signal)))
+    await expect.poll(() => existsSync(join(dir, 'up')), { timeout: 4000 }).toBe(true)
+    launcher.kill('SIGINT')
+    setTimeout(() => writeFileSync(join(dir, 'go'), ''), 300)
+    expect(await exited).toBe(7)
   })
 })

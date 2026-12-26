@@ -2,6 +2,7 @@
 # The AppImage as built (#639): it needs no FUSE 2, starts with our own launcher, and runs Mail in Chromium's sandbox or not
 # at all. For the Ubuntu runner of release.yml alone, as it switches AppArmor's rule on user namespaces. $1: the folder of the packages.
 set -euo pipefail
+[ "${GITHUB_ACTIONS-}" = true ] || { echo "For release.yml's runner alone: it starts Mail, and changes a setting of the system"; exit 1; }
 here=$(cd "$(dirname "$0")" && pwd)
 image=$(realpath "$1"/*.AppImage)
 dir=$(mktemp -d)
@@ -14,13 +15,16 @@ cmp -s "$here/AppRun" "$dir/squashfs-root/AppRun" || fail "its launcher isn't el
 grep '^Exec=' "$dir"/squashfs-root/*.desktop
 ! grep -q -- 'no-sandbox' "$dir"/squashfs-root/*.desktop || fail "its menu entry turns the sandbox off"
 for list in "$(dpkg-deb -c "$1"/*.deb)" "$(rpm -qlp "$1"/*.rpm)"; do
+  grep -q '/liberation-mail$' <<< "$list" || fail "the files of the .deb or the .rpm can't be read"
   ! grep -q '/AppRun$' <<< "$list" || fail "its launcher is in the .deb or the .rpm too"
 done
 
 rule() { sudo sysctl -q -w "kernel.apparmor_restrict_unprivileged_userns=$1"; }
 trap 'rule 0' EXIT
-export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" MAIL_SECRETS=file
-unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+# The JVM takes user.home from the system's user account, not $HOME: without this, Mail's service would open the mail and
+# the sign-ins of whoever runs it.
+export HOME="$dir/home" XDG_RUNTIME_DIR="$dir/run" MAIL_JAVA_OPTS="-Duser.home=$dir/home"
+unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME MAIL_DB MAIL_TOKEN
 mkdir -p "$HOME" && mkdir -m700 "$XDG_RUNTIME_DIR"
 # A zenity that only notes what it is to show: a real one would wait for somebody to close it.
 mkdir "$dir/bin"
