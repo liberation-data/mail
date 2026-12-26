@@ -26,7 +26,7 @@ function overlayScrollbars({ platform = process.platform, env = process.env, lim
 
 /**
  * Switches them on in [commandLine], app.commandLine, when overlayScrollbars says so: added to any enable-features Mail
- * was started with, as a second appendSwitch of it adds nothing: Chromium keeps only the features it was started with.
+ * was started with, as a second appendSwitch of it takes the first one's place: Chromium reads only the last.
  * In mode/overlay: its default, mode/device, asks GTK, at times before GTK is ready, and then the bars always show (4
  * starts in 6 under Xvfb); GNOME's answer is overlayScrollbars'.
  */
