@@ -48,6 +48,8 @@ import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.install.FornaxInstall
+import org.liberationdata.mail.models.install.InstallView
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.store.AttachmentNode
@@ -165,6 +167,10 @@ import java.util.concurrent.TimeUnit
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
  *                                       each role's model (id, title, available, loaded); check=1 looks again first.
  *                                       Never the server's token or URL.
+ *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
+ *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
+ *   POST /api/models/install            installs the {version} offered, answering at once with the same; 409: it isn't on offer
+ *   DELETE /api/models/install          ends an install under way: the offer stands again
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
@@ -402,6 +408,8 @@ class ApiServer(
     private val changeWithin: Duration = Duration.ofSeconds(45),
     /** Mail's local models, for GET /api/models; null: this service has none. */
     private val models: Models? = null,
+    /** Installs Fornax4j, for /api/models/install; null: this service can't. */
+    private val install: FornaxInstall? = null,
     /** Writes summaries of long conversations with [models]; null: this service has none. */
     private val summaries: Summaries? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
@@ -529,6 +537,7 @@ class ApiServer(
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
+        if (ex.requestURI.rawPath == "/api/models/install" && ex.requestMethod in setOf("POST", "DELETE")) return installFornax(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -543,6 +552,7 @@ class ApiServer(
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
             return send(ex, 200, models.status(check = q["check"] == "1"))
         }
+        if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }
@@ -920,6 +930,24 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "on is true or false."))
         accounts.setComputerContacts(on.asBoolean())
         send(ex, 200, accounts.computerContactsView())
+    }
+
+    /**
+     * POST /api/models/install {version}: Fornax4j is installed, as it was offered to the person; DELETE: that ends. Both
+     * answer at once with what GET gives. Both need the secret.
+     */
+    private fun installFornax(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can install Fornax4j."))
+        val install = install ?: return send(ex, 404, mapOf("error" to "This Mail service installs nothing."))
+        if (ex.requestMethod == "DELETE") {
+            install.cancel()
+            return send(ex, 200, install.now())
+        }
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "Send JSON."))
+        val version = runCatching { json.readTree(ex.requestBody.readNBytes(4096))?.path("version")?.takeIf { it.isTextual }?.asText() }.getOrNull()
+            ?: return send(ex, 400, mapOf("error" to "Say which version."))
+        if (!install.start(version)) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
+        send(ex, 200, install.now())
     }
 
     /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */
