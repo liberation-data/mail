@@ -10,6 +10,7 @@ case "$ID ${ID_LIKE-}" in
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$1"/*.deb > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; } ;;
   *fedora*) dnf install -y --setopt=install_weak_deps=False "$1"/*.rpm > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; } ;;
+  *suse*) zypper --non-interactive install --no-recommends --allow-unsigned-rpm "$1"/*.rpm > /tmp/install.log 2>&1 || { tail -20 /tmp/install.log; exit 1; } ;;
   *) echo "Not a system this check knows: $PRETTY_NAME"; exit 1 ;;
 esac
 
