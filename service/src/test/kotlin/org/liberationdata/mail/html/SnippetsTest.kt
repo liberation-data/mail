@@ -123,5 +123,22 @@ class SnippetsTest {
     fun `entities`() {
         assertEquals("<a> \"b\" 'c' & é", Snippets.unescape("&lt;a&gt; &quot;b&quot; &#39;c&#39; &amp; &#xe9;"))
         assertEquals("&bogus;", Snippets.unescape("&bogus;"))
+        // Any of HTML's named ones, a hex code in capitals; not a number past Unicode, nor NUL, nor a word with & and ;.
+        assertEquals("\u200C \u2007 \u2014 \u00E9", Snippets.unescape("&zwnj; &numsp; &mdash; &#XE9;"))
+        assertEquals("&#1114112; &#0; R&D; next", Snippets.unescape("&#1114112; &#0; R&D; next"))
+    }
+
+    @Test
+    fun `a preview's padding written as codes shows as nothing, however it came (#644)`() {
+        // In a text/plain part, as some newsletters send it.
+        assertEquals("20% off gift cards Shop now", Snippets.ofPlain("20% off gift cards &zwnj; &#8199;&zwnj; &#8199;&zwnj; Shop now"))
+        // Gmail's snippet of that: escaped once more.
+        assertEquals("20% off gift cards Shop now", Snippets.ofProvider("20% off gift cards &amp;zwnj; &amp;#8199;&amp;zwnj; Shop now"))
+        // HTML whose text holds the codes escaped (the reader shows them; the preview doesn't).
+        assertEquals("20% off Shop now", Snippets.ofHtml("<p>20% off &amp;zwnj;&amp;#8199; Shop now</p>"))
+        // Stored snippets made before: as the repair makes them again.
+        assertEquals("Hi there", Snippets.ofProvider("Hi &zwnj;&#847; there", escaped = false))
+        // Ordinary text with & and ; is left as it is.
+        assertEquals("Tom & Jerry; R&D; 1 & 2", Snippets.ofPlain("Tom & Jerry; R&D; 1 & 2"))
     }
 }

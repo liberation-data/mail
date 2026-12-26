@@ -2,6 +2,7 @@ package org.liberationdata.mail.html
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Entities
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import org.jsoup.parser.Tag
@@ -23,13 +24,17 @@ import java.util.IdentityHashMap
  * the head go, and so does anything hidden from the reader (`display:none`, `visibility:hidden`, `mso-hide:all`,
  * `hidden`) except a preheader: hidden words before the first visible ones, which senders write as the preview and
  * Gmail and Apple Mail show. Entities are decoded, and the invisible characters mail pads preheaders with are dropped.
+ *
+ * Every snippet's entities are decoded once more as it is made into one line ([line]): senders write a preview's padding
+ * as codes (`&zwnj;`, `&#8199;`) in a text/plain part, or escaped once too often in their HTML, and Gmail's snippet
+ * escapes those again; shown as codes they are noise, never words (#644). The reader shows the message as it is.
  */
 object Snippets {
 
     const val LENGTH = 200
 
     /** The version of these rules: raise it when they change what a stored snippet or body would be, so it is made again ([org.liberationdata.mail.store.SnippetRepair]). */
-    const val RULES = 1
+    const val RULES = 2
 
     /** The most of a body read for its snippet: plenty for the start of its words, past even a long `<style>`. */
     const val MAX_INPUT = 512 * 1024
@@ -106,23 +111,24 @@ object Snippets {
     private fun identitySet(): MutableSet<Element> = Collections.newSetFromMap(IdentityHashMap())
 
     private fun line(s: String): String? {
-        val one = s.replace(invisible, "").replace(space, " ").trim()
+        // Twice: `&amp;zwnj;` is a padding joiner escaped once more.
+        val one = unescape(unescape(s)).replace(invisible, "").replace(space, " ").trim()
         var cut = one.take(LENGTH)
         // Not half a surrogate pair at the end.
         if (cut.isNotEmpty() && cut.last().isHighSurrogate()) cut = cut.dropLast(1)
         return cut.trimEnd().ifEmpty { null }
     }
 
-    private val entity = Regex("&(#\\d+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);")
+    private val entity = Regex("&(#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z][a-zA-Z0-9]{1,31});")
 
-    /** HTML-escaped text (Gmail's snippets: `&#39;`, `&amp;`) as text. */
-    fun unescape(s: String): String = entity.replace(s) { m ->
-        when (val e = m.groupValues[1]) {
-            "amp" -> "&"; "lt" -> "<"; "gt" -> ">"; "quot" -> "\""; "apos" -> "'"; "nbsp" -> " "
-            else -> {
-                val code = if (e.startsWith("#x")) e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
-                code?.takeIf { Character.isValidCodePoint(it) }?.let { String(Character.toChars(it)) } ?: m.value
-            }
+    /** HTML-escaped text (Gmail's snippets: `&#39;`, `&amp;`) as text: any of HTML's named entities, or a code point by number. */
+    fun unescape(s: String): String = if ('&' !in s) s else entity.replace(s) { m ->
+        val e = m.groupValues[1]
+        if (e.startsWith("#")) {
+            val code = if (e[1] == 'x' || e[1] == 'X') e.substring(2).toIntOrNull(16) else e.substring(1).toIntOrNull()
+            code?.takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) } ?: m.value
+        } else {
+            Entities.getByName(e).ifEmpty { m.value }
         }
     }
 }
