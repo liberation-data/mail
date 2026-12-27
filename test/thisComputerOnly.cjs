@@ -56,6 +56,11 @@ if (net.Socket.prototype.connect.name !== 'connectHere') {
   // Forward slashes on Windows too: within quotes Node takes a backslash for an escape.
   process.env.NODE_OPTIONS = adding(process.env.NODE_OPTIONS, `--require="${__filename.replaceAll('\\', '/')}"`)
   process.env.JAVA_TOOL_OPTIONS = adding(process.env.JAVA_TOOL_OPTIONS, `-Dmail.test=true "-Djdk.net.hosts.file=${path.join(__dirname, 'hosts.txt')}"`)
+  // Nor does a service a test starts join the real Fornax4j (#402): under mail.test it looks for none unless
+  // FORNAX_DATA_DIR names a data directory (ServerDiscovery.kt), so one the person's own shell sets, the real shared
+  // server's perhaps, never reaches it; nor the variables that point fornax-api at a real install. As build.gradle.kts
+  // keeps them from the service's own tests.
+  for (const name of ['FORNAX_DATA_DIR', 'FORNAX_SERVER_COMMAND', 'FORNAX_HOME', 'FORNAX_BIN_DIR']) delete process.env[name]
 }
 
 module.exports = { chromium }
