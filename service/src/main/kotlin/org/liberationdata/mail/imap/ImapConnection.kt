@@ -295,7 +295,7 @@ class ImapConnection(
                     if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
                     tries++
                     block(f)
-                }.also { used(name, f, messages) }
+                }.also { used(name, f, messages, urgent) }
             } catch (e: MessagingException) {
                 if (attempt == 3 || tries == 2 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
                 synchronized(this) {
@@ -328,9 +328,9 @@ class ImapConnection(
 
     /**
      * Counts the [messages] read in a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
-     * it, so one opened again now and then holds no more than that.
+     * it, so one opened again now and then holds no more than that. Closed urgent as [urgent] says, as in [shut].
      */
-    private fun used(name: String, f: IMAPFolder, messages: Int) {
+    private fun used(name: String, f: IMAPFolder, messages: Int, urgent: () -> Boolean) {
         synchronized(this) {
             // Kept no longer: who took it out closes it.
             if (open[name] !== f) return
@@ -342,7 +342,7 @@ class ImapConnection(
             uses.remove(f)
             open.remove(name)
         }
-        shut(f)
+        shut(f, urgent)
     }
 
     /**
@@ -352,7 +352,8 @@ class ImapConnection(
      * Never under this connection's lock, which a sync round takes: new mail would wait for a long file (#376).
      */
     private fun shut(f: IMAPFolder, urgent: () -> Boolean = NOT_URGENT) {
-        runCatching { turnsOf(f).run("close", urgent) { f.close(false) } }
+        // Interrupted as it waits its turn (its thread told to stop), it still closes the store, and its thread is told again.
+        runCatching { turnsOf(f).run("close", urgent) { f.close(false) } }.onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
         runCatching { f.store.close() }
     }
 

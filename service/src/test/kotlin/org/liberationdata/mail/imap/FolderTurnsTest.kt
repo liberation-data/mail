@@ -70,11 +70,11 @@ class FolderTurnsTest {
         try {
             until("the background runs") { reads.get() > 10 }
             repeat(5) {
-                val before = reads.get()
-                var during = -1
-                turns.run("file", urgent) { during = reads.get() }
-                // At most the read that held the folder as it came, and one given it just before.
-                assertTrue(during - before <= 2, "${during - before} background reads went first")
+                var behind: Map<String, Int>? = null
+                turns.run("file", urgent, waited = { _, b -> behind = b }) { }
+                // At most the read that held the folder as it came: none taken after it, however slow the machine.
+                val first = behind!!.values.sum()
+                assertTrue(first <= 1, "$first background reads went first")
             }
         } finally {
             stop.set(true)
@@ -110,11 +110,13 @@ class FolderTurnsTest {
         var said: Pair<Long, Map<String, Int>>? = null
         val b1 = comes("b1", notUrgent)
         val before = turns.waitingCount
-        val b2 = thread { turns.run("b2", { wanted.get() }, waited = { ms, behind -> said = ms to behind }) { order += "b2" } }
+        val askedWanted = AtomicInteger()
+        val b2 = thread { turns.run("b2", { wanted.get().also { if (it) askedWanted.incrementAndGet() } }, waited = { ms, behind -> said = ms to behind }) { order += "b2" } }
         until("b2 waits") { turns.waitingCount == before + 1 }
         wanted.set(true)
-        // It looks again within [look] milliseconds.
-        Thread.sleep(100)
+        // It looks again within [look] milliseconds; asked twice, it has taken in the first answer.
+        until("b2 is asked again") { askedWanted.get() >= 2 }
+        Thread.sleep(60)
         let.countDown()
         listOf(held, b1, b2).forEach { it.join(10_000) }
         assertEquals(listOf("held", "b2", "b1"), order)
