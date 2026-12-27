@@ -35,7 +35,6 @@ export function ModelsStatusView({
   return (
     <div className="settings-rows models-status">
       <Summary status={status} />
-      {status && summariesOff && <p className="desk-text-small desk-text-muted">Summaries of long conversations are off. You can turn them on in Settings › Reading.</p>}
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
@@ -43,7 +42,12 @@ export function ModelsStatusView({
           </Button>
         </div>
       )}
-      {working.length > 0 && <RoleRows roles={working} />}
+      {status && (summariesOff || working.length > 0) && (
+        <div className="models-absent">
+          {summariesOff && <p className="desk-text-small desk-text-muted">Summaries of long conversations are off. You can turn them on in Settings › Reading.</p>}
+          {working.length > 0 && <RoleRows roles={working} />}
+        </div>
+      )}
       {planned.length > 0 && (
         <div className="models-absent">
           <p className="desk-text-small desk-text-muted">Planned, and not used by Mail yet:</p>

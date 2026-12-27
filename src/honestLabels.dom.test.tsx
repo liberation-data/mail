@@ -151,6 +151,21 @@ describe('what Mail says a model did', () => {
     expect(after.textContent).not.toContain(off)
   })
 
+  it('real mail: On-device AI doesn’t say summaries are off with an older service, which has no such setting (#663)', async () => {
+    const asked = vi.fn(async (url: string) => {
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true })
+      if (url.startsWith('/api/models')) return Response.json({ state: 'running', version: '0.4.5', checked: 1, roles: [] })
+      return service(url)
+    })
+    vi.stubGlobal('fetch', asked)
+    const { page } = await open('service')
+    const models = await page('models')
+    await waitFor(() => expect(models.textContent).toContain('is running on this computer'))
+    expect(asked.mock.calls.some(([url]) => url === '/api/preferences')).toBe(true)
+    await act(async () => {})
+    expect(models.textContent).not.toContain('Summaries of long conversations are off')
+  })
+
   it('Load pictures from the web is in Privacy, nowhere else, and is as it was set before it moved there (#34)', async () => {
     localStorage.setItem('mail.loadImages', '1')
     try {
