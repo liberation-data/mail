@@ -567,6 +567,29 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a body and a file in a transfer encoding Jakarta Mail doesn't know come from the server as they are (#686)`() {
+        val file = ByteArray(3 * org.liberationdata.mail.gmail.MimeParts.PIECE + 500) { ('a' + it % 26).code.toByte() }
+        append("INBOX", MimeMessage(
+            session,
+            ("From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Odd\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\nMIME-Version: 1.0\r\n" +
+                "Content-Type: multipart/mixed; boundary=b\r\n\r\n" +
+                "--b\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: x-made-up\r\n\r\nThe words, as they came.\r\n" +
+                "--b\r\nContent-Type: application/octet-stream; name=odd.bin\r\nContent-Disposition: attachment; filename=odd.bin\r\n" +
+                "Content-Transfer-Encoding: X-Made-Up\r\n\r\n" + String(file) + "\r\n--b--\r\n").byteInputStream(),
+        ))
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        val now = 1_700_000_000_000 + 86_400_000L
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 2, log = {}, clock = { now }).use { it.runOnce(acct) }
+
+        val message = store.held(acct).single()
+        assertEquals("The words, as they came.", store.bodies(listOf(message.id)).values.single().text?.trim())
+        val odd = store.attachmentsOf(listOf(message.id)).values.single().single()
+        assertEquals("odd.bin", odd.name)
+        assertTrue(file.contentEquals(Files.readAllBytes(files.file(store.attachment(odd.id)!!.localPath!!)!!)))
+    }
+
+    @Test
     fun `a snippet comes from the words, not the markup, of a text-plain part that is HTML or an HTML-only message`() {
         // A sender that labels its HTML text/plain.
         append("INBOX", MimeMessage(session).apply {

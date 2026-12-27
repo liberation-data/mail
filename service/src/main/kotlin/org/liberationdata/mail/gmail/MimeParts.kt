@@ -7,6 +7,9 @@ import jakarta.mail.internet.ContentType
 import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimePart
+import jakarta.mail.internet.MimeUtility
+import jakarta.mail.internet.ParseException
+import java.io.InputStream
 import java.util.Locale
 
 /*
@@ -89,24 +92,45 @@ object MimeParts {
     }
 
     /**
-     * A part's data, its transfer encoding undone; the raw data where the encoding is unknown. Read [PIECE] bytes at a time,
-     * [between] run after each: what it throws ends the read.
+     * A part's data, its transfer encoding undone; the raw data where the encoding is unknown ([unknownEncoding]). Read
+     * [PIECE] bytes at a time, [between] run after each: what it throws ends the read, as does a read that fails.
      */
     fun bytes(part: Part, between: () -> Unit = {}): ByteArray {
-        val input = try {
-            part.inputStream
-        } catch (e: MessagingException) {
-            when (part) {
-                is MimeBodyPart -> runCatching { part.rawInputStream }.getOrNull()
-                is MimeMessage -> runCatching { part.rawInputStream }.getOrNull()
-                else -> null
-            } ?: throw e
-        }
+        val input = if (unknownEncoding(part)) raw(part) else part.inputStream
         return input.use { read(it, between) }
     }
 
+    /**
+     * Whether [part]'s Content-Transfer-Encoding is one Jakarta Mail can't undo (#686), asked of MimeUtility itself before
+     * any reading: decoding such a part fails as an IOException, which a dropped connection also is, so the failure
+     * can't tell them apart. MimeUtility.decode throws for an encoding it doesn't know, whatever its case and without
+     * reading the stream it is given. It is asked of the encoding exactly as the part gives it, as the decode will be:
+     * MimeBodyPart's comes as a token, but an IMAP part's is the server's BODYSTRUCTURE string, spaces and all. A header
+     * it can't even parse (an unclosed quote or comment) is unknown too.
+     */
+    internal fun unknownEncoding(part: Part): Boolean {
+        val encoding = try {
+            (part as? MimePart)?.encoding ?: return false
+        } catch (_: ParseException) {
+            return true
+        }
+        return try {
+            MimeUtility.decode(InputStream.nullInputStream(), encoding)
+            false
+        } catch (_: MessagingException) {
+            true
+        }
+    }
+
+    /** [part]'s data as it was sent, its transfer encoding left on. */
+    private fun raw(part: Part): InputStream = when (part) {
+        is MimeBodyPart -> part.rawInputStream
+        is MimeMessage -> part.rawInputStream
+        else -> part.inputStream
+    }
+
     /** All of [input], [PIECE] bytes at a time, [between] run after each. */
-    internal fun read(input: java.io.InputStream, between: () -> Unit): ByteArray {
+    internal fun read(input: InputStream, between: () -> Unit): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val piece = ByteArray(PIECE)
         while (true) {
