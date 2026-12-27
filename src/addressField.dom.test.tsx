@@ -149,6 +149,17 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(detailOf({ name: null, email: 'x@example.org', foundBy: 'X' })).toBe('')
   })
 
+  it('a name can’t close the isolates and turn the address round: what the service sends loses its controls first', async () => {
+    const people = [{ name: 'Mum\u2069\u202E', email: 'anna@example.org', saved: true, foundBy: 'Anna\u2069\u202E Berg\u2066', foundBySaved: true }]
+    const fetcher = (async () => Response.json({ people })) as unknown as typeof fetch
+    vi.resetModules()
+    vi.doMock('./source', () => ({ SOURCE: 'service' }))
+    const { suggestPeople } = await import('./people')
+    const [mum] = await suggestPeople('anna', [], undefined, fetcher)
+    vi.doUnmock('./source')
+    expect(detailOf(mum!)).toBe('(\u2068Anna Berg\u2069) \u2066anna@example.org\u2069')
+  })
+
   it('↓ highlights one, and Return takes it; the next is typed after it', async () => {
     render(<Form start="bo@example.net" />)
     await type('ad')
