@@ -148,6 +148,29 @@ class SummariserTest {
     }
 
     @Test
+    fun `the notes a summary was made with are kept before it when its answer has none`() {
+        val s = Summariser("Tess has the keys.", listOf(message(9, "New")))
+        assertEquals("It is booked." to "Tess has the keys. It is booked.", s.write(StandIn { "" to "It is booked." })!!.let { it.text to it.notes })
+        assertEquals(2, s.calls)
+        val long = Summariser("word ".repeat(480), listOf(message(9, "New"))).write(StandIn { "" to "It is booked." })!!.notes
+        assertTrue(long.length <= Summariser.MOST_NOTES && long.endsWith("… It is booked."))
+    }
+
+    @Test
+    fun `another language and no notes are one reason to ask again, whichever is first`() {
+        val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
+        val other = "7月17日的会场已预约。" to "海报由田中负责。"
+        val bare = "" to "ポスターは返事待ちです。"
+        // The notes from before may be in another language: only what was written now is looked at.
+        val s = Summariser("You have the keys.", japanese)
+        assertEquals("You have the keys. ポスターは返事待ちです。", s.write(StandIn().apply { answer = { if (asked.size == 1) other else bare } })!!.notes)
+        assertEquals(2, s.calls)
+        val models = StandIn().apply { answer = { if (asked.size == 1) bare else other } }
+        assertFailsWith<ModelsException.Failed> { Summariser(null, japanese).write(models) }
+        assertEquals(2, models.asked.size)
+    }
+
+    @Test
     fun `a language that can be told is asked for by name, and an answer in another asked for again, once`() {
         val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
         val models = StandIn { "7月17日的会场已预约。" to "海报由田中负责。" }

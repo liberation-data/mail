@@ -98,7 +98,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     private fun ask(models: Models, notes: List<String>, part: List<OwnMessage>): Written =
         askOnce(models, notes, part) ?: askOnce(models, notes, part, again = true) ?: throw ModelsException.Failed("The summary wasn't in the conversation's language.")
 
-    /** Null: it was in another language than the conversation is, or had no notes. Asked [again], the summary stands for notes it hasn't. */
+    /** Null: it was in another language than the conversation is, or had no notes. Asked [again], the [notes] it was given and the summary stand for those it hasn't. */
     private fun askOnce(models: Models, notes: List<String>, part: List<OwnMessage>, again: Boolean = false): Written? {
         calls++
         val data = buildMap {
@@ -112,10 +112,11 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val said = { name: String, most: Int -> line(answer.value.path(name).takeIf { it.isTextual }?.asText().orEmpty(), most) }
         val stands = said("summary", MOST_SHOWN)
         if (stands.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
-        val kept = said("notes", MOST_NOTES).ifEmpty { if (again) stands else return null }
+        val wrote = said("notes", MOST_NOTES).ifEmpty { if (again) stands else return null }
         // Not "None." or "Nothing.", as a model may write for nothing in any language: a word alone, but where words have no spaces (from Thai's letters on).
         val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 && (' ' in it || it.any { c -> c.isLetter() && c >= '\u0E00' }) }.orEmpty()
-        if (language != null && listOf(kept, "$stands $open").any { !language.wrote(it) }) return null
+        if (language != null && listOf(wrote, "$stands $open").any { !language.wrote(it) }) return null
+        val kept = if (wrote == stands) (line(notes.joinToString(" "), MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() else wrote
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }
 
