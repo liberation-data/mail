@@ -70,6 +70,48 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
     if (ids.isNotEmpty()) forget(ids, deleteMessages(ids))
 }
 
+/**
+ * How many messages one write stores, sets or deletes where a server may name any number at once: one write goes at a time, so a
+ * long one keeps everything else that is saved waiting (#665). What is left when a sync stops between two is found again by the next.
+ */
+const val SHORT_WRITE = 50
+
+/**
+ * [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own: the oldest first, as a reply goes on the
+ * side of a split its parent is on, if that is stored (MailStore.place). [stored] is told of them once, all together;
+ * should it stop or fail between two, of those stored by then, as the next sync finds them here and doesn't bring them again.
+ */
+fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, stored: (List<ParsedMessage>) -> Unit = {}, write: (() -> Unit) -> Unit) {
+    val oldest = fetched.sortedBy { it.node.at ?: Long.MAX_VALUE }
+    var n = 0
+    try {
+        for (some in oldest.chunked(SHORT_WRITE)) {
+            write { saveFetched(account, some) }
+            n += some.size
+        }
+    } finally {
+        if (n > 0) stored(oldest.take(n))
+    }
+}
+
+/** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own. */
+fun MailStore.deleteShortly(ids: Collection<String>, forget: ForgetMessages, write: (() -> Unit) -> Unit) {
+    for (some in ids.chunked(SHORT_WRITE)) write { deleteMessages(some, forget) }
+}
+
+/**
+ * [MailStore.setLabels], [SHORT_WRITE] at a time, each in a [write] of its own: less those another write (a change made
+ * here) has set the labels of since the first, which are newer than what the server said before. For a server that says at each
+ * sync what the labels are (IMAP): what is left out here is found again. Not for Gmail's history, which says a change once.
+ */
+fun MailStore.setLabelsShortly(account: String, labels: Map<String, Set<String>>, write: (() -> Unit) -> Unit) {
+    if (labels.isEmpty()) return
+    // The ones written here are marked as changed too, each after it was looked at: every message is in one batch only.
+    watchingLabels { changed ->
+        for (some in labels.entries.chunked(SHORT_WRITE)) write { setLabels(account, some.filter { it.key !in changed }.associate { it.key to it.value }) }
+    }
+}
+
 /** Stores [fetched], each in place of what is held under its provider id with another id: an older version of a draft. */
 fun MailStore.saveInPlace(account: String, fetched: List<ParsedMessage>, forget: ForgetMessages) = transaction {
     deleteMessages(heldAs(account, fetched.map { it.node.providerId }) - fetched.map { it.node.id }.toSet(), forget)
@@ -305,7 +347,7 @@ class SyncEngine(
                     if (went.isNotEmpty()) gone = gone.filter { it in deleted } + notThere(account, gone.filter { it !in deleted })
                     // A resync: what is stored and no longer listed is gone from the mailbox.
                     if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
-                    write { store.deleteMessages(gone, forget) }
+                    store.deleteShortly(gone, forget, ::write)
                 }
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
@@ -388,8 +430,8 @@ class SyncEngine(
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                 pending?.let(::await)
                 pending = writer.submit {
-                    write { store.saveFetched(account, parsed) }
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+                    store.saveFetchedShortly(account, parsed, write = ::write)
+                    store.deleteShortly(gone, forget, ::write)
                     if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
                 progress.fetchedThisRun.addAndGet(results.size.toLong())
@@ -437,7 +479,7 @@ class SyncEngine(
                 since = since + news
             }
             val now = History.relabel(had, listed, since).filter { (id, labels) -> labels != had[id] }.mapKeys { held.getValue(it.key).id }
-            for (batch in now.entries.chunked(batchSize)) write {
+            for (batch in now.entries.chunked(minOf(batchSize, SHORT_WRITE))) write {
                 store.setLabels(account, batch.filter { it.key !in changedHere }.associate { it.key to it.value })
             }
             log("Read the labels of ${held.size} messages already here again, in $pages requests: ${now.size} had changed")
@@ -579,7 +621,7 @@ class SyncEngine(
             // Those deleted meanwhile, as a draft's earlier copies are, cost nothing more.
             val again = notYet.ids.filterTo(LinkedHashSet()) { it !in plan.delete && Ids.message(account, it) !in stored }
             val old = notYet.listed - changes.filterIsInstance<HistoryChange.Added>().map { it.messageId }.toSet()
-            val gone = apply(account, plan.copy(fetch = plan.fetch + again), stored, listing, old)
+            val gone = apply(account, plan.copy(fetch = plan.fetch + again), listing, old)
             val found = again.count { it !in gone }
             if (found > 0) log("$found of ${again.size} messages Gmail couldn't give at first are there, asked for again")
             notYet = notYet.after(gone)
@@ -613,12 +655,13 @@ class SyncEngine(
     }
 
     /** Does what [plan] says, telling of none of [old] as arrived, and gives those of its messages to fetch that Gmail says aren't there. */
-    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?, old: Set<String>): Set<String> {
+    private fun apply(account: String, plan: HistoryPlan, listing: String?, old: Set<String>): Set<String> {
         val notThere = HashSet<String>()
-        if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
-        if (plan.labels.isNotEmpty()) {
-            val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
-            write { store.setLabels(account, labels) }
+        store.deleteShortly(plan.delete.map { Ids.message(account, it) }, forget, ::write)
+        // Applied to the labels as they are by each write: another between two may have set some, and the history says each change once.
+        for (some in plan.labels.entries.chunked(SHORT_WRITE)) write {
+            val edits = some.associate { Ids.message(account, it.key) to it.value }
+            store.setLabels(account, store.labelsOf(edits.keys).mapValues { (id, now) -> History.applyLabels(now, edits.getValue(id)) })
         }
         if (plan.fetch.isNotEmpty()) {
             val pool = Executors.newFixedThreadPool(concurrency)
@@ -630,11 +673,10 @@ class SyncEngine(
                     // Marked as the listing's, whose end deletes what it didn't see.
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                         .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
-                    write { store.saveFetched(account, parsed) }
-                    arrived(account, parsed.filter { it.node.providerId !in old })
+                    store.saveFetchedShortly(account, parsed, { here -> arrived(account, here.filter { it.node.providerId !in old }) }, ::write)
                     // Listed in history and gone by now: deleted since, all but always ([NotYet]).
                     val gone = results.filterValues { it is Fetch.Gone }.keys
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone.map { Ids.message(account, it) }, forget) }
+                    store.deleteShortly(gone.map { Ids.message(account, it) }, forget, ::write)
                     notThere += gone
                 }
             } finally {

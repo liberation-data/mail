@@ -22,6 +22,18 @@ describe('what a message in the Outbox is doing', () => {
     expect(outboxStatus(failed(true), 0)).toBe('May have been sent. Why.')
   })
 
+  it('says a send that takes long is still going, and how long so far (#664)', () => {
+    const sending = (since: number | undefined, files = false): Queued => ({
+      ...waiting(0),
+      message: { ...waiting(0).message, ...(files ? { attachments: ['f1'] } : {}) },
+      state: since === undefined ? { k: 'sending' } : { k: 'sending', since },
+    })
+    expect(outboxStatus(sending(1_000), 10_999)).toBe('Sending…')
+    expect(outboxStatus(sending(1_000), 11_000)).toBe('Still sending, 10 s so far.')
+    expect(outboxStatus(sending(1_000, true), 61_000)).toBe('Still sending, 60 s so far. A message with files can take a few minutes.')
+    expect(outboxStatus(sending(undefined), 600_000)).toBe('Sending…')
+  })
+
   it('never says more than the wait, though the clock it is given is old', () => {
     expect(outboxStatus(waiting(300_000), 0)).toBe('Sending in 10 s')
   })

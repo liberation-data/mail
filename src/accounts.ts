@@ -118,6 +118,9 @@ const set = (next: AccountsJson) => {
   if (opens) keyringListeners.forEach(l => l())
 }
 
+/** The accounts as last known: null until the service has answered. */
+export const knownAccounts = (): AccountsJson | null => known
+
 /** Whether Mail can read the sign-ins now. */
 export const keyringOpen = (a: Pick<AccountsJson, 'keyring'> | null): boolean => (a?.keyring ?? 'open') === 'open'
 

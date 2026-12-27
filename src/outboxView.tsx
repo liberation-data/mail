@@ -137,6 +137,9 @@ export function OutboxToasts() {
 export const heldWords = (keyring: 'locked' | 'missing'): string =>
   keyring === 'locked' ? 'Your keyring is locked. It goes once you unlock it.' : 'Your keyring isn’t answering. It goes once it does.'
 
+/** From how many seconds into a send its row says it is still sending, and for how long. */
+export const STILL_SENDING_S = 10
+
 /** What a message in the Outbox is doing, in words. */
 export function outboxStatus(item: Queued, now: number): string {
   switch (item.state.k) {
@@ -145,8 +148,12 @@ export function outboxStatus(item: Queued, now: number): string {
       const s = Math.min(UNDO_SECONDS, Math.max(0, Math.ceil((item.state.until - now) / 1000)))
       return s > 0 ? `Sending in ${s} s` : 'Sending…'
     }
-    case 'sending':
-      return 'Sending…'
+    case 'sending': {
+      // A send that takes long says so, so a message isn't taken to be stuck (#664).
+      const s = item.state.since === undefined ? 0 : Math.max(0, Math.floor((now - item.state.since) / 1000))
+      if (s < STILL_SENDING_S) return 'Sending…'
+      return `Still sending, ${s} s so far.${item.message.attachments?.length ? ' A message with files can take a few minutes.' : ''}`
+    }
     case 'held':
       return item.state.keyring === 'locked' ? 'Waiting for your keyring to be unlocked' : 'Waiting for your keyring'
     case 'failed':
@@ -179,12 +186,13 @@ const editLabel = (item: Queued) => (editable(item) ? 'Edit' : 'Remove')
 export function OutboxList() {
   const items = useOutbox()
   const [now, setNow] = useState(() => Date.now())
-  const counting = items.some(i => i.state.k === 'waiting')
+  // Undo's countdown, quarter seconds; a send's time so far, seconds.
+  const counting = items.some(i => i.state.k === 'waiting') ? 250 : items.some(i => i.state.k === 'sending') ? 1000 : 0
   useEffect(() => {
     if (!counting) return
     // From now, not from when the last countdown stopped: a new one doesn't start at "Sending in 300 s".
     setNow(Date.now())
-    const tick = window.setInterval(() => setNow(Date.now()), 250)
+    const tick = window.setInterval(() => setNow(Date.now()), counting)
     return () => window.clearInterval(tick)
   }, [counting])
 
