@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.io.path.ExperimentalPathApi
 import kotlin.io.path.deleteRecursively
@@ -58,5 +59,39 @@ class SearchBesideIndexingTest {
             indexing.join()
         }
         assertEquals(3, index.search("kitchen", 10).size, "found once it is indexed")
+    }
+
+    /** Searches going on all the while: each reads without failing, and gives only what matches, though rows come and go under it. */
+    @Test
+    fun `an account's mail indexed and removed over and over while it is searched - nothing of it is found once it is removed`() {
+        val gone = "gmail:b@example.com"
+        fun theirs(n: Int, words: String) = BodyNode("$gone:$words$n", "$gone:t$n", gone, 1000L * n, words, "ada@example.org", "the $words plans ".repeat(200), plain = true, fetchedAt = 1)
+        index.index(listOf(body(1)))
+        index.indexFiles(listOf(FileDoc("f1", body(1).id, body(1).threadId, "kitchen.pdf", null, null)))
+        fun found(): Set<String> {
+            val ranking = index.ranking("kitchen", 10_000)
+            return generateSequence { ranking.next(1) }.flatten().map { it.messageId }.toSet() +
+                index.search("kitchen", 100).map { it.messageId } + index.searchFiles("kitchen", 100, since = 0).map { it.messageId }
+        }
+        val stop = AtomicBoolean()
+        val searching = List(2) {
+            CompletableFuture.supplyAsync {
+                generateSequence { if (stop.get()) null else found() }.fold(emptySet<String>()) { all, some -> all + some }
+            }
+        }
+        try {
+            repeat(60) {
+                index.index((1..20).map { theirs(it, "kitchen") })
+                index.indexFiles((1..20).map { FileDoc("$gone:f$it", theirs(it, "kitchen").id, "$gone:t$it", "kitchen $it.pdf", null, null) })
+                index.removeAccount(gone)
+                assertEquals(setOf(body(1).id), found())
+                index.index((1..20).map { theirs(it, "garden") })
+                index.removeAccount(gone)
+            }
+        } finally {
+            stop.set(true)
+        }
+        val all = searching.flatMap { it.get(30, TimeUnit.SECONDS) }.toSet()
+        assertEquals(emptySet(), all.filter { "garden" in it }.toSet(), "another message, given for one that matched")
     }
 }

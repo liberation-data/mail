@@ -102,7 +102,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
 
     /**
      * What searches read by, one at a time: they never wait for mail being indexed, on [conn], which can take seconds on
-     * a busy disk (#665). They find what was indexed when they began.
+     * a busy disk (#665). Each read finds what was indexed when it began.
      */
     private val reading: Connection = DriverManager.getConnection("jdbc:sqlite:$file")
 
