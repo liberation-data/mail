@@ -75,11 +75,12 @@ function assetPath(root, pathname, exists = fs.existsSync) {
 /**
  * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, adding an
  * IMAP account (its address and app password, typed in the page, or one of GNOME's by its id), naming or signing out of an account (its drafts copied
- * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, having a conversation's summary written (#12), moving a message to a new conversation and back (#656), Get new mail (the sync run now), and Check again in Settings › On-device AI (which may start Fornax4j). Any other write is refused here. (A Google sign-in starts in
+ * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, having a conversation's summary written (#12), moving a message to a new conversation and back (#656), Get new mail (the sync run now), and Start Fornax4j or Check again in Settings › On-device AI (either may start Fornax4j). Any other write is refused here. (A Google sign-in starts in
  * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
   if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
+  if ((method === 'POST' || method === 'DELETE') && /^\/api\/models\/download\/[a-z]+$/.test(pathname)) return true;
   if (method === 'PUT' && (pathname === '/api/preferences' || pathname === '/api/contacts/computer')) return true;
   if (method === 'DELETE' && pathname === '/api/models/install') return true;
   return (method === 'PUT' || method === 'DELETE') && /^\/api\/(accounts|drafts)\/[^/]+$/.test(pathname);
@@ -90,9 +91,11 @@ function pageWrite(method, pathname) {
  * the service itself gives it at most (SendTime), so it is the service that says how it went. Five minutes is also the
  * longest Node's fetch waits for an answer.
  */
-function patience(pathname, body) {
+function patience(method, pathname, body) {
   const long = 5 * 60000;
   if (pathname === '/api/outgoing') return long;
+  // Signing out deletes all of an account's mail, a little at a time (#678).
+  if (method === 'DELETE' && pathname.startsWith('/api/accounts/')) return long;
   // A tile's picture may wait for the files of those before it to be downloaded (#658).
   if (/^\/api\/attachments\/[^/]+\/thumb$/.test(pathname)) return long;
   if (pathname !== '/api/send') return 60000;
@@ -138,7 +141,7 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
           ...(read ? {} : { body }),
           ...(streamed && body ? { duplex: 'half' } : {}),
           // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
-          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(url.pathname, body)) }),
+          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(request.method, url.pathname, body)) }),
         });
         got = true;
         const headers = new Headers();

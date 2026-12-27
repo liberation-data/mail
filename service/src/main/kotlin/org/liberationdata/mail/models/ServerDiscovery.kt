@@ -4,8 +4,13 @@ import org.fornax4j.api.ServerDiscovery.RunningServer
 import org.fornax4j.api.ServerDiscovery as Fornax4jDiscovery
 import org.fornax4j.api.SharedServer
 import org.fornax4j.api.SharedServerException
+import org.fornax4j.api.internal.AccountHome
+import org.fornax4j.api.internal.InstallRecord
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.time.Duration
 import java.time.Instant
 
@@ -28,13 +33,14 @@ import java.time.Instant
  *     trip) and takes the answer only when it is the same server: same url, pid and token. So a server that died, its pid
  *     gone to another process and its port to another program between two requests, is never sent it.
  *   - Its version: any of Fornax4j's 0.4 line ([VERSIONS]); one newer is "Mail needs an update", one older isn't used.
- *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Check again, which
- *     needs the app's secret), never in a service run by Mail's own tests (mail.test), only
+ *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Start Fornax4j and
+ *     Check again, which need the app's secret; [Start.IF_CHANGED]: the later looks, once what is installed has changed
+ *     after a start that failed), never in a service run by Mail's own tests (mail.test), only
  *     when none runs, and only with the launcher Fornax4j's installer recorded (install.json) or put in place (its
  *     current/bin/fornax, or ~/.local/bin/fornax): Mail names no launcher of its own (no serverCommand), and fornax-api
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
  *     The server it starts is detached: it keeps running after Mail quits, for every app, until Fornax4j Studio's Stop
- *     server (or kill) ends it. A server stopped while Mail runs is not started again until one of those two.
+ *     server (or kill) ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
  *   - In a service run by Mail's own tests (mail.test) none is looked for unless FORNAX_DATA_DIR names a data directory:
  *     never the account's real one, which fornax-api finds from the OS whatever HOME the test gives.
  *
@@ -59,14 +65,31 @@ class FornaxServer(
 sealed interface Found {
     /** A server running, [startedByMail] when Mail started it (its launcher run by Mail, this run of the service). */
     data class Running(val server: FornaxServer, val startedByMail: Boolean = false) : Found
-    /** No server: none running, none that proved itself, or none Mail could start ([why], for the log: never the key). */
-    data class NotRunning(val why: String) : Found
+    /**
+     * No server: none running, none that proved itself, or none Mail could start ([why], for the log: never the key).
+     * [stuck] is what someone could do about it, where that is known; [version], of a server running that is too old.
+     */
+    data class NotRunning(val why: String, val stuck: Stuck? = null, val version: String? = null) : Found
     /** A server of a newer Fornax4j line than this Mail uses ([version]). */
     data class NeedsUpdate(val version: String) : Found
 }
 
-/** Whether a look may start a server when none runs. */
-enum class Start { ALLOWED, NEVER }
+/** Why Mail has no server though it tried to start one, as far as someone can do something about it ([json], for the app). */
+enum class Stuck(val json: String) {
+    NOT_INSTALLED("not-installed"),
+    /** The launcher installed is from before one could start a shared server, or the server running is older than Mail uses. */
+    TOO_OLD("too-old"),
+    /** Installed, and it didn't start, or hasn't yet. */
+    NOT_STARTED("not-started"),
+    /** fornax-api can't start one on this platform (Windows, so far). */
+    NOT_HERE("not-here"),
+}
+
+/**
+ * Whether a look may start a server when none runs. [IF_CHANGED]: only when Mail's last try failed and what is
+ * installed has changed since, so one installed or updated while Mail is open is used without anyone asking.
+ */
+enum class Start { ALLOWED, IF_CHANGED, NEVER }
 
 class ServerDiscovery(
     /** The data directory whose server to join: null for FORNAX_DATA_DIR's, else the shared server's (tests name one). */
@@ -89,17 +112,28 @@ class ServerDiscovery(
     /** The pid of the server Mail started, while it is the one found: Settings says Mail started it. */
     @Volatile private var startedPid: Long? = null
 
+    /** A start that failed: what it came to, and what was installed just before it ([installed]). */
+    private class Failed(val found: Found.NotRunning, val before: Map<Path, String?>)
+
+    /** Mail's last start, when it failed: what a look gives while none runs. Null once one runs, one Mail can't use too, so one stopped later is only that. */
+    @Volatile private var failed: Failed? = null
+
     /**
-     * The server running, found and proved by fornax-api; with [start] ALLOWED and none running, started by the launcher
-     * Fornax4j's install names, then found the same way. Never writes or deletes anything of Fornax4j's.
+     * The server running, found and proved by fornax-api; with [start] ALLOWED (or IF_CHANGED, and it has) and none
+     * running, started by the launcher Fornax4j's install names, then found the same way. Never writes or deletes
+     * anything of Fornax4j's.
      */
     fun find(start: Start = Start.NEVER): Found {
         if (ownTestsOnly) return Found.NotRunning(TESTS)
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
-        val allowed = start == Start.ALLOWED && mayStart
+        val allowed = mayStart && (start == Start.ALLOWED || (start == Start.IF_CHANGED && failed?.let { installed() != it.before } == true))
         val overridden = allowed && !env(SharedServer.SERVER_COMMAND_ENV).isNullOrBlank()
         val found = join(mayStart = allowed && !overridden)
-        if (found !is Found.Running) return if (overridden && found == Found.NotRunning(NOT_RUNNING)) Found.NotRunning(OVERRIDDEN) else found
+        if (found is Found.NotRunning && found == Found.NotRunning(NOT_RUNNING)) return if (overridden) Found.NotRunning(OVERRIDDEN) else failed?.found ?: found
+        // One running that Mail can't use (its version said) is one running too.
+        if (found is Found.NeedsUpdate || (found is Found.NotRunning && found.version != null)) failed = null
+        if (found !is Found.Running) return found
+        failed = null
         // Running.startedByMail from join: started by this very call.
         if (found.startedByMail) {
             startedPid = found.server.pid
@@ -123,22 +157,64 @@ class ServerDiscovery(
         try {
             Found.Running(server(SharedServer.connect(options(false))))
         } catch (_: SharedServerException.NotRunning) {
-            if (!mayStart) Found.NotRunning(NOT_RUNNING)
-            else Found.Running(server(SharedServer.connect(options(true))), startedByMail = true)
+            if (mayStart) start() else Found.NotRunning(NOT_RUNNING)
         }
     } catch (e: SharedServerException.IncompatibleServer) {
         if (newer(e.found())) Found.NeedsUpdate(e.found())
-        else Found.NotRunning("Fornax4j ${e.found()} is running, older than Mail uses ($VERSIONS): update Fornax4j")
-    } catch (e: SharedServerException.NotInstalled) {
-        Found.NotRunning("Mail can't start Fornax4j: ${firstLine(e.message)}")
+        else Found.NotRunning("Fornax4j ${e.found()} is running, older than Mail uses ($VERSIONS): update Fornax4j", Stuck.TOO_OLD, e.found())
     } catch (e: IllegalStateException) {
         // Any other failure to join or start (SharedServerException), a shared-server config that isn't taken, or an
         // account whose home the OS can't give: fornax-api says which, and its first line goes to the log.
         Found.NotRunning(firstLine(e.message))
-    } catch (e: UnsupportedOperationException) {
-        // Windows: a running server is joined, but fornax-api can't start one there yet.
-        Found.NotRunning(firstLine(e.message))
     }
+
+    /**
+     * Starts one, none running, keeping why when it fails ([failed]). What was installed is noted before, so an install
+     * put in place meanwhile is a change.
+     */
+    private fun start(): Found {
+        val before = installed()
+        // One that fails in none of the ways below isn't tried again until someone asks.
+        failed = null
+        fun failure(why: String, stuck: Stuck) = Found.NotRunning(why, stuck).also { failed = Failed(it, before) }
+        return try {
+            Found.Running(server(SharedServer.connect(options(true))), startedByMail = true)
+        } catch (e: SharedServerException.NotInstalled) {
+            // A launcher that is there was refused (others could change it, say): installed, and not to be started.
+            val there = before.any { (path, stamp) -> path.fileName?.toString() == "fornax" && stamp != null }
+            failure("Mail can't start Fornax4j: ${firstLine(e.message)}", if (there) Stuck.NOT_STARTED else Stuck.NOT_INSTALLED)
+        } catch (e: SharedServerException.ServerStartFailed) {
+            // 2, a usage mistake: a launcher from before `server --detach`, as connect makes none.
+            failure(firstLine(e.message), if (e.exitCode() == USAGE) Stuck.TOO_OLD else Stuck.NOT_STARTED)
+        } catch (e: SharedServerException.StartTimedOut) {
+            // It may be starting still: found by a later look then.
+            failure(firstLine(e.message), Stuck.NOT_STARTED)
+        } catch (e: UnsupportedOperationException) {
+            // Windows: a running server is joined, but fornax-api can't start one there yet.
+            failure(firstLine(e.message), Stuck.NOT_HERE)
+        }
+    }
+
+    /**
+     * What is installed: at each place fornax-api looks for the install record and the launcher, and at the launcher the
+     * record names, the file it leads to, which one it is, when it was written and its size (null for nothing). An install
+     * or update, by a new file, another launcher recorded or a link turned, changes one of them. The places are
+     * fornax-api's own (its internal package, public but free to change: checked against the version pinned).
+     */
+    private fun installed(): Map<Path, String?> = runCatching {
+        val home = AccountHome.home()
+        val os = System.getProperty("os.name")
+        val records = InstallRecord.recordHomes(env, os, home).map { it.resolve(InstallRecord.FILE) }
+        val named = records.firstOrNull { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
+            ?.let { runCatching { InstallRecord.read(it).orElse(null)?.launcher() }.getOrNull() }
+        val bin = InstallRecord.absolute(env("FORNAX_BIN_DIR")) ?: Path.of(home, ".local", "bin")
+        (records + listOfNotNull(named) + InstallRecord.homes(env, os, home).map { it.resolve("current/bin/fornax") } + listOf(bin.resolve("fornax"))).associateWith { p ->
+            runCatching {
+                val a = Files.readAttributes(p, BasicFileAttributes::class.java)
+                "${p.toRealPath()} ${a.fileKey()} ${a.lastModifiedTime()} ${a.size()}"
+            }.getOrNull()
+        }
+    }.getOrDefault(emptyMap())
 
     private fun server(s: RunningServer) = FornaxServer(s.url(), s.port(), s.pid(), s.version(), FornaxKey(s.token().reveal()), s.pidStarted())
 
@@ -159,6 +235,10 @@ class ServerDiscovery(
     companion object {
         /** The Fornax4j servers Mail uses: the 0.4 line (its OpenAI-shaped routes, /v1/models' titles and states). */
         const val VERSIONS = "0.4"
+        /** The first Fornax4j whose launcher can start a shared server (`fornax server --detach`). */
+        const val STARTS_FROM = "0.4.8"
+        /** The launcher's exit code for arguments it doesn't know. */
+        private const val USAGE = 2
         const val NOT_RUNNING = "none running"
         const val TESTS = "none looked for in Mail's own tests, as no FORNAX_DATA_DIR is set"
         const val OVERRIDDEN = "none running, and FORNAX_SERVER_COMMAND is set: Mail starts only the launcher Fornax4j's install names"

@@ -145,12 +145,13 @@ let me: string | null = null
 /** Every signed-in account's address and its aliases, as the service last said: mail from any of them is from ME. */
 let mine: ReadonlySet<string> = new Set()
 
-/** "48 KB", "1.2 MB". */
+/** "48 KB", "1.2 MB", "2.3 GB". */
 export function size(bytes: number | null | undefined): string {
   if (bytes == null) return ''
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
 }
 
 export { isDomainIcon, pictureFrom, senderPictureUrl } from './pictureUrls'

@@ -165,6 +165,51 @@ class MailStore(
     }
 
     /**
+     * Before [removeAccount], which is one write: the account's messages, [batch] or so at a time, each time in a write of
+     * its own, so that others' go between (#678); a conversation is never parted, so a longer one goes in one write.
+     * [named] is told of the kept files of each, in the write that forgets them; [gone] of the messages and those files once it is written, with the lock let go.
+     *
+     * Each conversation goes with what is kept of it alone. The account's sums (how many threads a place lists, how much
+     * mail an address has) aren't counted down, which took about as long again as all the rest: they go with the account, and
+     * the next start puts them right should it stop partway ([keepListings], [keepPeople], [keepReads]).
+     *
+     * How far its sync has got goes first. Stopped partway, the account is still there: signed in to again, everything is
+     * listed again, where it would else take the messages gone from here for ones it has.
+     */
+    fun removeMessages(id: String, batch: Int = 50, named: (paths: List<String>) -> Unit, gone: (ids: List<String>, paths: List<String>) -> Unit) {
+        transaction {
+            account(id)?.let {
+                gom.save(it.copy(phase = null, listPageToken = null, listed = null, startHistoryId = null, historyId = null, relabel = null, notYet = null, firstSyncStartedAt = null, firstSyncFinishedAt = null, lastSyncAt = null), nullPolicy = NullPolicy.CLEAR)
+            }
+            // A reply written here goes later than what it answers: it keeps what it says of it, should the account stay ([noteDeparted]).
+            noteDeparted(draftsAndGone().filter { it.account == id }.mapNotNull { it.inReplyTo }.filter { Ids.accountOf(it) == id })
+            // Not the folders themselves: by its UIDVALIDITY a sync knows whether what is still here is the server's.
+            for (f in folders(id)) saveFolder(f.copy(lastUid = null, messages = null, complete = null, lastSyncAt = null, delta = null, relisting = null))
+        }
+        val threads = pairs("MATCH (m:Message) WHERE m.account = \$a RETURN {a: m.threadId, b: m.id}", mapOf("a" to id)).groupBy({ it.first }, { it.second })
+        val some = LinkedHashMap<String, List<String>>()
+        fun go() {
+            if (some.isEmpty()) return
+            val ids = some.values.flatten()
+            val paths = alone {
+                transaction {
+                    delete(ids).also {
+                        for (own in listOf("Thread {id: id}", "Listing {thread: id}", "ThreadPeople {id: id}", "ThreadReads {id: id}")) exec("UNWIND \$ids AS id MATCH (n:$own) DETACH DELETE n", mapOf("ids" to some.keys.toList()))
+                        named(it)
+                    }
+                }
+            }
+            gone(ids, paths)
+            some.clear()
+        }
+        for ((thread, messages) in threads) {
+            if (some.values.sumOf { it.size } + messages.size > batch) go()
+            some[thread] = messages
+        }
+        go()
+    }
+
+    /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
      * account itself, and Message-IDs no other account's message holds or points at ([dropUnheldMessageIds]). People stay, as other accounts share them. The files its drafts and sends
      * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
@@ -1962,25 +2007,7 @@ class MailStore(
             val list = ids.toList()
             val threads = threadsOfMessages(ids)
             noteDeparted(list)
-            val linked = messageIdsOf(list)
-            val paths = list.chunked(500).flatMap { batch ->
-                pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN b.htmlFile")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                ) + pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                ) + pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                )
-            }
-            for (batch in list.chunked(500)) {
-                exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-                exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) DETACH DELETE b", mapOf("ids" to batch))
-                exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
-            }
-            dropUnheldMessageIds(linked)
+            val paths = delete(list)
             // A split whose message is gone goes too: the rest of its part goes back where threading puts it. Not an IMAP
             // account's yet: moved by another app, its message comes back under another id ([settleSplits]).
             val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }.filter { Ids.providerOf(it) != "imap" }
@@ -1988,6 +2015,33 @@ class MailStore(
             refreshThreads(threads - regrouped)
             paths
         }
+    }
+
+    /**
+     * Messages [list] with their bodies, files' records, relationships and Message-IDs nothing else holds, for
+     * [deleteMessages] and [removeMessages]: the paths of their kept files. Their threads are left. Call in a transaction.
+     */
+    private fun delete(list: List<String>): List<String> {
+        val linked = messageIdsOf(list)
+        val paths = list.chunked(500).flatMap { batch ->
+            pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN b.htmlFile")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            ) + pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            ) + pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            )
+        }
+        for (batch in list.chunked(500)) {
+            exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
+            exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) DETACH DELETE b", mapOf("ids" to batch))
+            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
+        }
+        dropUnheldMessageIds(linked)
+        return paths
     }
 
     // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but up to drivine4j
@@ -2384,9 +2438,11 @@ class MailStore(
 
     /**
      * Makes [account]'s sums the sum of its threads' reads as they are stored, drops its spans that hold none, and notes
-     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted. In a transaction.
+     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted; nothing once it is signed
+     * out of. In a transaction.
      */
-    private fun resum(account: String, waiting: Set<Long>) = transaction {
+    private fun resum(account: String, waiting: Set<Long>): Unit = transaction {
+        if (account(account) == null) return@transaction
         val reads = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to account))
         val threads = reads.count { it["h"] == true }.toLong()
         val unlinked = reads.count { it["u"] == true }.toLong()

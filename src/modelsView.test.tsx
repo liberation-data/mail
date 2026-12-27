@@ -57,25 +57,79 @@ describe('Settings › On-device AI', () => {
     expect(render(notRunning, { jobs: ['draft'] }).text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works')
   })
 
+  it('downloads a model Mail uses that isn’t here, and says how far it is or why it failed (#687)', () => {
+    const at = (more: Partial<RoleStatus>, model = 'qwen3-4b') =>
+      render({ ...running, roles: running.roles.map(r => (r.role === 'summary' ? { ...r, model, available: false, loaded: false, bytes: 2_497_281_120, download: null, problem: null, ...more } : r)) })
+    const missing = at({})
+    expect(missing.text).toContain('Mail needs Qwen3 4B Instruct 2507, 2.3 GB to download. It is kept on this computer, for your other apps too.')
+    expect(missing.html).toContain('Download</button>')
+    expect(missing.text).not.toMatch(/terminal|fornax pull|Studio/)
+    expect(at({ bytes: null }).text).toContain('Mail needs Qwen3 4B Instruct 2507. It is kept')
+    const begun = at({ download: { done: null, total: null } })
+    expect(begun.text).toContain('Downloading Qwen3 4B Instruct 2507…')
+    expect(begun.text).toContain('Summaries Qwen3 4B Instruct 2507 Downloading')
+    expect(begun.html).not.toContain('<progress')
+    expect(begun.html).not.toMatch(/models-state bad/)
+    const half = at({ download: { done: 1_063_256_064, total: 2_497_281_120 } })
+    expect(half.text).toContain('Downloading Qwen3 4B Instruct 2507: 1014.0 MB of 2.3 GB')
+    expect(half.html).toMatch(/<progress[^>]*aria-label="Downloading Qwen3 4B Instruct 2507"[^>]*value="1063256064"/)
+    expect(half.html).toContain('Cancel</button>')
+    for (const [problem, words] of [['network', 'Check your internet connection.'], ['no-space', 'it needs 2.3 GB. Make room'], ['not-genuine', 'isn’t the file that was published'], ['failed', 'Qwen3 4B Instruct 2507 couldn’t be downloaded.']] as const) {
+      const failed = at({ problem })
+      expect(failed.text).toContain(words)
+      expect(failed.html).toContain('Try again</button>')
+    }
+    // A Fornax4j that downloads for nobody, and a service from before: by hand, as before.
+    for (const by of [at({ problem: 'off' }), at({ problem: undefined })]) {
+      expect(by.text).toContain('fornax pull qwen3-4b')
+      expect(by.html).not.toContain('Download</button>')
+    }
+  })
+
   it('says when Mail started Fornax4j, and that it keeps running after Mail quits', () => {
     expect(render({ ...running, startedByMail: true }).text).toContain(
       'your mail is never sent anywhere to be read. Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.',
     )
   })
 
-  it('says how to start Fornax4j when it isn’t running, with a way to look again', () => {
+  it('starts Fornax4j when it isn’t running', () => {
     const { text, html } = render(notRunning)
     expect(text).toContain('Fornax4j isn’t running')
-    expect(text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio')
-    expect(text).toContain('Settings › Other apps › Let other apps use these models (it applies when Studio next starts)')
-    expect(text).toContain('fornax server')
-    expect(text).toContain('If Fornax4j is installed, Mail starts it when Mail opens and when you choose Check again.')
-    expect(html).toContain('Check again')
+    expect(text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries.')
+    // Mail starts it, whatever Studio's settings say, and nobody is sent to a terminal.
+    expect(html).toContain('Start Fornax4j</button>')
+    expect(text).not.toMatch(/Studio|terminal|fornax server|Check again/)
     // The models are still named, with no state.
     expect(text).toContain('Summaries Qwen3 4B Instruct 2507')
     expect(text).not.toContain('Ready')
     expect(text).not.toContain('Not downloaded')
     expect(text).not.toContain('fornax pull')
+  })
+
+  it('says which it is when Mail can’t start Fornax4j, and what to do (#31)', () => {
+    const at = (stuck: ModelsStatus['stuck'], more: Partial<ModelsStatus> = {}) => render({ ...notRunning, stuck, ...more })
+    const missing = at('not-installed')
+    expect(missing.text).toContain('Fornax4j isn’t installed')
+    expect(missing.text).toContain('Mail starts it by itself once it is installed.')
+    expect(missing.html).toContain('href="https://fornax4j.org/" target="_blank"')
+    expect(missing.html).toContain('Check again</button>')
+    expect(missing.html).not.toContain('Start Fornax4j</button>')
+    const old = at('too-old', { needs: '0.4.8' })
+    expect(old.text).toContain('The Fornax4j on this computer is too old for Mail to start')
+    expect(old.text).toContain('Mail needs 0.4.8 or newer. Update Fornax4j the way you installed it.')
+    expect(old.html).toContain('Check again</button>')
+    // One running: both versions.
+    const runs = at('too-old', { needs: '0.4', version: '0.3.16' })
+    expect(runs.text).toContain('Fornax4j 0.3.16 is too old for Mail')
+    expect(runs.text).toContain('Mail needs 0.4 or newer.')
+    expect(runs.text).toContain('then restart it')
+    const waiting = at('not-started')
+    expect(waiting.text).toContain('Fornax4j hasn’t started')
+    expect(waiting.html).toContain('Start Fornax4j</button>')
+    const windows = at('not-here')
+    expect(windows.text).toContain('Mail can’t start it on Windows yet.')
+    expect(windows.text).toContain('fornax server')
+    expect(windows.html).toContain('Check again</button>')
   })
 
   it('says summaries are off while they are, whether or not Fornax4j is running (#663)', () => {
@@ -98,7 +152,8 @@ describe('Settings › On-device AI', () => {
 
   it('shows a check under way', () => {
     const { html } = render(notRunning, { checking: true })
-    expect(html).toContain('Checking…')
+    expect(html).toContain('Starting…')
+    expect(render({ ...notRunning, stuck: 'not-installed' }, { checking: true }).html).toContain('Checking…')
     expect(html).toMatch(/<button[^>]*disabled/)
   })
 
