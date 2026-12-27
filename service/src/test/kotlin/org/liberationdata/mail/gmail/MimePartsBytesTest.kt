@@ -114,6 +114,14 @@ class MimePartsBytesTest {
     }
 
     @Test
+    fun `a part gone from the server while its encoding is asked throws, not read as unknown (#686)`() {
+        val part = object : MimeBodyPart(InternetHeaders().apply { setHeader("Content-Type", "application/octet-stream") }, data) {
+            override fun getEncoding(): String = throw jakarta.mail.MessageRemovedException("expunged")
+        }
+        assertFailsWith<jakarta.mail.MessageRemovedException> { MimeParts.bytes(part) }
+    }
+
+    @Test
     fun `a message of one part in an unknown encoding comes as it is (#686)`() {
         val mime = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-made-up\r\n\r\nThe words, as they came."
         val message = MimeMessage(Session.getInstance(Properties()), mime.byteInputStream())
