@@ -109,8 +109,9 @@ function patience(method, pathname, body) {
  * null while there is none: the page gets 503, as from a service that is starting); everything else is a file of root.
  * Reads are GET and HEAD. The writes are those [pageWrite] allows, which go on with this run's [secret] in
  * X-Mail-Secret: the service changes nothing without it, and only this handler has it, so only Mail's own page can.
+ * answered(method, path, ms, got) is told how long the service took to begin its answer, or to fail (got false; slow-window.cjs).
  */
-function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false }) {
+function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false, answered = () => {} }) {
   const csp = contentSecurityPolicy({ dev });
   return async request => {
     const url = new URL(request.url);
@@ -122,6 +123,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
       if (!read && !write) return json(405, { error: 'Mail makes no such change' });
       const base = service();
       if (!base) return json(503, { error: 'The Mail service is starting' });
+      const from = performance.now();
+      let got = false;
       try {
         // A file to attach goes on as it comes, never held whole here.
         const streamed = url.pathname === '/api/outgoing';
@@ -138,6 +141,7 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
           // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
           ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(request.method, url.pathname, body)) }),
         });
+        got = true;
         const headers = new Headers();
         // A file's too: its name, and how it may be shown.
         for (const name of ['content-type', 'cache-control', 'content-disposition', 'content-security-policy', 'x-content-type-options']) {
@@ -149,6 +153,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
         // A send may have reached the service, and Gmail, before its answer was lost (or the time ran out).
         if (send) return json(502, { error: `The Mail service did not answer (${error.name}). Look in Sent; Send again won't send it twice.`, uncertain: true });
         return json(502, { error: `The Mail service did not answer (${error.name})` });
+      } finally {
+        answered(request.method, url.pathname, performance.now() - from, got);
       }
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('GET only', { status: 405 });

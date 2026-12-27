@@ -38,6 +38,17 @@ describe('assetPath', () => {
 })
 
 describe('appHandler', () => {
+  it('tells how long the service took to answer, or to fail, and nothing of the page’s own files (#665)', async () => {
+    const answered = vi.fn()
+    let fetcher = async () => new Response('[]')
+    const handler = appHandler({ root: ui(), service: () => 'http://127.0.0.1:1', fetcher: (...a) => fetcher(...a), answered })
+    await handler(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    await handler(new Request(`${ORIGIN}/index.html`))
+    fetcher = async () => { throw new TypeError('fetch failed') }
+    expect((await handler(new Request(`${ORIGIN}/api/threads/change`, { method: 'POST', body: '{}' }))).status).toBe(502)
+    expect(answered.mock.calls).toEqual([['GET', '/api/threads', expect.any(Number), true], ['POST', '/api/threads/change', expect.any(Number), false]])
+  })
+
   const root = ui()
 
   it('serves the page with its type and a policy that keeps it to its own files', async () => {
