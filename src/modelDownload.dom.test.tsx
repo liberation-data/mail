@@ -89,6 +89,24 @@ describe('downloading a model', () => {
     expect(screen.getByRole('progressbar')).toBeTruthy()
   })
 
+  it('says it is stopping until that is answered, though a look meanwhile finds the download gone', async () => {
+    now = at(300)
+    render(<Page />)
+    await settle()
+    let answer!: (r: Response) => void
+    vi.mocked(fetcher).mockImplementationOnce(() => new Promise(r => { answer = r }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(screen.getByRole('button').textContent).toBe('Stopping…')
+    now = role()
+    await settle(1000)
+    expect(screen.queryByRole('progressbar')).toBeNull()
+    expect(screen.getByRole('button').textContent).toBe('Stopping…')
+    answer(Response.json(role()))
+    await settle()
+    expect(screen.getByRole('button').textContent).toBe('Download')
+  })
+
   it('keeps the focus as Download becomes Cancel and back, and says each to a screen reader once', async () => {
     render(<Page />)
     await settle()
