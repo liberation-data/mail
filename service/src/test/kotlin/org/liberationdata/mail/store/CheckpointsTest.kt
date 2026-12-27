@@ -110,6 +110,42 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `one grown very long starts again though something is being read, once that is done`() {
+        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = 0).use { c ->
+            // More than once only for a computer too busy to end the read in the time it is waited for.
+            val again = (1..10).any {
+                write(100)
+                val reading = CountDownLatch(1)
+                val written = CountDownLatch(1)
+                val reader = thread {
+                    DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                        r.autoCommit = false
+                        r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                        reading.countDown()
+                        // Still reading as the last of the log is copied, and a while after, or until the next write.
+                        while (!lock.isLocked && !written.await(1, TimeUnit.MILLISECONDS)) { }
+                        written.await(100, TimeUnit.MILLISECONDS)
+                    }
+                }
+                reading.await()
+                c.copy()
+                write(1)
+                written.countDown()
+                reader.join()
+                log().first < 20
+            }
+            assertTrue(again, "it goes on growing: ${log()}")
+        }
+    }
+
+    @Test
+    fun `a store that was deleted is not made again`() {
+        val gone = dir.resolve("gone.db")
+        Checkpoints(gone, lock).use { it.copy() }
+        assertTrue(Files.notExists(gone))
+    }
+
+    @Test
     fun `a log left by the last run is copied soon after the start, with nothing written`() {
         val db = dir.resolve("left.db")
         MailStore(dir.resolve("run.db"), checkpointMillis = NEVER).use { store ->
