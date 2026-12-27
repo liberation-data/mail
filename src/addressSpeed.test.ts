@@ -61,8 +61,9 @@ describe('address text is read in time that grows as its length, not its square 
         const from = performance.now()
         read(value)
         const took = performance.now() - from
-        // Far more than a linear read takes on a busy computer: a square one takes seconds.
-        if (took > 500) slow.push(`${fn} on ${text}: ${Math.round(took)} ms`)
+        // Far more than a linear read takes on a busy computer (the slowest, 20,000 people pasted, took 330 ms on one at a
+        // load of 50), so a slow CI runner passes; a square one takes 10 s or more on these texts.
+        if (took > 2000) slow.push(`${fn} on ${text}: ${Math.round(took)} ms`)
       }
     }
     expect(slow).toEqual([])
@@ -75,25 +76,28 @@ describe('address text is read in time that grows as its length, not its square 
  */
 describe('text is trimmed as the slower patterns trimmed it (#671)', () => {
   let seed = 671
-  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+  // Math.imul keeps the product exact: a plain `*` passes 2 ** 53 and the sequence repeats after some 10,000 draws.
+  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 2 ** 31
   const made = (pieces: readonly string[], n: number) =>
     Array.from({ length: n }, () => Array.from({ length: Math.floor(next() * 14) }, () => pieces[Math.floor(next() * pieces.length)]).join(''))
 
   it('a field as a message’s line shows it', () => {
-    for (const text of made([' ', ',', ';', '\n', '\u00a0', '\ufeff', '\u2028', 'a', '@', '.', '"'], 30_000)) {
+    for (const text of made([' ', ',', ';', '\n', '\t', '\u00a0', '\ufeff', '\u2028', '\u3000', '\u200b', '\u180e', '，', '；', 'a', '@', '.', '"'], 30_000)) {
       expect([text, fieldShown(text)]).toEqual([text, text.trim().replace(/[\s,;]+$/, '')])
     }
   })
 
   it('an address named in a name, without its full stops at the end', () => {
-    for (const text of made(['.', 'a', '@', '..', ' '], 20_000)) {
+    for (const text of made(['.', 'a', '@', '..', ' ', '．', '。', '\u200b', '\u0307'], 20_000)) {
       expect([text, withoutEnd(text, c => c === '.')]).toEqual([text, text.replace(/[.]+$/, '')])
     }
   })
 
   it('a word of a name, without what isn’t a letter or digit at either end', () => {
-    // Letters and signs outside the first plane (two UTF-16 units each), and halves of them alone.
-    const pieces = ['a', '1', '!', '.', '-', '/', 'é', '\u0301', '𝐀', '😀', '𝟏', '\ud835', '\udc00', '\ud83d', 'ž', '٣', '・']
+    // Letters and signs outside the first plane (two UTF-16 units each), and halves of them alone; letters and digits of
+    // other scripts and of every kind (Nl, No); marks, zero-width and bidi controls, fullwidth signs.
+    const pieces = ['a', '1', '!', '.', '-', '/', 'é', '\u0301', '𝐀', '😀', '𝟏', '\ud835', '\udc00', '\ud83d', '\udbff', '\udfff', 'ž', '٣', '・',
+      'а', 'ا', '中', 'ア', '한', 'Ⅻ', '²', '１', 'ｐ', '．', '\u200b', '\u200d', '\u200f', '\u202e', '\u2066', '\ufe0f', '\u0903', '']
     for (const word of made(pieces, 40_000)) {
       expect([word, wordOf(word)]).toEqual([word, word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')])
     }
