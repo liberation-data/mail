@@ -1337,28 +1337,26 @@ class ImapSyncTest {
         // At the fetch ahead's third ask, between its parts, a read someone waits for has the folder opened afresh
         // (as ImapContent does for a message the folder kept open doesn't know yet).
         val asked = java.util.concurrent.atomic.AtomicInteger()
-        val askedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        // The first ask to find the old folder closed: seen on the fetch's own thread, so however late the urgent one runs on.
+        val closedAt = java.util.concurrent.atomic.AtomicInteger(-1)
         var urgent: Thread? = null
         val bytes = ImapContent(connection, store, acct).download(message, file) {
-            if (asked.incrementAndGet() == 3) {
-                urgent = kotlin.concurrent.thread {
-                    connection.reopen("INBOX") { true }
-                    askedThen.set(asked.get())
-                }
+            val n = asked.incrementAndGet()
+            if (n == 3) {
+                urgent = kotlin.concurrent.thread { connection.reopen("INBOX") { true } }
                 val end = System.nanoTime() + 10_000_000_000
                 while (urgent!!.state != Thread.State.TIMED_WAITING) {
                     check(System.nanoTime() < end) { "the urgent close never waited" }
                     Thread.sleep(2)
                 }
-            }
+            } else if (n > 3 && closedAt.get() < 0 && !before.isOpen) closedAt.set(n)
             false
         }
         urgent!!.join(10_000)
         assertTrue(pdf.contentEquals(bytes), "the file comes whole")
-        // Closed at once, not once the file was read; the file then read again from its start.
-        // (Asked after the old store is closed, by when the read again may have begun: no tighter bound than that.)
-        assertTrue(askedThen.get() >= 3, "closed at ask ${askedThen.get()}")
-        assertTrue(asked.get() > askedThen.get() + pdf.size / org.liberationdata.mail.gmail.MimeParts.PIECE, "read again whole: asked ${asked.get()} times")
+        // Closed while the file was read, not once it was; the file then read again from its start (an ask between each part).
+        assertTrue(closedAt.get() > 3, "closed at ask ${closedAt.get()}")
+        assertTrue(asked.get() - closedAt.get() >= pdf.size / org.liberationdata.mail.gmail.MimeParts.PIECE, "read again whole: asked ${asked.get()} times")
         assertTrue(!before.isOpen)
         assertNotSame(before, connection.withFolder("INBOX") { it })
     }
