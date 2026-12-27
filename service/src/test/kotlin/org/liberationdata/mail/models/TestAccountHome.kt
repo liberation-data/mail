@@ -17,7 +17,8 @@ class TestAccountHome : AccountHome.Source {
         val HOME: Path by lazy {
             val tmp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath()
             check(System.getProperty("mail.test") == "true") { "TestAccountHome outside the tests" }
-            Files.createDirectories(tmp.resolve("fornax-account-home")).toRealPath()
+            // One per test JVM: CI runs forks side by side in one run folder, and a test installs a made-up Fornax4j here.
+            Files.createDirectories(tmp.resolve("fornax-account-home-${ProcessHandle.current().pid()}")).toRealPath()
         }
     }
 }

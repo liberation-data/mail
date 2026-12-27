@@ -347,4 +347,49 @@ class FornaxModelsTest {
         version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
     }
+
+    @Test
+    fun `only status with start runs the launcher Fornax4j's install names, and says Mail started the server until another is found`() {
+        // A made-up install in the tests' own account home (TestAccountHome): its launcher notes each run and writes the
+        // discovery file of the made-up server, as `fornax server --detach` would.
+        val install = TestAccountHome.HOME.resolve(".local/share/fornax")
+        val runs = dir.resolve("runs.txt")
+        val launcher = Files.createDirectories(install.resolve("fornax-cli-0.4.9/bin")).resolve("fornax")
+        val prepared = Files.writeString(dir.resolve("prepared.json"),
+            """{"format": 1, "url": "http://127.0.0.1:$port", "port": $port, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        Files.writeString(launcher, "#!/bin/sh\necho run >> '$runs'\numask 077; mkdir -p '${serverJson.parent}' && cp '$prepared' '$serverJson'\n")
+        Files.setPosixFilePermissions(launcher, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        Files.writeString(install.resolve("install.json"),
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.9", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            // A look, or a call that needs the server, never starts one.
+            assertEquals(ModelsStatus.NOT_RUNNING, m.status(check = true).state)
+            assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+            assertFalse(Files.exists(runs))
+            // Check again (start): run once, and Settings is told Mail started it, on later looks too.
+            val started = m.status(check = true, start = true)
+            assertEquals(ModelsStatus.RUNNING, started.state)
+            assertTrue(started.startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            assertTrue(m.status().startedByMail, "what was found last, without looking")
+            assertTrue(m.status(check = true).startedByMail)
+            // Found running, a start asked again runs nothing.
+            assertTrue(m.status(start = true).startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            // Another server in its place: not Mail's.
+            val other = ProcessBuilder("sleep", "30").start()
+            try {
+                writeServerJson(pid = other.pid())
+                assertFalse(m.status(check = true).startedByMail)
+            } finally {
+                other.destroyForcibly()
+            }
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
+    }
 }
