@@ -165,9 +165,9 @@ class MailStore(
     }
 
     /**
-     * Before [removeAccount], which is one write: the account's messages, whole conversations of [batch] or so at a time,
-     * each in a write of its own, so that others' go between (#678). [named] is told of the kept files of each, in the
-     * write that forgets them; [gone] of the messages and those files once it is written, with the lock let go.
+     * Before [removeAccount], which is one write: the account's messages, [batch] or so at a time, each time in a write of
+     * its own, so that others' go between (#678); a conversation is never parted, so a longer one goes in one write.
+     * [named] is told of the kept files of each, in the write that forgets them; [gone] of the messages and those files once it is written, with the lock let go.
      *
      * Each conversation goes with what is kept of it alone. The account's sums (how many threads a place lists, how much
      * mail an address has) aren't counted down, which took about as long again as all the rest: they go with the account, and

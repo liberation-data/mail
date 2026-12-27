@@ -1203,8 +1203,9 @@ class Accounts(
         val until = System.nanoTime() + within.toNanos()
         // Left locked, an account at work that has its sign-in still is checked all the same.
         val open = keyring.state == KeyringState.OPEN || (entries.isNotEmpty() && keyring.ask() == KeyringState.OPEN)
-        // One whose sign-in couldn't be read before and can be now: nothing else would start it.
-        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
+        // One whose sign-in couldn't be read before and can be now: nothing else would start it. Left to the next time while
+        // an account is signed out of, as that would be waited for too.
+        if (leaving.isEmpty() && entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
         val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow(open)?.let { e.email to (run to it) } } }.toMap()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
         return entries.mapNotNull { e ->

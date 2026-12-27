@@ -450,10 +450,15 @@ class AccountsTest {
 
     @Test
     fun `while an account is signed out of, Get new mail neither waits for that nor says it needs signing in (#678)`() {
+        val before = accounts()
+        before.migrate(dir.resolve("no-token.json"))
+        val ada = before.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        before.add(SignedIn("bob@example.org", token("bob@example.org")))
+        // One with no work, as its sign-in has gone: what would start it isn't waited for either.
+        before.add(SignedIn("cy@example.org", token("cy@example.org")))
+        secrets.delete("cy@example.org")
         val accounts = accounts()
-        accounts.migrate(dir.resolve("no-token.json"))
-        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
-        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        accounts.startAll()
         store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("m1", "t1", listOf("INBOX"), "", 1000L, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>")))))
         val asked = mutableListOf<Set<String>>()
         // Looked at as its work is stopped, and again as its messages go.
@@ -463,7 +468,7 @@ class AccountsTest {
         }
         assertTrue(accounts.remove(ada))
         store.arriving = null
-        assertTrue(asked.size >= 2 && asked.none { "ada@example.org" in it }, "$asked")
+        assertTrue(asked.size >= 2 && asked.all { it == setOf("cy@example.org") }, "$asked")
     }
 
     @Test
