@@ -14,16 +14,19 @@ type Timed = Pick<PerformanceEntry, 'name' | 'startTime' | 'duration'> & { proce
 /**
  * Each slow click or key once, though it comes as several events (pointerdown, then pointerup and click): from the
  * slowest of them on, how long the first waited for the page, the page worked on them, and what they changed took to be drawn.
+ * Only what came before that drawing: a button may be held down for long, and the browser tells of its pointerdown at the pointerup.
  */
 function slowOnes(entries: readonly Timed[]): Parameters<Tell>[] {
   const by = new Map<number, Timed[]>()
   for (const e of entries) if (e.interactionId && e.duration >= SLOW) by.set(e.interactionId, [...(by.get(e.interactionId) ?? []), e])
   return [...by.values()].map(events => {
     const slowest = events.reduce((a, b) => (b.duration > a.duration ? b : a))
-    const same = events.filter(e => e.startTime >= slowest.startTime)
-    const begun = Math.min(...same.map(e => e.processingStart))
-    const done = Math.max(...same.map(e => e.processingEnd))
-    return [slowest.name.startsWith('key') ? 'key' : 'click', Math.max(0, begun - slowest.startTime), done - begun, Math.max(0, slowest.startTime + slowest.duration - done)]
+    const drawn = slowest.startTime + slowest.duration
+    const same = events.filter(e => e === slowest || (e.startTime >= slowest.startTime && e.processingStart <= drawn))
+    const begun = Math.min(drawn, ...same.map(e => e.processingStart))
+    const done = Math.min(drawn, Math.max(...same.map(e => e.processingEnd)))
+    // 'input' is typing through an input method (ibus, an accent's dead key).
+    return [/^(key|input)/.test(slowest.name) ? 'key' : 'click', Math.max(0, begun - slowest.startTime), done - begun, drawn - done]
   })
 }
 

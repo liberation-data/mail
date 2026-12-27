@@ -31,6 +31,23 @@ it('tells of a slow click once, with the work of all its events, and of a slow k
   expect(tell.mock.calls).toEqual([['click', 610, 150, 64], ['key', 0, 700, 4]])
 })
 
+it('adds up to the time till the slowest was drawn, not to what came after it, as a button held down and let go', () => {
+  const tell = vi.fn()
+  const { Observer, say } = browser()
+  watchSlowWindow(tell, Observer)
+  // Told together, as the browser holds the pointerdown's until the pointerup.
+  say('event', event('pointerdown', 7, 800, 700, 50), { ...event('click', 7, 600, 0, 550), startTime: 6000, processingStart: 6000, processingEnd: 6550 })
+  expect(tell.mock.calls).toEqual([['click', 700, 50, 50]])
+})
+
+it('calls typing through an input method a key, which comes as an input event', () => {
+  const tell = vi.fn()
+  const { Observer, say } = browser()
+  watchSlowWindow(tell, Observer)
+  say('event', event('input', 7, 704, 0, 700))
+  expect(tell.mock.calls).toEqual([['key', 0, 700, 4]])
+})
+
 it('tells of a long busy stretch, not of a short one, and of nothing in a window not seen', () => {
   const tell = vi.fn()
   const { Observer, say } = browser()

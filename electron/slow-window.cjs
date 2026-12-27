@@ -8,20 +8,23 @@
 const SLOW = 500;
 /** A line of a kind is said this often at most, in ms, unless it is twice as slow as the last. */
 const QUIET = 10_000;
+/** Longer than a request is waited for (app-protocol.cjs patience, a minute): the computer slept meanwhile. */
+const ASLEEP = 90_000;
 
 /** The parts of the API's paths that are the code's words. Any other part is an id, or an account's address. */
 const WORDS = new Set(('accounts answered attachments bcc bodies calendar change check computer contacts content conversations copies drafts events files gnome imap ' +
-  'invites keyring limit media messages models organised outgoing pages people pictures preferences ready rejoin search send sender split status stop summary sync threads thumb unlock').split(' '));
+  'invites keyring limit media messages models opened organised outgoing pages people pictures preferences ready rejoin search send sender sent split status stop summary sync threads thumb unlock').split(' '));
 
 /** `threads/…/summary` for /api/threads/<id>/summary. */
 const route = pathname => pathname.replace(/^\/api\/?/, '').split('/').map(part => (WORDS.has(part) ? part : '…')).join('/');
 
 /** Those that take as long as they take: the stream of events, a file or a message going, a picture made, a sync, a summary written. */
-const LONG = /^\/api\/(events|outgoing|send|sync|models\/check|attachments\/.*|threads\/[^/]+\/summary|accounts\/.*)$/;
+const LONG = /^\/api\/(events|outgoing(\/[^/]+\/.*)?|send|sync|models\/check|attachments\/.*|threads\/[^/]+\/summary|accounts\/.*)$/;
 
 const ms = n => (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n < 86_400_000 ? Math.round(n) : null);
 
-function slowWindow({ log, now = Date.now }) {
+/** now: a clock that is never set back. */
+function slowWindow({ log, now = () => performance.now() }) {
   const last = new Map();
   function say(kind, took, line) {
     const before = last.get(kind);
@@ -40,11 +43,11 @@ function slowWindow({ log, now = Date.now }) {
       if (what === 'busy') say(what, h, `Slow window: busy for ${h} ms, answering nothing`);
       else if (what === 'click' || what === 'key') say(what, w + h + d, `Slow window: a ${what} showed after ${w + h + d} ms: ${w} ms before Mail had it, ${h} ms in its code, ${d} ms to draw`);
     },
-    /** A request of the page's was answered (its first byte), or failed, after `took` ms. */
-    answered(method, pathname, took) {
-      if (took < SLOW || LONG.test(pathname)) return;
+    /** A request of the page's was answered (its first byte), or failed (`got` false), after `took` ms. */
+    answered(method, pathname, took, got = true) {
+      if (took < SLOW || took > ASLEEP || LONG.test(pathname)) return;
       const what = `${method} ${route(pathname)}`;
-      say(what, took, `Slow window: ${what} was answered after ${Math.round(took)} ms`);
+      say(what, took, `Slow window: ${what} ${got ? 'was answered' : 'had no answer'} after ${Math.round(took)} ms`);
     },
   };
 }

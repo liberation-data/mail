@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { QUIET, route, slowWindow } from './slow-window.cjs'
 
 const start = () => {
@@ -36,15 +36,40 @@ describe('slowWindow (#665)', () => {
     expect(lines).toEqual(['Slow window: POST threads/change was answered after 1240 ms', 'Slow window: GET threads/…/bodies was answered after 800 ms'])
     expect(route('/api/people')).toBe('people')
     expect(route('/api/pictures/abc')).toBe('pictures/…')
+    expect(route('/api/drafts/0a1b/opened')).toBe('drafts/…/opened')
+    expect(route('/api/drafts/0a1b/sent')).toBe('drafts/…/sent')
   })
 
   it('leaves out what takes as long as it takes', () => {
     const { lines, slow } = start()
-    for (const path of ['/api/events', '/api/send', '/api/outgoing', '/api/sync', '/api/attachments/a/thumb', '/api/threads/t/summary', '/api/accounts/imap']) slow.answered('POST', path, 9000)
+    for (const path of ['/api/events', '/api/send', '/api/outgoing', '/api/sync', '/api/outgoing/f/thumb', '/api/outgoing/f/pages/2', '/api/attachments/a/thumb', '/api/threads/t/summary', '/api/accounts/imap']) slow.answered('POST', path, 9000)
     expect(lines).toEqual([])
     slow.answered('GET', '/api/sync/status', 900)
     slow.answered('GET', '/api/accounts', 900)
-    expect(lines).toHaveLength(2)
+    slow.answered('GET', '/api/outgoing/limit', 900)
+    expect(lines).toHaveLength(3)
+  })
+
+  it('says a request that failed had no answer, and nothing of one the computer slept through', () => {
+    const { lines, slow } = start()
+    slow.answered('GET', '/api/search', 60_004, false)
+    slow.answered('GET', '/api/threads', 3_600_000)
+    expect(lines).toEqual(['Slow window: GET search had no answer after 60004 ms'])
+  })
+
+  it('goes on saying a kind when the computer’s clock is set back', () => {
+    vi.useFakeTimers({ now: 10_000_000, toFake: ['Date', 'performance'] })
+    try {
+      const lines = []
+      const slow = slowWindow({ log: line => lines.push(line) })
+      slow.answered('GET', '/api/threads', 600)
+      vi.setSystemTime(10_000_000 - 3_600_000)
+      vi.advanceTimersByTime(QUIET)
+      slow.answered('GET', '/api/threads', 600)
+      expect(lines).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('says a kind once in a while, or at once when twice as slow, with how many went unsaid', () => {

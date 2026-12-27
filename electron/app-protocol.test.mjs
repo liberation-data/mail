@@ -46,7 +46,7 @@ describe('appHandler', () => {
     await handler(new Request(`${ORIGIN}/index.html`))
     fetcher = async () => { throw new TypeError('fetch failed') }
     expect((await handler(new Request(`${ORIGIN}/api/threads/change`, { method: 'POST', body: '{}' }))).status).toBe(502)
-    expect(answered.mock.calls).toEqual([['GET', '/api/threads', expect.any(Number)], ['POST', '/api/threads/change', expect.any(Number)]])
+    expect(answered.mock.calls).toEqual([['GET', '/api/threads', expect.any(Number), true], ['POST', '/api/threads/change', expect.any(Number), false]])
   })
 
   const root = ui()
