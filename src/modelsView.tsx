@@ -1,14 +1,15 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
+import { size } from './source'
 import type { ReactNode } from 'react'
 import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
-import type { ModelJob, ModelsStatus, RoleStatus } from './models'
+import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
-  const { status, loaded, checking, check } = useModelsStatus()
+  const { status, loaded, checking, check, download } = useModelsStatus()
   const [prefs] = usePreferences()
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} summariesOff={prefs?.summaries === false} />
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} summariesOff={prefs?.summaries === false} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -17,6 +18,7 @@ export function ModelsStatusView({
   loaded,
   checking,
   onCheck,
+  onDownload = () => {},
   jobs = JOBS_WITH_REAL_MAIL,
   summariesOff = false,
 }: {
@@ -24,6 +26,7 @@ export function ModelsStatusView({
   readonly loaded: boolean
   readonly checking: boolean
   readonly onCheck: () => void
+  readonly onDownload?: Models['download']
   /** What the models do so far: the rest are listed as planned, and nobody is asked to download a model for them. */
   readonly jobs?: ReadonlySet<ModelJob>
   /** Summarise long conversations is off, as it is until turned on (#663): said here, or the page reads as if they are written. */
@@ -55,7 +58,7 @@ export function ModelsStatusView({
           <RoleRows roles={planned} planned />
         </div>
       )}
-      {missing.length > 0 && <MissingModels missing={missing} />}
+      {missing.length > 0 && <MissingModels missing={missing} onDownload={onDownload} />}
     </div>
   )
 }
@@ -132,7 +135,7 @@ function RoleRows({ roles, planned = false }: { readonly roles: readonly RoleSta
             <dt>{label}</dt>
             <dd>
               <span className="models-name">{modelName(r)}</span>
-              {state && <span className={`models-state${r.available === false && !planned ? ' bad' : ''}`}>{state}</span>}
+              {state && <span className={`models-state${r.available === false && !r.download && !planned ? ' bad' : ''}`}>{state}</span>}
             </dd>
           </div>
         )
@@ -141,14 +144,54 @@ function RoleRows({ roles, planned = false }: { readonly roles: readonly RoleSta
   )
 }
 
-function MissingModels({ missing }: { readonly missing: readonly RoleStatus[] }) {
-  const ids = [...new Set(missing.map(r => r.model))]
+/** The models Mail uses that aren't here, each to download; one that several jobs share, once. */
+function MissingModels({ missing, onDownload }: { readonly missing: readonly RoleStatus[]; readonly onDownload: Models['download'] }) {
+  return [...new Map(missing.map(r => [r.model, r])).values()].map(r => <MissingModel key={r.model} model={r} onDownload={onDownload} />)
+}
+
+/** Why a download failed, and what to do. */
+function problemText(r: RoleStatus): string {
+  switch (r.problem) {
+    case 'network': return 'Couldn’t reach the download. Check your internet connection.'
+    case 'no-space': return `There isn’t enough room on this computer${r.bytes ? `: it needs ${size(r.bytes)}` : ''}. Make room, then try again.`
+    case 'not-genuine': return 'What was downloaded isn’t the file that was published, so it wasn’t kept.'
+    default: return `${modelName(r)} couldn’t be downloaded.`
+  }
+}
+
+function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; readonly onDownload: Models['download'] }) {
+  const name = modelName(r)
+  // Absent from a service from before it could; off, in a Fornax4j that downloads for nobody.
+  if (r.problem === undefined || r.problem === 'off') {
+    return (
+      <div className="models-absent">
+        <p className="desk-text-small desk-text-muted">To download {name}, open Fornax4j Studio’s Models window, or run this in a terminal.</p>
+        <CodeBlock code={`fornax pull ${r.model}`} language="shell" label="Download in a terminal" />
+      </div>
+    )
+  }
+  if (r.download) {
+    const { done, total } = r.download
+    return (
+      <div className="models-absent">
+        <p>Downloading {name}{total ? `: ${size(done ?? 0)} of ${size(total)}` : '…'}</p>
+        <progress className="models-progress" aria-label={`Downloading ${name}`} {...(total ? { value: done ?? 0, max: total } : {})} />
+        <p className="desk-text-small desk-text-muted">It goes on if you close Settings or quit Mail.</p>
+        <div className="models-check">
+          <Button onClick={() => onDownload(r.role, true)}>Cancel</Button>
+        </div>
+      </div>
+    )
+  }
   return (
     <div className="models-absent">
-      <p className="desk-text-small desk-text-muted">
-        To download {ids.length === 1 ? 'the missing model' : 'the missing models'}, open Fornax4j Studio’s Models window, or run this in a terminal.
-      </p>
-      <CodeBlock code={ids.map(id => `fornax pull ${id}`).join('\n')} language="shell" label="Download in a terminal" />
+      {r.problem && <p className="signin-status bad" role="alert">{problemText(r)}</p>}
+      {!r.problem && (
+        <p className="desk-text-small desk-text-muted">Mail needs {name}{r.bytes ? `, ${size(r.bytes)} to download` : ''}. It is kept on this computer, for your other apps too.</p>
+      )}
+      <div className="models-check">
+        <Button onClick={() => onDownload(r.role)}>{r.problem ? 'Try again' : 'Download'}</Button>
+      </div>
     </div>
   )
 }

@@ -3,6 +3,8 @@ package org.liberationdata.mail.api
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.models.Done
+import org.liberationdata.mail.models.DownloadProblem
+import org.liberationdata.mail.models.Downloading
 import org.liberationdata.mail.models.Message
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.ModelsStatus
@@ -47,7 +49,16 @@ class ApiModelsTest {
                 needs = if (check) null else "0.4.8",
             )
         }
+        override fun download(role: Role, cancel: Boolean): ModelsStatus {
+            downloads += role to cancel
+            return ModelsStatus(ModelsStatus.RUNNING, "0.4.5", listOf(
+                RoleStatus("summary", "qwen3-4b", null, available = false, loaded = false, bytes = 100, download = if (cancel) null else Downloading(40, null), problem = if (cancel) DownloadProblem.NO_SPACE else null),
+            ), checked = 1234)
+        }
     }
+
+    /** Each download asked for, or stopped. */
+    private val downloads = mutableListOf<Pair<Role, Boolean>>()
 
     private val servers = mutableListOf<ApiServer>()
     private fun serve(models: Models?): Int {
@@ -106,6 +117,26 @@ class ApiModelsTest {
         assertEquals("running", checked.path("state").asText())
         assertEquals(true, checked.path("startedByMail").asBoolean())
         assertEquals(404, post(serve(null), "/api/models/check", SECRET).statusCode())
+    }
+
+    @Test
+    fun `a model's download is asked for, and stopped, with the app's secret only (#687)`() {
+        val port = serve(models)
+        fun ask(method: String, role: String, secret: String?) = http.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/models/download/$role")).method(method, HttpRequest.BodyPublishers.noBody())
+                .apply { secret?.let { header("X-Mail-Secret", it) } }.build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        for (method in listOf("POST", "DELETE")) for (secret in listOf(null, "not-it")) assertEquals(403, ask(method, "summary", secret).statusCode())
+        assertEquals(404, ask("POST", "songs", SECRET).statusCode())
+        assertEquals(emptyList(), downloads)
+        val begun = json.readTree(ask("POST", "summary", SECRET).body()).path("roles")[0]
+        assertEquals("""{"done":40,"total":null}""", begun.path("download").toString())
+        assertEquals(100, begun.path("bytes").asInt())
+        assertEquals(true, begun.path("problem").isNull)
+        // A problem in the page's words for it.
+        assertEquals("no-space", json.readTree(ask("DELETE", "summary", SECRET).body()).path("roles")[0].path("problem").asText())
+        assertEquals(listOf(Role.SUMMARY to false, Role.SUMMARY to true), downloads)
     }
 
     @Test

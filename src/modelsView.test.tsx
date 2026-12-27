@@ -57,6 +57,35 @@ describe('Settings › On-device AI', () => {
     expect(render(notRunning, { jobs: ['draft'] }).text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works')
   })
 
+  it('downloads a model Mail uses that isn’t here, and says how far it is or why it failed (#687)', () => {
+    const at = (more: Partial<RoleStatus>, model = 'qwen3-4b') =>
+      render({ ...running, roles: running.roles.map(r => (r.role === 'summary' ? { ...r, model, available: false, loaded: false, bytes: 2_497_281_120, download: null, problem: null, ...more } : r)) })
+    const missing = at({})
+    expect(missing.text).toContain('Mail needs Qwen3 4B Instruct 2507, 2.3 GB to download. It is kept on this computer, for your other apps too.')
+    expect(missing.html).toContain('Download</button>')
+    expect(missing.text).not.toMatch(/terminal|fornax pull|Studio/)
+    expect(at({ bytes: null }).text).toContain('Mail needs Qwen3 4B Instruct 2507. It is kept')
+    const begun = at({ download: { done: null, total: null } })
+    expect(begun.text).toContain('Downloading Qwen3 4B Instruct 2507…')
+    expect(begun.text).toContain('Summaries Qwen3 4B Instruct 2507 Downloading')
+    expect(begun.html).not.toMatch(/<progress[^>]*value/)
+    expect(begun.html).not.toMatch(/models-state bad/)
+    const half = at({ download: { done: 1_063_256_064, total: 2_497_281_120 } })
+    expect(half.text).toContain('Downloading Qwen3 4B Instruct 2507: 1014.0 MB of 2.3 GB')
+    expect(half.html).toMatch(/<progress[^>]*aria-label="Downloading Qwen3 4B Instruct 2507"[^>]*value="1063256064"/)
+    expect(half.html).toContain('Cancel</button>')
+    for (const [problem, words] of [['network', 'Check your internet connection.'], ['no-space', 'it needs 2.3 GB. Make room'], ['not-genuine', 'isn’t the file that was published'], ['failed', 'Qwen3 4B Instruct 2507 couldn’t be downloaded.']] as const) {
+      const failed = at({ problem })
+      expect(failed.text).toContain(words)
+      expect(failed.html).toContain('Try again</button>')
+    }
+    // A Fornax4j that downloads for nobody, and a service from before: by hand, as before.
+    for (const by of [at({ problem: 'off' }), at({ problem: undefined })]) {
+      expect(by.text).toContain('fornax pull qwen3-4b')
+      expect(by.html).not.toContain('Download</button>')
+    }
+  })
+
   it('says when Mail started Fornax4j, and that it keeps running after Mail quits', () => {
     expect(render({ ...running, startedByMail: true }).text).toContain(
       'your mail is never sent anywhere to be read. Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.',

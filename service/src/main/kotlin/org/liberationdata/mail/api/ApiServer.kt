@@ -48,6 +48,7 @@ import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.models.Start
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.summaries.Summaries
@@ -170,6 +171,9 @@ import java.util.concurrent.TimeUnit
  *                                       or URL.
  *   POST /api/models/check              Start Fornax4j, or Check again: as check=1, and Fornax4j started when none runs
  *                                       and its install names a launcher. Needs the secret.
+ *   POST /api/models/download/<role>    has Fornax4j download that role's model ({summary}, say); DELETE stops it. Both
+ *                                       answer as GET /api/models: a role's download, how far it is, or problem, why it
+ *                                       failed. Need the secret.
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
@@ -526,6 +530,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/check") return checkModels(ex)
+        if (ex.requestURI.rawPath.startsWith("/api/models/download/") && ex.requestMethod in setOf("POST", "DELETE")) return downloadModel(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
@@ -965,6 +970,14 @@ class ApiServer(
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can start Fornax4j."))
         val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
         send(ex, 200, models.status(check = true, start = Start.ALLOWED))
+    }
+
+    /** POST or DELETE /api/models/download/<role>: Settings' Download, and its Cancel. Gigabytes, so never at a web page's asking: needs the secret. */
+    private fun downloadModel(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can download a model."))
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        val role = Role.of(ex.requestURI.rawPath.removePrefix("/api/models/download/")) ?: return send(ex, 404, mapOf("error" to "No such model."))
+        send(ex, 200, models.download(role, cancel = ex.requestMethod == "DELETE"))
     }
 
     /** What the window's steps did, for Undo. */

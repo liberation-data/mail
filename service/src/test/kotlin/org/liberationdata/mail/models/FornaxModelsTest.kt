@@ -317,7 +317,7 @@ class FornaxModelsTest {
         assertEquals("0.4.5", status.version)
         val byRole = status.roles.associateBy { it.role }
         assertEquals(listOf("understand", "summary", "draft", "embed", "vision"), status.roles.map { it.role })
-        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true), byRole["summary"])
+        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true, bytes = 2_497_281_120), byRole["summary"])
         assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3 Embedding 0.6b", available = true, loaded = false), byRole["embed"])
         // Still downloading: not available yet.
         assertEquals(false, byRole["vision"]!!.available)
@@ -352,6 +352,82 @@ class FornaxModelsTest {
         assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4"), listOf(old.state, old.stuck, old.version, old.needs))
         version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
+    }
+
+    private fun summary(s: ModelsStatus) = s.roles.single { it.role == "summary" }
+    private fun refusal(code: String) = """{"error": {"message": "no", "type": "invalid_request_error", "param": "model", "code": "$code"}}"""
+
+    @Test
+    fun `a model is downloaded by Fornax4j when asked, never by a look, and its status says how far it is and why it failed (#687)`() {
+        writeServerJson()
+        // The made-up server's word on qwen3-4b: its state in the list, or null for not listed.
+        var state: String? = null
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [${state?.let { """{"id": "qwen3-4b", "state": $it}""" } ?: ""}]}"""
+                a.path == "/v1/models/qwen3-4b/download" && a.method == "POST" -> { state = """{"status": "downloading"}"""; 202 to """{"id": "qwen3-4b"}""" }
+                a.path == "/v1/models/qwen3-4b/download" && a.method == "DELETE" -> { state = null; 200 to """{"id": "qwen3-4b"}""" }
+                else -> null
+            }
+        }
+        val m = models()
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, null, 2_497_281_120L), listOf(it.available, it.download, it.problem, it.bytes)) }
+        assertTrue(asked.none { it.path.endsWith("/download") }, "a look asked for a download")
+        // Begun: how much isn't known yet.
+        assertEquals(Downloading(null, null), summary(m.download(Role.SUMMARY)).download)
+        assertEquals("POST" to "Bearer $token", asked.single { it.path.endsWith("/download") }.let { it.method to it.auth })
+        state = """{"status": "downloading", "progress": 0.4, "downloaded_bytes": 40, "total_bytes": 100}"""
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, Downloading(40, 100), null), listOf(it.available, it.download, it.problem)) }
+        // Stopped.
+        summary(m.download(Role.SUMMARY, cancel = true)).let { assertEquals(listOf<Any?>(false, null, null), listOf(it.available, it.download, it.problem)) }
+        assertEquals("DELETE", asked.last { it.path.endsWith("/download") }.method)
+        // Failed on the way: listed, but not here.
+        for ((code, problem) in listOf("checksum_mismatch" to DownloadProblem.NOT_GENUINE, "hub_unreachable" to DownloadProblem.NETWORK, "something_new" to DownloadProblem.FAILED)) {
+            state = """{"status": "not_loaded", "error": {"code": "$code", "message": "..."}}"""
+            summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, problem), listOf(it.available, it.download, it.problem), code) }
+        }
+        // Here.
+        state = """{"status": "not_loaded"}"""
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(true, null, null), listOf(it.available, it.download, it.problem)) }
+    }
+
+    @Test
+    fun `a download refused before it begins is said until it is asked for again or the model is here (#687)`() {
+        writeServerJson()
+        var refused: Pair<Int, String>? = 409 to "insufficient_disk"
+        var here = false
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [${if (here) """{"id": "qwen3-4b", "state": {"status": "not_loaded"}}""" else ""}]}"""
+                a.path.endsWith("/download") -> refused?.let { (status, code) -> status to refusal(code) } ?: (202 to "{}")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.download(Role.SUMMARY)).problem)
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.status(check = true)).problem)
+        for ((r, problem) in listOf(
+            (404 to "download_route_off") to DownloadProblem.OFF, (503 to "hub_offline") to DownloadProblem.NETWORK,
+            (502 to "hub_rate_limited") to DownloadProblem.FAILED, (404 to "model_not_found") to DownloadProblem.FAILED,
+        )) {
+            refused = r
+            assertEquals(problem, summary(m.download(Role.SUMMARY)).problem, r.second)
+        }
+        // Come by some other way.
+        here = true
+        assertNull(summary(m.status(check = true)).problem)
+        here = false
+        assertNull(summary(m.status(check = true)).problem)
+        // No server: only that is said.
+        Files.delete(serverJson)
+        m.download(Role.SUMMARY).let { assertEquals(ModelsStatus.NOT_RUNNING, it.state); assertNull(summary(it).problem) }
+    }
+
+    @Test
+    fun `a model set by hand is asked for by its own id, a slash and all (#687)`() {
+        writeServerJson()
+        models(RoleModels.withOverrides(mapOf("summary" to "someone/a model?:Q4_K_M"))).download(Role.SUMMARY)
+        assertEquals("/v1/models/someone/a model?:Q4_K_M/download", asked.single { it.method == "POST" }.path)
     }
 
     @Test

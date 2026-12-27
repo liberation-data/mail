@@ -135,11 +135,17 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/models/check`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:6123/api/models/check')
     expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
+    // Downloading a model, and stopping that (#687): the same.
+    for (const [n, method] of [[5, 'POST'], [6, 'DELETE']]) {
+      expect((await handle(new Request(`${ORIGIN}/api/models/download/summary`, { method }))).status).toBe(200)
+      expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/download/summary')
+      expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
+    }
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(fetcher).toHaveBeenCalledTimes(7)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
@@ -185,6 +191,7 @@ describe('appHandler', () => {
     const elsewhere = {
       'conversationSummary.tsx': ['/api/threads/x/summary'],
       'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
+      'models.ts': ['/api/models/download/x', '/api/models/download/x'], // the download, and stopping it
       'sendFiles.ts': [null], // post
       'source.ts': [null], // postJson
     }
