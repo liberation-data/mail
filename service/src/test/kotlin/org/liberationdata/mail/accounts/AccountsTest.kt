@@ -4,7 +4,9 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.github.javakeyring.PasswordAccessException
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.BodyNode
@@ -416,6 +418,34 @@ class AccountsTest {
         assertTrue(paths.drop(1).none { Files.exists(dir.resolve(it)) })
         // For the next start to look again.
         assertTrue(Files.exists(dir.resolve(Accounts.SIGNING_OUT)))
+    }
+
+    @Test
+    fun `signing out that stops partway leaves the account listed, its files gone or named, and what is left goes the next time (#678)`() {
+        val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db"))
+        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val messages = (1..120).map { n -> Mapping.parse(ada, GmailMessage("m$n", "t$n", listOf("INBOX"), "", 1000L * n, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>", "subject" to "Kiwi"))) }
+        store.saveFetched(ada, messages)
+        val bodies = messages.map { BodyNode(id = it.node.id, threadId = it.node.threadId, account = ada, subject = "Kiwi", text = "kiwi", htmlFile = ContentFiles(dir).saveHtml(it.node.id, "<p>kiwi</p>")) }
+        store.saveContent(bodies.map { MailStore.Content(it.id, it.threadId, it, emptyList()) })
+        index.index(bodies)
+        val there = { bodies.count { Files.exists(dir.resolve(it.htmlFile!!)) } }
+        // The second write of messages fails.
+        var writes = 0
+        store.arriving = { if (secrets.get("ada@example.org") == null && store.messages(bodies.map { it.id }).size < 120 && writes++ == 0) error("no room") }
+        assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        assertEquals(listOf(ada to "signed-out"), accounts.all().map { it.id to it.state })
+        val left = store.messages(bodies.map { it.id }).size
+        assertTrue(left in 1..119, "$left")
+        assertEquals(left, there())
+        assertEquals(left, index.search("kiwi", 200).size)
+        store.arriving = null
+        assertTrue(accounts.remove(ada))
+        assertEquals(listOf(0, 0, 0), listOf(there(), index.search("kiwi", 200).size, store.messages(bodies.map { it.id }).size))
+        assertTrue(accounts.ids().isEmpty())
+        index.close()
     }
 
     @Test

@@ -89,9 +89,11 @@ function pageWrite(method, pathname) {
  * the service itself gives it at most (SendTime), so it is the service that says how it went. Five minutes is also the
  * longest Node's fetch waits for an answer.
  */
-function patience(pathname, body) {
+function patience(method, pathname, body) {
   const long = 5 * 60000;
   if (pathname === '/api/outgoing') return long;
+  // Signing out deletes all of an account's mail, a little at a time (#678).
+  if (method === 'DELETE' && pathname.startsWith('/api/accounts/')) return long;
   // A tile's picture may wait for the files of those before it to be downloaded (#658).
   if (/^\/api\/attachments\/[^/]+\/thumb$/.test(pathname)) return long;
   if (pathname !== '/api/send') return 60000;
@@ -134,7 +136,7 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
           ...(read ? {} : { body }),
           ...(streamed && body ? { duplex: 'half' } : {}),
           // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
-          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(url.pathname, body)) }),
+          ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(request.method, url.pathname, body)) }),
         });
         const headers = new Headers();
         // A file's too: its name, and how it may be shown.

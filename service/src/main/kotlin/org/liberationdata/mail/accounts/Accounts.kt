@@ -1538,27 +1538,34 @@ class Accounts(
     }
 
     /**
-     * Removes everything of [entry]'s on this computer. In one hold of the store's lock, the list last: nothing of it is
-     * written between, and a stop partway (the app killed) leaves it in the list, to sign out of again, rather than its mail
-     * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
+     * Removes everything of [entry]'s on this computer. Its messages first, some at a time, each with their files and their
+     * words in the search index, as other accounts' changes would wait for all of them (#678). What is left goes in one hold of
+     * the store's lock, the list last: nothing of it is written between. A stop partway (the app killed), in either, leaves
+     * it in the list, to sign out of again, rather than its mail hidden. Then the files of that last part, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
      * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
      * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
      */
     private fun forget(entry: AccountEntry) {
+        var left = 0
+        store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
+            left += files.deleteEach(paths)
+            // One that can't be written says so below, with the rest gone.
+            runCatching { index?.removeMessages(ids) }
+        }
         var kept = emptyList<String>()
         try {
             store.alone {
                 // A draft of no account outlasts this one: it goes now if its message went, as nothing knows that after.
                 store.writeUnwritten()
                 outcomes.forget(entry.id)
-                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
+                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { nameSignedOut(gone) } } }
                 store.forgetUnwritten(entry.id)
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
-            val left = files.deleteEach(kept)
+            left += files.deleteEach(kept)
             if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
     }
@@ -1589,6 +1596,10 @@ class Accounts(
     private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { mark ->
         if (Files.exists(mark)) Files.readAllLines(mark, Charsets.ISO_8859_1).filterTo(HashSet(), SIGNED_OUT::matches) else emptySet()
     }
+
+    /** Names [paths] too, about to be forgotten by the store, and those named before that are still there. */
+    private fun nameSignedOut(paths: Collection<String>) =
+        saveSignedOut(signedOutFiles().filter { Files.exists(files.root.resolve(it), LinkOption.NOFOLLOW_LINKS) } + paths)
 
     private fun saveSignedOut(paths: Collection<String>) {
         val mark = files.root.resolve(SIGNING_OUT)
@@ -1730,8 +1741,8 @@ class Accounts(
      *     being written is in the store and nothing of the run's is written after, whichever of its threads still
      *     runs: a batch of headers being saved, a conversation being opened, a file fetched ahead.
      *  2. The sign-in goes: a run still in a call has none to go on with. One the keyring doesn't let go of now goes later ([removeLeft]).
-     *  3. Everything of the account goes ([forget]): with the store's lock held throughout, the store's nodes, the search
-     *     index, then the list; and after it the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
+     *  3. Everything of the account goes ([forget]): its messages some at a time; then, with the store's lock held throughout, the rest of
+     *     the store's nodes, the search index, then the list; and after each the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
      *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
      *  4. Files the store doesn't know are looked for ([signOut]).
      *

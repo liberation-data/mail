@@ -156,15 +156,18 @@ describe('appHandler', () => {
   })
 
   it('waits as long for a message with files as the service may take, and as before for any other', () => {
-    const asked = body => patience('/api/send', new TextEncoder().encode(body))
+    const asked = body => patience('POST', '/api/send', new TextEncoder().encode(body))
     expect(asked('{"attachments":["f1"]}')).toBe(5 * 60000)
     expect(asked('{"attachments":[]}')).toBe(60000)
     expect(asked('{}')).toBe(60000)
     expect(asked('not JSON')).toBe(60000)
-    expect(patience('/api/outgoing')).toBe(5 * 60000)
+    expect(patience('POST', '/api/outgoing')).toBe(5 * 60000)
     // A tile's picture waits for the downloads of those before it (#658).
-    expect(patience('/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
-    expect(patience('/api/threads')).toBe(60000)
+    expect(patience('GET', '/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
+    // Signing out deletes all of the account's mail (#678); renaming it doesn't.
+    expect(patience('DELETE', '/api/accounts/gmail%3Aa')).toBe(5 * 60000)
+    expect(patience('PUT', '/api/accounts/gmail%3Aa')).toBe(60000)
+    expect(patience('GET', '/api/threads')).toBe(60000)
   })
 
   it('lets through every write the page makes (#656)', async () => {
