@@ -3,12 +3,15 @@ package org.liberationdata.mail.api
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import org.liberationdata.mail.models.Done
+import org.liberationdata.mail.models.DownloadProblem
+import org.liberationdata.mail.models.Downloading
 import org.liberationdata.mail.models.Message
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.models.RoleStatus
+import org.liberationdata.mail.models.Start
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
 import java.net.URI
@@ -28,12 +31,12 @@ class ApiModelsTest {
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
     /** Each status asked: whether to look again, and whether a server may be started. */
-    private val checks = mutableListOf<Pair<Boolean, Boolean>>()
+    private val checks = mutableListOf<Pair<Boolean, Start>>()
 
     private val models = object : Models {
         override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
         override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
-        override fun status(check: Boolean, start: Boolean): ModelsStatus {
+        override fun status(check: Boolean, start: Start): ModelsStatus {
             checks += check to start
             return ModelsStatus(
                 if (check) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING,
@@ -41,10 +44,21 @@ class ApiModelsTest {
                 listOf(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = false),
                     RoleStatus("embed", "qwen3-embedding-0.6b", null, available = if (check) false else null, loaded = false)),
                 checked = 1234,
-                startedByMail = start,
+                startedByMail = start == Start.ALLOWED,
+                stuck = if (check) null else "too-old",
+                needs = if (check) null else "0.4.8",
             )
         }
+        override fun download(role: Role, cancel: Boolean): ModelsStatus {
+            downloads += role to cancel
+            return ModelsStatus(ModelsStatus.RUNNING, "0.4.5", listOf(
+                RoleStatus("summary", "qwen3-4b", null, available = false, loaded = false, bytes = 100, download = if (cancel) null else Downloading(40, null), problem = if (cancel) DownloadProblem.NO_SPACE else null),
+            ), checked = 1234)
+        }
     }
+
+    /** Each download asked for, or stopped. */
+    private val downloads = mutableListOf<Pair<Role, Boolean>>()
 
     private val servers = mutableListOf<ApiServer>()
     private fun serve(models: Models?): Int {
@@ -75,6 +89,7 @@ class ApiModelsTest {
         assertEquals(200, last.statusCode())
         val body = json.readTree(last.body())
         assertEquals("not-running", body.path("state").asText())
+        assertEquals("too-old" to "0.4.8", body.path("stuck").asText() to body.path("needs").asText())
         assertEquals("qwen3-4b", body.path("roles")[0].path("model").asText())
         assertEquals("Qwen3 4B Instruct 2507", body.path("roles")[0].path("title").asText())
         assertEquals(true, body.path("roles")[0].path("available").asBoolean())
@@ -84,9 +99,9 @@ class ApiModelsTest {
         assertEquals("0.4.5", checked.path("version").asText())
         assertEquals(false, checked.path("roles")[1].path("available").asBoolean())
         // A GET, which any web page can make, looks again but never starts Fornax4j.
-        assertEquals(listOf(false to false, true to false), checks)
+        assertEquals(listOf(false to Start.NEVER, true to Start.NEVER), checks)
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs"), checked.fieldNames().asSequence().toSet())
     }
 
     @Test
@@ -97,11 +112,31 @@ class ApiModelsTest {
         assertEquals(emptyList(), checks)
         val res = post(port, "/api/models/check", SECRET)
         assertEquals(200, res.statusCode())
-        assertEquals(listOf(true to true), checks)
+        assertEquals(listOf(true to Start.ALLOWED), checks)
         val checked = json.readTree(res.body())
         assertEquals("running", checked.path("state").asText())
         assertEquals(true, checked.path("startedByMail").asBoolean())
         assertEquals(404, post(serve(null), "/api/models/check", SECRET).statusCode())
+    }
+
+    @Test
+    fun `a model's download is asked for, and stopped, with the app's secret only (#687)`() {
+        val port = serve(models)
+        fun ask(method: String, role: String, secret: String?) = http.send(
+            HttpRequest.newBuilder(URI("http://127.0.0.1:$port/api/models/download/$role")).method(method, HttpRequest.BodyPublishers.noBody())
+                .apply { secret?.let { header("X-Mail-Secret", it) } }.build(),
+            HttpResponse.BodyHandlers.ofString(),
+        )
+        for (method in listOf("POST", "DELETE")) for (secret in listOf(null, "not-it")) assertEquals(403, ask(method, "summary", secret).statusCode())
+        assertEquals(404, ask("POST", "songs", SECRET).statusCode())
+        assertEquals(emptyList(), downloads)
+        val begun = json.readTree(ask("POST", "summary", SECRET).body()).path("roles")[0]
+        assertEquals("""{"done":40,"total":null}""", begun.path("download").toString())
+        assertEquals(100, begun.path("bytes").asInt())
+        assertEquals(true, begun.path("problem").isNull)
+        // A problem in the page's words for it.
+        assertEquals("no-space", json.readTree(ask("DELETE", "summary", SECRET).body()).path("roles")[0].path("problem").asText())
+        assertEquals(listOf(Role.SUMMARY to false, Role.SUMMARY to true), downloads)
     }
 
     @Test

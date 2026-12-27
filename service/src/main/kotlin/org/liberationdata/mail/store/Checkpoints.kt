@@ -64,6 +64,8 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         if (copy().pages < most) return
         // Again, for what was written during the first, which may have been long.
         if (copy().left < pages) lock.withLock {
+            // A large write came first, while the lock was waited for: copied by the next try, with nothing waiting (#678).
+            if (ask("NOOP").left >= pages) return wrote()
             val from = System.nanoTime()
             val copied = ask("RESTART")
             val ms = (System.nanoTime() - from) / 1_000_000

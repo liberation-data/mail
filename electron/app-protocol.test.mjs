@@ -135,11 +135,17 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/models/check`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:6123/api/models/check')
     expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
+    // Downloading a model, and stopping that (#687): the same.
+    for (const [n, method] of [[5, 'POST'], [6, 'DELETE']]) {
+      expect((await handle(new Request(`${ORIGIN}/api/models/download/summary`, { method }))).status).toBe(200)
+      expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/download/summary')
+      expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
+    }
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(fetcher).toHaveBeenCalledTimes(7)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
@@ -167,15 +173,18 @@ describe('appHandler', () => {
   })
 
   it('waits as long for a message with files as the service may take, and as before for any other', () => {
-    const asked = body => patience('/api/send', new TextEncoder().encode(body))
+    const asked = body => patience('POST', '/api/send', new TextEncoder().encode(body))
     expect(asked('{"attachments":["f1"]}')).toBe(5 * 60000)
     expect(asked('{"attachments":[]}')).toBe(60000)
     expect(asked('{}')).toBe(60000)
     expect(asked('not JSON')).toBe(60000)
-    expect(patience('/api/outgoing')).toBe(5 * 60000)
+    expect(patience('POST', '/api/outgoing')).toBe(5 * 60000)
     // A tile's picture waits for the downloads of those before it (#658).
-    expect(patience('/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
-    expect(patience('/api/threads')).toBe(60000)
+    expect(patience('GET', '/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
+    // Signing out deletes all of the account's mail (#678); renaming it doesn't.
+    expect(patience('DELETE', '/api/accounts/gmail%3Aa')).toBe(5 * 60000)
+    expect(patience('PUT', '/api/accounts/gmail%3Aa')).toBe(60000)
+    expect(patience('GET', '/api/threads')).toBe(60000)
   })
 
   it('lets through every write the page makes (#656)', async () => {
@@ -185,6 +194,7 @@ describe('appHandler', () => {
     const elsewhere = {
       'conversationSummary.tsx': ['/api/threads/x/summary'],
       'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
+      'models.ts': ['/api/models/download/x', '/api/models/download/x'], // the download, and stopping it
       'sendFiles.ts': [null], // post
       'source.ts': [null], // postJson
     }

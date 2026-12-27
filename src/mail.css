@@ -2167,6 +2167,29 @@ button.attached-open:focus-visible {
   margin: 0;
 }
 
+/* Drawn here, as the browser's own is white where nothing is done yet, in the dark too. */
+.models-progress {
+  appearance: none;
+  inline-size: 100%;
+  block-size: var(--desk-space-2);
+  overflow: hidden;
+  border: 1px solid var(--desk-control-edge, color-mix(in srgb, var(--desk-ink) 55%, var(--desk-surface)));
+  border-radius: var(--desk-radius-small);
+  background: var(--desk-recess);
+}
+
+.models-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.models-progress::-webkit-progress-value {
+  background: var(--desk-accent-mark);
+}
+
+.models-absent a {
+  color: var(--desk-link);
+}
+
 .models-absent-title {
   font-weight: 600;
 }

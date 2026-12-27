@@ -67,7 +67,7 @@ class CheckpointsTest {
 
     @Test
     fun `one grown long has its last pages copied between two writes, so it starts again`() {
-        Checkpoints(file, lock, pages = 5, most = 100).use { c ->
+        Checkpoints(file, lock, pages = 50, most = 100).use { c ->
             write(100)
             val held = CountDownLatch(1)
             val go = CountDownLatch(1)
@@ -78,6 +78,24 @@ class CheckpointsTest {
             while (!lock.hasQueuedThread(copier)) Thread.sleep(1)
             go.countDown()
             writer.join(); copier.join()
+            assertEquals(0, log().second)
+        }
+    }
+
+    @Test
+    fun `a large write that came first is left for the next try, not copied with the writes waiting (#678)`() {
+        Checkpoints(file, lock, pages = 50, most = 100, waitMillis = 60_000).use { c ->
+            write(100)
+            val held = CountDownLatch(1)
+            val go = CountDownLatch(1)
+            val writer = thread { lock.withLock { held.countDown(); go.await(); write(200) } }
+            held.await()
+            val copier = thread { c.copy() }
+            while (!lock.hasQueuedThread(copier)) Thread.sleep(1)
+            go.countDown()
+            writer.join(); copier.join()
+            assertTrue(log().second >= 200, "copied: ${log()}")
+            c.copy()
             assertEquals(0, log().second)
         }
     }

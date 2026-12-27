@@ -50,7 +50,8 @@ package org.liberationdata.mail.sync
  *   | labels changed  | applied            | nothing: its headers, fetched later, say it        | fetched            |
  *   | deleted         | deleted            | its stub goes (one listed after all is found gone) | nothing            |
  *
- * Mail already here when a listing begins (`relabel`: the history was too old, in a first sync or long after) was last in
+ * Mail already here when a listing begins (`relabel`: the history was too old, in a first sync or long after; or signing
+ * out stopped partway, and the account was signed in to again, #678) was last in
  * step before a gap, so its labels are read again (#207), by listing who has each label Mail shows something by:
  *
  *   | while `relabel`        | what happens                                                                       |

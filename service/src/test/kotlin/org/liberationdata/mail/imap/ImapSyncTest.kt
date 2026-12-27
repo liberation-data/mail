@@ -1443,4 +1443,28 @@ class ImapSyncTest {
         assertTrue(Regex("""IMAP: an urgent read waited \d+ ms for its turn in a folder, behind background names ×1""").matches(said[1]), said[1])
         assertTrue(said.none { "INBOX" in it || email in it })
     }
+
+    @Test
+    fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly the server's mail (#678)`() {
+        val uids = (1..6).map { append("INBOX", message("In $it", id = "in$it@example.com"), at = 1_700_000_000_000 + it * 100_000) }
+        append("Sent", message("Re: In 1", from = email, to = "tess@example.com", id = "re1@example.org", inReplyTo = "in1@example.com"), Flags.Flag.SEEN, at = 1_700_000_900_000)
+        for ((round, parts) in listOf(0, 1, 3).withIndex()) {
+            sync()
+            var n = 0
+            assertFailsWith<IllegalStateException> {
+                store.removeMessages(acct, batch = 2, named = { if (parts == 0) error("stopped") }) { _, _ -> if (++n == parts) error("stopped") }
+            }
+            // Meanwhile one is read, one deleted, one come.
+            folder("INBOX").setFlags(Flags(Flags.Flag.SEEN), true, uids[round], null, false)
+            folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uids[5 - round], null, false)
+            append("INBOX", message("New $round", id = "new$round@example.com"), at = 1_700_001_000_000 + round)
+            sync()
+            assertEquals(((1..5 - round).map { "In $it" } + (0..round).map { "New $it" }).sorted(), inbox().map { it.subject!! }.sorted(), "$parts")
+            assertEquals((0..round).map { "In ${it + 1}" }, inbox().filter { !it.unread!! }.map { it.subject!! }.sorted(), "$parts")
+            assertEquals(1, inbox(Place.SENT).size)
+            assertEquals(inbox().first { it.subject == "In 1" }.conversationOf, inbox(Place.SENT).single().conversationOf)
+            store.keepListings()
+            assertEquals(inbox().size.toLong(), store.placeCount(acct, Place.INBOX))
+        }
+    }
 }
