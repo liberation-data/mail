@@ -90,6 +90,8 @@ data class ModelsStatus(
     val roles: List<RoleStatus>,
     /** When this was found out (epoch ms). */
     val checked: Long,
+    /** Whether Mail started the server (its install's launcher, run by Mail): Settings says so. */
+    val startedByMail: Boolean = false,
 ) {
     companion object {
         const val RUNNING = "running"
@@ -108,7 +110,7 @@ data class RoleStatus(val role: String, val model: String, val title: String?, v
 sealed class ModelsException(message: String) : RuntimeException(message) {
     /** No Fornax4j server is running on this computer (or the one found has gone, or no longer takes Mail's token). */
     class NoServer(detail: String = "") : ModelsException("Mail’s AI needs Fornax4j running on this computer.${if (detail.isBlank()) "" else " ($detail)"}")
-    /** The server's discovery file is newer than this Mail reads. */
+    /** The server running is of a newer Fornax4j line than this Mail uses. */
     class NeedsUpdate : ModelsException("Mail needs an update for this Fornax4j.")
     /** The model isn't on this computer (not downloaded), or the server won't load it. */
     class NotAvailable(val model: String) : ModelsException("The model $model isn’t on this computer. Get it in Fornax4j Studio’s Models window, or with fornax pull $model.")
@@ -131,8 +133,13 @@ interface Models {
     /** Embeds each text with the embedding model: one vector each, in order, normalised (a dot product is the cosine). */
     fun embed(texts: List<String>, priority: Priority = Priority.INTERACTIVE): Done<List<FloatArray>>
 
-    /** Whether the models can be used now; [check] finds the server again first instead of giving what was last found. */
-    fun status(check: Boolean = false): ModelsStatus
+    /**
+     * Whether the models can be used now; [check] finds the server again first instead of giving what was last found.
+     * [start] (Settings' Check again, and the service's first look) finds it again too, and when none runs starts one,
+     * with the launcher Fornax4j's install names; a look without it never starts one, so a server someone stopped stays
+     * stopped.
+     */
+    fun status(check: Boolean = false, start: Boolean = false): ModelsStatus
 }
 
 /** [models] with every call at [priority] or lower: the background queue's view. */

@@ -83,7 +83,7 @@ import kotlin.system.exitProcess
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls. ~ is the
  * home folder of the user's account, whatever HOME says, or the one the app gives (-Duser.home, electron/service.cjs). The models run in a separate
- * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
+ * Fornax4j server this user's apps share on this computer, found by fornax-api (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
  */
 
 private val home: Path = Path.of(System.getProperty("user.home"))
@@ -93,7 +93,7 @@ private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.takeIf { it.isNotEmpt
  * The account's own home folder, [home] unless the app gave another: a person's own OAuth clients may be there (#646). [home]
  * too where its name is no path: Windows gives Java a "?" for each letter its code page doesn't have.
  */
-private val accountHome: Path = runCatching { Path.of(ServerDiscovery.accountHome()) }.getOrDefault(home)
+private val accountHome: Path = runCatching { Path.of(accountHome()) }.getOrDefault(home)
 /** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
 private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home, accountHome)
 /** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */
@@ -145,7 +145,7 @@ fun main(args: Array<String>) {
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
             val preferences = Preferences(dataDir.resolve("preferences.json"))
-            // The local models, on a Fornax4j server found on this computer (never started by Mail), and the
+            // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch's first look, Check again), and the
             // background queue for model work nobody waits for.
             val models = models(preferences)
             val modelWork = ModelWork(models, log = ::say).start()
@@ -286,7 +286,8 @@ fun main(args: Array<String>) {
                 Thread.sleep(FileSweep.AGE.plusMinutes(5).toMillis())
                 accounts.sweepFiles(atStart = true)
             }
-            // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
+            // Fornax4j looked for now (started if none runs and its install names a launcher), then every 30 s: work held
+            // back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {
                 // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).

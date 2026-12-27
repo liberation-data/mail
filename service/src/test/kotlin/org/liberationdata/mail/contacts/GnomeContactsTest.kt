@@ -185,6 +185,12 @@ class GnomeContactsTest {
     }
 
     @Test
+    fun `the account's own home is the one the app names, else user_home (#642)`() {
+        assertEquals("/home/ada", org.liberationdata.mail.accountHome(mapOf("user.home" to "/home/ada")::get))
+        assertEquals("/home/ada", org.liberationdata.mail.accountHome(mapOf("user.home" to "/tmp/other", "mail.account.home" to "/home/ada")::get))
+    }
+
+    @Test
     fun `the photos are looked for in the account's own home, also when the app gives Mail another (#642)`() {
         val before = System.getProperty("mail.account.home")
         System.setProperty("mail.account.home", "/home/ada")

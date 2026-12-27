@@ -22,10 +22,15 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** FornaxModels against a made-up Fornax4j server: never a real model or server. */
+/**
+ * FornaxModels against a made-up Fornax4j server, found through fornax-api in a temp data directory: never a real model
+ * or server (see ServerDiscoveryTest for how the tests keep fornax-api off the real ones).
+ */
 class FornaxModelsTest {
     private val json = jacksonObjectMapper()
     private val dir: Path = Files.createTempDirectory("fornax-models")
+    /** The version the made-up server says it is, in GET /v1/info. */
+    @Volatile private var version = "0.4.5"
     private val token = "tok_SECRET_never_logged_0123456789abcdefghijk"
     private val logs = ConcurrentLinkedQueue<String>()
 
@@ -71,6 +76,7 @@ class FornaxModelsTest {
 
     private fun defaultAnswer(a: Asked): Pair<Int, String> = when (a.path) {
         "/health" -> 200 to """{"status": "ok"}"""
+        "/v1/info" -> 200 to """{"version": "$version"}"""
         "/v1/models" -> 200 to """{"object": "list", "data": [
             {"id": "qwen3-4b", "title": "Qwen3 4B Instruct 2507", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
             {"id": "qwen3-embedding-0.6b", "title": "Qwen3 Embedding 0.6b", "kind": "embedding", "state": {"status": "not_loaded"}, "unknownField": 1},
@@ -87,15 +93,19 @@ class FornaxModelsTest {
         else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
     }
 
-    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("hosts/test-box")).also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"),
-        """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+    /** This machine's discovery file in [dir], as fornax-api has it. */
+    private val serverJson: Path get() = org.fornax4j.api.ServerDiscovery.file(dir)
+
+    /** The discovery file, as the server writes it (0600), naming the server at [p] run by [pid]. */
+    private fun writeServerJson(p: Int = port, pid: Long = ProcessHandle.current().pid()) = Files.writeString(Files.createDirectories(serverJson.parent).resolve("server.json"),
+        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
-    /** The found server's process, as the fake ProcessHandle seam gives it. */
-    @Volatile private var pidAlive = true
+    /** A process that has ended: its pid names none. */
+    private fun deadPid(): Long = ProcessBuilder("true").start().also { it.waitFor() }.pid()
 
     private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
-        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { "Test-Box" }, pidAlive = { pidAlive }, log = { logs += it }),
+        ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }),
         roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
     )
 
@@ -171,12 +181,16 @@ class FornaxModelsTest {
     @Test
     fun `no server, a stale one or a newer one each say so`() {
         assertFailsWith<ModelsException.NoServer> { models().embed(listOf("x")) }
-        writeServerJson(format = 2)
+        writeServerJson()
+        version = "0.5.0"
         assertFailsWith<ModelsException.NeedsUpdate> { models().embed(listOf("x")) }
+        version = "0.4.5"
         val gone = java.net.ServerSocket(0).use { it.localPort }
         writeServerJson(p = gone)
         assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        assertTrue(Files.exists(dir.resolve("hosts/test-box").resolve("server.json")))
+        writeServerJson(pid = deadPid())
+        assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertTrue(Files.exists(serverJson))
     }
 
     @Test
@@ -233,10 +247,10 @@ class FornaxModelsTest {
         val m = models()
         m.embed(listOf("x"))
         // The server died and something else took its port: the token and text must not go there.
-        pidAlive = false
+        writeServerJson(pid = deadPid())
         assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
         assertEquals(1, asked.count { it.path == "/v1/embeddings" })
-        pidAlive = true
+        writeServerJson()
         m.status(check = true)
         m.embed(listOf("x"))
         // The server went and another program took its port (its pid alive again, another process's): it can't attest.
@@ -320,7 +334,7 @@ class FornaxModelsTest {
         val status = m.status(check = true)
         assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
         assertEquals(false, status.roles.single { it.role == "draft" }.available)
-        Files.delete(dir.resolve("hosts/test-box").resolve("server.json"))
+        Files.delete(serverJson)
         assertEquals(ModelsStatus.RUNNING, m.status().state, "what was found last, without looking")
         val none = m.status(check = true)
         assertEquals(ModelsStatus.NOT_RUNNING, none.state)
@@ -329,7 +343,53 @@ class FornaxModelsTest {
         // The default models are named even with no server to list them; another model by its id.
         assertEquals("Qwen3 4B Instruct 2507", none.roles.single { it.role == "summary" }.title)
         assertNull(none.roles.single { it.role == "draft" }.title)
-        writeServerJson(format = 2)
+        writeServerJson()
+        version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
+    }
+
+    @Test
+    fun `only status with start runs the launcher Fornax4j's install names, and says Mail started the server until another is found`() {
+        // A made-up install in the tests' own account home (TestAccountHome): its launcher notes each run and writes the
+        // discovery file of the made-up server, as `fornax server --detach` would.
+        val install = TestAccountHome.HOME.resolve(".local/share/fornax")
+        val runs = dir.resolve("runs.txt")
+        val launcher = Files.createDirectories(install.resolve("fornax-cli-0.4.9/bin")).resolve("fornax")
+        val prepared = Files.writeString(dir.resolve("prepared.json"),
+            """{"format": 1, "url": "http://127.0.0.1:$port", "port": $port, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        Files.writeString(launcher, "#!/bin/sh\necho run >> '$runs'\numask 077; mkdir -p '${serverJson.parent}' && cp '$prepared' '$serverJson'\n")
+        Files.setPosixFilePermissions(launcher, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        Files.writeString(install.resolve("install.json"),
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.9", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            // A look, or a call that needs the server, never starts one.
+            assertEquals(ModelsStatus.NOT_RUNNING, m.status(check = true).state)
+            assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+            assertFalse(Files.exists(runs))
+            // Check again (start): run once, and Settings is told Mail started it, on later looks too.
+            val started = m.status(check = true, start = true)
+            assertEquals(ModelsStatus.RUNNING, started.state)
+            assertTrue(started.startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            assertTrue(m.status().startedByMail, "what was found last, without looking")
+            assertTrue(m.status(check = true).startedByMail)
+            // Found running, a start asked again runs nothing.
+            assertTrue(m.status(start = true).startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            // Another server in its place: not Mail's.
+            val other = ProcessBuilder("sleep", "30").start()
+            try {
+                writeServerJson(pid = other.pid())
+                assertFalse(m.status(check = true).startedByMail)
+            } finally {
+                other.destroyForcibly()
+            }
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
     }
 }
