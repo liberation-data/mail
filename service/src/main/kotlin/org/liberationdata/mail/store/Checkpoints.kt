@@ -19,16 +19,14 @@ import kotlin.concurrent.withLock
  * systems keeps them waiting too, so most of that is done before ([WriteOut]). Nothing is less safe for it: a write is as
  * much on the disk as before, and what is only in the log is read from there, after a crash too.
  *
- * The log starts again at its beginning only once all of it is copied, which writes coming all the time may put off. Past
- * [LONG] pages, the last of it is copied with the store's [lock] held: little, as the most is copied just before, and
- * only where the disk was quick with that. On a slow one the log grows on till a quiet moment, or till [most] pages: the
- * writes then wait all the same, as it would fill the disk in a first sync of hours. Nor does it start again while
- * anything is being read that began before all was copied: with one read after another there may always be such a one, so
- * past [most] pages those are waited for too, [READS] ms at most, and again at the next try. But while a long read keeps
- * [pages] pages or more from being copied, the lock isn't taken: the writes would wait for nothing, or, were that read
- * to end just then, for all of them to be copied. The log grows on till it ends.
+ * The log starts again at its beginning only once all of it is copied and nothing reads what was in it, which writes
+ * coming all the time, and one read after another, may put off: so it would fill the disk in a first sync of hours. Past
+ * [most] pages the writes wait for that, with the store's [lock] held: for the last of it to be copied, little as the most
+ * is copied just before, and for the reads going on, [READS] ms at most, and again at the next try. But while a long read
+ * keeps [pages] pages or more from being copied, the lock isn't taken: the writes would wait for nothing, or, were that
+ * read to end just then, for all of them to be copied. The log grows on till it ends.
  */
-internal class Checkpoints(private val file: Path, private val lock: ReentrantLock, private val pages: Int = PAGES, private val long: Int = LONG, private val most: Int = MOST, private val waitMillis: Long = WAIT, private val quickNanos: Long = QUICK, private val log: (String) -> Unit = {}) : AutoCloseable {
+internal class Checkpoints(private val file: Path, private val lock: ReentrantLock, private val pages: Int = PAGES, private val most: Int = MOST, private val waitMillis: Long = WAIT, private val writeOutStore: (Path) -> Unit = { WriteOut.opened(it) }, private val log: (String) -> Unit = {}) : AutoCloseable {
     private val worker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mail-checkpoint").apply { isDaemon = true } }
     private val due = AtomicBoolean()
 
@@ -59,14 +57,18 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
                 val bytes = ask("NOOP").pages * FRAME - END
                 if (bytes > 0) WriteOut.of(file.resolveSibling("${file.fileName}-wal"), bytes)
             }
-            return ask("PASSIVE")
+            // SQLite puts the store on the disk only when nothing was written as it copied: else the next copy does it for all
+            // of these, with the writes waiting if that is the last. So they are written out here.
+            return ask("PASSIVE").also { writeOutStore(file) }
         }
-        val grown = copy().pages
-        if (grown < long) return
-        // What was written during the copying: how long that takes says how long the writes would wait for the last of it.
-        val from = System.nanoTime()
-        val left = copy().left
-        if (left < pages && (System.nanoTime() - from < quickNanos || grown >= most)) lock.withLock { ask(if (grown >= most) "RESTART" else "PASSIVE") }
+        if (copy().pages < most) return
+        // Again, for what was written during the first, which may have been long.
+        if (copy().left < pages) lock.withLock {
+            val from = System.nanoTime()
+            val copied = ask("RESTART")
+            val ms = (System.nanoTime() - from) / 1_000_000
+            if (ms >= SLOW) log("Slow copy of the store's log: the writes waited $ms ms for the last of its ${copied.pages} pages")
+        }
     }
 
     /** How many [pages] the log has, and how many of them are [copied] into the store. */
@@ -84,17 +86,17 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         /** SQLite's own measure, about 4 MB. */
         const val PAGES = 1000
 
-        /** About 64 MB. */
-        const val LONG = 16_000
-
-        /** About 256 MB. */
-        const val MOST = 64_000
+        /** About 128 MB. */
+        const val MOST = 32_000
 
         /** Once for all the writes of a few seconds. */
         const val WAIT = 5_000L
 
         /** How long reads are waited for, with the writes waiting too: little, as another program may read for hours. */
         private const val READS = 1000
+
+        /** From how long the writes' wait is logged, in ms: as a slow write is ([WriteTimes]). */
+        private const val SLOW = 500
 
         /** A page in the log, with SQLite's words about it. */
         private const val FRAME = 4096L + 24
@@ -104,9 +106,6 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
          * next write waits for the one it starts on: measured on a slowed disk, 1 MB left kept it from waiting more often than 64 KB.
          */
         private const val END = 1024 * 1024L
-
-        /** What a copy of little takes at most on a disk quick enough to have the writes wait for one. */
-        const val QUICK = 50_000_000L
 
         /** After the file's name: a connection opened with it leaves the copying to [Checkpoints]. */
         const val OFF = "?wal_autocheckpoint=0"

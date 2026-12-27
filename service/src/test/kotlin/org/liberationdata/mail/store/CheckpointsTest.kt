@@ -67,7 +67,7 @@ class CheckpointsTest {
 
     @Test
     fun `one grown long has its last pages copied between two writes, so it starts again`() {
-        Checkpoints(file, lock, pages = 5, long = 50, quickNanos = Long.MAX_VALUE).use { c ->
+        Checkpoints(file, lock, pages = 5, most = 100).use { c ->
             write(100)
             val held = CountDownLatch(1)
             val go = CountDownLatch(1)
@@ -83,36 +83,23 @@ class CheckpointsTest {
     }
 
     @Test
-    fun `on a slow disk no write waits for it, however long the log`() {
-        Checkpoints(file, lock, pages = 5, long = 50, quickNanos = 0).use { c ->
+    fun `no write waits for one not grown long, and the store is written out after each copy`() {
+        val left = mutableListOf<Int>()
+        Checkpoints(file, lock, pages = 5, most = 1000, writeOutStore = { left += log().second }).use { c ->
             write(100)
             // Done with another write holding the store.
             lock.withLock { thread { c.copy() }.join() }
-            assertEquals(0, log().second)
+            assertEquals(listOf(0), left)
+            write(1000)
+            // Before the writes wait, if they do.
+            c.copy()
+            assertEquals(listOf(0, 0, 0), left)
         }
     }
 
     @Test
-    fun `on a slow disk one grown very long has the writes wait for its last pages, so it doesn't fill the disk`() {
-        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = 0).use { c ->
-            write(100)
-            lock.lock()
-            val copier = thread { c.copy() }
-            try {
-                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-                while (!lock.hasQueuedThread(copier)) { assertTrue(copier.isAlive && System.nanoTime() < until, "it didn't wait for the store"); Thread.sleep(1) }
-                write(3)
-            } finally {
-                lock.unlock()
-            }
-            copier.join()
-            assertEquals(0, log().second)
-        }
-    }
-
-    @Test
-    fun `one grown very long starts again though something is being read, once that is done`() {
-        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = 0).use { c ->
+    fun `one grown long starts again though something is being read, once that is done`() {
+        Checkpoints(file, lock, pages = 5, most = 100).use { c ->
             // More than once only for a computer too busy to end the read in the time it is waited for.
             val again = (1..10).any {
                 write(100)
@@ -141,7 +128,7 @@ class CheckpointsTest {
 
     @Test
     fun `while a long read keeps much from being copied, however long the log, no write waits for it`() {
-        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = Long.MAX_VALUE).use { c ->
+        Checkpoints(file, lock, pages = 5, most = 100).use { c ->
             DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
                 r.autoCommit = false
                 r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }

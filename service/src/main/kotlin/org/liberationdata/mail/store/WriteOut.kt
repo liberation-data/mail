@@ -6,6 +6,7 @@ import java.lang.foreign.Linker
 import java.lang.foreign.ValueLayout.ADDRESS
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
+import java.nio.file.Files
 import java.nio.file.Path
 
 /**
@@ -33,8 +34,8 @@ internal object WriteOut {
 
     /**
      * The first [bytes] of [file], or all of it: whether that was done. A page being written out keeps whoever writes to
-     * it waiting, so for a file being added to, all but its end. Never SQLite's store or its `-shm`: its locks are on those, and would be
-     * lost as one of them was closed here. Its log (`-wal`) has none.
+     * it waiting, so for a file being added to, all but its end. Never SQLite's store or its `-shm`: its locks are on those,
+     * and would be lost as one of them was closed here ([opened] is for the store). Its log (`-wal`) has none.
      */
     fun of(file: Path, bytes: Long = 0): Boolean = runCatching {
         val (open, range, close) = calls ?: return false
@@ -45,5 +46,17 @@ internal object WriteOut {
         } finally {
             close.invokeWithArguments(fd)
         }
+    }.getOrDefault(false)
+
+    /**
+     * All of [file], which this process has open, by the descriptor it has: whether that was done. None is opened or
+     * closed, so it is safe for SQLite's store, whose locks stay as they are.
+     */
+    fun opened(file: Path): Boolean = runCatching {
+        val (_, range, _) = calls ?: return false
+        val real = file.toRealPath()
+        val fd = Files.list(Path.of("/proc/self/fd")).use { it.toList() }
+            .firstOrNull { runCatching { Files.readSymbolicLink(it) == real }.getOrDefault(false) } ?: return false
+        range.invokeWithArguments(fd.fileName.toString().toInt(), 0L, 0L, ALL) as Int == 0
     }.getOrDefault(false)
 }

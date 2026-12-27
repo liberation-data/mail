@@ -30,6 +30,20 @@ class WriteOutTest {
     }
 
     @Test
+    fun `on Linux a file this process has open is written out by that, and one it hasn't is left`() {
+        val linux = "linux" in System.getProperty("os.name").lowercase()
+        val file = dir.resolve("mail store é.db")
+        Files.write(file, ByteArray(100_000))
+        assertFalse(WriteOut.opened(file))
+        java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.READ).use {
+            assertEquals(linux, WriteOut.opened(file))
+            // Still open.
+            assertEquals(100_000, it.size())
+        }
+        assertFalse(WriteOut.opened(file))
+    }
+
+    @Test
     fun `no file is left open`() {
         val open = dir.resolve("a")
         Files.write(open, ByteArray(10))
