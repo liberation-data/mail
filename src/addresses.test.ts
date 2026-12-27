@@ -174,6 +174,7 @@ describe('a very long field is read at once, not in time that grows as its squar
     ['a group’s colons after a long entry', () => readField(`${'a'.repeat(200_000)}@${':'.repeat(200_000)}`)],
     ['fifty thousand people pasted', () => readField(Array.from({ length: 50_000 }, (_, i) => `p${i}@example.org`).join(', '))],
     ['a token of many brackets', () => entryParts(entriesOf('('.repeat(100_000))[0]!)],
+    ['an address typed with many ( after it', () => readField(`a@example.org ${'('.repeat(100_000)}`)],
   ])('%s', (_, read) => {
     const from = performance.now()
     read()
@@ -183,5 +184,142 @@ describe('a very long field is read at once, not in time that grows as its squar
     expect(readField(`Team: a@example.org, ${'x'.repeat(10)}@example.org: b@example.org;`)).toEqual(readField(`Team: a@example.org, xxxxxxxxxx@example.org: b@example.org;`))
     expect(readField('"a\\@b": c@example.org').emails).toEqual([])
     expect(readField('a@example.org, b@example.org, a@example.org').emails).toEqual(['a@example.org', 'b@example.org'])
+  })
+})
+
+/*
+ * The code as it was before reading was made linear (#671 review pass 3), kept only here: the fast code must read every
+ * field exactly as it did, on many made-up fields of the characters that steer it.
+ */
+describe('a field is read as the slower code read it (#671)', () => {
+  const SPACE = /[\t\n\v\f\r\x1c-\x1f\p{Zs}\u2028\u2029]/u
+  const trim = (s: string): string => {
+    let from = 0
+    let to = s.length
+    while (from < to && SPACE.test(s[from]!)) from++
+    while (to > from && SPACE.test(s[to - 1]!)) to--
+    return s.slice(from, to)
+  }
+  const trimChars = (s: string, chars: string): string => {
+    let from = 0
+    let to = s.length
+    while (from < to && chars.includes(s[from]!)) from++
+    while (to > from && chars.includes(s[to - 1]!)) to--
+    return s.slice(from, to)
+  }
+  function scan(value: string, lines = false) {
+    const out: string[] = []
+    let cur = ''
+    let quoted = false
+    let escaped = false
+    let angle = 0
+    let comment = 0
+    for (let i = 0; i < value.length; i++) {
+      const c = value[i]!
+      if (quoted && c === '\\') {
+        if (i + 1 < value.length) cur += c + value[++i]!
+        else {
+          cur += c
+          escaped = true
+        }
+      } else if (c === '"' && comment === 0) {
+        quoted = !quoted
+        cur += c
+      } else if (quoted) cur += c
+      else if (c === '(') {
+        comment++
+        cur += c
+      } else if (c === ')' && comment > 0) {
+        comment--
+        cur += c
+      } else if (comment > 0) cur += c
+      else if (c === '<') {
+        angle++
+        cur += c
+      } else if (c === '>' && angle > 0) {
+        angle--
+        cur += c
+      } else if (angle > 0) cur += c
+      else if (c === ':' && !cur.includes('@')) cur = ''
+      else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
+        out.push(cur)
+        cur = ''
+      } else cur += c
+    }
+    out.push(cur)
+    const closers = (quoted ? (escaped ? '\\"' : '"') : '') + ')'.repeat(comment) + '>'.repeat(angle)
+    return { entries: out.map(trim).filter(s => s !== ''), closers }
+  }
+  function lastOutsideQuotes(text: string, ch: string): number {
+    let quoted = false
+    let found = -1
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i]
+      if (c === '"' && (i === 0 || text[i - 1] !== '\\')) quoted = !quoted
+      else if (c === ch && !quoted) found = i
+    }
+    return found
+  }
+  function mailbox(text: string): string | null {
+    const lt = lastOutsideQuotes(text, '<')
+    let raw: string
+    if (lt >= 0) {
+      const gt = text.indexOf('>', lt)
+      raw = text.slice(lt + 1, gt > lt ? gt : text.length)
+    } else raw = text.replace(/\([^)]*\)/g, '')
+    let email = trim(raw)
+    if (email.startsWith('mailto:')) email = email.slice(7)
+    email = trimChars(trim(email), '\'"').toLowerCase()
+    if (!email.includes('@') || email.startsWith('@') || email.endsWith('@') || [...email].some(c => SPACE.test(c))) return null
+    return email
+  }
+  const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\]+$/
+  const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
+  function oldReadField(field: string) {
+    const emails: string[] = []
+    const bad: string[] = []
+    for (const part of scan(field).entries) {
+      const email = mailbox(part)
+      if (email === null || !valid(email)) bad.push(part)
+      else if (!emails.includes(email)) emails.push(email)
+    }
+    return { emails, bad }
+  }
+  function oldName(entry: string): string | null {
+    const lt = lastOutsideQuotes(entry, '<')
+    let name = lt >= 0 ? trim(entry.slice(0, lt)) : (/\(([^)]*)\)\s*$/.exec(entry)?.[1] ?? '')
+    if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1')
+    name = trim(name)
+    return name || null
+  }
+  const oldEntriesOf = (field: string): string[] => {
+    const { entries, closers } = scan(field)
+    return closers ? [...entries.slice(0, -1), entries.at(-1)! + scan(entries.at(-1)!).closers] : entries
+  }
+
+  // A small seeded generator, so a failure names a field that fails again.
+  let seed = 671
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+  const made = (pieces: string | readonly string[], n: number) =>
+    Array.from({ length: n }, () => Array.from({ length: 1 + Math.floor(next() * 14) }, () => pieces[Math.floor(next() * pieces.length)]).join(''))
+
+  it('a name of `address (Name)`, on every shape of brackets, quotes and spaces', () => {
+    for (const entry of [...made('()"<>@ a', 20_000), ...made(['(', ')', ' ', 'a@b.c', '((', '))', '"'], 10_000), ...made('()@ a.\t\n\u00a0', 5000)]) {
+      expect([entry, entryParts(entry).name]).toEqual([entry, oldName(entry)])
+    }
+  })
+
+  it('a field’s tokens, entries, openness and who it goes to, on every shape of quotes, escapes, brackets, groups and lines', () => {
+    const fields = [...made('"\\<>()@:;, a\n', 30_000), ...made('a@b.c:;,"\\( )<>\r', 10_000).map(s => s + ' x@y.z'),
+      ...made(['"', '\\', '\\@', '\\"', ':', '@', 'a@b.c', ',', ';', '(', ')', '<', '>', ' '], 30_000)]
+    for (const field of fields) {
+      expect([field, entriesOf(field), enteredOf(field), open(field), readField(field)]).toEqual([
+        field,
+        oldEntriesOf(field),
+        scan(field).closers ? [] : scan(field, true).entries,
+        scan(field).closers !== '',
+        oldReadField(field),
+      ])
+    }
   })
 })

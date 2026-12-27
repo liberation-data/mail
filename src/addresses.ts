@@ -92,6 +92,22 @@ function lastOutsideQuotes(text: string, ch: string): number {
   return found
 }
 
+/**
+ * [text] without its `(comments)`, each from a `(` to the next `)`, as /\([^)]*\)/g drops them, but in one pass: that
+ * pattern takes text of many `(` and no `)`, typed and read at each render, quadratic time.
+ */
+function withoutComments(text: string): string {
+  let out = ''
+  let from = 0
+  for (let open = text.indexOf('('); open >= 0; open = text.indexOf('(', from)) {
+    const close = text.indexOf(')', open)
+    if (close < 0) break
+    out += text.slice(from, open)
+    from = close + 1
+  }
+  return out + text.slice(from)
+}
+
 /** Headers.mailbox's address: of `Name <addr>`, `<addr>`, `addr` or `addr (Name)`, lowercased; null for none. */
 function mailbox(text: string): string | null {
   const lt = lastOutsideQuotes(text, '<')
@@ -99,7 +115,7 @@ function mailbox(text: string): string | null {
   if (lt >= 0) {
     const gt = text.indexOf('>', lt)
     raw = text.slice(lt + 1, gt > lt ? gt : text.length)
-  } else raw = text.replace(/\([^)]*\)/g, '')
+  } else raw = withoutComments(text)
   let email = trim(raw)
   if (email.startsWith('mailto:')) email = email.slice(7)
   email = trimChars(trim(email), '\'"').toLowerCase()
