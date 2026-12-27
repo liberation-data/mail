@@ -73,6 +73,8 @@ describe('a field as tokens (#671)', () => {
     expect(entryParts('"Ada \\"Ace\\"" <a@example.org>')).toEqual({ name: 'Ada "Ace"', email: 'a@example.org' })
     expect(entryParts('<ada@example.org>')).toEqual({ name: null, email: 'ada@example.org' })
     expect(entryParts('ada@example.org (Ada L)')).toEqual({ name: 'Ada L', email: 'ada@example.org' })
+    expect(entryParts('ada@example.org (work) (Ada L) ')).toEqual({ name: 'Ada L', email: 'ada@example.org' })
+    expect(entryParts('ada@example.org ((Ada L)')).toEqual({ name: '(Ada L', email: 'ada@example.org' })
     expect(entryParts('ada')).toEqual({ name: null, email: null })
     expect(entryParts('tess@harbourside')).toEqual({ name: null, email: null })
     expect([notAddress('ada'), notAddress('Ada <ada@example.org>')]).toEqual([true, false])
@@ -163,5 +165,23 @@ describe('a field’s tokens are who it goes to, on tricky text (#671)', () => {
       expect(readField(fieldOf(more)).emails).toEqual([...new Set(more.flatMap(t => readField(t).emails))])
       expect(readField(fieldOf(more)).emails).toContain('dee@example.org')
     }
+  })
+})
+
+describe('a very long field is read at once, not in time that grows as its square (#671)', () => {
+  // Each took seconds before: an '@' looked for at every ':', an address looked for among all before it, a name of many '('.
+  it.each([
+    ['a group’s colons after a long entry', () => readField(`${'a'.repeat(200_000)}@${':'.repeat(200_000)}`)],
+    ['fifty thousand people pasted', () => readField(Array.from({ length: 50_000 }, (_, i) => `p${i}@example.org`).join(', '))],
+    ['a token of many brackets', () => entryParts(entriesOf('('.repeat(100_000))[0]!)],
+  ])('%s', (_, read) => {
+    const from = performance.now()
+    read()
+    expect(performance.now() - from).toBeLessThan(1000)
+  })
+  it('reads the same', () => {
+    expect(readField(`Team: a@example.org, ${'x'.repeat(10)}@example.org: b@example.org;`)).toEqual(readField(`Team: a@example.org, xxxxxxxxxx@example.org: b@example.org;`))
+    expect(readField('"a\\@b": c@example.org').emails).toEqual([])
+    expect(readField('a@example.org, b@example.org, a@example.org').emails).toEqual(['a@example.org', 'b@example.org'])
   })
 })

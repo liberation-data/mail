@@ -205,12 +205,39 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
       // The text Send reads is closed as the token is, before any edit: the two read alike.
       expect(tokensOf(field())).toEqual([closed])
       expect(value()).toBe(closed)
+      // Said up once, and not again: the value come back closed is the field's own.
+      expect(changes).toEqual([closed])
       await type('Bo <bo@example.net>')
       key('Enter')
       expect(tokensOf(field())).toHaveLength(2)
       expect(readField(value()!).emails).toEqual(sent)
       cleanup()
+      changes.length = 0
     }
+  })
+
+  it('closes a value made elsewhere once, and says nothing of one already closed or of text being typed', async () => {
+    function Loaded() {
+      const [v, setV] = useState('')
+      return (
+        <>
+          <AddressField label="To" value={v} onChange={x => { changes.push(x); setV(x) }} suggest={suggest} />
+          <button type="button" onClick={() => setV('bo@example.net, <ada@example.org')}>Open</button>
+          <button type="button" onClick={() => setV('cy@example.net')}>Other</button>
+          <output data-testid="value">{v}</output>
+        </>
+      )
+    }
+    render(<Loaded />)
+    expect(changes).toEqual([])
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Other' })))
+    expect(changes).toEqual([])
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Open' })))
+    expect(changes).toEqual(['bo@example.net, <ada@example.org>'])
+    expect(tokensOf(field())).toEqual(['bo@example.net', '<ada@example.org>'])
+    await type('"Reed, Pri')
+    expect(changes).toEqual(['bo@example.net, <ada@example.org>', 'bo@example.net, <ada@example.org>, "Reed, Pri'])
+    expect(tokensOf(field())).toEqual(['bo@example.net', '<ada@example.org>'])
   })
 
   it('one that isn’t an address is still a token, marked, with its reason', async () => {

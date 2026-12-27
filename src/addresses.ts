@@ -37,8 +37,11 @@ function scan(value: string, lines = false): { readonly entries: string[]; reado
   let escaped = false
   let angle = 0
   let comment = 0
+  // Whether cur holds an '@': kept as it grows, as looking for one at every ':' takes a long paste quadratic time.
+  let at = false
   for (let i = 0; i < value.length; i++) {
     const c = value[i]!
+    if (c === '@' || (quoted && c === '\\' && value[i + 1] === '@')) at = true
     if (quoted && c === '\\') {
       if (i + 1 < value.length) cur += c + value[++i]!
       else {
@@ -64,10 +67,11 @@ function scan(value: string, lines = false): { readonly entries: string[]; reado
       cur += c
     } else if (angle > 0) cur += c
     // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
-    else if (c === ':' && !cur.includes('@')) cur = ''
+    else if (c === ':' && !at) cur = ''
     else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
       out.push(cur)
       cur = ''
+      at = false
     } else cur += c
   }
   out.push(cur)
@@ -112,16 +116,16 @@ const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(emai
  * aren't addresses, as typed, in order. The service turns the message down for the first of those.
  */
 export function readField(field: string): { readonly emails: readonly string[]; readonly bad: readonly string[] } {
-  const emails: string[] = []
+  const emails = new Set<string>()
   const bad: string[] = []
   // Addresses.parse first makes each ';' a ','; splitList parts at either alike, so who it goes to is the same, and
   // an entry is named as written, as its token holds it.
   for (const part of scan(field).entries) {
     const email = mailbox(part)
     if (email === null || !valid(email)) bad.push(part)
-    else if (!emails.includes(email)) emails.push(email)
+    else emails.add(email)
   }
-  return { emails, bad }
+  return { emails: [...emails], bad }
 }
 
 /** [entries] in quotation marks, as a sentence lists them: “a”, “b” and “c”. */
@@ -190,10 +194,22 @@ export const fieldOf = (entries: readonly string[], typed = ''): string => [...e
 export function entryParts(entry: string): { readonly name: string | null; readonly email: string | null } {
   const email = mailbox(entry)
   const lt = lastOutsideQuotes(entry, '<')
-  let name = lt >= 0 ? trim(entry.slice(0, lt)) : (/\(([^)]*)\)\s*$/.exec(entry)?.[1] ?? '')
+  let name = lt >= 0 ? trim(entry.slice(0, lt)) : commentName(entry)
   if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1')
   name = trim(name)
   return { name: name || null, email: email !== null && valid(email) ? email : null }
+}
+
+/**
+ * The name of `address (Name)`: from the first `(` after the last `)` before a closing one at the end, as
+ * /\(([^)]*)\)\s*$/ finds it, but in one pass: that pattern takes a token of many `(` quadratic time, drawn at each render.
+ */
+function commentName(entry: string): string {
+  const end = entry.trimEnd()
+  if (!end.endsWith(')')) return ''
+  const inner = end.slice(0, -1)
+  const from = inner.indexOf('(', inner.lastIndexOf(')') + 1)
+  return from < 0 ? '' : inner.slice(from + 1)
 }
 
 /** Whether [entry] is no address the service would send to. */
