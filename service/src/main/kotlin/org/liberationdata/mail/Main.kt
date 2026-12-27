@@ -102,7 +102,11 @@ private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, ho
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
 
-private fun say(msg: String) = println("${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} $msg")
+/** The accounts, once they are known: what [say] names them by. */
+@Volatile private var logNames = LogNames { emptyList() }
+
+/** A line in the log, with no mail address in it ([LogNames]). */
+private fun say(msg: String) = println("${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} ${logNames.without(msg)}")
 
 fun main(args: Array<String>) {
     val command = args.firstOrNull() ?: "serve"
@@ -154,6 +158,7 @@ fun main(args: Array<String>) {
             val firstPages = FirstPages()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
             val list = AccountList(dataDir.resolve("accounts.json"))
+            logNames = LogNames { list.known }
             // A file only when the sign-ins Mail lists aren't in a keyring: while they are, a sign-in waits for that keyring too.
             val keyring = Keyring({ openSecrets(dataDir.resolve("sign-ins.json"), ::say) { list.elsewhere(it) } })
             // On Linux it may wait for the person, so it is opened once the service answers (startAll, below). Elsewhere, and

@@ -11,6 +11,7 @@ const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 const { classArchive } = require('./class-archive.cjs');
+const { withoutAddresses } = require('./log-names.cjs');
 
 /** The service JVM's memory flags (jvmOptions), shared with the terminal launcher. */
 const MEMORY_FLAGS = require('../package.json').mailService.jvm.memory;
@@ -203,9 +204,9 @@ async function waitForService(url, { timeoutMs = 60000, intervalMs = 250, stoppe
  * The last `max` lines a process printed (stdout and stderr together, in the order they came), each cut to `width`
  * characters: what the error says when the service stops before it answers (exitedBeforeAnswer), so the reason (a
  * Java exception, say) is in the message itself and not only in the log. The service prints no secrets: it logs where
- * a token is kept and HTTP statuses, never a token or a password. It does log an account's address now and then (a
- * sign-in moved into the keyring): each is "(an address)" here, since this error is shown, and may be pasted into a
- * public bug report. So is the home folder in a path, "~", as it is often the user's name (C:\Users\Jane Doe).
+ * a token is kept and HTTP statuses, never a token or a password. Its log lines carry no address (LogNames.kt); one the
+ * process prints by itself is "(an address)" here, since this error is shown, and may be pasted into a public bug report.
+ * So is the home folder in a path, "~", as it is often the user's name (C:\Users\Jane Doe).
  */
 function outputTail({ max = 40, width = 500, home = homeFolder(), platform = process.platform } = {}) {
   const lines = [];
@@ -220,7 +221,7 @@ function outputTail({ max = 40, width = 500, home = homeFolder(), platform = pro
     windows ? 'giu' : 'gu');
   return {
     add(line) {
-      const hidden = (homePattern ? line.replace(homePattern, '~') : line).replace(/[^\s@<>()"',;:]+@[^\s@<>()"',;:]+\.[^\s@<>()"',;:]+/g, '(an address)');
+      const hidden = withoutAddresses(homePattern ? line.replace(homePattern, '~') : line, '(an address)');
       lines.push(hidden.length > width ? `${hidden.slice(0, width)}…` : hidden);
       if (lines.length > max) lines.shift();
     },

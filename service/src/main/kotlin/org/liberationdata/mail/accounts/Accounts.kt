@@ -132,13 +132,20 @@ class AccountList(private val file: Path) {
     /** The list until there is one written: what [Accounts.migrate] found, while it waits for the keyring. */
     @Volatile internal var expected: List<AccountEntry> = emptyList()
 
+    /** The accounts' ids as last read or saved, for a log line, which may wait on nothing ([org.liberationdata.mail.LogNames]). */
+    @Volatile var known: List<String> = emptyList()
+        private set
+
     @Synchronized
-    fun all(): List<AccountEntry> = if (Files.isRegularFile(file)) json.readValue(file.toFile()) else expected
+    fun all(): List<AccountEntry> = (if (Files.isRegularFile(file)) json.readValue<List<AccountEntry>>(file.toFile()) else expected).also { them -> known = them.map { it.id } }
 
     fun exists() = Files.isRegularFile(file)
 
     @Synchronized
-    fun save(entries: List<AccountEntry>) = writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
+    fun save(entries: List<AccountEntry>) {
+        writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
+        known = entries.map { it.id }
+    }
 
     @Synchronized
     fun update(change: (List<AccountEntry>) -> List<AccountEntry>) = save(change(all()))
