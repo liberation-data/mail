@@ -1326,8 +1326,12 @@ class ApiServer(
 
     /** The account [asked] goes from, as the log names it ([SendLog.account]): as [sendAsked] chooses it for a message. */
     private fun logAccount(asked: SendRequest): String {
+        // A change or cancellation goes from the invitation's own account, whatever it asks: the store knows which.
+        if (asked.change != null || asked.cancel != null) return SendLog.INVITATION_ACCOUNT
         val shown = shown().toList()
-        val id = asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull() ?: return SendLog.account(null, 0)
+        // An answer to an invitation, from the account the invitation is in.
+        val id = asked.invite?.let { Ids.accountOf(it.message) } ?: asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull()
+            ?: return SendLog.account(null, 0)
         // Its kind from its id ("imap:…"): no read of the store, which a send mustn't wait on for a log line.
         return SendLog.account(id.substringBefore(':'), shown.indexOf(id) + 1)
     }

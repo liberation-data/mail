@@ -97,6 +97,19 @@ class ApiSendTest {
     }
 
     @Test
+    fun `an invitation's answer, change or cancellation is logged from the invitation's account, not the one asked for (#664)`() {
+        // The invitation is in an account Mail doesn't show; the request names the one it does.
+        val port = serve()
+        val ref = SendLog.ref("0b5b1a52-6c6e-4c1f")
+        val invite = """{"to":"","subject":"","text":"","html":"","sendId":"0b5b1a52-6c6e-4c1f","account":"me@example.com","invite":{"message":"imap:me@example.org:m:1","answer":"accepted"}}"""
+        post(port, invite)
+        val cancel = """{"to":"tess@example.org","subject":"","text":"","html":"","sendId":"0b5b1a52-6c6e-4c1f","account":"me@example.com","cancel":{"event":"e1","sequence":1}}"""
+        assertEquals(400, post(port, cancel).first)
+        val started = logged.filter { it.startsWith("Send $ref: started") }
+        assertEquals(listOf("Send $ref: started, an invitation answer from an account not signed in to with no files", "Send $ref: started, a cancellation from the invitation's account with no files"), started)
+    }
+
+    @Test
     fun `a retry that only finds an earlier try's message says it had gone already`() {
         val port = serve(outbox = OnceOutbox(outbox, find = { _, _, _ -> Look() }))
         assertEquals(200 to mapOf<String, Any?>("id" to "sent1"), post(port))

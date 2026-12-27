@@ -34,12 +34,15 @@ internal object SendLog {
     fun account(provider: String?, place: Int): String =
         if (place <= 0) "an account not signed in to" else "${PROVIDERS[provider] ?: "Gmail"} account $place"
 
+    /** The account a change or cancellation of an invitation goes from: the invitation's own, which only the store knows. */
+    const val INVITATION_ACCOUNT = "the invitation's account"
+
     private val PROVIDERS = mapOf("gmail" to "Gmail", "imap" to "IMAP", "microsoft" to "Outlook")
 
     /** The line as the service begins on [asked], from [account] (as [account] names it). */
     fun begun(asked: SendRequest, account: String): String {
         val files = asked.attachments.size
-        return "Send ${ref(asked.sendId.orEmpty())}: started, a ${kind(asked)} from $account with ${if (files == 0) "no files" else if (files == 1) "1 file" else "$files files"}" +
+        return "Send ${ref(asked.sendId.orEmpty())}: started, ${kind(asked).let { if (it.first() in "aeiou") "an $it" else "a $it" }} from $account with ${if (files == 0) "no files" else if (files == 1) "1 file" else "$files files"}" +
             (if (asked.retry) "; a retry" else "") + if (asked.anyway) ", to send whether or not an earlier try went" else ""
     }
 

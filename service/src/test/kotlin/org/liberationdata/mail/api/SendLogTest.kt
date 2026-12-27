@@ -32,6 +32,9 @@ class SendLogTest {
             SendLog.begun(message.copy(inReplyTo = "gmail:me@example.com:m:1", attachments = listOf("a", "b"), retry = true, anyway = true), "Gmail account 1"),
         )
         assertEquals("Send $ref: started, a message from Gmail account 1 with 1 file", SendLog.begun(message.copy(attachments = listOf("a")), "Gmail account 1"))
+        val version = org.liberationdata.mail.invites.EventVersion("e1", 1)
+        assertEquals("Send $ref: started, an invitation answer from IMAP account 2 with no files", SendLog.begun(message.copy(invite = org.liberationdata.mail.invites.InviteChoice("m1", "accepted")), "IMAP account 2"))
+        assertEquals("Send $ref: started, a cancellation from the invitation's account with no files", SendLog.begun(message.copy(cancel = version), SendLog.INVITATION_ACCOUNT))
     }
 
     @Test

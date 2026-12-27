@@ -283,7 +283,7 @@ export function createOutbox({
       const files = filesWords(item.message.attachments?.length ?? 0, item.message.attachments?.length ? about.bytes : undefined)
       say(
         item.message.sendId,
-        `queued, a ${kindOf(item)} from ${accountLabel(item.message.account, accountsNow())} with ${files}` +
+        `queued, ${/^[aeiou]/.test(kindOf(item)) ? 'an' : 'a'} ${kindOf(item)} from ${accountLabel(item.message.account, accountsNow())} with ${files}` +
           (queued.tries ? `, tried ${queued.tries} time${queued.tries === 1 ? '' : 's'} before` : '') +
           (about.waited !== undefined ? `, after ${seconds(about.waited)} waiting in Compose` : '') +
           `; it waits ${undoSeconds} s for Undo`,
@@ -303,8 +303,8 @@ export function createOutbox({
         if (find(sendId)) continue
         safe.add(sendId)
         since.set(sendId, now())
-        say(sendId, `back from before Mail stopped, not sent; it waits for Send again or Edit`)
         const uncertain = item.tries > 0 && item.maybe === true
+        say(sendId, `back from before Mail stopped, ${uncertain ? 'may have been sent' : 'not sent'}; it waits for Send again or Edit`)
         const error = why ?? (uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.')
         const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
         set([...items, back])

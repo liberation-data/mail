@@ -92,6 +92,10 @@ describe('the Outbox’s life in the log (#664)', () => {
       `Outbox ${ref}: sent after 10 s in the Outbox; the send took 0 ms`,
     ])
     expect(clean(lines)).toBe(true)
+    // The still-sending timer went with the send: nothing more is said, and no timer is left.
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(SLOW_SEND_MS)
+    expect(lines).toHaveLength(3)
   })
 
   it('says when the Undo timer ran late, and whether the window was hidden then', async () => {
@@ -154,6 +158,21 @@ describe('the Outbox’s life in the log (#664)', () => {
     const back = make([], { kept })
     back.box.restore()
     expect(back.lines).toEqual([`Outbox ${ref}: back from before Mail stopped, not sent; it waits for Send again or Edit`])
+  })
+
+  it('says one back from before Mail stopped may have been sent, when it was going as Mail stopped', () => {
+    const kept: KeptMessages = { put: () => true, remove: () => {}, list: () => [{ ...item(), tries: 1, maybe: true }] }
+    const back = make([], { kept })
+    back.box.restore()
+    expect(back.lines).toEqual([`Outbox ${ref}: back from before Mail stopped, may have been sent; it waits for Send again or Edit`])
+    expect(back.box.items[0]!.state).toMatchObject({ k: 'failed', uncertain: true })
+  })
+
+  it('says "an" before an invitation', () => {
+    const { box, lines } = make()
+    box.add(item({ invite: { message: 'm1', answer: 'accepted' } }, 'new'))
+    expect(lines[0]).toBe(`Outbox ${ref}: queued, an invitation answer from the default account with no files; it waits 10 s for Undo`)
+    box.takeBack(sendId)
   })
 
   it('names the account by its kind and place, and earlier tries', () => {
