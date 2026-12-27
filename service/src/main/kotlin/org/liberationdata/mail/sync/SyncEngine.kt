@@ -77,18 +77,20 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
 const val SHORT_WRITE = 50
 
 /**
- * [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own. [stored] is told of them once, all together;
+ * [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own: the oldest first, as a reply goes on the
+ * side of a split its parent is on, if that is stored (MailStore.place). [stored] is told of them once, all together;
  * should it stop or fail between two, of those stored by then, as the next sync finds them here and doesn't bring them again.
  */
 fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, stored: (List<ParsedMessage>) -> Unit = {}, write: (() -> Unit) -> Unit) {
+    val oldest = fetched.sortedBy { it.node.at ?: Long.MAX_VALUE }
     var n = 0
     try {
-        for (some in fetched.chunked(SHORT_WRITE)) {
+        for (some in oldest.chunked(SHORT_WRITE)) {
             write { saveFetched(account, some) }
             n += some.size
         }
     } finally {
-        if (n > 0) stored(fetched.take(n))
+        if (n > 0) stored(oldest.take(n))
     }
 }
 
@@ -477,7 +479,7 @@ class SyncEngine(
                 since = since + news
             }
             val now = History.relabel(had, listed, since).filter { (id, labels) -> labels != had[id] }.mapKeys { held.getValue(it.key).id }
-            for (batch in now.entries.chunked(batchSize)) write {
+            for (batch in now.entries.chunked(minOf(batchSize, SHORT_WRITE))) write {
                 store.setLabels(account, batch.filter { it.key !in changedHere }.associate { it.key to it.value })
             }
             log("Read the labels of ${held.size} messages already here again, in $pages requests: ${now.size} had changed")

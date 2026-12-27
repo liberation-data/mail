@@ -11,6 +11,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 /** What a server says of any number of messages at once, stored in short writes (#665): other writes go between them. */
 class ShortWritesTest {
@@ -43,7 +44,20 @@ class ShortWritesTest {
     }
 
     @Test
-    fun `new mail is stored a batch at a time, the newest given first, and a conversation over two batches is one`() {
+    fun `a reply stored with more than one write's mail goes on the side of a split its parent is on`() {
+        fun mail(id: String, thread: String, at: Long, answers: String? = null) = Mapping.parse(acct, GmailMessage(id, thread, listOf("INBOX"), null, at, 100, "text/plain", mapOf("from" to "ada@example.org", "subject" to "Pears", "message-id" to "<$id@x>") + if (answers != null) mapOf("in-reply-to" to "<$answers@x>") else emptyMap()))
+        store.saveFetched(acct, listOf(mail("a", "g", 1), mail("b", "g", 2, "a")))
+        store.splitOff(Ids.message(acct, "b"))
+        // Newest first, as a sync has them: the reply is in the first of them, what it answers in the last.
+        val between = (n downTo 1).map { mail("o$it", "o$it", 100L + it) }
+        store.saveFetchedShortly(acct, listOf(mail("d", "g", 10_000, "c")) + between + mail("c", "g", 50, "b")) { it() }
+        val part = store.messages(listOf(Ids.message(acct, "b"))).single().threadId
+        assertEquals(mapOf("a" to Ids.thread(acct, "g"), "b" to part, "c" to part, "d" to part), store.messages(listOf("a", "b", "c", "d").map { Ids.message(acct, it) }).associate { it.providerId to it.threadId })
+        assertNotEquals(Ids.thread(acct, "g"), part)
+    }
+
+    @Test
+    fun `new mail is stored a batch at a time, whichever is given first, and a conversation over two batches is one`() {
         val other = Ids.account("other@example.com", "imap")
         store.saveAccount(AccountNode(id = other, provider = "imap", email = "other@example.com"))
         // Each answers the one before it; newest first, as a sync has them.
