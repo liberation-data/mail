@@ -69,7 +69,17 @@ class FornaxModels(
     }
 
     @Synchronized
-    private fun refind(start: Start): Found = discovery.findAndSay(found, start).also { found = it }
+    private fun refind(start: Start): Found = discovery.findAndSay(found, start).also {
+        found = it
+        // Another server may download what the last one refused to (updated, or started with downloads on).
+        if (it is Found.Running && it.server.pid != lastPid) {
+            refusedDownloads.clear()
+            lastPid = it.server.pid
+        }
+    }
+
+    /** The process of the server found last. */
+    private var lastPid: Long? = null
 
     override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> {
         require(role != Role.EMBED) { "embed is not a chat role" }
@@ -139,8 +149,9 @@ class FornaxModels(
                 val entry = listed?.get(id.lowercase())
                 val state = entry?.path("state")
                 val downloading = state?.path("status")?.asText() == "downloading"
-                // Listed with it only when a download failed, and so not here.
-                val failed = state?.path("error")?.path("code")?.takeIf { it.isTextual }?.let { DownloadProblem.of(it.asText()) ?: DownloadProblem.FAILED }
+                val loaded = state?.path("status")?.asText() == "loaded"
+                // Listed with it only when a download failed, and so not here; one still loaded can be used all the same.
+                val failed = state?.takeIf { !loaded }?.path("error")?.path("code")?.takeIf { it.isTextual }?.let { DownloadProblem.of(it.asText()) ?: DownloadProblem.FAILED }
                 val available = listed?.let { entry != null && !downloading && failed == null }
                 if (available == true || downloading) refusedDownloads.remove(id.lowercase())
                 RoleStatus(
@@ -148,10 +159,10 @@ class FornaxModels(
                     model = id,
                     title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
                     available = available,
-                    loaded = state?.path("status")?.asText() == "loaded",
+                    loaded = loaded,
                     bytes = RoleModels.KNOWN_BYTES[id.lowercase()],
                     download = if (downloading) Downloading(state?.path("downloaded_bytes").bytes(), state?.path("total_bytes").bytes()) else null,
-                    problem = if (available == false && !downloading) failed ?: refusedDownloads[id.lowercase()] else null,
+                    problem = if (available == false && !downloading) refusedDownloads[id.lowercase()] ?: failed else null,
                 )
             },
             checked = clock(),
@@ -162,7 +173,10 @@ class FornaxModels(
 
     private fun JsonNode?.bytes(): Long? = this?.takeIf { it.isIntegralNumber }?.asLong()
 
-    /** Why a download was refused before it began, by the model's id in lower case: Fornax4j's list doesn't say. Until it is asked for again, or is here. */
+    /**
+     * Why a download was refused before it began, by the model's id in lower case: Fornax4j's list doesn't say, and still has
+     * the failure before it. Until it is asked for again, is here, or another server runs.
+     */
     private val refusedDownloads = ConcurrentHashMap<String, DownloadProblem>()
 
     override fun download(role: Role, cancel: Boolean): ModelsStatus {

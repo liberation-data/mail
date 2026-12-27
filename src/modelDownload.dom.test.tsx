@@ -74,6 +74,54 @@ describe('downloading a model', () => {
     expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy()
   })
 
+  it('says it is starting until Fornax4j answers, and a double-click doesn’t cancel what it began', async () => {
+    render(<Page />)
+    await settle()
+    const button = screen.getByRole('button', { name: 'Download' })
+    fireEvent.click(button, { detail: 1 })
+    expect(button.textContent).toBe('Starting…')
+    // Still asked: nothing more; and the second half of a double-click, once it is Cancel.
+    fireEvent.click(button, { detail: 1 })
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }), { detail: 2 })
+    await settle()
+    expect(asked.filter(a => !a.startsWith('GET'))).toEqual(['POST /api/models/download/summary'])
+    expect(screen.getByRole('progressbar')).toBeTruthy()
+  })
+
+  it('keeps the focus as Download becomes Cancel and back, and says each to a screen reader once', async () => {
+    render(<Page />)
+    await settle()
+    const button = screen.getByRole('button', { name: 'Download' })
+    const said = screen.getByText('Not downloaded').closest('[aria-live="polite"]')!
+    button.focus()
+    fireEvent.click(button)
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    expect(said.isConnected).toBe(true)
+    expect(said.textContent).toBe('Qwen3 4BDownloading')
+    // How far it is isn't said each second.
+    expect(screen.getByRole('progressbar').closest('[aria-live], [role="status"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Download' }))
+  })
+
+  it('asks once at a time, however slow the service is to answer', async () => {
+    now = at(300)
+    render(<Page />)
+    await settle()
+    held = []
+    asked = []
+    await settle(5000)
+    expect(asked).toEqual(['GET /api/models?check=1'])
+    const late = held
+    held = null
+    late[0]!(at(400))
+    await settle(1000)
+    expect(asked).toHaveLength(2)
+  })
+
   it('lets go of an answer to a look from before the press', async () => {
     render(<Page />)
     await settle()

@@ -424,8 +424,57 @@ class FornaxModelsTest {
     }
 
     @Test
+    fun `a try again refused before it begins says so, not why the try before it failed (#687)`() {
+        writeServerJson()
+        // Fornax4j keeps the last failure in its list until a download begins.
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "not_loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}"""
+                a.path.endsWith("/download") -> 409 to refusal("insufficient_disk")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.NETWORK, summary(m.status(check = true)).problem)
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.download(Role.SUMMARY)).problem)
+    }
+
+    @Test
+    fun `a refusal is the server's that gave it, another may download (#687)`() {
+        writeServerJson()
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": []}"""
+                a.path.endsWith("/download") -> 404 to refusal("download_route_off")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.OFF, summary(m.download(Role.SUMMARY)).problem)
+        val other = ProcessBuilder("sleep", "30").start()
+        try {
+            writeServerJson(pid = other.pid())
+            summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null), listOf(it.available, it.problem)) }
+        } finally {
+            other.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `a model still loaded can be used, though a download of it failed (#687)`() {
+        writeServerJson()
+        answer = { _, a ->
+            if (a.path == "/v1/models") 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}""" else null
+        }
+        summary(models().status(check = true)).let { assertEquals(listOf<Any?>(true, true, null), listOf(it.available, it.loaded, it.problem)) }
+    }
+
+    @Test
     fun `a model set by hand is asked for by its own id, a slash and all (#687)`() {
         writeServerJson()
+        models(RoleModels.withOverrides(mapOf("summary" to "qwen3-4b/unloadé"))).download(Role.SUMMARY)
+        assertEquals("/v1/models/qwen3-4b/unloadé/download", asked.single { it.method == "POST" }.path)
+        asked.clear()
         models(RoleModels.withOverrides(mapOf("summary" to "someone/a model?:Q4_K_M"))).download(Role.SUMMARY)
         assertEquals("/v1/models/someone/a model?:Q4_K_M/download", asked.single { it.method == "POST" }.path)
     }

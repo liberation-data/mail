@@ -84,8 +84,8 @@ export interface Models {
   readonly loaded: boolean
   readonly checking: boolean
   readonly check: () => void
-  /** Has [role]'s model downloaded, or stops that. */
-  readonly download: (role: ModelJob, cancel?: boolean) => void
+  /** Has [role]'s model downloaded, or stops that; done once Fornax4j has answered, which may take some seconds. */
+  readonly download: (role: ModelJob, cancel?: boolean) => Promise<void>
 }
 
 /**
@@ -106,9 +106,14 @@ export function useModelsStatus(
   const downloading = downloads(status)
   useEffect(() => {
     let live = true
+    // One at a time: a service slow to answer isn't asked again each second meanwhile.
+    let asking = false
     const ask = () => {
+      if (asking) return
+      asking = true
       const then = pressed.current
       void statusOf(fetcher(downloading ? '/api/models?check=1' : '/api/models')).then(s => {
+        asking = false
         if (!live || then !== pressed.current) return
         setStatus(s)
         setLoaded(true)
@@ -134,7 +139,7 @@ export function useModelsStatus(
     void press(fetchModels(true, fetcher)).then(() => setChecking(false))
   }, [press, fetcher])
   const download = useCallback(
-    (role: ModelJob, cancel = false) => void press(statusOf(fetcher(`/api/models/download/${role}`, { method: cancel ? 'DELETE' : 'POST' }))),
+    (role: ModelJob, cancel = false) => press(statusOf(fetcher(`/api/models/download/${role}`, { method: cancel ? 'DELETE' : 'POST' }))),
     [press, fetcher],
   )
   return { status, loaded, checking, check, download }

@@ -68,7 +68,7 @@ describe('Settings › On-device AI', () => {
     const begun = at({ download: { done: null, total: null } })
     expect(begun.text).toContain('Downloading Qwen3 4B Instruct 2507…')
     expect(begun.text).toContain('Summaries Qwen3 4B Instruct 2507 Downloading')
-    expect(begun.html).not.toMatch(/<progress[^>]*value/)
+    expect(begun.html).not.toContain('<progress')
     expect(begun.html).not.toMatch(/models-state bad/)
     const half = at({ download: { done: 1_063_256_064, total: 2_497_281_120 } })
     expect(half.text).toContain('Downloading Qwen3 4B Instruct 2507: 1014.0 MB of 2.3 GB')

@@ -1,6 +1,7 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
 import { size } from './source'
-import type { ReactNode } from 'react'
+import { useState } from 'react'
+import type { MouseEvent, ReactNode } from 'react'
 import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
@@ -18,7 +19,7 @@ export function ModelsStatusView({
   loaded,
   checking,
   onCheck,
-  onDownload = () => {},
+  onDownload = async () => {},
   jobs = JOBS_WITH_REAL_MAIL,
   summariesOff = false,
 }: {
@@ -133,7 +134,8 @@ function RoleRows({ roles, planned = false }: { readonly roles: readonly RoleSta
         return (
           <div key={role}>
             <dt>{label}</dt>
-            <dd>
+            {/* Said when it changes, for a screen reader: a download begun, and the model here. */}
+            <dd {...(planned ? {} : { 'aria-live': 'polite', 'aria-atomic': true })}>
               <span className="models-name">{modelName(r)}</span>
               {state && <span className={`models-state${r.available === false && !r.download && !planned ? ' bad' : ''}`}>{state}</span>}
             </dd>
@@ -161,6 +163,13 @@ function problemText(r: RoleStatus): string {
 
 function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; readonly onDownload: Models['download'] }) {
   const name = modelName(r)
+  const [asking, setAsking] = useState(false)
+  // Download becomes Cancel under the pointer: a double-click, or a press while Fornax4j is still asked, does nothing more.
+  const press = (cancel: boolean) => (e: MouseEvent) => {
+    if (asking || e.detail > 1) return
+    setAsking(true)
+    void onDownload(r.role, cancel).finally(() => setAsking(false))
+  }
   // Absent from a service from before it could; off, in a Fornax4j that downloads for nobody.
   if (r.problem === undefined || r.problem === 'off') {
     return (
@@ -175,10 +184,11 @@ function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; re
     return (
       <div className="models-absent">
         <p>Downloading {name}{total ? `: ${size(done ?? 0)} of ${size(total)}` : '…'}</p>
-        <progress className="models-progress" aria-label={`Downloading ${name}`} {...(total ? { value: done ?? 0, max: total } : {})} />
+        {total ? <progress className="models-progress" aria-label={`Downloading ${name}`} value={done ?? 0} max={total} /> : null}
         <p className="desk-text-small desk-text-muted">It goes on if you close Settings or quit Mail.</p>
-        <div className="models-check">
-          <Button onClick={() => onDownload(r.role, true)}>Cancel</Button>
+        {/* The same key as Download's: one button, so the focus stays on it. */}
+        <div key="button" className="models-check">
+          <Button onClick={press(true)} aria-disabled={asking}>{asking ? 'Stopping…' : 'Cancel'}</Button>
         </div>
       </div>
     )
@@ -189,8 +199,8 @@ function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; re
       {!r.problem && (
         <p className="desk-text-small desk-text-muted">Mail needs {name}{r.bytes ? `, ${size(r.bytes)} to download` : ''}. It is kept on this computer, for your other apps too.</p>
       )}
-      <div className="models-check">
-        <Button onClick={() => onDownload(r.role)}>{r.problem ? 'Try again' : 'Download'}</Button>
+      <div key="button" className="models-check">
+        <Button onClick={press(false)} aria-disabled={asking}>{asking ? 'Starting…' : r.problem ? 'Try again' : 'Download'}</Button>
       </div>
     </div>
   )
