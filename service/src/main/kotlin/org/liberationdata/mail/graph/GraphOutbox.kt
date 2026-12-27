@@ -186,7 +186,8 @@ class GraphOutbox(
             if (System.nanoTime() + wait.toNanos() >= deadline) break
             Thread.sleep(wait.toMillis())
             val n = runCatching { graph.withMessageId(FolderRole.SENT.graph, messageId, deadline = deadline).firstOrNull() }.getOrNull() ?: continue
-            runCatching { store.alone { store.saveFetched(account, listOf(Mapping.parse(account, asSent(n, reply)))) } }
+            // Signed out of meanwhile, nothing of it is stored again.
+            runCatching { store.alone { if (store.account(account) != null) store.saveFetched(account, listOf(Mapping.parse(account, asSent(n, reply)))) } }
                 .onFailure { log("Outlook: a sent message couldn't be stored yet (${it.javaClass.simpleName}); the sync brings it") }
             return n.path("id").asText().ifEmpty { null }
         }
