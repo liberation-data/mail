@@ -28,9 +28,10 @@ class LogNames(private val accounts: () -> List<String>) {
          * An address, with its account id's kind if that is before it, in a URL too (%40, and other scripts' letters as %C3%BC);
          * its name may be quoted, and its domain have no dot (a server at home, or a line cut short) or be an IP address. A
          * domain's last name begins with a letter and isn't a lone hash of 8 hex digits at most, so a version (vite@7.1.2) and
-         * an object (Thread@1a2b3c, Thread@abcdef12) are left. Each part is bounded, so a long line's time grows only with its
+         * an object (Thread@1a2b3c, Thread@abcdef12) are left. So is a name in quotes that begins with @ ('@electron/rebuild',
+         * "@odata.type"), as only marks come before its @. Each part is bounded, so a long line's time grows only with its
          * length. electron/log-names.cjs has the same pattern.
          */
-        val ADDRESS = Regex("""(?:\b(?:gmail|imap|microsoft):)?(?:[\p{L}\p{M}\p{N}.!#$%&'*+=?^_`{|}~-]{1,64}|"(?:[^"\\]|\\.){1,64}")(?:@|%40)(?:(?![0-9a-f]{1,8}(?!\.?[\p{L}\p{M}\p{N}%_-]))(?:(?:[\p{L}\p{M}\p{N}_-]|%[89A-Fa-f][0-9A-Fa-f]){1,63}\.){0,10}(?:\p{L}|%[C-Fc-f][0-9A-Fa-f])(?:[\p{L}\p{M}\p{N}_-]|%[89A-Fa-f][0-9A-Fa-f]){0,62}|\d{1,3}(?:\.\d{1,3}){3}(?![\p{L}\p{N}.-]*[\p{L}\p{N}])|\[[\p{L}\p{N}.:]{1,64}])""")
+        val ADDRESS = Regex("""(?:\b(?:gmail|imap|microsoft):)?(?!["'`{=:,]{1,64}(?:@|%40))(?:[\p{L}\p{M}\p{N}.!#$%&'*+=?^_`{|}~-]{1,64}|(?<![\p{L}\p{N}])"(?:[^"\\]|\\.){1,64}")(?:@|%40)(?:(?![0-9a-f]{1,8}(?!\.?[\p{L}\p{M}\p{N}%_-]))(?:(?:[\p{L}\p{M}\p{N}_-]|%[89A-Fa-f][0-9A-Fa-f]){1,63}\.){0,10}(?:\p{L}|%[C-Fc-f][0-9A-Fa-f])(?:[\p{L}\p{M}\p{N}_-]|%[89A-Fa-f][0-9A-Fa-f]){0,62}|\d{1,3}(?:\.\d{1,3}){3}(?![\p{L}\p{N}.-]*[\p{L}\p{N}])|\[[\p{L}\p{N}.:]{1,64}])""")
     }
 }
