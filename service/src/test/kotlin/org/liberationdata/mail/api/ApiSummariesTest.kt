@@ -76,7 +76,7 @@ class ApiSummariesTest {
         val req = HttpRequest.newBuilder(URI("http://127.0.0.1:$at$path")).method(method, body?.let(HttpRequest.BodyPublishers::ofString) ?: HttpRequest.BodyPublishers.noBody())
         if (body != null) req.header("Content-Type", "application/json")
         if (withSecret) req.header("X-Mail-Secret", secret)
-        val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
+        val res = models.beforeAnswering { http.send(req.build(), HttpResponse.BodyHandlers.ofString()) }
         return res.statusCode() to json.readTree(res.body())
     }
 
