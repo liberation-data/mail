@@ -70,6 +70,29 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
     if (ids.isNotEmpty()) forget(ids, deleteMessages(ids))
 }
 
+/**
+ * How many messages one write sets or deletes where a server may name any number at once: one write goes at a time, so a
+ * long one keeps everything else that is saved waiting (#665). What is left when a sync stops between two is found again by the next.
+ */
+const val SHORT_WRITE = 50
+
+/** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own. */
+fun MailStore.deleteShortly(ids: Collection<String>, forget: ForgetMessages, write: (() -> Unit) -> Unit) {
+    for (some in ids.chunked(SHORT_WRITE)) write { deleteMessages(some, forget) }
+}
+
+/**
+ * [MailStore.setLabels], [SHORT_WRITE] at a time, each in a [write] of its own: less those another write (a change made
+ * here) has set the labels of since the first, which are newer than what the server said before.
+ */
+fun MailStore.setLabelsShortly(account: String, labels: Map<String, Set<String>>, write: (() -> Unit) -> Unit) {
+    if (labels.isEmpty()) return
+    // The ones written here are marked as changed too, each after it was looked at: every message is in one batch only.
+    watchingLabels { changed ->
+        for (some in labels.entries.chunked(SHORT_WRITE)) write { setLabels(account, some.filter { it.key !in changed }.associate { it.key to it.value }) }
+    }
+}
+
 /** Stores [fetched], each in place of what is held under its provider id with another id: an older version of a draft. */
 fun MailStore.saveInPlace(account: String, fetched: List<ParsedMessage>, forget: ForgetMessages) = transaction {
     deleteMessages(heldAs(account, fetched.map { it.node.providerId }) - fetched.map { it.node.id }.toSet(), forget)
@@ -305,7 +328,7 @@ class SyncEngine(
                     if (went.isNotEmpty()) gone = gone.filter { it in deleted } + notThere(account, gone.filter { it !in deleted })
                     // A resync: what is stored and no longer listed is gone from the mailbox.
                     if (gone.isNotEmpty()) log("${gone.size} stored messages are no longer in the mailbox: deleting them")
-                    write { store.deleteMessages(gone, forget) }
+                    store.deleteShortly(gone, forget, ::write)
                 }
             }
             progress.listed.set(when (state) { is SyncState.Listing -> state.listed; is SyncState.Fetching -> state.listed; else -> 0 })
@@ -615,10 +638,10 @@ class SyncEngine(
     /** Does what [plan] says, telling of none of [old] as arrived, and gives those of its messages to fetch that Gmail says aren't there. */
     private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?, old: Set<String>): Set<String> {
         val notThere = HashSet<String>()
-        if (plan.delete.isNotEmpty()) write { store.deleteMessages(plan.delete.map { Ids.message(account, it) }, forget) }
+        store.deleteShortly(plan.delete.map { Ids.message(account, it) }, forget, ::write)
         if (plan.labels.isNotEmpty()) {
             val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
-            write { store.setLabels(account, labels) }
+            store.setLabelsShortly(account, labels, ::write)
         }
         if (plan.fetch.isNotEmpty()) {
             val pool = Executors.newFixedThreadPool(concurrency)

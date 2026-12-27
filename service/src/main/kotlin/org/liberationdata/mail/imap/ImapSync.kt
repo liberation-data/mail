@@ -25,7 +25,8 @@ import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.MailSync
-import org.liberationdata.mail.sync.deleteMessages
+import org.liberationdata.mail.sync.deleteShortly
+import org.liberationdata.mail.sync.setLabelsShortly
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.util.Locale
@@ -96,7 +97,7 @@ class ImapSync(
             val held = store.held(account).mapNotNull { h -> ImapFolders.parse(h.providerId)?.let { h to it } }.groupBy({ it.second.first }, { it.first })
             // A folder Mail synced that is gone from the server (or no longer marked): its messages go too.
             for (role in FolderRole.entries) if (role !in chosen && (states[role.id] != null || held[role] != null)) {
-                write { store.deleteMessages(held[role].orEmpty().map { it.id }, forget) }
+                store.deleteShortly(held[role].orEmpty().map { it.id }, forget, ::write)
                 states[role.id]?.let { write { store.deleteFolder(it.id) } }
             }
             // Every folder the account has is known before any is read: a change made while the Inbox is still being
@@ -181,7 +182,7 @@ class ImapSync(
                 f.doCommand { p -> p.noop(); null }
                 if (state != null && (state!!.uidValidity != uidValidity || state!!.name != name)) {
                     log("${Presets.label(connection.settings)}: $name changed on the server (UIDVALIDITY), so its mail is read again")
-                    write { store.deleteMessages(held.map { it.id }, forget) }
+                    store.deleteShortly(held.map { it.id }, forget, ::write)
                     held = emptyList()
                     state = null
                 }
@@ -208,9 +209,9 @@ class ImapSync(
                     val (_, v, uid) = ImapFolders.parse(h.providerId) ?: continue
                     if (v != uidValidity || uid !in onServer) stale += h.id else heldByUid[uid] = h
                 }
-                if (stale.isNotEmpty()) write { store.deleteMessages(stale, forget) }
+                store.deleteShortly(stale, forget, ::write)
                 val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
-                if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
+                store.setLabelsShortly(account, relabel, ::write)
                 onServer to heldByUid
             }
 
