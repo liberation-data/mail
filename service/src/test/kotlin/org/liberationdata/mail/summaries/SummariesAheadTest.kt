@@ -1,0 +1,204 @@
+package org.liberationdata.mail.summaries
+
+import com.fasterxml.jackson.databind.JsonNode
+import org.liberationdata.mail.accounts.Preferences
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.models.ModelWork
+import org.liberationdata.mail.models.ModelsException
+import org.liberationdata.mail.models.Priority
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.BodyNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.conversationOf
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Which conversations are summarised before they are opened, and that one opened never waits for them; made-up mail, a stand-in model. */
+class SummariesAheadTest {
+    private val dir = Files.createTempDirectory("summaries-ahead")
+    private val store = MailStore(dir.resolve("mail.db"))
+    private val models = StandIn { "n" to "s" }
+    private val logs = ConcurrentLinkedQueue<String>()
+    private val work = ModelWork(models, { logs += it }, retryMillis = 60_000, maxRetryMillis = 60_000).start()
+    private val preferences = Preferences(null).apply { update { it.copy(summaries = true) } }
+    private val summaries = Summaries(store, ContentFiles(dir), models, work, preferences, { logs += it })
+    private val ada = Ids.account("ada@example.org")
+    private val day = 86_400_000L
+    private val today = 1_000 * day
+    private val ahead = SummariesAhead(store, summaries, { setOf(ada) }, { setOf("ada@example.org") }, { logs += it }, { today })
+
+    init {
+        store.saveAccount(AccountNode(id = ada, provider = "gmail", email = "ada@example.org"))
+    }
+
+    @AfterTest
+    fun stop() {
+        ahead.close()
+        work.close()
+        store.close()
+        dir.toFile().deleteRecursively()
+    }
+
+    private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
+
+    /** Conversation [t], of [n] messages of [words] words, the newest [ago] days ago. */
+    private fun put(t: String, ago: Int, n: Int = 3, words: Int = 150, labels: List<String> = listOf("INBOX"), body: Boolean = true) {
+        for (i in 1..n) {
+            val at = today - ago * day - (n - i) * 1_000L
+            store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("$t$i", t, labels, null, at, 100, "text/plain", mapOf("from" to "Tess <tess@example.com>", "message-id" to "<$t$i@x>")))))
+            val id = Ids.message(ada, "$t$i")
+            if (body) store.saveContent(listOf(MailStore.Content(id, Ids.thread(ada, t), BodyNode(id = id, threadId = Ids.thread(ada, t), account = ada, text = words("$t${i}x", words), plain = true), emptyList())))
+        }
+    }
+
+    private fun node(t: String) = store.thread(Ids.thread(ada, t))!!
+    private fun read(t: String) = summaries.read(node(t), setOf(ada), emptySet())
+    private fun open(t: String) = summaries.ask(node(t), setOf(ada), setOf("ada@example.org"))
+    /** Which conversation each call was about; "" for one from notes alone. */
+    private fun JsonNode.about() = path("messages").firstOrNull()?.path("text")?.asText()?.takeWhile { it.isLetter() }.orEmpty()
+    private fun about() = models.asked.toList().map { it.about() }
+
+    private fun await(what: String, test: () -> Boolean) {
+        val until = System.nanoTime() + 10_000_000_000
+        while (!test()) { check(System.nanoTime() < until) { "never: $what; $logs" }; Thread.sleep(5) }
+    }
+
+    /** Every one there is to prepare, in turn. */
+    private fun all() {
+        while (ahead.next()) await("idle") { summaries.idle() }
+    }
+
+    @Test
+    fun `the newest long ones of the last 90 days are prepared, one at a time, in the background, once`() {
+        put("a", 5); put("b", 1); put("c", 89, labels = emptyList()); put("old", 91)
+        put("short", 2, words = 10); put("two", 2, n = 2); put("quiet", 2, labels = listOf("INBOX", "CATEGORY_PROMOTIONS")); put("gone", 2, labels = listOf("TRASH"))
+        all()
+        assertEquals(listOf("b", "a", "c"), about())
+        assertEquals(setOf(Priority.BACKGROUND), models.priorities.toSet())
+        assertNotNull(read("b").summary)
+        assertNull(read("old").summary)
+        assertFalse(ahead.next())
+        // More came: that one again.
+        put("a", 0, n = 4)
+        all()
+        assertEquals(listOf("b", "a", "c", "a"), about())
+    }
+
+    @Test
+    fun `none with summaries off or no model, and one whose bodies come late is prepared then`() {
+        put("a", 1, body = false); put("b", 2)
+        summaries.set(false)
+        assertFalse(ahead.next())
+        summaries.set(true)
+        models.available = false
+        assertFalse(ahead.next())
+        models.available = true
+        all()
+        assertEquals(listOf("b"), about())
+        put("a", 1)
+        all()
+        assertEquals(listOf("b", "a"), about())
+    }
+
+    @Test
+    fun `one opened goes before the rest of one being prepared, which then goes on from where it was`() {
+        put("long", 1, n = 4, words = 3_000); put("b", 2)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == 1 }
+        assertTrue(open("b").writing)
+        gate.countDown()
+        await("both written") { read("b").summary != null && read("long").summary != null }
+        val alone = models.asked.size
+        assertEquals("b", about()[1])
+        assertEquals(1, models.priorities.count { it == Priority.INTERACTIVE })
+        // No part twice: as many calls as it takes with nothing between.
+        await("idle") { summaries.idle() }
+        summaries.set(false); summaries.set(true)
+        assertTrue(ahead.next())
+        await("written again") { read("long").summary != null }
+        assertEquals(alone - 1, models.asked.size - alone)
+    }
+
+    @Test
+    fun `one that made way and is opened itself goes on as one asked for`() {
+        put("long", 1, n = 4, words = 3_000); put("b", 2)
+        val first = CountDownLatch(1)
+        val second = CountDownLatch(1)
+        models.answer = { a -> (if (a.about() == "b") second else first).await(10, TimeUnit.SECONDS); "n" to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == 1 }
+        open("b")
+        first.countDown()
+        await("b begun") { models.asked.size == 2 }
+        assertTrue(read("long").due)
+        assertTrue(open("long").writing)
+        second.countDown()
+        await("written") { read("long").summary != null }
+        assertEquals(setOf(Priority.INTERACTIVE), models.priorities.drop(1).toSet())
+        assertEquals(models.asked.size, models.asked.toSet().size, "no part twice")
+    }
+
+    @Test
+    fun `one prepared that finds the server busy is left at once, so one opened isn't kept waiting, and is prepared later`() {
+        put("a", 1); put("b", 2)
+        var busy = true
+        models.answer = { if (busy) throw ModelsException.Busy("now") else "n" to "s" }
+        assertTrue(ahead.next())
+        await("refused") { summaries.refused && summaries.idle() }
+        busy = false
+        // The queue's own wait after a busy answer is a minute here.
+        open("b")
+        await("b written") { read("b").summary != null }
+        await("idle") { summaries.idle() }
+        all()
+        assertEquals(listOf("a", "b", "a"), about())
+    }
+
+    @Test
+    fun `one that fails isn't prepared again until it says something else`() {
+        put("a", 1); put("b", 2)
+        models.answer = { a -> if (a.about() == "a") throw ModelsException.Failed("no") else "n" to "s" }
+        all()
+        assertEquals(listOf("a", "b"), about())
+    }
+
+    @Test
+    fun `turned off while one is prepared, it isn't kept, nor any begun after`() {
+        put("a", 1); put("b", 2)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == 1 }
+        summaries.set(false)
+        gate.countDown()
+        assertFalse(ahead.next())
+        await("over") { !summaries.read(node("a"), setOf(ada), emptySet()).writing }
+        assertNull(store.summary(node("a").conversationOf))
+        assertEquals(1, models.asked.size)
+    }
+
+    @Test
+    fun `it runs by itself, and stops as Mail quits`() {
+        put("a", 1); put("b", 2)
+        SummariesAhead(store, summaries, { setOf(ada) }, { emptySet() }, { logs += it }, { today }, startMillis = 1, restMillis = 5, idleMillis = 20).start().use {
+            await("both") { read("a").summary != null && read("b").summary != null }
+        }
+        put("c", 0)
+        Thread.sleep(100)
+        assertEquals(listOf("a", "b"), about())
+    }
+}

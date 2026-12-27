@@ -1,10 +1,12 @@
 package org.liberationdata.mail.summaries
 
 import org.liberationdata.mail.accounts.Preferences
+import org.liberationdata.mail.models.AtPriority
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.ModelsException
 import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.models.ModelWork
+import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -24,8 +26,10 @@ data class SummaryShown(val text: String, val model: String, val writtenAt: Long
 
 /**
  * Summaries of long conversations by a local model (#12). One is written when the reader asks for it ([ask]: a conversation
- * opened), never by itself and never as Mail starts, and only while Fornax4j runs with the model on this computer. It is
- * background work ([ModelWork]), and only the conversation asked for last waits its turn, so going through the mail makes no queue.
+ * opened), or ahead of that ([prepare], by [SummariesAhead]), and only while Fornax4j runs with the model on this computer.
+ * They are written one at a time ([ModelWork]), and only the conversation asked for last waits its turn, so going through the
+ * mail makes no queue. One asked for goes at [Priority.INTERACTIVE] and before one prepared, which makes way after the call
+ * under way and goes on, its parts done kept, once nothing else waits.
  *
  * A conversation is long with [MESSAGES] messages and [WORDS] words of their own ([OwnWords]); not one in Quiet, Spam or
  * the Trash, and drafts don't count. The summary is kept ([SummaryNode]). When it is asked for again and messages came
@@ -41,8 +45,20 @@ class Summaries(
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /** What [prepare] did about a conversation. */
+    enum class Prepared {
+        /** It has the summary it should, or is to have none: nothing to do until it changes. */
+        NOTHING,
+        /** Its bodies aren't all here, or something else is being written. */
+        LATER,
+        /** Its summary is being written. */
+        BEGUN,
+    }
+
     /** A summary to write. */
     private class Want(val node: SummaryNode, val summariser: Summariser, val run: Int, val read: Int) {
+        /** Prepared, not asked for. */
+        var ahead = false
         /** Its last try found the server busy with something else. */
         var busy = false
     }
@@ -54,7 +70,12 @@ class Summaries(
     /** The one asked for last and not begun, and the one being written, kept while the server is busy. */
     private var waiting: Want? = null
     private var current: Want? = null
+    /** The one prepared: not begun, or making way for one asked for. */
+    private var ahead: Want? = null
     private var queued = false
+    /** The last one prepared found no server for it, or a busy one. */
+    @Volatile var refused = false
+        private set
     /** Raised as summaries are turned off: one being written then isn't kept. */
     @Volatile private var run = 0
     /** What a model failed at, as a hash of the words it was from: not tried again by itself until they are others (a body can change, or come late, under the same messages). */
@@ -75,6 +96,26 @@ class Summaries(
         return view(asked)
     }
 
+    /** Whether one could be prepared now: summaries are on, the model is here, and nothing is being written or waits. */
+    fun idle(): Boolean = preferences.get().wantsSummaries() && synchronized(lock) { listOfNotNull(waiting, current, ahead).isEmpty() } && ready()
+
+    /** Has the summary of [thread]'s conversation written before anyone opens it, if one is due and nothing else is being written. */
+    fun prepare(thread: ThreadNode, shown: Set<String>, mine: Set<String>): Prepared {
+        val asked = asked(thread, shown, only = null)
+        if (asked.messages.size < MESSAGES) return Prepared.NOTHING
+        if (asked.messages.any { it.bodyFetched == null } || !idle()) return Prepared.LATER
+        val want = want(asked, kept(asked), mine, again = false) ?: return if (idle()) Prepared.NOTHING else Prepared.LATER
+        want.ahead = true
+        val submit = synchronized(lock) {
+            if (want.run != run || listOfNotNull(waiting, current, ahead).isNotEmpty()) return Prepared.LATER
+            ahead = want
+            refused = false
+            !queued.also { queued = true }
+        }
+        if (submit) submit()
+        return Prepared.BEGUN
+    }
+
     /**
      * As Mail starts, before any are removed ([MailStore.sweepSummaries]): a store with summaries is from when they were on
      * until someone turned them off (before #663), and stays so, as the setting then is kept as on. Nothing where it has been set.
@@ -90,6 +131,7 @@ class Summaries(
         val passed = synchronized(lock) {
             run++
             settled.clear()
+            ahead = null
             waiting.also { waiting = null }
         }
         store.removeSummaries()
@@ -189,7 +231,9 @@ class Summaries(
         synchronized(lock) {
             if (want.run != run) return
             passed = waiting
-            waiting = want
+            // The very one that was being prepared, when it made way: it goes on from the parts it has.
+            val begun = ahead?.takeIf { it.node.id == want.node.id }?.also { ahead = null }
+            waiting = begun?.takeIf { it.run == want.run && it.read == want.read && it.node.covers == want.node.covers }?.also { it.ahead = false } ?: want
             submit = !queued
             queued = true
         }
@@ -200,6 +244,7 @@ class Summaries(
     private fun submit() {
         if (!work.submit("summary", Role.SUMMARY, dropped = { ended(gaveUp = true) }, job = ::write)) synchronized(lock) {
             queued = false
+            ahead = null
             waiting.also { waiting = null }
         }?.let(::told)
     }
@@ -208,26 +253,34 @@ class Summaries(
     private fun write(models: Models) {
         val want = synchronized(lock) {
             // Tried again, with another asked for since: that one goes first, and this one when it is next opened.
-            if (current != null && waiting != null) null else current ?: waiting?.also { current = it; waiting = null }
+            if (current != null && waiting != null) null
+            else current ?: waiting?.also { current = it; waiting = null } ?: ahead?.also { current = it; ahead = null }
         } ?: return ended()
         want.busy = false
         if (!wanted(want)) return ended()
         val begun = clock()
         try {
-            val done = want.summariser.write(models) { wanted(want) } ?: return ended()
+            val at = if (want.ahead) models else AtPriority(this.models, Priority.INTERACTIVE)
+            val done = want.summariser.write(at) { wanted(want) && !(want.ahead && synchronized(lock) { waiting != null }) } ?: return ended()
             val node = want.node.copy(text = done.text, notes = done.notes, model = done.model.id, modelTitle = done.model.title, writtenAt = clock())
             if (store.saveSummary(node) { wanted(want.run) }) {
                 synchronized(lock) { settled.remove(node.id) }
                 log("Summarised a conversation: ${node.covers.size} messages, ${want.summariser.calls} calls, the last run ${(clock() - begun) / 1000} s")
             }
-            ended()
+            ended(kept = true)
         } catch (e: ModelsException.Busy) {
             want.busy = !e.timedOut
+            if (want.ahead) {
+                // Not tried again from here, as one asked for meanwhile would wait for that: it is prepared again later, unless it takes too long.
+                refused = true
+                return ended(gaveUp = true)
+            }
             if (synchronized(lock) { waiting == null } && wanted(want)) throw e
             // The one asked for since is a job of its own, or it would be given up for the tries this one had.
             ended()
         } catch (e: ModelsException.NoServer) {
             // Nothing waits for a server to come: it is asked for again when the conversation is next opened.
+            if (want.ahead) refused = true
             ended()
         } catch (e: ModelsException.NeedsUpdate) {
             ended()
@@ -236,15 +289,17 @@ class Summaries(
         }
     }
 
-    /** The one being written is done with; [gaveUp]: it was tried enough, which counts against it unless the server was only busy. The one waiting is next. */
-    private fun ended(gaveUp: Boolean = false) {
+    /** The one being written is done with; [gaveUp]: it was tried enough, which counts against it unless the server was only busy; [kept]: it is written. The one waiting is next. */
+    private fun ended(gaveUp: Boolean = false, kept: Boolean = false) {
         val over: Want?
         val more: Boolean
         synchronized(lock) {
             over = current
             current = null
             if (gaveUp && over != null && !over.busy) settle(over.node.id, over.read)
-            more = waiting != null
+            // It made way for the one waiting: next after it.
+            else if (!gaveUp && over != null && over.ahead && waiting != null && over.node.id != waiting?.node?.id && !kept && wanted(over.run)) ahead = over
+            more = waiting != null || ahead != null
             queued = more
         }
         if (more) submit()

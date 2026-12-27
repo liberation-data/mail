@@ -108,7 +108,7 @@ class SummariesTest {
     }
 
     @Test
-    fun `a long conversation is summarised when asked for, at background priority, naming the model, when, and from how many messages`() {
+    fun `a long conversation is summarised when asked for, at interactive priority, naming the model, when, and from how many messages`() {
         put(1)
         put(2, from = "Ada <ADA@example.org>")
         put(3)
@@ -116,7 +116,7 @@ class SummariesTest {
         assertTrue(models.asked.isEmpty(), "reading asks nothing of a model")
         assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
         assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
-        assertEquals(listOf(Priority.BACKGROUND), models.priorities.toList())
+        assertEquals(listOf(Priority.INTERACTIVE), models.priorities.toList())
         // Told of just after it stops being written.
         await("told of") { told.isNotEmpty() }
         assertEquals(listOf(node().conversationOf), told.toList())
