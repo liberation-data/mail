@@ -1263,4 +1263,74 @@ class ImapSyncTest {
         repeat(ImapConnection.REOPEN_AFTER / some.size) { assertEquals(25, names.headers(some).size) }
         assertNotSame(before, connection.withFolder("INBOX") { it })
     }
+
+    @Test
+    fun `a large file fetched ahead gives way between its parts to a read someone waits for in the same folder, and comes whole (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+
+        // The fetch ahead is asked whether it has come to be wanted as it waits and between its parts: at the third,
+        // a read someone waits for comes to the same folder.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val askedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            if (asked.incrementAndGet() == 3) {
+                urgent = kotlin.concurrent.thread { connection.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { askedThen.set(asked.get()) } }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent read never waited" }
+                    Thread.sleep(2)
+                }
+            }
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // It went at once, not once the file was read.
+        assertEquals(3, askedThen.get())
+        assertTrue(asked.get() > 10, "asked ${asked.get()} times")
+    }
+
+    @Test
+    fun `a read someone waits for that waited long for its folder is logged by kind and role, never by name (#672)`() {
+        val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+        append("INBOX", message("Hello"))
+        ImapConnection(settings, { password }, log = { said += it }).use { c ->
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { c.withFolder("INBOX", what = "file", role = FolderRole.INBOX) { reading.countDown(); Thread.sleep(1_300) } }
+            reading.await()
+            c.withFolder("INBOX", what = "file", role = FolderRole.INBOX, urgent = { true }) { }
+            file.join(10_000)
+            // One that went at once, and one in a folder of no known role: as nothing, and as "a folder".
+            c.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { }
+            val again = java.util.concurrent.CountDownLatch(1)
+            val other = kotlin.concurrent.thread { c.withFolder("INBOX", what = "names") { again.countDown(); Thread.sleep(1_100) } }
+            again.await()
+            c.withFolder("INBOX", urgent = { true }) { }
+            other.join(10_000)
+        }
+        assertEquals(2, said.size, "$said")
+        assertTrue(Regex("""IMAP: an urgent file waited \d+ ms for its turn in Inbox, behind background file ×1""").matches(said[0]), said[0])
+        assertTrue(Regex("""IMAP: an urgent read waited \d+ ms for its turn in a folder, behind background names ×1""").matches(said[1]), said[1])
+        assertTrue(said.none { "INBOX" in it || email in it })
+    }
 }
