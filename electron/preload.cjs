@@ -25,6 +25,8 @@
 //                   those the service didn't take, kept in the page's storage, and how many open in Compose it has); the
 //                   app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
 //   composeWindows(n)  how many Compose windows are open, as that changes: a count for the app's log (#489)
+//   slowWindow(what, waited, worked, drawn)  a click or key ('click', 'key') that was slow to show anything, or a time the
+//                   page answered nothing ('busy'), in ms, for the app's log (slow-window.cjs, #665)
 //   outboxLog(line)  a line of the Outbox's life for the app's log (src/outboxLog.ts, #664): numbers and the app's own
 //                   words only, of the shape the app takes (outbox-guard.cjs outboxLines)
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
@@ -111,6 +113,7 @@ contextBridge.exposeInMainWorld('mailNative', {
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
   composeWindows: count => ipcRenderer.send('mail:compose-windows', count),
+  slowWindow: (what, waited, worked, drawn) => ipcRenderer.send('mail:slow-window', String(what), waited, worked, drawn),
   outboxLog: line => ipcRenderer.send('mail:outbox-log', String(line)),
   // Answered once fn's promise settles, saved or not, with the ids of drafts not saved and how many were (for the log):
   // the app waits a few seconds at most anyway.
