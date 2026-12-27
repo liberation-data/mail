@@ -160,9 +160,11 @@ import java.util.concurrent.TimeUnit
  *                                       uncertain: true when it may have gone, looked: true when it was looked for too and not found, or
  *                                       not all of Sent could be looked through: the person decides; locked: true when it waits for
  *                                       the keyring, and wasn't tried
- *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
- *                                       each role's model (id, title, available, loaded); check=1 looks again first.
- *                                       Never the server's token or URL.
+ *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version,
+ *                                       startedByMail) and each role's model (id, title, available, loaded); check=1 looks
+ *                                       again first, never starting one. Never the server's token or URL.
+ *   POST /api/models/check              Check again: as check=1, and Fornax4j started when none runs and its install
+ *                                       names a launcher. Needs the secret.
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
@@ -494,6 +496,7 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/check") return checkModels(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
@@ -517,9 +520,8 @@ class ApiServer(
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
-            // Check again (?check=1): looked for now, and started when none runs and Fornax4j's install names a launcher.
-            val again = q["check"] == "1"
-            return send(ex, 200, models.status(check = again, start = again))
+            // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check is Check again).
+            return send(ex, 200, models.status(check = q["check"] == "1"))
         }
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
@@ -923,6 +925,17 @@ class ApiServer(
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for new mail."))
         val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service doesn't manage accounts."))
         send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
+    }
+
+    /**
+     * POST /api/models/check: Settings' Check again. Fornax4j looked for now, and started when none runs and its install
+     * names a launcher ([org.liberationdata.mail.models.Models.status] with start). Needs the secret, as a write does:
+     * starting a program is a change no web page may ask for. No body; answers as GET /api/models does.
+     */
+    private fun checkModels(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can start Fornax4j."))
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        send(ex, 200, models.status(check = true, start = true))
     }
 
     /** What the window's steps did, for Undo. */

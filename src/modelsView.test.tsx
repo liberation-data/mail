@@ -108,7 +108,9 @@ describe('models', () => {
     const fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(running), { status: 200 }))
     expect(await fetchModels(false, fetcher as unknown as typeof fetch)).toEqual(running)
     expect(await fetchModels(true, fetcher as unknown as typeof fetch)).toEqual(running)
-    expect(fetcher.mock.calls.map(c => c[0])).toEqual(['/api/models', '/api/models?check=1'])
+    expect(fetcher.mock.calls.map(c => c[0])).toEqual(['/api/models', '/api/models/check'])
+    // Check again may start Fornax4j: a POST, which the app sends with its secret, never a GET a web page could make.
+    expect((fetcher.mock.calls[1] as unknown[])[1]).toEqual({ method: 'POST' })
   })
 
   it('gives null when the service can’t say', async () => {

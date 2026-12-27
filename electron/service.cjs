@@ -482,7 +482,7 @@ function jvmOptions({ env = process.env, version = null, platform = process.plat
  * stops the service once the app has gone, even if it was killed rather than quit (as Fornax4j Studio's backend is
  * told FORNAX_STUDIO_PARENT_PID). sync false starts it with --no-sync: the API alone, over what is stored.
  *
- *   MAIL_JAVA        the java to run it with (21 or later); else the app's own (electron/service/jre), else
+ *   MAIL_JAVA        the java to run it with (22 or later); else the app's own (electron/service/jre), else
  *                    $JAVA_HOME/bin/java, else java on the PATH
  *   MAIL_JAVA_OPTS   JVM flags after the memory flags (jvmOptions), overriding them
  *

@@ -86,7 +86,7 @@ class ServerDiscoveryTest {
     }
 
     private fun discovery(env: Map<String, String> = emptyMap()) =
-        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it })
+        ServerDiscovery(dataDir = dir, env = env::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true)
 
     /** The discovery file's path, as fornax-api has it for this machine. */
     private val file: Path get() = Fornax4jDiscovery.file(dir)
@@ -217,6 +217,18 @@ class ServerDiscoveryTest {
             other.destroyForcibly()
         }
         assertTrue(Files.exists(launcher))
+    }
+
+    @Test
+    fun `a service run by Mail's own tests (mail_test) starts none, even with Fornax4j installed`() {
+        installLauncher()
+        assertEquals("true", System.getProperty("mail.test"))
+        val d = ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it })
+        assertEquals(Found.NotRunning(ServerDiscovery.NOT_RUNNING), d.find(Start.ALLOWED))
+        assertEquals(emptyList(), runs())
+        // One running is still joined.
+        write()
+        assertIs<Found.Running>(d.find(Start.ALLOWED))
     }
 
     @Test

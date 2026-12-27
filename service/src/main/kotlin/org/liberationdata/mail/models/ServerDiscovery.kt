@@ -28,7 +28,8 @@ import java.time.Instant
  *     trip) and takes the answer only when it is the same server: same url, pid and token. So a server that died, its pid
  *     gone to another process and its port to another program between two requests, is never sent it.
  *   - Its version: any of Fornax4j's 0.4 line ([VERSIONS]); one newer is "Mail needs an update", one older isn't used.
- *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Check again), only
+ *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Check again, which
+ *     needs the app's secret), never in a service run by Mail's own tests (mail.test), only
  *     when none runs, and only with the launcher Fornax4j's installer recorded (install.json) or put in place (its
  *     current/bin/fornax, or ~/.local/bin/fornax): Mail names no launcher of its own (no serverCommand), and fornax-api
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
@@ -72,6 +73,11 @@ class ServerDiscovery(
     /** How long a start is waited for, the launcher's own run included (fornax-api gives it 10 s more to exit). */
     private val startWithin: Duration = Duration.ofSeconds(30),
     private val log: (String) -> Unit = {},
+    /**
+     * Whether a look may start a server at all: never in a service run by Mail's own tests (mail.test, which every Node
+     * test and end-to-end run gives the service: test/thisComputerOnly.cjs), so they never run a real install's launcher.
+     */
+    private val mayStart: Boolean = System.getProperty("mail.test") != "true",
 ) {
     /** The pid of the server Mail started, while it is the one found: Settings says Mail started it. */
     @Volatile private var startedPid: Long? = null
@@ -82,8 +88,9 @@ class ServerDiscovery(
      */
     fun find(start: Start = Start.NEVER): Found {
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
-        val overridden = start == Start.ALLOWED && !env(SharedServer.SERVER_COMMAND_ENV).isNullOrBlank()
-        val found = join(mayStart = start == Start.ALLOWED && !overridden)
+        val allowed = start == Start.ALLOWED && mayStart
+        val overridden = allowed && !env(SharedServer.SERVER_COMMAND_ENV).isNullOrBlank()
+        val found = join(mayStart = allowed && !overridden)
         if (found !is Found.Running) return if (overridden && found == Found.NotRunning(NOT_RUNNING)) Found.NotRunning(OVERRIDDEN) else found
         // Running.startedByMail from join: started by this very call.
         if (found.startedByMail) {
