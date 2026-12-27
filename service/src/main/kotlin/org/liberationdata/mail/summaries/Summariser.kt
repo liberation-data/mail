@@ -115,10 +115,14 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val wrote = said("notes", MOST_NOTES).ifEmpty { if (again) stands else return null }
         // Not "None." or "Nothing.", as a model may write for nothing in any language: a word alone, but where words have no spaces (from Thai's letters on).
         val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 && (' ' in it || it.any { c -> c.isLetter() && c >= '\u0E00' }) }.orEmpty()
-        if (language != null && listOf(wrote, "$stands $open").any { !language.wrote(it) }) return null
-        val kept = if (wrote == stands) (line(notes.joinToString(" "), MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() else wrote
+        if (language != null && listOfNotNull(wrote.takeIf { it != stands }, "$stands $open").any { !language.wrote(it) }) return null
+        val kept = if (wrote == stands) (together(notes, MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() else wrote
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }
+
+    /** [notes] as one, [most] characters at most: each cut to an equal share where they don't fit, so that none is lost whole. */
+    private fun together(notes: List<String>, most: Int): String =
+        notes.joinToString(" ").takeIf { it.length <= most } ?: notes.joinToString(" ") { line(it, (most + 1) / notes.size - 1) }
 
     companion object {
         /** Tokens of mail in one call, by [tokens]' estimate: well inside the model's 32K, for memory and so little is missed. */

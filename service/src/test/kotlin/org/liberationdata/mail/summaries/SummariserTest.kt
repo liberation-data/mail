@@ -157,6 +157,27 @@ class SummariserTest {
     }
 
     @Test
+    fun `of the notes of many parts, some of each are kept when they don't all fit`() {
+        var n = 0
+        val models = StandIn { a -> (if (a.has("notes")) "" else "part ${++n} " + words(300)) to "It is booked." }
+        val notes = Summariser(null, (1..7).map { message(it, words(1000)) }).write(models)!!.notes
+        assertEquals(listOf("1", "2", "3"), Regex("part (\\d)").findAll(notes).map { it.groupValues[1] }.toList())
+        assertTrue(notes.length <= Summariser.MOST_NOTES && notes.endsWith("… It is booked."))
+        // Notes that fit together are whole, however long one of them is.
+        n = 0
+        models.answer = { a -> (if (a.has("notes")) "" else if (++n == 1) words(300) else "part $n") to "It is booked." }
+        assertEquals("${words(300)} part 2 part 3 It is booked.", Summariser(null, (1..7).map { message(it, words(1000)) }).write(models)!!.notes)
+    }
+
+    @Test
+    fun `a summary that stands for the notes is told by its language with what is open`() {
+        // The summary alone has no kana, as Chinese hasn't.
+        val models = StandIn { "" to "会場仮予約済。" }.apply { open = "ポスターは田中さんの返事待ちです。" }
+        val done = Summariser(null, listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))).write(models)!!
+        assertEquals("会場仮予約済。 ポスターは田中さんの返事待ちです。", done.notes)
+    }
+
+    @Test
     fun `another language and no notes are one reason to ask again, whichever is first`() {
         val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
         val other = "7月17日的会场已预约。" to "海报由田中负责。"
