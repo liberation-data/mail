@@ -92,16 +92,67 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `on a slow disk one grown very long has the writes wait for its last pages, so it doesn't fill the disk`() {
+        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = 0).use { c ->
+            write(100)
+            lock.lock()
+            val copier = thread { c.copy() }
+            try {
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+                while (!lock.hasQueuedThread(copier)) { assertTrue(copier.isAlive && System.nanoTime() < until, "it didn't wait for the store"); Thread.sleep(1) }
+                write(3)
+            } finally {
+                lock.unlock()
+            }
+            copier.join()
+            assertEquals(0, log().second)
+        }
+    }
+
+    @Test
+    fun `a log left by the last run is copied soon after the start, with nothing written`() {
+        val db = dir.resolve("left.db")
+        MailStore(dir.resolve("run.db"), checkpointMillis = NEVER).use { store ->
+            store.transaction { for (i in 1..1500) store.saveAccount(account(i)) }
+            // As a run that was stopped leaves them.
+            for (end in listOf("", "-wal")) Files.copy(dir.resolve("run.db$end"), dir.resolve("left.db$end"))
+        }
+        val before = Files.size(db)
+        MailStore(db, checkpointMillis = 1).use {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+            while (Files.size(db) < before + Checkpoints.PAGES * 4096L) { assertTrue(System.nanoTime() < until, "not copied: ${Files.size(db)}"); Thread.sleep(5) }
+        }
+    }
+
+    @Test
+    fun `a store is the file its path says, whatever is in that`() {
+        for (name in listOf("100% & a=b é", "mail?100% é")) {
+            // Windows has no name with a question mark.
+            val at = runCatching { Files.createDirectory(dir.resolve(name)) }.getOrNull() ?: continue
+            val db = at.resolve("store.db")
+            MailStore(db, checkpointMillis = NEVER).use { it.saveAccount(account(1)) }
+            Checkpoints(db, lock).use { it.copy() }
+            assertEquals(listOf(db), Files.list(at).use { it.toList() })
+        }
+    }
+
+    private fun account(i: Int) = AccountNode(id = "gmail:p$i@example.com", provider = "gmail", email = "p$i@example.com", listPageToken = "n".repeat(4000))
+
+    @Test
     fun `the store's own connections leave the copying to it, and closing copies the rest`() {
         val db = dir.resolve("store.db")
-        MailStore(db).use { store ->
-            // A log longer than SQLite's measure, in writes too quick to have been copied yet.
-            store.transaction { for (i in 1..3000) store.saveAccount(AccountNode(id = "gmail:p$i@example.com", provider = "gmail", email = "p$i@example.com", listPageToken = "n".repeat(4000))) }
+        MailStore(db, checkpointMillis = NEVER).use { store ->
+            // A log longer than SQLite's measure.
+            store.transaction { for (i in 1..3000) store.saveAccount(account(i)) }
             assertTrue(Files.size(dir.resolve("store.db-wal")) > 2L * Checkpoints.PAGES * 4096)
             assertTrue(Files.size(db) < 4L * Checkpoints.PAGES * 4096, "the write copied it: ${Files.size(db)}")
         }
         assertTrue(Files.size(db) > 2L * Checkpoints.PAGES * 4096)
         assertTrue(Files.notExists(dir.resolve("store.db-wal")))
         MailStore(db).use { assertEquals(3000, it.accounts().size) }
+    }
+
+    private companion object {
+        val NEVER = TimeUnit.DAYS.toMillis(1)
     }
 }

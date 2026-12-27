@@ -19,9 +19,10 @@ import kotlin.concurrent.withLock
  *
  * The log starts again at its beginning only once all of it is copied, which writes coming all the time may put off. Past
  * [LONG] pages, the last of it is copied with the store's [lock] held: little, as the most is copied just before, and
- * only where the disk was quick with that. On a slow one the log grows on till a quiet moment.
+ * only where the disk was quick with that. On a slow one the log grows on till a quiet moment, or till [most] pages: the
+ * writes then wait all the same, as it would fill the disk in a first sync of hours.
  */
-internal class Checkpoints(private val file: Path, private val lock: ReentrantLock, private val pages: Int = PAGES, private val long: Int = LONG, private val waitMillis: Long = WAIT, private val quickNanos: Long = QUICK, private val log: (String) -> Unit = {}) : AutoCloseable {
+internal class Checkpoints(private val file: Path, private val lock: ReentrantLock, private val pages: Int = PAGES, private val long: Int = LONG, private val most: Int = MOST, private val waitMillis: Long = WAIT, private val quickNanos: Long = QUICK, private val log: (String) -> Unit = {}) : AutoCloseable {
     private val worker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mail-checkpoint").apply { isDaemon = true } }
     private val due = AtomicBoolean()
 
@@ -37,7 +38,7 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
     }
 
     /** Copies the log into the store, if it is long enough. */
-    internal fun copy() = DriverManager.getConnection("jdbc:sqlite:$file$OFF").use { conn ->
+    internal fun copy() = DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
         fun ask(mode: String) = conn.createStatement().use { st -> st.executeQuery("PRAGMA wal_checkpoint($mode)").use { it.next(); Log(it.getInt(2), it.getInt(3)) } }
         conn.createStatement().use { it.execute("PRAGMA synchronous=NORMAL") }
         if (ask("NOOP").left < pages) return@use
@@ -49,11 +50,12 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
             }
             return ask("PASSIVE")
         }
-        if (copy().pages < long) return@use
+        val grown = copy().pages
+        if (grown < long) return@use
         // What was written during the copying: how long that takes says how long the writes would wait for the last of it.
         val from = System.nanoTime()
         copy()
-        if (System.nanoTime() - from < quickNanos) lock.withLock { ask("PASSIVE") }
+        if (System.nanoTime() - from < quickNanos || grown >= most) lock.withLock { ask("PASSIVE") }
     }
 
     /** How many [pages] the log has, and how many of them are [copied] into the store. */
@@ -74,6 +76,9 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         /** About 64 MB. */
         const val LONG = 16_000
 
+        /** About 256 MB. */
+        const val MOST = 64_000
+
         /** Once for all the writes of a few seconds. */
         const val WAIT = 5_000L
 
@@ -91,5 +96,11 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
 
         /** After the file's name: a connection opened with it leaves the copying to [Checkpoints]. */
         const val OFF = "?wal_autocheckpoint=0"
+
+        /**
+         * What [file] is opened by, with [OFF]. Not one with a `?` in its path: the driver takes what follows the first for
+         * settings, and makes another file, named with [OFF], of it. SQLite does that one's copying too, as it would without this.
+         */
+        fun name(file: Path) = if ('?' in file.toString()) file.toString() else "$file$OFF"
     }
 }
