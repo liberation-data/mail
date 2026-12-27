@@ -1002,6 +1002,13 @@ export function Compose() {
     setWaiting(false)
     body.current?.focus()
   }
+  // Send waited here, then didn't go: a question asked once it could was answered Cancel, or Compose said why not (#664).
+  useEffect(() => {
+    if (!waiting && !checking && !asking && !blankAsked && !sentAsked && !versionAsked) waitLog('Send was called off')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, checking, asking, blankAsked, sentAsked, versionAsked])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => () => waitLog('Compose was closed, nothing sent,'), [])
 
   /*
    * An entry in To, Cc or Bcc that isn't an email address (letters typed, no one taken) is said beside its field as Send is

@@ -194,6 +194,43 @@ describe('a forward with the service', () => {
     expect(lines.join('\n')).not.toMatch(/example|Lease|lease/)
   })
 
+  it('Send pressed while the text comes, then a question about it answered Cancel: the log says the wait ended there, and a later Send doesn’t count it (#664)', async () => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    let come = () => {}
+    text = new Promise(r => (come = r))
+    known = true
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: '' } })
+    fireEvent.submit(form)
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    come()
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(lines[1]).toMatch(new RegExp(`^Outbox ${ref}: Send was called off after \\d+ s waiting in Compose$`))
+    fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'Papers' } })
+    fireEvent.submit(form)
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(lines[2]).toMatch(new RegExp(`^Outbox ${ref}: queued, a forward from .* with 1 file \\(2 KB\\); it waits 10 s for Undo$`))
+  })
+
+  it('Send pressed while the text comes, then the window closed: the log says nothing went (#664)', async () => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    text = new Promise(() => {})
+    known = true
+    const { form, app } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    act(() => app.desk.close(app.desk.getState().stack.at(-1)!))
+    await settle()
+    expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`, expect.stringMatching(new RegExp(`^Outbox ${ref}: Compose was closed, nothing sent, after \\d+ s waiting in Compose$`))])
+  })
+
   it('sent without its text, its draft names the files the message does, so the service takes it for that message and removes it', async () => {
     text = Promise.reject(new TypeError('network'))
     text.catch(() => {})
