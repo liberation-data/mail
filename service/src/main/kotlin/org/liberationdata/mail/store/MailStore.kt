@@ -72,7 +72,11 @@ class MailStore(
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
-    private val lock = ReentrantLock()
+    /**
+     * One write at a time, in the order they came. A lock that isn't fair goes back to the thread that has just let it go, so a
+     * sync's short writes, one after another, would keep a change made in the window waiting for many of them (#665).
+     */
+    private val lock = ReentrantLock(true)
     private val checkpoints = Checkpoints(file, lock, waitMillis = checkpointMillis, log = log)
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 

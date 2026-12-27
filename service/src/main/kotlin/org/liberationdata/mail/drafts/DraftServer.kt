@@ -125,5 +125,6 @@ interface DraftServer {
 object ServerDraftLocks {
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
 
-    fun of(account: String): ReentrantLock = locks.computeIfAbsent(account) { ReentrantLock() }
+    /** Fair, so that a send gets its turn between the copies of many drafts, looked at one after another. */
+    fun of(account: String): ReentrantLock = locks.computeIfAbsent(account) { ReentrantLock(true) }
 }
