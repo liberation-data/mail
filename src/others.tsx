@@ -13,6 +13,7 @@ import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubjec
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
+import { logRef, seconds, toAppLog } from './outboxLog'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
 import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
@@ -527,6 +528,14 @@ export function Compose() {
   const told = useRef('')
   // Send without it was pressed, and waits only for files.
   const goWithout = useRef(false)
+  /** When Send was pressed and began to wait here (epoch ms), for the Outbox's log (#664); null while it doesn't. */
+  const waitedFrom = useRef<number | null>(null)
+  /** The wait in Compose ended without the message going to the Outbox: [why], in the app's words. */
+  const waitLog = (why: string) => {
+    if (waitedFrom.current === null) return
+    toAppLog(`Outbox ${logRef(sendId.current)}: ${why} after ${seconds(Date.now() - waitedFrom.current)} waiting in Compose`)
+    waitedFrom.current = null
+  }
   // One written before, here or elsewhere, holds its quote already, or was left without one. A reply kept before it came
   // still gets it, unless Send was pressed on it.
   const quoted = useRef(kept && !quoteIn && !kept.sendId ? false : original !== '' || Boolean(restored || kept || elsewhere))
@@ -589,7 +598,10 @@ export function Compose() {
     if (ready && filesComing()) return
     setWaiting(false)
     if (ready) send(goWithout.current)
-    else toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
+    else {
+      waitLog('not sent: the forwarded text could not be had')
+      toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
   // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
@@ -986,6 +998,7 @@ export function Compose() {
   const [blankBefore] = useState(() => Boolean(restored && blankOf(restored.message.subject, fromHTML(restored.message.html), Boolean(restored.message.attachments?.length))))
   const answeredBlank = useRef(blankBefore)
   const dontSend = () => {
+    waitLog('Send was called off')
     setWaiting(false)
     body.current?.focus()
   }
@@ -1044,13 +1057,22 @@ export function Compose() {
     if (finished.current) return
     /** Send was pressed, and waits: its sound is the press's, so it plays now, not as the message goes to the Outbox. */
     const wait = () => {
+      if (waitedFrom.current === null) {
+        waitedFrom.current = Date.now()
+        const onTheirWay = files.rows.filter(r => r.state === 'coming').length
+        const what = coming ? 'the forwarded text' : files.coming ? `${onTheirWay === 1 ? '1 file' : `${onTheirWay} files`} still being fetched or uploaded` : 'the list of the forwarded message’s files'
+        toAppLog(`Outbox ${logRef(sendId.current)}: Send pressed; it waits in Compose for ${what}`)
+      }
       playSound('sent')
       told.current = leftOut
       setWaiting(true)
     }
     const coming = !textIn || fetching
     if (waiting && (filesComing() || (coming && !without))) return
-    const refuse = (message: string) => toast.show({ message, tone: 'bad' })
+    const refuse = (message: string) => {
+      waitLog('not sent, as Compose says')
+      toast.show({ message, tone: 'bad' })
+    }
     // Before any question: what is asked of the message comes once it can go to everyone in it.
     // A draft made elsewhere whose Bcc isn't known yet: it could go without them.
     // Gone from its server: what became of it is asked below.
@@ -1196,13 +1218,18 @@ export function Compose() {
     files.forwards = false
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
-    outbox.add({
-      message: outgoing(),
-      route: keptRoute,
-      // A message to Cc or Bcc alone is shown by who it goes to there.
-      toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
-      tries: restored?.tries ?? triesBefore(kept),
-    })
+    const waited = waitedFrom.current === null ? {} : { waited: Date.now() - waitedFrom.current }
+    waitedFrom.current = null
+    outbox.add(
+      {
+        message: outgoing(),
+        route: keptRoute,
+        // A message to Cc or Bcc alone is shown by who it goes to there.
+        toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
+        tries: restored?.tries ?? triesBefore(kept),
+      },
+      { bytes: files.rows.reduce((sum, r) => sum + (r.bytes ?? 0), 0), ...waited },
+    )
     // The Outbox has them now, and gives them back with the message.
     sendFiles.drop(draftId.current)
     if (id) desk.close(id)

@@ -163,6 +163,13 @@ describe('preload: saving drafts before closing or quitting', () => {
     expect(sent.filter(([c]) => c === 'mail:drafts-flushed').at(-1)).toEqual(['mail:drafts-flushed', 7, [], null])
   })
 
+  it('hands the app the Outbox’s log lines, as text (#664)', () => {
+    const { native, sent } = load()
+    native.outboxLog('Outbox 0a1b2c3d: sent')
+    native.outboxLog(7)
+    expect(sent.slice(-2)).toEqual([['mail:outbox-log', 'Outbox 0a1b2c3d: sent'], ['mail:outbox-log', '7']])
+  })
+
   it('tells the app how many Compose windows are open', () => {
     const { native, sent } = load()
     native.composeWindows(2)

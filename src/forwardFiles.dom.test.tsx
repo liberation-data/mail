@@ -173,6 +173,27 @@ describe('a forward with the service', () => {
     expect(outbox.items).toHaveLength(0)
   })
 
+  it('Send pressed while the text comes: the log says what it waits for in Compose, and for how long, as it goes to the Outbox (#664)', async () => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    let come = () => {}
+    text = new Promise(r => (come = r))
+    known = true
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    expect(outbox.items).toHaveLength(0)
+    const { logRef } = await import('./outboxLog')
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`])
+    come()
+    await settle()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(logRef(outbox.items[0]!.message.sendId)).toBe(ref)
+    expect(lines[1]).toMatch(new RegExp(`^Outbox ${ref}: queued, a forward from (Gmail account 1|the default account) with 1 file \\(2 KB\\), after \\d+ s waiting in Compose; it waits 10 s for Undo$`))
+    expect(lines.join('\n')).not.toMatch(/example|Lease|lease/)
+  })
+
   it('sent without its text, its draft names the files the message does, so the service takes it for that message and removes it', async () => {
     text = Promise.reject(new TypeError('network'))
     text.catch(() => {})

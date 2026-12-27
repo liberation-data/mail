@@ -16,7 +16,8 @@
  * the next start, not sent, for the person to send again or not (#512).
  */
 import { useSyncExternalStore } from 'react'
-import { keyringOpen, refreshAccounts, whenKeyringOpens } from './accounts'
+import { keyringOpen, knownAccounts, refreshAccounts, whenKeyringOpens } from './accounts'
+import { accountLabel, duration, filesWords, kindOf, logRef, seconds, toAppLog } from './outboxLog'
 import { sendMessage, SOURCE } from './source'
 import type { Outgoing, SendResult } from './source'
 import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './drafts'
@@ -33,7 +34,8 @@ export const UNREAD_MS = 1000
 
 export type OutboxState =
   | { readonly k: 'waiting'; readonly until: number }
-  | { readonly k: 'sending' }
+  /** [since]: when this try began (epoch ms), for the row to say how long it has taken. */
+  | { readonly k: 'sending'; readonly since?: number }
   /** Not tried: the keyring is locked, or not answering (missing). */
   | { readonly k: 'held'; readonly keyring: 'locked' | 'missing' }
   | { readonly k: 'failed'; readonly error: string; readonly uncertain: boolean; readonly looked?: boolean }
@@ -79,6 +81,31 @@ export type OutboxEvent = {
 
 type Send = (message: Outgoing) => Promise<SendResult>
 
+/** How late the Undo timer may fire before the log says so: a hidden window's timers are slowed to about once a second. */
+export const LATE_MS = 3000
+
+/** How long a send may take before the log says it is still going, once. */
+export const SLOW_SEND_MS = 30_000
+
+/** What the log says of a message as it enters the Outbox, beyond what it holds (outboxLog.ts). */
+export interface QueuedAbout {
+  /** Its files' size together, in bytes. */
+  readonly bytes?: number
+  /** How long Send waited in Compose before it came here, in ms: for a forward's text or files. */
+  readonly waited?: number
+}
+
+/** What the log is told of the page around it: whether its window can be seen, and whether the computer has a network. */
+export interface LogContext {
+  readonly hidden: () => boolean
+  readonly offline: () => boolean
+}
+
+const pageContext: LogContext = {
+  hidden: () => globalThis.document?.visibilityState === 'hidden',
+  offline: () => globalThis.navigator?.onLine === false,
+}
+
 /** One kept as it was; `why`: what was wrong, if it had failed. */
 export type Kept = Omit<Queued, 'state'> & { readonly why?: string }
 
@@ -122,9 +149,31 @@ export function storedMessages(storage: () => Storage | undefined = () => global
 }
 
 /** The queue. One per app; made separately in tests, with their own send and clock, and `kept` nowhere. */
-export function createOutbox({ send = sendMessage as Send, now = () => Date.now(), undoSeconds = UNDO_SECONDS, kept = null as KeptMessages | null } = {}) {
+export function createOutbox({
+  send = sendMessage as Send,
+  now = () => Date.now(),
+  undoSeconds = UNDO_SECONDS,
+  kept = null as KeptMessages | null,
+  log = (() => {}) as (line: string) => void,
+  context = pageContext,
+  /** The accounts, as the log names the one a message goes from by its place among them. */
+  accountsNow = () => knownAccounts()?.accounts,
+} = {}) {
   let items: readonly Queued[] = []
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  /** When each message came into the Outbox (epoch ms), for the log. */
+  const since = new Map<string, number>()
+  /** A line, never failing the Outbox for it. */
+  const say = (sendId: string, words: string) => {
+    try {
+      log(`Outbox ${logRef(sendId)}: ${words}`)
+    } catch {
+      // Not logged.
+    }
+  }
+  const inBox = (sendId: string) => seconds(now() - (since.get(sendId) ?? now()))
+  /** What the page was like, when that may explain a wait: its window hidden, or no network. */
+  const around = () => [context.hidden() ? 'the window hidden' : '', context.offline() ? 'no network connection' : ''].filter(Boolean).join(', ')
   const listeners = new Set<() => void>()
   const watchers = new Set<(e: OutboxEvent) => void>()
 
@@ -161,6 +210,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
   const remove = (sendId: string, stays = false) => {
     clearTimeout(timers.get(sendId))
     timers.delete(sendId)
+    since.delete(sendId)
     safe.delete(sendId)
     if (!stays && !find(sendId)?.message.draft) kept?.remove(sendId)
     set(items.filter(i => i.message.sendId !== sendId))
@@ -171,7 +221,13 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     const item = find(sendId)
     if (!item || item.state.k !== 'waiting') return
     keep(sendId, true)
-    update(sendId, i => ({ ...i, state: { k: 'sending' } }))
+    const started = now()
+    // A timer the page ran late: its window hidden or asleep, or the page busy.
+    const late = started - item.state.until
+    const then = around()
+    say(sendId, `send started (try ${item.tries + 1}), after ${inBox(sendId)} in the Outbox` + (late > LATE_MS ? `; its timer ran ${seconds(late)} late${then ? `, with ${then}` : ''}` : ''))
+    update(sendId, i => ({ ...i, state: { k: 'sending', since: started } }))
+    const slow = setTimeout(() => say(sendId, `still sending after ${seconds(SLOW_SEND_MS)}`), SLOW_SEND_MS)
     // A send that throws may have gone: it is kept as not sent, uncertain, never left 'sending' with nothing to do.
     const message: Outgoing = { ...item.message, ...(item.tries > 0 ? { retry: true } : {}), ...(item.anyway ? { anyway: true } : {}) }
     const result: SendResult = await Promise.resolve()
@@ -181,9 +237,12 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         error: "Mail couldn't tell whether it was sent. Look in Sent; Send again won't send it twice.",
         uncertain: true,
       }))
+    clearTimeout(slow)
+    const took = duration(now() - started)
     const current = find(sendId)
     if (!current) return
     if (result.sent) {
+      say(sendId, `${result.already ? 'found sent by an earlier try' : 'sent'} after ${inBox(sendId)} in the Outbox; the send took ${took}`)
       remove(sendId)
       watchers.forEach(w => w({ kind: 'sent', item: current, ...(result.already ? { already: true } : {}), ...(result.draft ? { draft: result.draft } : {}), ...(result.event ? { organised: result.event } : {}), ...(result.calendar ? { answered: result.calendar } : {}) }))
       return
@@ -191,6 +250,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     if (result.locked && !current.anyway) {
       // Nothing was tried: its tries stay as they were.
       const held: Queued = { ...current, toldAt: now(), state: { k: 'held', keyring: result.locked === 'locked' ? 'locked' : 'missing' } }
+      say(sendId, `waiting for the keyring (${result.locked === 'locked' ? 'locked' : 'not answering'}); it goes once the keyring opens`)
       settle(sendId, held)
       watchers.forEach(w => w({ kind: 'held', item: held }))
       return
@@ -203,6 +263,8 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       toldAt: now(),
       state: { k: 'failed', error: result.error, uncertain: result.uncertain, ...(result.looked ? { looked: true } : {}) },
     }
+    const why = around()
+    say(sendId, `${result.uncertain ? 'may have been sent' : 'not sent'}${result.looked ? ', looked for in Sent and not found' : ''}; the send took ${took}${why ? `, with ${why}` : ''}. It waits for Send again or Edit`)
     settle(sendId, failed)
     watchers.forEach(w => w({ kind: 'failed', item: failed }))
   }
@@ -214,9 +276,18 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
 
   return {
     /** Sent from Compose: it waits for Undo, then goes. */
-    add(item: Omit<Queued, 'state' | 'tries'> & { readonly tries?: number }) {
+    add(item: Omit<Queued, 'state' | 'tries'> & { readonly tries?: number }, about: QueuedAbout = {}) {
       if (find(item.message.sendId)) return
       const queued: Queued = { ...item, tries: item.tries ?? 0, state: { k: 'waiting', until: now() + undoSeconds * 1000 } }
+      since.set(item.message.sendId, now())
+      const files = filesWords(item.message.attachments?.length ?? 0, item.message.attachments?.length ? about.bytes : undefined)
+      say(
+        item.message.sendId,
+        `queued, a ${kindOf(item)} from ${accountLabel(item.message.account, accountsNow())} with ${files}` +
+          (queued.tries ? `, tried ${queued.tries} time${queued.tries === 1 ? '' : 's'} before` : '') +
+          (about.waited !== undefined ? `, after ${seconds(about.waited)} waiting in Compose` : '') +
+          `; it waits ${undoSeconds} s for Undo`,
+      )
       items = [...items, queued]
       settle(item.message.sendId, queued)
       timers.set(item.message.sendId, setTimeout(() => void deliver(item.message.sendId), undoSeconds * 1000))
@@ -231,6 +302,8 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
         const { sendId } = item.message
         if (find(sendId)) continue
         safe.add(sendId)
+        since.set(sendId, now())
+        say(sendId, `back from before Mail stopped, not sent; it waits for Send again or Edit`)
         const uncertain = item.tries > 0 && item.maybe === true
         const error = why ?? (uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.')
         const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
@@ -249,6 +322,7 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
     takeBack(sendId: string): Queued | undefined {
       const item = find(sendId)
       if (!item || item.state.k === 'sending') return undefined
+      say(sendId, `taken out (Undo, Edit or Remove) after ${inBox(sendId)} in the Outbox`)
       remove(sendId, editable(item))
       watchers.forEach(w => w({ kind: 'taken', item }))
       return item
@@ -264,12 +338,17 @@ export function createOutbox({ send = sendMessage as Send, now = () => Date.now(
       const anyway = item.state.looked === true
       if (anyway && now() - (item.toldAt ?? 0) < UNREAD_MS) return
       update(sendId, i => ({ ...i, anyway }))
+      say(sendId, `Send again pressed (try ${item.tries + 1})`)
       wait(sendId, 0)
       watchers.forEach(w => w({ kind: 'again', item }))
     },
     /** The keyring is open: what waited for it goes now. */
     release() {
-      for (const i of items) if (i.state.k === 'held') wait(i.message.sendId, 0)
+      for (const i of items) {
+        if (i.state.k !== 'held') continue
+        say(i.message.sendId, 'the keyring is open, so it goes now')
+        wait(i.message.sendId, 0)
+      }
     },
     get items() {
       return items
@@ -296,7 +375,7 @@ export type Outbox = ReturnType<typeof createOutbox>
 const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
-export const outbox = createOutbox(SOURCE === 'service' ? { send: sendMessage, kept: storedMessages() } : { send: pretend })
+export const outbox = createOutbox(SOURCE === 'service' ? { send: sendMessage, kept: storedMessages(), log: toAppLog } : { send: pretend })
 whenKeyringOpens(() => outbox.release())
 // Opened as it was asked, the change may be told already.
 outbox.watch(e => {
