@@ -9,7 +9,7 @@
 import { currentTime, knownPeople, ME, person } from './data'
 import type { Thread } from './data'
 import { folded, startOf, wordsOf } from './folded'
-import { brandsOf, domainsOf, nameClaim, shownName } from './senderCheck'
+import { brandsOf, domainsOf, nameClaim, shownName, withoutEnd } from './senderCheck'
 import type { Brands } from './senderCheck'
 import { pictureFrom } from './pictureUrls'
 import { SOURCE } from './source'
@@ -54,8 +54,13 @@ export function isTyped({ name, email, unshown }: Suggested, typed: string): boo
 export const addressText = ({ name, email }: Suggested): string =>
   !name ? email : `${/^[\w !#$%&'*+/=?^`{|}~.-]+$/.test(name) ? name : `"${name.replace(/"/g, '\\"')}"`} <${email}>`
 
-/** A field as a message's line shows it: without the comma left after the last address. */
-export const fieldShown = (text: string): string => text.trim().replace(/[\s,;]+$/, '')
+/**
+ * A field as a message's line shows it: without the comma left after the last address. Space, `,` and `;` dropped from
+ * the end one at a time, as /[\s,;]+$/ drops them but in one pass: that pattern takes a long run of them typed before
+ * more text time that grows as its square (#671).
+ */
+const END = /[\s,;]/
+export const fieldShown = (text: string): string => withoutEnd(text.trim(), c => END.test(c))
 
 /* ---- Who ---- */
 

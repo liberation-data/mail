@@ -168,19 +168,9 @@ describe('a field’s tokens are who it goes to, on tricky text (#671)', () => {
   })
 })
 
-describe('a very long field is read at once, not in time that grows as its square (#671)', () => {
-  // Each took seconds before: an '@' looked for at every ':', an address looked for among all before it, a name of many '('.
-  it.each([
-    ['a group’s colons after a long entry', () => readField(`${'a'.repeat(200_000)}@${':'.repeat(200_000)}`)],
-    ['fifty thousand people pasted', () => readField(Array.from({ length: 50_000 }, (_, i) => `p${i}@example.org`).join(', '))],
-    ['a token of many brackets', () => entryParts(entriesOf('('.repeat(100_000))[0]!)],
-    ['an address typed with many ( after it', () => readField(`a@example.org ${'('.repeat(100_000)}`)],
-  ])('%s', (_, read) => {
-    const from = performance.now()
-    read()
-    expect(performance.now() - from).toBeLessThan(1000)
-  })
-  it('reads the same', () => {
+// How long a very long field takes to read: addressSpeed.test.ts, for every function that reads one.
+describe('a field read by the faster code reads the same (#671)', () => {
+  it('groups, escaped @ and repeats', () => {
     expect(readField(`Team: a@example.org, ${'x'.repeat(10)}@example.org: b@example.org;`)).toEqual(readField(`Team: a@example.org, xxxxxxxxxx@example.org: b@example.org;`))
     expect(readField('"a\\@b": c@example.org').emails).toEqual([])
     expect(readField('a@example.org, b@example.org, a@example.org').emails).toEqual(['a@example.org', 'b@example.org'])
