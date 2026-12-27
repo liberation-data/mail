@@ -69,3 +69,12 @@ it('watches nothing with no app to tell, goes on without a kind the browser lack
   stop()
   expect(heard.size).toBe(0)
 })
+
+it('leaves out what came of the same press before the slowest of its events', () => {
+  const tell = vi.fn()
+  const { Observer, say } = browser()
+  watchSlowWindow(tell, Observer)
+  // Pressed at 1000, let go at 1700: the second is the slowest, and waited 50 ms.
+  say('event', event('pointerdown', 7, 600, 10, 580), { ...event('click', 7, 800), startTime: 1700, processingStart: 1750, processingEnd: 2450 })
+  expect(tell.mock.calls).toEqual([['click', 50, 700, 50]])
+})
