@@ -14,7 +14,7 @@ if (ownZone) process.env.TZ = ownZone;
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 // Before the app is ready, as Chromium reads its features then: on Linux, scroll bars over the content (#205).
 require('./overlay-scrollbars.cjs').switchOn(app.commandLine);
-const { createOutboxGuard, keptUnsaid } = require('./outbox-guard.cjs');
+const { createOutboxGuard, keptUnsaid, outboxLines } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
@@ -772,9 +772,13 @@ async function askOutbox(options, signal) {
   return response;
 }
 const outboxGuard = createOutboxGuard(askOutbox, { before: unsaid.get() });
+// The Outbox's life in the log (#664): the page's lines, and its count whenever that changes.
+const outboxLog = outboxLines({ log });
+ipcMain.on('mail:outbox-log', (event, line) => fromPage(event) && outboxLog.told(line));
 ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft) => {
   if (!fromPage(event)) return;
   outboxGuard.report(count, drafts, unkept, noDraft);
+  outboxLog.counted(count);
   quit.recheck();
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
   if (event.sender === mainWindow?.webContents) pageLife?.up();
@@ -1029,6 +1033,8 @@ const quit = createQuit({
   hide: () => mainWindow?.hide(),
   stopService: leaving => {
     const { count: left, toSay } = outboxGuard.leftUnasked(leaving);
+    // Asked about or not: what the page last said its Outbox held (#664).
+    log(`Quitting: Outbox: ${outboxLog.waiting} waiting`);
     if (left) {
       log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept`);
       unsaid.set(toSay);

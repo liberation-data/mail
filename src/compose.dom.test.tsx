@@ -55,6 +55,28 @@ describe('what became of a message', () => {
     expect(screen.getByText(/An earlier try had sent this message/).textContent).toBe("An earlier try had sent this message, so it wasn't sent again. See it in Sent.")
   })
 
+  it('a send that takes long says so on its row, counted each second, and the count stops with the row (#664)', () => {
+    vi.useFakeTimers()
+    const message = { to: 'tess@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000012', attachments: ['f1'] }
+    const items = vi.spyOn(outbox, 'items', 'get').mockReturnValue([{ message, route: 'new', toShown: 'tess@example.org', tries: 0, state: { k: 'sending', since: Date.now() } }])
+    try {
+      const before = vi.getTimerCount()
+      const list = render(<OutboxList />)
+      expect(list.container.textContent).toContain('Sending…')
+      act(() => void vi.advanceTimersByTime(9_000))
+      expect(list.container.textContent).toContain('Sending…')
+      act(() => void vi.advanceTimersByTime(1_000))
+      expect(list.container.textContent).toContain('Still sending, 10 s so far. A message with files can take a few minutes.')
+      act(() => void vi.advanceTimersByTime(1_000))
+      expect(list.container.textContent).toContain('Still sending, 11 s so far.')
+      list.unmount()
+      expect(vi.getTimerCount()).toBe(before)
+    } finally {
+      items.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it("Send again is disabled for the first second a person is told it may have gone, so a press then isn't ignored without a word", async () => {
     vi.useFakeTimers()
     const message = { to: 'tess@example.org', subject: 'Hi', text: '', html: '', sendId: 'id-0000000000000011' }
