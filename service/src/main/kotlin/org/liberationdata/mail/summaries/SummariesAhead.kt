@@ -27,7 +27,7 @@ class SummariesAhead(
     /** Between looks with nothing to do, or no server for it. */
     private val idleMillis: Long = 300_000,
 ) : AutoCloseable {
-    /** Conversations that need nothing, as they were then. */
+    /** Conversations that need nothing, or couldn't be read, as they were then. */
     private val seen = HashMap<String, Any>()
     /** Those there are, for the accounts they were listed for: reading 90 days of a large mailbox takes seconds, so they are listed again only once mail changed, and [idleMillis] after the last time at the soonest. */
     private var listed: List<ThreadNode> = emptyList()
@@ -62,6 +62,8 @@ class SummariesAhead(
         if (shown != listedFor || changed && (System.nanoTime() - listedAt) / 1_000_000 >= idleMillis) {
             // Before they are read: what changes meanwhile has them listed once more.
             changed = false
+            // Listed anew the next time, should this fail.
+            listedFor = null
             listed = conversations(shown)
             listedFor = shown
             listedAt = System.nanoTime()
@@ -69,14 +71,22 @@ class SummariesAhead(
         }
         for (t in listed) {
             if (stopping) return false
-            val now = listOf(t.id, t.lastAt, t.messageCount, shown, run)
-            if (seen[t.conversationOf] == now) continue
+            fun state(of: ThreadNode) = listOf(of.id, of.lastAt, of.messageCount, of.mailbox, of.quiet, shown, run)
+            if (seen[t.conversationOf] == state(t)) continue
             // Each look reads the conversation's bodies: not all of them on end.
             Thread.sleep(LOOK_MILLIS)
             // As it is now: it may be in the Trash since it was listed.
-            when (summaries.prepare(store.thread(t.id) ?: continue, shown, mine)) {
+            val now = store.thread(t.id) ?: continue
+            val prepared = try {
+                summaries.prepare(now, shown, mine)
+            } catch (e: Throwable) {
+                // Passed over from now on, or those after it would never have their turn.
+                seen[t.conversationOf] = state(now)
+                throw e
+            }
+            when (prepared) {
                 Summaries.Prepared.BEGUN -> return true
-                Summaries.Prepared.NOTHING -> seen[t.conversationOf] = now
+                Summaries.Prepared.NOTHING -> seen[t.conversationOf] = state(now)
                 Summaries.Prepared.LATER -> if (!summaries.idle()) return false
             }
         }

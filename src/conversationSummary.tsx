@@ -8,7 +8,7 @@ import { fullDate, ModelNote, When } from './ui'
 
 /*
  * The summary above a long conversation, by a local model (#12). The Mail service decides which are long and has them
- * written, and only when this asks: once the conversation has been open for DWELL. What the model wrote is shown as
+ * written, recent ones ahead of time, any other when this asks: once the conversation has been open for DWELL. What the model wrote is shown as
  * plain text, never as links or HTML, since it was made from what strangers wrote.
  */
 

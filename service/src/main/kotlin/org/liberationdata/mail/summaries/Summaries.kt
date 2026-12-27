@@ -92,8 +92,9 @@ class Summaries(
     /** The same, having it written, or brought up to date, when it should be; [again]: from the whole conversation, whatever there is. [mine]: the reader's own addresses. */
     fun ask(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null, again: Boolean = false): SummaryView {
         val asked = asked(thread, shown, only)
-        // One being prepared goes on as asked for.
-        if (synchronized(lock) { preparing(asked)?.also { it.ahead = false } } == null) want(asked, kept(asked), mine, again)?.let(::put)
+        val want = want(asked, kept(asked), mine, again)
+        // None to write may be as it is being prepared: that one goes on as asked for.
+        if (want != null) put(want) else synchronized(lock) { preparing(asked)?.ahead = false }
         // Read again: it may have been made to stand for the messages that came since.
         return view(asked)
     }

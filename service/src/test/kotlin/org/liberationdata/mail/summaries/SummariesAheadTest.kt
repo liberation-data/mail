@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -262,6 +263,52 @@ class SummariesAheadTest {
         }
         all()
         assertEquals(listOf("a", "c"), about())
+    }
+
+    @Test
+    fun `one in the Trash as it is looked at, and taken back before they are listed again, is prepared`() {
+        put("a", 1); put("b", 2)
+        SummariesAhead(store, summaries, { setOf(ada) }, { emptySet() }, { logs += it }, { today }, idleMillis = 600_000).use { slow ->
+            assertTrue(slow.next())
+            await("idle") { summaries.idle() }
+            put("b", 2, labels = listOf("TRASH"))
+            assertFalse(slow.next())
+            put("b", 2)
+            assertTrue(slow.next())
+        }
+    }
+
+    @Test
+    fun `mail that changed is listed again after a listing that failed`() {
+        put("a", 1)
+        var fails = false
+        SummariesAhead(store, summaries, { setOf(ada) }, { emptySet() }, { logs += it }, { check(!fails); today }, idleMillis = 0).use {
+            assertTrue(it.next())
+            await("idle") { summaries.idle() }
+            put("b", 0)
+            fails = true
+            assertFailsWith<IllegalStateException> { it.next() }
+            fails = false
+            assertTrue(it.next())
+        }
+    }
+
+    @Test
+    fun `one that can't be read doesn't keep the rest from being prepared`() {
+        put("a", 1); put("b", 2)
+        var fails = true
+        val own = object : AbstractSet<String>() {
+            override val size = 1
+            override fun iterator() = listOf("ada@example.org").iterator()
+            override fun contains(element: String): Boolean = if (fails) error("can't be read") else false
+        }
+        SummariesAhead(store, summaries, { setOf(ada) }, { own }, { logs += it }, { today }, idleMillis = 0).use {
+            assertFailsWith<IllegalStateException> { it.next() }
+            fails = false
+            assertTrue(it.next())
+            await("b written") { read("b").summary != null }
+            assertEquals(listOf("b"), about())
+        }
     }
 
     @Test

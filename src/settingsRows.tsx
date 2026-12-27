@@ -88,7 +88,7 @@ export function ServiceSummaries() {
           })
         }
         label="Summarise long conversations"
-        description="When you open one, by a model on this computer, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
+        description="Recent ones ahead of time and older ones when you open them, by a model on this computer, while Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
       />
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>
