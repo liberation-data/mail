@@ -86,6 +86,21 @@ describe('the offer to install Fornax4j', () => {
     expect(title()).toBeTruthy()
   })
 
+  it('stays to say it is installed, and that the model comes next, though Fornax4j already runs', async () => {
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    await settle()
+    status = { ...none, state: 'running', stuck: null }
+    view = { ...offered, state: 'installed' }
+    await settle(30_000)
+    expect(screen.getByText('Fornax4j is installed')).toBeTruthy()
+    expect(screen.getByText('Qwen3 4B is downloaded next. Settings › On-device AI shows how far it is.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await settle()
+    expect(screen.queryByText('Fornax4j is installed')).toBeNull()
+  })
+
   it('installs with the model, and goes on in the background when closed', async () => {
     render(<FornaxOffer fetcher={fetcher} />)
     await settle(OFFER_AFTER_MS)

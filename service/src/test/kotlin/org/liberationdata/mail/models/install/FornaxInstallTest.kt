@@ -108,7 +108,7 @@ class FornaxInstallTest {
         assertTrue(joined.await(10, TimeUnit.SECONDS))
         assertEquals(false, withModel)
         running = true
-        assertEquals("installed", install.look().state)
+        assertEquals("installed" to "0.5.0", install.look().let { it.state to it.offer?.version })
         assertFalse(install.start("0.5.0"))
     }
 

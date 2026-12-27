@@ -96,7 +96,7 @@ function Offer({ fetcher, onDone }: { readonly fetcher: typeof fetch; readonly o
             <p className="desk-text-small desk-text-muted">Mail works without it. You can install it later in Settings › On-device AI.</p>
           </>
         ) : (
-          <InstallSteps view={view} onRetry={go} />
+          <InstallSteps view={view} model={ticked ? model : null} onRetry={go} />
         )}
       </div>
     </Sheet>

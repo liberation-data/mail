@@ -95,7 +95,8 @@ class FornaxInstall(
     fun look(): InstallView {
         val installer = installer ?: return InstallView(InstallView.NONE)
         synchronized(lock) { if (view.state == InstallView.INSTALLING) return view }
-        if (running()) return InstallView(if (synchronized(lock) { view.state } == InstallView.INSTALLED) InstallView.INSTALLED else InstallView.NONE)
+        // One just installed is said with its offer, or the window that installed it would have nothing left to show.
+        if (running()) return synchronized(lock) { view.takeIf { it.state == InstallView.INSTALLED } } ?: InstallView(InstallView.NONE)
         synchronized(lock) {
             if (view.state == InstallView.INSTALLED || view.state == InstallView.REFUSED && view.offer != null) return view
             if (view.state == InstallView.OFFERED && clock() - offeredAt < holds.toMillis()) return view

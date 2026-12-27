@@ -75,12 +75,15 @@ export function OfferText({ offer, model, ticked, onTick }: { readonly offer: In
   )
 }
 
-/** An install as it goes, and as it ended. */
-export function InstallSteps({ view, onRetry }: { readonly view: InstallView; readonly onRetry: () => void }) {
+/** An install as it goes, and as it ended; [model] is the one downloaded after it, if any. */
+export function InstallSteps({ view, model, inSettings = false, onRetry }: { readonly view: InstallView; readonly model: OfferedModel | null; readonly inSettings?: boolean; readonly onRetry: () => void }) {
   return (
     <>
       <Checklist items={installSteps(view)} label="Installing Fornax4j" onRetry={onRetry} />
       {view.state === 'refused' && <p className="desk-text-small desk-text-muted">Nothing was installed.</p>}
+      {model && (view.state === 'installing' || view.state === 'installed') && (
+        <p className="desk-text-small desk-text-muted">{model.name} is downloaded next.{!inSettings && ' Settings › On-device AI shows how far it is.'}</p>
+      )}
     </>
   )
 }
@@ -95,7 +98,7 @@ export function FornaxInstallView({ install: { view, install, cancel }, model }:
     return (
       <div className="fornax-install">
         <p className="models-absent-title">{state === 'installed' ? 'Fornax4j is installed' : 'Installing Fornax4j'}</p>
-        <InstallSteps view={view} onRetry={go} />
+        <InstallSteps view={view} model={ticked ? model : null} inSettings onRetry={go} />
         {state === 'installing' && <div className="fornax-install-actions"><Button onClick={cancel}>Cancel</Button></div>}
       </div>
     )
