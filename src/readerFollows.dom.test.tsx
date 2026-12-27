@@ -191,8 +191,13 @@ describe('choosing a row', () => {
 })
 
 describe('arrowing quickly down a mailbox', () => {
-  /** Keys pressed faster than the reader draws: each drawn in the list at once, as the page does, not flushed whole as act does. */
-  const fast = async (keys: string[]) => {
+  /** The reader has drawn [id], the row chosen, however long that takes; and then what would come after it has had its time. */
+  const caughtUp = async (id: string) => {
+    await vi.waitFor(() => expect(commits.at(-1)?.slice(0, 2)).toEqual([id, `row-${id}`]), 10_000)
+    await new Promise(r => setTimeout(r, 50))
+  }
+  /** Keys pressed faster than the reader draws, until it shows [then]: each drawn in the list at once, as the page does, not flushed whole as act does. */
+  const fast = async (keys: string[], then: string) => {
     const list = screen.getByRole('listbox')
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
     try {
@@ -201,7 +206,7 @@ describe('arrowing quickly down a mailbox', () => {
         list.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
         await Promise.resolve()
       }
-      await new Promise(r => setTimeout(r, 50))
+      await caughtUp(then)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -213,7 +218,7 @@ describe('arrowing quickly down a mailbox', () => {
     act(() => desk.focus('mail'))
     fireEvent.click(document.getElementById('row-t0')!)
     commits.length = 0
-    await fast(['ArrowDown', 'ArrowDown', 'Delete'])
+    await fast(['ArrowDown', 'ArrowDown', 'Delete'], 't3')
     // The row shown chosen when Delete was pressed is the one moved; the reader never showed it, nor anything deleted after.
     expect(threadById('t2')?.mailbox).toBe('trash')
     expect(['t0', 't1', 't3'].map(id => threadById(id)?.mailbox)).toEqual(['inbox', 'inbox', 'inbox'])
@@ -226,11 +231,11 @@ describe('arrowing quickly down a mailbox', () => {
     act(() => desk.focus('mail'))
     fireEvent.click(document.getElementById('row-t0')!)
     commits.length = 0
-    await fast(['ArrowDown', 'ArrowDown'])
+    await fast(['ArrowDown', 'ArrowDown'], 't2')
     const drawn = new Set(commits.map(([t]) => t))
     expect(drawn.has('t1')).toBe(false)
     expect(threadById('t1')?.unread).toBe(true)
-    expect(threadById('t2')?.unread).toBe(false)
+    await vi.waitFor(() => expect(threadById('t2')?.unread).toBe(false))
   })
 
   it('leaves unread a row marked unread before the reader drew it: the read waiting for the reader does not undo it', async () => {
@@ -246,7 +251,7 @@ describe('arrowing quickly down a mailbox', () => {
       // The list shows t1 chosen, the reader still t0: Mark as unread, from the Message menu, for the row chosen.
       expect(commits.at(-1)?.slice(0, 2)).toEqual(['t0', 'row-t1'])
       perform(desk, Commands.toggleRead)
-      await new Promise(r => setTimeout(r, 50))
+      await caughtUp('t1')
     } finally {
       vi.unstubAllGlobals()
     }
@@ -268,7 +273,7 @@ describe('arrowing quickly down a mailbox', () => {
       // Arrowing onto a row and pressing Shift-Command-M at once keeps it unread: choosing it read it, and the toggle
       // undid that, before the reader followed the list (#520) as after.
       perform(desk, Commands.toggleRead)
-      await new Promise(r => setTimeout(r, 50))
+      await caughtUp('t1')
     } finally {
       vi.unstubAllGlobals()
     }
