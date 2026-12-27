@@ -50,6 +50,22 @@ class AccountsTest {
     }
 
     @Test
+    fun `the list's known ids follow what was last read or saved, in order`() {
+        val list = AccountList(dir.resolve("accounts.json"))
+        assertEquals(emptyList(), list.known)
+        list.expected = listOf(AccountEntry("old@example.org"))
+        list.all()
+        assertEquals(listOf("gmail:old@example.org"), list.known, "what is found before there is a list")
+        list.save(listOf(AccountEntry("ada@example.org"), AccountEntry("bea@example.com", provider = "imap")))
+        assertEquals(listOf("gmail:ada@example.org", "imap:bea@example.com"), list.known)
+        val again = AccountList(dir.resolve("accounts.json"))
+        again.all()
+        assertEquals(listOf("gmail:ada@example.org", "imap:bea@example.com"), again.known, "read from the file")
+        again.update { it.drop(1) }
+        assertEquals(listOf("imap:bea@example.com"), again.known)
+    }
+
+    @Test
     fun `a source of pictures on the web is asked only once that is set, and turned off either way its pictures go`() {
         val asked = mutableListOf<String>()
         val source = object : org.liberationdata.mail.pictures.PictureSource {

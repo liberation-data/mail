@@ -5,7 +5,7 @@ import org.liberationdata.mail.api.SendLog
 /**
  * What a log line may say of who it is about (#675): logs get pasted into bug reports, so none carries a mail address. One of
  * [accounts] (their ids, in the order shown) is named by its kind and place, "IMAP account 2", as [SendLog] names it; any
- * other address, a Message-ID too, is "an address". Every line of the service goes through here ([main]'s `say`), whoever
+ * other address, a Message-ID too, is "an address". Every line the service logs goes through here ([main]'s `say`), whoever
  * wrote it: an address may also come in a server's or an exception's own words.
  *
  * [accounts] is asked on whatever thread logs, whatever it holds: it must answer from memory, with no lock.
