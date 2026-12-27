@@ -36,11 +36,13 @@ class MailStore(
     log: (String) -> Unit = {},
     /** What its reads take: the slow ones are logged. */
     internal val readTimes: ReadTimes = ReadTimes(log),
+    /** How long each write keeps the store to itself: the slow ones are logged. */
+    internal val writeTimes: WriteTimes = WriteTimes(log),
 ) : AutoCloseable {
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
-    private val gom = drivine.graphObjectManager(DB)
-    private val pm = readTimes.timing(drivine.persistenceManager(DB))
+    private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
+    private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
     init {
         val catalog = SchemaCatalog.fromFragments(
@@ -94,12 +96,12 @@ class MailStore(
      * One write at a time, in one transaction; the threads it changed are published once it commits. A transaction
      * inside another is part of it.
      */
-    fun <T> transaction(block: () -> T): T = lock.withLock {
-        if (pending.get() != null) return block()
+    fun <T> transaction(block: () -> T): T = writeTimes.hold(lock) {
+        if (pending.get() != null) return@hold block()
         val changed = EnumMap<Changes.Kind, MutableSet<String>>(Changes.Kind::class.java)
         pending.set(changed)
         val result = try {
-            drivine.transaction { block() }
+            writeTimes.committing { within -> drivine.transaction { within(block) } }
         } finally {
             pending.remove()
         }
@@ -116,7 +118,7 @@ class MailStore(
      */
     fun <T> alone(block: () -> T): T {
         if (!lock.isHeldByCurrentThread) arriving?.invoke()
-        return lock.withLock(block)
+        return writeTimes.hold(lock, block)
     }
 
     /** For tests: run by a thread come to [alone] and not in it yet, so one can be kept there while something else happens. */
@@ -3106,7 +3108,7 @@ class MailStore(
     private fun setOnMessages(sets: Map<String, Map<String, Any?>>) = messageSets(sets).forEach { (cypher, params) -> exec(cypher, params) }
 
     private fun exec(cypher: String, params: Map<String, Any?>) =
-        pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
+        writeTimes.write(params.values.maxOfOrNull { (it as? Collection<*>)?.size ?: 1 } ?: 1) { pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params)) }
 
     companion object {
         const val DB = "mail"
