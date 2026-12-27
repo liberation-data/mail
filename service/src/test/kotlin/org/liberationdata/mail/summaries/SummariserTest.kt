@@ -152,6 +152,7 @@ class SummariserTest {
         val s = Summariser("Tess has the keys.", listOf(message(9, "New")))
         assertEquals("It is booked." to "Tess has the keys. It is booked.", s.write(StandIn { "" to "It is booked." })!!.let { it.text to it.notes })
         assertEquals(2, s.calls)
+        assertEquals("It is booked.", Summariser("Tess has the keys.", listOf(message(9, "New"))).write(StandIn { "It is booked." to "It is booked." })!!.notes, "notes it wrote, if the summary's words")
         val long = Summariser("word ".repeat(480), listOf(message(9, "New"))).write(StandIn { "" to "It is booked." })!!.notes
         assertTrue(long.length <= Summariser.MOST_NOTES && long.endsWith("… It is booked."))
     }

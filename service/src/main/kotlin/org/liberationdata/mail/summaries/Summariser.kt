@@ -112,11 +112,12 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val said = { name: String, most: Int -> line(answer.value.path(name).takeIf { it.isTextual }?.asText().orEmpty(), most) }
         val stands = said("summary", MOST_SHOWN)
         if (stands.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
-        val wrote = said("notes", MOST_NOTES).ifEmpty { if (again) stands else return null }
+        val wrote = said("notes", MOST_NOTES)
+        if (wrote.isEmpty() && !again) return null
         // Not "None." or "Nothing.", as a model may write for nothing in any language: a word alone, but where words have no spaces (from Thai's letters on).
         val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 && (' ' in it || it.any { c -> c.isLetter() && c >= '\u0E00' }) }.orEmpty()
-        if (language != null && listOfNotNull(wrote.takeIf { it != stands }, "$stands $open").any { !language.wrote(it) }) return null
-        val kept = if (wrote == stands) (together(notes, MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() else wrote
+        if (language != null && listOf(wrote, "$stands $open").any { it.isNotEmpty() && !language.wrote(it) }) return null
+        val kept = wrote.ifEmpty { (together(notes, MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() }
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }
 
