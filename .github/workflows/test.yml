@@ -47,6 +47,11 @@ jobs:
   service:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Half the test classes each (build.gradle.kts, testHalf). Both run to their end: one failing says nothing of the other.
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,11 +80,11 @@ jobs:
             service/*.gradle.kts
             service/gradle/wrapper/gradle-wrapper.properties
       - working-directory: service
-        run: ./gradlew --no-daemon test
+        run: ./gradlew --no-daemon test -PtestHalf=${{ matrix.half }}
       - name: Keep the test report when one fails
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: service-test-report
+          name: service-test-report-${{ matrix.half }}
           path: service/build/reports/tests/test
           retention-days: 7
