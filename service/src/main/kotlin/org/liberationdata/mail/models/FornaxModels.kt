@@ -28,9 +28,9 @@ import java.util.concurrent.TimeUnit
  * that has just proved it holds that token ([ServerDiscovery.stillRunning], fornax-api's find: before every request, a
  * fresh nonce each time), and `X-Fornax-Priority` ([Priority]). Errors are OpenAI's ({"error": {"message", "type",
  * "param", "code"}}) and become [ModelsException]s. A refused token or a server that stopped answering sends Mail to
- * find the server again; so does [status] with check, which the app's Check again and the service's timer call. Only
- * [status] with start, Check again's and the service's first look, may start a server, and only with the launcher
- * Fornax4j's install names ([ServerDiscovery]): with none, the feature says so.
+ * find the server again; so does [status] with check, which the app's Start Fornax4j and the service's timer call. Only
+ * [status] with start may start a server ([Models.status]), and only with the launcher Fornax4j's install names
+ * ([ServerDiscovery]): with none, the feature says so.
  */
 class FornaxModels(
     private val discovery: ServerDiscovery,
@@ -111,9 +111,9 @@ class FornaxModels(
         return Done(vectors, nameOf(answered))
     }
 
-    override fun status(check: Boolean, start: Boolean): ModelsStatus {
-        if (!check && !start) last?.let { return it }
-        val f = refind(if (start) Start.ALLOWED else Start.NEVER)
+    override fun status(check: Boolean, start: Start): ModelsStatus {
+        if (!check && start == Start.NEVER) last?.let { return it }
+        val f = refind(start)
         val roles = roles()
         val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
             runCatching { listModels(running.server) }.onFailure {
@@ -127,7 +127,9 @@ class FornaxModels(
                 is Found.NeedsUpdate -> ModelsStatus.NEEDS_UPDATE
                 is Found.NotRunning -> ModelsStatus.NOT_RUNNING
             },
-            version = (f as? Found.Running)?.server?.version,
+            version = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version,
+            stuck = (f as? Found.NotRunning)?.stuck?.json,
+            needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { if (it.version != null) ServerDiscovery.VERSIONS else ServerDiscovery.STARTS_FROM },
             startedByMail = (f as? Found.Running)?.startedByMail == true,
             roles = Role.entries.map { role ->
                 val id = roles[role]

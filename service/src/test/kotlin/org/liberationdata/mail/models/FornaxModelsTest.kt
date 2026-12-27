@@ -344,6 +344,12 @@ class FornaxModelsTest {
         assertEquals("Qwen3 4B Instruct 2507", none.roles.single { it.role == "summary" }.title)
         assertNull(none.roles.single { it.role == "draft" }.title)
         writeServerJson()
+        // Nothing more is known of why none ran.
+        assertEquals(null to null, none.stuck to none.needs)
+        // One of an older line: not used, and said with its version and the one that will do.
+        version = "0.3.16"
+        val old = m.status(check = true)
+        assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4"), listOf(old.state, old.stuck, old.version, old.needs))
         version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
     }
@@ -370,15 +376,21 @@ class FornaxModelsTest {
             assertEquals(ModelsStatus.NOT_RUNNING, m.status(check = true).state)
             assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
             assertFalse(Files.exists(runs))
-            // Check again (start): run once, and Settings is told Mail started it, on later looks too.
-            val started = m.status(check = true, start = true)
+            // A launcher from before it could start a shared server: said, with the version that can.
+            val works = Files.readString(launcher)
+            Files.writeString(launcher, "#!/bin/sh\nexit 2\n")
+            val old = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", null, "0.4.8"), listOf(old.state, old.stuck, old.version, old.needs))
+            Files.writeString(launcher, works)
+            // Start Fornax4j (start): run once, and Settings is told Mail started it, on later looks too.
+            val started = m.status(check = true, start = Start.ALLOWED)
             assertEquals(ModelsStatus.RUNNING, started.state)
             assertTrue(started.startedByMail)
             assertEquals(1, Files.readAllLines(runs).size)
             assertTrue(m.status().startedByMail, "what was found last, without looking")
             assertTrue(m.status(check = true).startedByMail)
             // Found running, a start asked again runs nothing.
-            assertTrue(m.status(start = true).startedByMail)
+            assertTrue(m.status(start = Start.ALLOWED).startedByMail)
             assertEquals(1, Files.readAllLines(runs).size)
             // Another server in its place: not Mail's.
             val other = ProcessBuilder("sleep", "30").start()

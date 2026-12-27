@@ -145,7 +145,7 @@ fun main(args: Array<String>) {
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
             val preferences = Preferences(dataDir.resolve("preferences.json"))
-            // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch's first look, Check again), and the
+            // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch, Start Fornax4j and Check again), and the
             // background queue for model work nobody waits for.
             val models = models(preferences)
             val modelWork = ModelWork(models, log = ::say).start()
@@ -302,7 +302,8 @@ fun main(args: Array<String>) {
             say(when (status.state) {
                 ModelsStatus.RUNNING -> "Fornax4j ${status.version ?: ""} is running on this computer"
                 ModelsStatus.NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-                else -> "No Fornax4j running on this computer: open Fornax4j Studio (Settings › Other apps), or run fornax server"
+                else -> if (status.version != null) "Fornax4j ${status.version} is running on this computer, and Mail needs ${status.needs} or newer"
+                    else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
             })
             status.roles.forEach { r ->
                 say("  ${r.role}: ${r.title ?: r.model} (${r.model})${when (r.available) { true -> if (r.loaded) ", loaded" else ", on this computer"; false -> ", not downloaded: fornax pull ${r.model}"; null -> "" }}")

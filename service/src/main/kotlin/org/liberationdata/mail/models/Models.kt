@@ -85,13 +85,17 @@ data class Done<T>(val value: T, val model: ModelName)
 data class ModelsStatus(
     /** `running`, `not-running` or `needs-update`. */
     val state: String,
-    /** The Fornax4j server's version, when running. */
+    /** The Fornax4j server's version, when running, also when that is too old for Mail ([stuck]). */
     val version: String?,
     val roles: List<RoleStatus>,
     /** When this was found out (epoch ms). */
     val checked: Long,
     /** Whether Mail started the server (its install's launcher, run by Mail): Settings says so. */
     val startedByMail: Boolean = false,
+    /** Not running, and what someone can do about it is known ([Stuck.json]): `not-installed`, `too-old`, `not-started` or `not-here`. */
+    val stuck: String? = null,
+    /** When `too-old`: the oldest Fornax4j that will do. */
+    val needs: String? = null,
 ) {
     companion object {
         const val RUNNING = "running"
@@ -135,11 +139,11 @@ interface Models {
 
     /**
      * Whether the models can be used now; [check] finds the server again first instead of giving what was last found.
-     * [start] (Settings' Check again, and the service's first look) finds it again too, and when none runs starts one,
-     * with the launcher Fornax4j's install names; a look without it never starts one, so a server someone stopped stays
-     * stopped.
+     * [start] finds it again too, and when none runs may start one, with the launcher Fornax4j's install names: ALLOWED,
+     * Settings' Start Fornax4j and the service's first look; IF_CHANGED, its later ones. Otherwise none is started, so a
+     * server someone stopped stays stopped.
      */
-    fun status(check: Boolean = false, start: Boolean = false): ModelsStatus
+    fun status(check: Boolean = false, start: Start = Start.NEVER): ModelsStatus
 }
 
 /** [models] with every call at [priority] or lower: the background queue's view. */

@@ -2167,6 +2167,10 @@ button.attached-open:focus-visible {
   margin: 0;
 }
 
+.models-absent a {
+  color: var(--desk-link);
+}
+
 .models-absent-title {
   font-weight: 600;
 }

@@ -48,6 +48,7 @@ import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.Start
 import org.liberationdata.mail.store.conversationOf
 import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.store.AttachmentNode
@@ -163,10 +164,12 @@ import java.util.concurrent.TimeUnit
  *                                       not all of Sent could be looked through: the person decides; locked: true when it waits for
  *                                       the keyring, and wasn't tried
  *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version,
- *                                       startedByMail) and each role's model (id, title, available, loaded); check=1 looks
- *                                       again first, never starting one. Never the server's token or URL.
- *   POST /api/models/check              Check again: as check=1, and Fornax4j started when none runs and its install
- *                                       names a launcher. Needs the secret.
+ *                                       startedByMail; not running, stuck, why as far as someone can do something, and
+ *                                       needs, the version that will do) and each role's model (id, title, available,
+ *                                       loaded); check=1 looks again first, never starting one. Never the server's token
+ *                                       or URL.
+ *   POST /api/models/check              Start Fornax4j, or Check again: as check=1, and Fornax4j started when none runs
+ *                                       and its install names a launcher. Needs the secret.
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
@@ -546,7 +549,7 @@ class ApiServer(
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
-            // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check is Check again).
+            // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check may).
             return send(ex, 200, models.status(check = q["check"] == "1"))
         }
         if (segments == listOf("api", "preferences")) {
@@ -954,14 +957,14 @@ class ApiServer(
     }
 
     /**
-     * POST /api/models/check: Settings' Check again. Fornax4j looked for now, and started when none runs and its install
+     * POST /api/models/check: Settings' Start Fornax4j and Check again. Fornax4j looked for now, and started when none runs and its install
      * names a launcher ([org.liberationdata.mail.models.Models.status] with start). Needs the secret, as a write does:
      * starting a program is a change no web page may ask for. No body; answers as GET /api/models does.
      */
     private fun checkModels(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can start Fornax4j."))
         val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
-        send(ex, 200, models.status(check = true, start = true))
+        send(ex, 200, models.status(check = true, start = Start.ALLOWED))
     }
 
     /** What the window's steps did, for Undo. */
