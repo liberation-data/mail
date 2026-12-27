@@ -35,7 +35,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     var calls = 0
         private set
 
-    /** The summary, or null once [goOn], asked before each call after the first (but one asked again for its language), says it isn't wanted any more. */
+    /** The summary, or null once [goOn], asked before each call after the first (but one asked again for its language or its notes), says it isn't wanted any more. */
     fun write(models: Models, goOn: () -> Boolean = { true }): Written? {
         if (done.isEmpty() && parts.size == 1 && fits(notes, parts.first())) {
             try {
@@ -94,12 +94,12 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         halves.asReversed().forEach(parts::addFirst)
     }
 
-    /** Asked again, once, for an answer in another language. */
+    /** Asked again, once, for an answer in another language or without notes. */
     private fun ask(models: Models, notes: List<String>, part: List<OwnMessage>): Written =
-        askOnce(models, notes, part) ?: askOnce(models, notes, part) ?: throw ModelsException.Failed("The summary wasn't in the conversation's language.")
+        askOnce(models, notes, part) ?: askOnce(models, notes, part, again = true) ?: throw ModelsException.Failed("The summary wasn't in the conversation's language.")
 
-    /** Null: it was in another language than the conversation is. */
-    private fun askOnce(models: Models, notes: List<String>, part: List<OwnMessage>): Written? {
+    /** Null: it was in another language than the conversation is, or had no notes. Asked [again], the [notes] it was given and the summary stand for those it hasn't. */
+    private fun askOnce(models: Models, notes: List<String>, part: List<OwnMessage>, again: Boolean = false): Written? {
         calls++
         val data = buildMap {
             if (notes.isNotEmpty()) put("notes", notes)
@@ -110,14 +110,20 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val told = FRAME + "\n" + (language?.let { "Write all of it in ${it.shown}." } ?: "Write in the language most of the mail is in.")
         val answer = models.chat(Role.SUMMARY, listOf(Message.system(told), Message.user(sent)), SCHEMA, "summary", maxTokens = ANSWER)
         val said = { name: String, most: Int -> line(answer.value.path(name).takeIf { it.isTextual }?.asText().orEmpty(), most) }
-        val kept = said("notes", MOST_NOTES)
         val stands = said("summary", MOST_SHOWN)
-        if (stands.isEmpty() || kept.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
+        if (stands.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
+        val wrote = said("notes", MOST_NOTES)
+        if (wrote.isEmpty() && !again) return null
         // Not "None." or "Nothing.", as a model may write for nothing in any language: a word alone, but where words have no spaces (from Thai's letters on).
         val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 && (' ' in it || it.any { c -> c.isLetter() && c >= '\u0E00' }) }.orEmpty()
-        if (language != null && listOf(kept, "$stands $open").any { !language.wrote(it) }) return null
+        if (language != null && listOf(wrote, "$stands $open").any { it.isNotEmpty() && !language.wrote(it) }) return null
+        val kept = wrote.ifEmpty { (together(notes, MOST_NOTES - MOST_SHOWN - 1) + " " + stands).trim() }
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }
+
+    /** [notes] as one, [most] characters at most: each cut to an equal share where they don't fit, so that none is lost whole. */
+    private fun together(notes: List<String>, most: Int): String =
+        notes.joinToString(" ").takeIf { it.length <= most } ?: notes.joinToString(" ") { line(it, (most + 1) / notes.size - 1) }
 
     companion object {
         /** Tokens of mail in one call, by [tokens]' estimate: well inside the model's 32K, for memory and so little is missed. */

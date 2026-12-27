@@ -133,6 +133,66 @@ class SummariserTest {
     }
 
     @Test
+    fun `an answer without notes is asked for again, once, and then its summary stands for them`() {
+        val mail = listOf(message(1, "Hello"))
+        val models = StandIn { "" to "It is booked." }
+        val done = Summariser(null, mail).write(models)!!
+        assertEquals("It is booked." to "It is booked.", done.text to done.notes)
+        assertEquals(2, models.asked.size)
+        val once = StandIn().apply { answer = { (if (asked.size == 1) "" else "Who and what.") to "It is booked." } }
+        assertEquals("Who and what.", Summariser(null, mail).write(once)!!.notes)
+        assertEquals(2, once.asked.size)
+        val none = StandIn { "Who and what." to "" }
+        assertFailsWith<ModelsException.Failed> { Summariser(null, mail).write(none) }
+        assertEquals(1, none.asked.size)
+    }
+
+    @Test
+    fun `the notes a summary was made with are kept before it when its answer has none`() {
+        val s = Summariser("Tess has the keys.", listOf(message(9, "New")))
+        assertEquals("It is booked." to "Tess has the keys. It is booked.", s.write(StandIn { "" to "It is booked." })!!.let { it.text to it.notes })
+        assertEquals(2, s.calls)
+        assertEquals("It is booked.", Summariser("Tess has the keys.", listOf(message(9, "New"))).write(StandIn { "It is booked." to "It is booked." })!!.notes, "notes it wrote, if the summary's words")
+        val long = Summariser("word ".repeat(480), listOf(message(9, "New"))).write(StandIn { "" to "It is booked." })!!.notes
+        assertTrue(long.length <= Summariser.MOST_NOTES && long.endsWith("… It is booked."))
+    }
+
+    @Test
+    fun `of the notes of many parts, some of each are kept when they don't all fit`() {
+        var n = 0
+        val models = StandIn { a -> (if (a.has("notes")) "" else "part ${++n} " + words(300)) to "It is booked." }
+        val notes = Summariser(null, (1..7).map { message(it, words(1000)) }).write(models)!!.notes
+        assertEquals(listOf("1", "2", "3"), Regex("part (\\d)").findAll(notes).map { it.groupValues[1] }.toList())
+        assertTrue(notes.length <= Summariser.MOST_NOTES && notes.endsWith("… It is booked."))
+        // Notes that fit together are whole, however long one of them is.
+        n = 0
+        models.answer = { a -> (if (a.has("notes")) "" else if (++n == 1) words(300) else "part $n") to "It is booked." }
+        assertEquals("${words(300)} part 2 part 3 It is booked.", Summariser(null, (1..7).map { message(it, words(1000)) }).write(models)!!.notes)
+    }
+
+    @Test
+    fun `a summary that stands for the notes is told by its language with what is open`() {
+        // The summary alone has no kana, as Chinese hasn't.
+        val models = StandIn { "" to "会場仮予約済。" }.apply { open = "ポスターは田中さんの返事待ちです。" }
+        val done = Summariser(null, listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))).write(models)!!
+        assertEquals("会場仮予約済。 ポスターは田中さんの返事待ちです。", done.notes)
+    }
+
+    @Test
+    fun `another language and no notes are one reason to ask again, whichever is first`() {
+        val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
+        val other = "7月17日的会场已预约。" to "海报由田中负责。"
+        val bare = "" to "ポスターは返事待ちです。"
+        // The notes from before may be in another language: only what was written now is looked at.
+        val s = Summariser("You have the keys.", japanese)
+        assertEquals("You have the keys. ポスターは返事待ちです。", s.write(StandIn().apply { answer = { if (asked.size == 1) other else bare } })!!.notes)
+        assertEquals(2, s.calls)
+        val models = StandIn().apply { answer = { if (asked.size == 1) bare else other } }
+        assertFailsWith<ModelsException.Failed> { Summariser(null, japanese).write(models) }
+        assertEquals(2, models.asked.size)
+    }
+
+    @Test
     fun `a language that can be told is asked for by name, and an answer in another asked for again, once`() {
         val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
         val models = StandIn { "7月17日的会场已预约。" to "海报由田中负责。" }
