@@ -1769,9 +1769,9 @@ class ApiServer(
             ?: try {
                 content?.fileNow(id)?.second
             } catch (e: Exception) {
-                // Not only an IOException: an IMAP connection has its own.
+                // Not only an IOException: an IMAP connection has its own. Nor only no answer: a sign-in refused, or no room to keep it.
                 log("A file couldn't be fetched (${e.javaClass.simpleName})")
-                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} did not answer")) }
+                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} didn't give Mail the file just now. Try again in a moment.")) }
             }
             ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from ${serviceOf(account)}")) }
         return a to path

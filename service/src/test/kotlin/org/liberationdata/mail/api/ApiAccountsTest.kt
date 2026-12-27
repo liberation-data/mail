@@ -312,8 +312,8 @@ class ApiAccountsTest {
         // No folder of its kind any more: the message is nowhere there.
         assertEquals(404 to mapOf<String, Any?>("error" to "gone from 127.0.0.1"), call("GET", "/api/attachments/${enc("$mid:a:0")}/content"))
         store.saveFolder(FolderNode("$cy:f:inbox", cy, "inbox", "INBOX", 7))
-        for (path in listOf("/content", "/pages/1")) {
-            assertEquals(502 to mapOf<String, Any?>("error" to "127.0.0.1 did not answer"), call("GET", "/api/attachments/${enc("$mid:a:1")}$path"), path)
+        for (path in listOf("/content", "/pages", "/pages/1")) {
+            assertEquals(502 to mapOf<String, Any?>("error" to "127.0.0.1 didn't give Mail the file just now. Try again in a moment."), call("GET", "/api/attachments/${enc("$mid:a:1")}$path"), path)
         }
     }
 

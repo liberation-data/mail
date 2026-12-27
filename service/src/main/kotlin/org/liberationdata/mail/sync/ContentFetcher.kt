@@ -646,7 +646,7 @@ class ContentFetcher(
 
     /**
      * An attachment's file, fetched now if it isn't on disk; null when the provider no longer has it. An [IOException] when
-     * it doesn't answer, or this is closed meanwhile. [urgent] false: for work in the background (a guest's reply read,
+     * it doesn't answer (an IMAP connection throws its own exceptions instead), or this is closed meanwhile. [urgent] false: for work in the background (a guest's reply read,
      * #244), paced as the files fetched ahead are, behind anyone waiting.
      */
     fun fileNow(attachmentId: String, urgent: Boolean = true): Pair<AttachmentNode, Path>? {
