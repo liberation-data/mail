@@ -153,7 +153,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     <div
       ref={wrap}
       className="address-field"
-      // A comma or semicolon inside a quoted name or an <address> being typed ("Reed, Priya") is part of it, not the
+      // A comma or semicolon inside a quoted name, an <address> or a (comment) being typed ("Reed, Priya") is part of it, not the
       // end of a token: typed as text, which makes no token until the quote or bracket is closed.
       onKeyDownCapture={e => {
         const field = e.target as HTMLInputElement

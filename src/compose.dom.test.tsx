@@ -229,6 +229,24 @@ describe('Compose, in its window', () => {
     expect(addressValue(field(again.form(), 'Cc'))).toBe('"Reed, Sam" <sam@example.org>, kai@exa')
   })
 
+  it('a token moved to Bcc, Bcc hidden, is shown there and no longer in To; moved back, in To alone (#671)', async () => {
+    const { id, form } = open()
+    type(form(), 'To', 'Tess Calder <tess@harbourside.example>, bo@example.net, ')
+    const move = (from: string, label: string, to: string) => {
+      act(() => void fireEvent.contextMenu(tokenNamed(field(form(), from), label)))
+      act(() => void fireEvent.click(screen.getByRole('menuitem', { name: `Move to ${to}` })))
+    }
+    move('To', 'Tess Calder', 'Bcc')
+    expect(tokensOf(field(form(), 'To'))).toEqual(['bo@example.net'])
+    expect(tokensOf(field(form(), 'Bcc'))).toEqual(['Tess Calder <tess@harbourside.example>'])
+    move('Bcc', 'Tess Calder', 'To')
+    expect(tokensOf(field(form(), 'To'))).toEqual(['bo@example.net', 'Tess Calder <tess@harbourside.example>'])
+    expect(tokensOf(field(form(), 'Bcc'))).toEqual([])
+    act(() => desk.close(id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    expect(drafts.items[0]).toMatchObject({ to: 'bo@example.net, Tess Calder <tess@harbourside.example>', bcc: '' })
+  })
+
   it('a kept draft opened again has its fields and text, and keeps its id', async () => {
     const first = open()
     type(first.form(), 'To', 'tess@example.org')

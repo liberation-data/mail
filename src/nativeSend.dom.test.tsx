@@ -31,7 +31,7 @@ describe('the Mac’s Message menu', () => {
     act(() => desk.close(id))
   })
 
-  it.each(['To', 'Cc'])('chosen there with an address half typed in %s: it is made a token, as typed, before Send reads it (#671)', async label => {
+  it.each(['To', 'Cc', 'Bcc'])('chosen there with an address half typed in %s: it is made a token, as typed, before Send reads it (#671)', async label => {
     let menus: readonly HostMenu[] = []
     let select: (id: string) => void = () => {}
     native.mailNative = { platform: 'darwin', menus: { publish: (m: readonly HostMenu[]) => void (menus = m), onSelect: (on: (id: string) => void) => ((select = on), () => {}) } }
@@ -46,6 +46,7 @@ describe('the Mac’s Message menu', () => {
       desk.setRoute(id, 'new')
     })
     await waitFor(() => expect(send()).toMatchObject({ label: 'Send', enabled: true }))
+    if (label === 'Bcc') fireEvent.click(screen.getByRole('button', { name: 'Add Bcc' }))
     const field = screen.getByRole<HTMLInputElement>('combobox', { name: label })
     field.focus()
     fireEvent.change(field, { target: { value: 'tess@example.org' } })

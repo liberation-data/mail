@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AddressField, NOT_AN_ADDRESS } from './addressField'
 import { tokenNamed, tokensOf } from './addressTesting'
+import { readField } from './addresses'
 import { App, desk } from './app'
 import { drafts } from './drafts'
 import type { Suggested } from './people'
@@ -62,6 +63,13 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(tokenNamed(field(), 'bo@example.net').title).toBe('')
     // Nothing done, nothing changed: the draft's text is the same.
     expect(changes).toEqual([])
+  })
+
+  it('a name that is another address is never a token’s label: the address it goes to is', () => {
+    render(<Form start={'"support@harbourbank.example" <x@elsewhere.example>, "Ada" <ada@example.org>'} />)
+    expect(tokenNamed(field(), 'x@elsewhere.example')).toBeTruthy()
+    expect(tokenNamed(field(), 'support@harbourbank.example')).toBeUndefined()
+    expect(tokenNamed(field(), 'Ada')).toBeTruthy()
   })
 
   it('suggests people with nothing highlighted, so Return makes a token of exactly what was typed', async () => {
@@ -172,6 +180,19 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     key(',')
     expect(tokensOf(field())).toEqual(['"Reed, Priya" <priya@example.net>'])
     expect(tokenNamed(field(), 'Reed, Priya')).toBeTruthy()
+  })
+
+  it('a comma inside a bracket being typed is the bracket’s: a token never takes the next one in unsent', async () => {
+    render(<Form />)
+    await type('ada@example.org (Ada')
+    expect(key(',')).toBe(true)
+    expect(tokensOf(field())).toEqual([])
+    await type('ada@example.org (Ada)')
+    key(',')
+    await type('bo@example.net (Bo)')
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ada@example.org (Ada)', 'bo@example.net (Bo)'])
+    expect(readField(value()!).emails).toEqual(['ada@example.org', 'bo@example.net'])
   })
 
   it('one that isn’t an address is still a token, marked, with its reason', async () => {

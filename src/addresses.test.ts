@@ -78,3 +78,12 @@ describe('a field as tokens (#671)', () => {
     expect([notAddress('ada'), notAddress('Ada <ada@example.org>')]).toEqual([true, false])
   })
 })
+
+describe('a field’s tokens, read together as the service reads the field (#671)', () => {
+  it('a bracket left open is no token yet: its comma is its own, so it never swallows the next token', () => {
+    expect(enteredOf('ada@example.org (Ada')).toEqual([])
+    expect(enteredOf('ada@example.org (Ada, Lindqvist)')).toEqual(['ada@example.org (Ada, Lindqvist)'])
+    // As the service reads it: a token with an open bracket would take every one after it in, unsent.
+    expect(readField('ada@example.org (Ada, bo@example.net (Bo)').emails).toEqual(['ada@example.org'])
+  })
+})
