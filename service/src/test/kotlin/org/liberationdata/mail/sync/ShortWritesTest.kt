@@ -43,6 +43,20 @@ class ShortWritesTest {
     }
 
     @Test
+    fun `new mail is stored a batch at a time, the newest given first, and a conversation over two batches is one`() {
+        val other = Ids.account("other@example.com", "imap")
+        store.saveAccount(AccountNode(id = other, provider = "imap", email = "other@example.com"))
+        // Each answers the one before it; newest first, as a sync has them.
+        val mail = (n downTo 1).map { i ->
+            Mapping.parse(other, GmailMessage("i$i", "i$i", listOf("INBOX"), null, 1000L * i, 100, "text/plain", mapOf("from" to "ada@example.org", "message-id" to "<$i@x>") + if (i > 1) mapOf("in-reply-to" to "<${i - 1}@x>") else emptyMap()))
+        }
+        val stored = ArrayList<Long>()
+        store.saveFetchedShortly(other, mail) { block -> block(); stored += store.counts(other).messages }
+        assertEquals(listOf(SHORT_WRITE.toLong(), 2L * SHORT_WRITE, n.toLong()), stored)
+        assertEquals(n, store.conversationThreads(Ids.thread(other, "i1")).size)
+    }
+
+    @Test
     fun `labels are set a batch at a time, and not over a change made here between two`() {
         var writes = 0
         store.setLabelsShortly(acct, ids.associateWith { setOf("INBOX") }) { block ->

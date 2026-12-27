@@ -26,6 +26,7 @@ import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.deleteShortly
+import org.liberationdata.mail.sync.saveFetchedShortly
 import org.liberationdata.mail.sync.setLabelsShortly
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
@@ -231,7 +232,7 @@ class ImapSync(
             for (batch in missing.chunked(batchSize)) {
                 check()
                 val fetched = fetchHeaders(f, role, uidValidity, batch).map { Mapping.parse(account, it) }
-                write { store.saveFetched(account, fetched) }
+                store.saveFetchedShortly(account, fetched, ::write)
                 arrived(fetched)
                 progress.fetchedThisRun.addAndGet(fetched.size.toLong())
                 lastUid = maxOf(lastUid, batch.max())

@@ -71,10 +71,15 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
 }
 
 /**
- * How many messages one write sets or deletes where a server may name any number at once: one write goes at a time, so a
+ * How many messages one write stores, sets or deletes where a server may name any number at once: one write goes at a time, so a
  * long one keeps everything else that is saved waiting (#665). What is left when a sync stops between two is found again by the next.
  */
 const val SHORT_WRITE = 50
+
+/** [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own. */
+fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, write: (() -> Unit) -> Unit) {
+    for (some in fetched.chunked(SHORT_WRITE)) write { saveFetched(account, some) }
+}
 
 /** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own. */
 fun MailStore.deleteShortly(ids: Collection<String>, forget: ForgetMessages, write: (() -> Unit) -> Unit) {
@@ -411,8 +416,8 @@ class SyncEngine(
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                 pending?.let(::await)
                 pending = writer.submit {
-                    write { store.saveFetched(account, parsed) }
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone, forget) }
+                    store.saveFetchedShortly(account, parsed, ::write)
+                    store.deleteShortly(gone, forget, ::write)
                     if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
                 progress.fetchedThisRun.addAndGet(results.size.toLong())
@@ -653,11 +658,11 @@ class SyncEngine(
                     // Marked as the listing's, whose end deletes what it didn't see.
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                         .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
-                    write { store.saveFetched(account, parsed) }
+                    store.saveFetchedShortly(account, parsed, ::write)
                     arrived(account, parsed.filter { it.node.providerId !in old })
                     // Listed in history and gone by now: deleted since, all but always ([NotYet]).
                     val gone = results.filterValues { it is Fetch.Gone }.keys
-                    if (gone.isNotEmpty()) write { store.deleteMessages(gone.map { Ids.message(account, it) }, forget) }
+                    store.deleteShortly(gone.map { Ids.message(account, it) }, forget, ::write)
                     notThere += gone
                 }
             } finally {
