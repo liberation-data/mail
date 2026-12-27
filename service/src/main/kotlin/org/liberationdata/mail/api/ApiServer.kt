@@ -418,6 +418,8 @@ class ApiServer(
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
+    /** Whose servers [account]'s mail is on, in words ([Accounts.serviceOf]). */
+    private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
@@ -1233,7 +1235,7 @@ class ApiServer(
             } else {
                 val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
                 val account = a.account ?: Ids.accountOf(from)
-                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
+                val service = serviceOf(account)
                 val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
                 val path = a.localPath?.let { this.files?.file(it) } ?: try {
                     contentOf(account)?.fileNow(from)?.second
@@ -1761,14 +1763,17 @@ class ApiServer(
     /** An attachment of an account shown and its file: from disk, or fetched now and kept. Null once it has answered [ex]. */
     private fun localFile(ex: HttpExchange, id: String, shown: Set<String>): Pair<AttachmentNode, java.nio.file.Path>? {
         val a = shownAttachment(id, shown) ?: return null.also { send(ex, 404, mapOf("error" to "no such file")) }
-        val content = contentOf(a.account ?: Ids.accountOf(id))
+        val account = a.account ?: Ids.accountOf(id)
+        val content = contentOf(account)
         val path = a.localPath?.let { files?.file(it) }
             ?: try {
                 content?.fileNow(id)?.second
-            } catch (e: IOException) {
-                return null.also { send(ex, 502, mapOf("error" to "Gmail did not answer")) }
+            } catch (e: Exception) {
+                // Not only an IOException: an IMAP connection has its own.
+                log("A file couldn't be fetched (${e.javaClass.simpleName})")
+                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} did not answer")) }
             }
-            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail")) }
+            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from ${serviceOf(account)}")) }
         return a to path
     }
 
