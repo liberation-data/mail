@@ -124,6 +124,10 @@ class SummariserTest {
         val models = StandIn { "Who and what." to "It is booked." }.apply { open = "Kofi has to find a stove." }
         val done = Summariser(null, listOf(message(1, "Hello"))).write(models)!!
         assertEquals("It is booked. Kofi has to find a stove." to "Who and what. Kofi has to find a stove.", done.text to done.notes)
+        for (nothing in listOf("", "None.", "Keine.", "なし。")) {
+            models.open = nothing
+            assertEquals("It is booked.", Summariser(null, listOf(message(1, "Hello"))).write(models)!!.text, nothing)
+        }
     }
 
     @Test
@@ -138,6 +142,24 @@ class SummariserTest {
         val s = Summariser(null, japanese)
         assertEquals("ポスターは返事待ちです。", s.write(models)!!.text)
         assertEquals(2, s.calls)
+    }
+
+    @Test
+    fun `a server busy as it is asked again loses none of the parts done`() {
+        val japanese = "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"
+        var n = 0
+        val models = StandIn { a ->
+            when (++n) {
+                2 -> "7月17日的会场已预约。" to "海报由田中负责。"
+                3 -> throw ModelsException.Busy("now")
+                else -> "メモは${a.texts().size}件です。" to "返事を待っています。"
+            }
+        }
+        val s = Summariser(null, (1..2).map { message(it, "$it " + japanese.repeat(150)) })
+        assertFailsWith<ModelsException.Busy> { s.write(models) }
+        assertEquals("返事を待っています。", s.write(models)!!.text)
+        assertEquals(1, models.asked.count { it.texts() == models.asked.first().texts() })
+        assertEquals(n, s.calls)
     }
 
     @Test

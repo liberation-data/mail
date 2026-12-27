@@ -19,16 +19,16 @@ import java.time.ZoneId
  * [write] can be called again after it threw (a busy server): the parts done are kept here.
  *
  * What a model is told is always the same words ([FRAME]), and the language to write in ([Language]): an answer in another
- * is asked for again, once. The mail, and notes made from mail, go to it only as a JSON
+ * is asked for again, once. [language] is the whole conversation's: what is added may be short, and notes from before were
+ * at times in another. The mail, and notes made from mail, go to it only as a JSON
  * value in a message of their own, said to be data; what comes back is plain text to show ([line]), and nothing acts on it.
  */
-class Summariser(private val notes: String?, messages: List<OwnMessage>, private val zone: ZoneId = ZoneId.systemDefault()) {
+class Summariser(private val notes: String?, messages: List<OwnMessage>, private val zone: ZoneId = ZoneId.systemDefault(), private val language: Language? = Language.of(messages.map { it.text })) {
     data class Written(val text: String, val notes: String, val model: ModelName)
 
     private val json = jacksonObjectMapper()
     private val done = ArrayList<String>()
     private val parts = ArrayDeque(cut(messages))
-    private val language = Language.of(listOfNotNull(notes) + messages.map { it.text })
     /** The newest messages, for the last call: [NEWEST] tokens at most. */
     private var newest = messages.takeLast(messages.asReversed().runningFold(0) { sum, m -> sum + tokens(m) }.drop(1).count { it <= NEWEST })
     /** The parts it took, for the log. */
@@ -113,7 +113,8 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val kept = said("notes", MOST_NOTES)
         val stands = said("summary", MOST_SHOWN)
         if (stands.isEmpty() || kept.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
-        val open = said("open", MOST_OPEN)
+        // "None.", as a model may write for nothing, in any language.
+        val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 }.orEmpty()
         if (language != null && listOf(kept, "$stands $open").any { !language.wrote(it) }) return null
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }

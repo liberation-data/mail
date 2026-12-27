@@ -192,6 +192,19 @@ class SummariesTest {
     }
 
     @Test
+    fun `what came since is asked for in the whole conversation's language, whatever the notes from before are in`() {
+        put(1, "La cabane est réservée pour le week-end et nous avons les clés. Je peux prendre la voiture, mais il me faut une place pour les sacs. ".repeat(150))
+        for (n in 2..3) put(n)
+        written()
+        val kept = store.summary(node().conversationOf)!!
+        store.saveSummary(kept.copy(notes = "The hut is booked for the weekend and you have the keys. Tess will drive, and she is to say if it is too small for all of the bags.")) { true }
+        put(4, "D'accord, merci")
+        written()
+        assertTrue(models.asked.last().has("notes"))
+        assertTrue(models.sent.last().first().text.endsWith("Write all of it in French."))
+    }
+
+    @Test
     fun `one that is a single call is read again whole when more came, not added to notes`() {
         for (n in 1..3) put(n)
         written()

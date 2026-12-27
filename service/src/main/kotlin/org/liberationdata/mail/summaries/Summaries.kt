@@ -153,7 +153,7 @@ class Summaries(
                 store.saveSummary(node.copy(text = kept.node.text, notes = kept.node.notes, model = kept.node.model, modelTitle = kept.node.modelTitle, writtenAt = kept.node.writtenAt, updates = kept.node.updates)) { wanted(started) }
                 return null
             }
-            if (!Summariser.oneCall(texts)) return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added), started, read)
+            if (!Summariser.oneCall(texts)) return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added, language = Language.of(texts.map { it.text })), started, read)
         }
         if (texts.sumOf { OwnWords.count(it.text) } < WORDS) return null
         return Want(node, Summariser(null, texts.filter { it.text.isNotEmpty() }), started, read)

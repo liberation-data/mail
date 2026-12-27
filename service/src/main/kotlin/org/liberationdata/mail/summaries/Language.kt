@@ -8,7 +8,7 @@ import java.lang.Character.UnicodeScript
  * are its own, else by its commonest [words]. [of] gives null where neither says enough, for a language not here too: the
  * model then tells for itself, as a wrong name would be worse than none.
  */
-enum class Language(val shown: String, private vararg val own: UnicodeScript, words: String = "") {
+enum class Language(val shown: String, private vararg val own: UnicodeScript, words: String = "", near: String = "") {
     JAPANESE("Japanese", UnicodeScript.HIRAGANA, UnicodeScript.KATAKANA),
     KOREAN("Korean", UnicodeScript.HANGUL),
     CHINESE("Chinese", UnicodeScript.HAN),
@@ -20,20 +20,26 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
     FRENCH("French", words = "le la les des et est une un vous je que pour dans nous pas au du il de en qui sur ce"),
     SPANISH("Spanish", words = "el la los las y es una un que para por con del no se en de lo está nos me"),
     ITALIAN("Italian", words = "il la di che è per non una un sono della con gli le del si ho ci al da i"),
-    PORTUGUESE("Portuguese", words = "o a os as não uma um que para com é em do da de no na se eu por"),
-    DUTCH("Dutch", words = "de het een en is van niet ik voor met op dat zijn we te er aan je ook in"),
+    PORTUGUESE("Portuguese", words = "o a os as não uma um que para com é em do da de no na se eu por", near = "non unha máis moi pero xa quen co coa"),
+    DUTCH("Dutch", words = "de het een en is van niet ik voor met op dat zijn we te er aan je ook in", near = "nie ek vir julle og jeg ikke det til wy foar"),
     ;
 
     private val words = words.split(' ').filter { it.isNotEmpty() }.toSet()
+    /** Common words it hasn't, of languages not here that share many of its [words]: Galician; Afrikaans, Danish, Norwegian and Frisian. */
+    private val near = near.split(' ').filter { it.isNotEmpty() }.toSet()
 
     /** Whether [text], short as it may be, can be in it: names and words of another are to be expected. */
     fun wrote(text: String): Boolean = of(listOf(text)).let {
-        it == this || it == null && if (this == RUSSIAN) text.count(::isCyrillic) * 2 > text.count(Char::isLetter) else words.isNotEmpty()
+        it == this || it == null && (this != JAPANESE || text.any { c -> script(c) in own }) && text.count(::isOurs) * 4 >= text.count(Char::isLetter)
     }
 
+    private fun isOurs(c: Char) = script(c).let { if (own.isEmpty()) it == UnicodeScript.LATIN else it in own || this == JAPANESE && it == UnicodeScript.HAN }
+
     companion object {
-        /** The language most of [texts] is in, where it can be told. A letter that is a syllable or a word counts as two of an alphabet's. */
-        fun of(texts: List<String>): Language? {
+        /** The language most of [mail] is in, where it can be told. A letter that is a syllable or a word counts as two of an alphabet's. */
+        fun of(mail: List<String>): Language? {
+            // A link's letters are no language's.
+            val texts = mail.map { it.replace(LINK, " ") }
             val counts = HashMap<UnicodeScript, Int>()
             var others = 0
             for (t in texts) t.codePoints().filter(Character::isLetter).forEach { c ->
@@ -43,9 +49,9 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
             val n = { l: Language -> l.own.sumOf { counts[it] ?: 0 } }
             val kana = n(JAPANESE)
             val han = n(CHINESE)
-            // Japanese is written with both; Chinese has no kana but in a name.
+            // Japanese is written with both; Chinese has no kana but in a name. In between, one may quote the other.
             val (most, letters) = listOf(
-                (if (kana * 10 > han) JAPANESE else CHINESE) to (kana + han) * 2,
+                (if (kana * 3 > han) JAPANESE else CHINESE.takeIf { kana * 10 <= han }) to (kana + han) * 2,
                 KOREAN to n(KOREAN) * 2, GREEK to n(GREEK), THAI to n(THAI), RUSSIAN to n(RUSSIAN),
             ).maxBy { it.second }
             return if (letters <= others) byWords(texts) else most.takeIf { it != RUSSIAN || russian(texts) }
@@ -57,22 +63,28 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
             return 'ы' in letters && letters.all { it in 'а'..'я' || it == 'ё' }
         }
 
-        private fun isCyrillic(c: Char) = UnicodeScript.of(c.code) == UnicodeScript.CYRILLIC
+        private fun script(c: Char) = UnicodeScript.of(c.code)
 
-        /** Its commonest words are a fifth of what is written in it at least, and half as many again as any other's: near ones share some. */
+        private fun isCyrillic(c: Char) = script(c) == UnicodeScript.CYRILLIC
+
+        /** Its commonest words are a fifth of what is written in it at least, three different ones, and half as many again as any other's: near ones share some. */
         private fun byWords(texts: List<String>): Language? {
             val found = IntArray(entries.size)
+            val near = IntArray(entries.size)
+            val seen = HashSet<String>()
             var all = 0
             for (t in texts) for (w in WORD.findAll(t)) {
                 all++
                 val word = w.value.lowercase()
-                for (l in entries) if (word in l.words) found[l.ordinal]++
+                seen += word
+                for (l in entries) if (word in l.words) found[l.ordinal]++ else if (word in l.near) near[l.ordinal]++
             }
             val (first, second) = entries.sortedByDescending { found[it.ordinal] }
             val n = found[first.ordinal]
-            return first.takeIf { n >= 4 && n * 5 >= all && n * 2 >= found[second.ordinal] * 3 }
+            return first.takeIf { n >= 4 && n * 5 >= all && n * 2 >= found[second.ordinal] * 3 && near[first.ordinal] * 10 < n && first.words.count { it in seen } >= 3 }
         }
 
+        private val LINK = Regex("(?i)(?:https?://|www\\.)[!-~]+|[\\w.+-]{1,64}@[\\w.-]+")
         private val WORD = Regex("\\p{L}+")
     }
 }
