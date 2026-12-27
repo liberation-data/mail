@@ -8,6 +8,7 @@ import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.gmail.TokenStore
 import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.SyncProblem
@@ -959,5 +960,30 @@ class GraphSyncTest {
         ms.refused["m1"] = 503
         assertEquals(503, assertFailsWith<GraphException> { graph.recipients("m1") }.status)
         assertEquals(3, ms.requests.count { it.substringAfterLast('/') == "m1" })
+    }
+
+    @Test
+    fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly Outlook's mail (#678)`() {
+        for (i in 1..7) ms.deliver(msg("m$i"))
+        ms.deliver(msg("a8", "F-ARCHIVE"))
+        ms.deliver(msg("d9", "F-DRAFTS"))
+        for ((round, parts) in listOf(0, 1, 3).withIndex()) {
+            sync()
+            var n = 0
+            assertFailsWith<IllegalStateException> {
+                store.removeMessages(acct, batch = 2, named = { if (parts == 0) error("stopped") }) { _, _ -> if (++n == parts) error("stopped") }
+            }
+            // Meanwhile, in a listing Mail no longer has the link of: one read, one deleted, one come.
+            ms.messages["m${round + 1}"]!!.isRead = true
+            ms.delete("m${7 - round}")
+            ms.deliver(msg("n${20 + round}"))
+            sync()
+            assertEquals(ms.messages.keys.toSet(), held(), "$parts")
+            assertEquals(ms.messages.size, store.held(acct).size, "$parts")
+            for ((id, m) in ms.messages) if (m.folder != "F-DRAFTS") assertEquals(!m.isRead, Gmail.UNREAD in labels(id)!!, "$parts: $id")
+            store.keepListings()
+            assertEquals(ms.messages.values.count { it.folder == "F-INBOX" }.toLong(), store.placeCount(acct, Place.INBOX))
+            assertTrue(store.folders(acct).all { it.delta != null && it.relisting == null && it.complete == true })
+        }
     }
 }

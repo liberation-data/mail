@@ -19,6 +19,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.conversationOf
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -593,6 +594,47 @@ class SyncEngineTest {
             failing = 1
             read()
             assertEquals(0, store.unnamed(acct, 1000).size)
+        }
+    }
+
+    @Test
+    fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly Gmail's mail (#678)`() {
+        // Stopped with how far the sync had got forgotten and nothing deleted yet; then after one part, and after three.
+        for (parts in listOf(0, 1, 3)) MailStore(dir.resolve("mail-$parts.db")).use { store ->
+            engine(store).run()
+            store.splitOff(Ids.message(acct, "m4"))
+            store.splitOff(Ids.message(acct, "m22"))
+            var n = 0
+            assertFailsWith<IllegalStateException> {
+                store.removeMessages(acct, batch = 4, named = { if (parts == 0) error("stopped") }) { _, _ -> if (++n == parts) error("stopped") }
+            }
+            val before = mailbox.toMap()
+            // Meanwhile, in no history Mail asks for: one read, one deleted, one come.
+            mailbox["m3"] = mailbox["m3"]!!.copy(second = listOf("INBOX"))
+            mailbox.remove("m10")
+            mailbox["m24"] = Triple("t9", listOf("INBOX", "UNREAD"), 24_000L)
+            historyId++
+            try {
+                engine(store).run()
+                // In the same run, its sums not put right yet, the pages and the sync's own reads are.
+                assertEquals(store.threadsScanned(acct, Place.INBOX, 100, null).map { it.id }, store.threads(acct, Place.INBOX, 100, null).map { it.id })
+                assertEquals(store.unbodiedScanned(acct, 100).map { it.id }, store.unbodied(acct, 100).map { it.id })
+                store.correspondents(acct)
+                store.keepListings(); store.keepPeople(); store.keepReads()
+                assertEquals((mailbox.keys - "m7").sorted(), store.labelsOf(store.held(acct).map { it.id }).keys.map { it.substringAfterLast(':') }.sorted())
+                for ((id, m) in mailbox) if (id != "m7") assertEquals(m.second.toSet(), store.labelsOf(listOf(Ids.message(acct, id))).values.single(), "$parts: $id")
+                assertEquals(store.placeCountScanned(acct, Place.INBOX), store.placeCount(acct, Place.INBOX))
+                assertEquals(store.threadsScanned(acct, Place.INBOX, 100, null).size.toLong(), store.placeCount(acct, Place.INBOX))
+                assertEquals(mailbox.size - 1L, store.correspondents(acct).first.sumOf { it.count }.toLong())
+                // What the person split off is apart still.
+                for ((a, b) in listOf("m3" to "m4", "m21" to "m22")) {
+                    val (x, y) = listOf(a, b).map { store.messages(listOf(Ids.message(acct, it))).single().threadId }
+                    assertTrue(x != y && store.thread(x)!!.conversationOf != store.thread(y)!!.conversationOf, "$parts: $a and $b")
+                }
+            } finally {
+                mailbox.clear()
+                mailbox += before
+            }
         }
     }
 }
