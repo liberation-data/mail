@@ -165,4 +165,31 @@ class RemoveAccountTest {
             Files.deleteIfExists(outside)
         }
     }
+
+    @Test
+    fun `a reply being written keeps what it says of the message it answers, should its account stay after all (#678)`() {
+        store.saveFetched(gone, listOf(Mapping.parse(gone, GmailMessage("m2", "t2", listOf("INBOX"), "kiwi", 2000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "gone@example.com", "subject" to "Pears", "message-id" to "<pears@example.org>", "references" to "<first@example.org>")))))
+        val m = Ids.message(gone, "m2")
+        store.saveDraftIfNewer(DraftNode(id = "d", rev = 1, account = gone, kind = "reply", route = "reply", inReplyTo = m, modifiedAt = 1))
+        val said = store.answered(gone, m, store.draft("d"))!!
+        assertEquals("pears@example.org", said.messageId)
+        assertFailsWith<IllegalStateException> { store.removeMessages(gone, named = {}) { _, _ -> error("stopped") } }
+        assertTrue(store.messages(listOf(m)).isEmpty())
+        val kept = store.answered(gone, m, store.draft("d"))
+        assertEquals(said.messageId to said.references, kept?.let { it.messageId to it.references })
+    }
+
+    @Test
+    fun `the start's check of an account signed out of as it ran writes nothing of it (#184)`() {
+        store.removeAccount(kept)
+        // Its mail waits for its bodies in spans the check read, and would note; signed out of before it does.
+        store.saveFetched(gone, listOf(Mapping.parse(gone, GmailMessage("m2", "t2", listOf("INBOX"), "kiwi", 2000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "subject" to "Pears")))))
+        var asked = 0
+        val spans = { store.rowsForTest("MATCH (s:UnbodiedSpan {account: \$a}) RETURN {id: s.id}", mapOf("a" to gone)) }
+        assertEquals(1, spans().size)
+        // Asked before each account, and again before its sums.
+        store.keepReads { if (++asked == 2) store.removeAccount(gone); false }
+        assertNull(store.account(gone))
+        assertEquals(emptyList(), spans())
+    }
 }

@@ -1541,8 +1541,8 @@ class Accounts(
      * Removes everything of [entry]'s on this computer. Its messages first, some at a time, each with their files and their
      * words in the search index, as other accounts' changes would wait for all of them (#678). What is left goes in one hold of
      * the store's lock, the list last: nothing of it is written between. A stop partway (the app killed), in either, leaves
-     * it in the list, to sign out of again, rather than its mail hidden. Then the files of that last part, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
-     * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
+     * it in the list, to sign out of again, rather than its mail hidden. Then the files of that last part, which nothing
+     * names by now: the lock isn't kept for those. One that can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
      * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
      */
     private fun forget(entry: AccountEntry) {

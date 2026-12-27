@@ -177,6 +177,8 @@ class MailStore(
             account(id)?.let {
                 gom.save(it.copy(phase = null, listPageToken = null, listed = null, startHistoryId = null, historyId = null, relabel = null, notYet = null, firstSyncStartedAt = null, firstSyncFinishedAt = null, lastSyncAt = null), nullPolicy = NullPolicy.CLEAR)
             }
+            // A reply written here goes later than what it answers: it keeps what it says of it, should the account stay ([noteDeparted]).
+            noteDeparted(draftsAndGone().filter { it.account == id }.mapNotNull { it.inReplyTo }.filter { Ids.accountOf(it) == id })
             // Not the folders themselves: by its UIDVALIDITY a sync knows whether what is still here is the server's.
             for (f in folders(id)) saveFolder(f.copy(lastUid = null, messages = null, complete = null, lastSyncAt = null, delta = null, relisting = null))
         }
@@ -2432,9 +2434,11 @@ class MailStore(
 
     /**
      * Makes [account]'s sums the sum of its threads' reads as they are stored, drops its spans that hold none, and notes
-     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted. In a transaction.
+     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted; nothing once it is signed
+     * out of. In a transaction.
      */
-    private fun resum(account: String, waiting: Set<Long>) = transaction {
+    private fun resum(account: String, waiting: Set<Long>): Unit = transaction {
+        if (account(account) == null) return@transaction
         val reads = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to account))
         val threads = reads.count { it["h"] == true }.toLong()
         val unlinked = reads.count { it["u"] == true }.toLong()
