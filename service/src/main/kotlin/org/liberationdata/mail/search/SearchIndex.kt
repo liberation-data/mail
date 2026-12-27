@@ -100,7 +100,16 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     /** The highest row `doc` has had: SQLite gives a deleted last row's number to the next one, which a [Ranking] still held would take for its match. */
     private var lastRow = conn.createStatement().use { st -> st.executeQuery("SELECT coalesce(max(rowid), 0) FROM doc").use { it.next(); it.getLong(1) } }
 
-    override fun close() = conn.close()
+    /**
+     * What searches read by, one at a time: they never wait for mail being indexed, on [conn], which can take seconds on
+     * a busy disk (#665). Each read finds what was indexed when it began.
+     */
+    private val reading: Connection = DriverManager.getConnection("jdbc:sqlite:$file")
+
+    override fun close() {
+        synchronized(reading) { reading.close() }
+        synchronized(this) { conn.close() }
+    }
 
     /** Forgets everything of one account (signed out): its messages' text and its files, found by their ids' prefix. */
     @Synchronized
@@ -197,10 +206,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     }
 
     /** Files for [query]: the name counts five times the message's subject, the sender twice. */
-    @Synchronized
-    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?): List<FileHit> {
+    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?): List<FileHit> = synchronized(reading) {
         val words = queryWords(query)
-        if (words.isEmpty()) return emptyList()
+        if (words.isEmpty()) return@synchronized emptyList()
         // A file's time is its message's: looked up for every match, so only where one is asked for.
         val dated = since != null || until != null
         val sql = """
@@ -208,7 +216,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             FROM file JOIN fdoc ON fdoc.rowid = file.rowid ${if (dated) "LEFT JOIN doc ON doc.mid = fdoc.mid" else ""}
             WHERE file MATCH ? ${if (dated) "AND $WITHIN" else ""} ORDER BY s LIMIT ?
         """.trimIndent()
-        return conn.prepareStatement(sql).use { st ->
+        reading.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
             if (dated) st.within(2, since, until)
             st.setInt(if (dated) 4 else 2, limit)
@@ -264,17 +272,16 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         return best.map { it.copy(passage = passages[it.messageId]) }
     }
 
-    @Synchronized
-    override fun best(query: String, limit: Int, since: Long?, until: Long?): List<SearchHit> {
+    override fun best(query: String, limit: Int, since: Long?, until: Long?): List<SearchHit> = synchronized(reading) {
         val words = queryWords(query)
-        if (words.isEmpty()) return emptyList()
+        if (words.isEmpty()) return@synchronized emptyList()
         // bm25() is lower for better; the hits are given as positive scores, best first.
         val sql = """
             SELECT doc.mid, doc.tid, s
             FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $times WHERE body MATCH ? AND $WITHIN ORDER BY s, r LIMIT ?)
             JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
-        return conn.prepareStatement(sql).use { st ->
+        reading.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
             st.within(2, since, until)
             st.setInt(4, limit)
@@ -290,15 +297,14 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      * Asked for the few that are shown (#361): in the query that finds the best, FTS5 makes one for every match first. In
      * one pass of the matches (`+` keeps SQLite from looking each up): looked up one by one, a common word's are read again for each.
      */
-    @Synchronized
-    override fun passages(query: String, messageIds: Collection<String>): Map<String, String> {
+    override fun passages(query: String, messageIds: Collection<String>): Map<String, String> = synchronized(reading) {
         val words = queryWords(query)
-        if (words.isEmpty() || messageIds.isEmpty()) return emptyMap()
+        if (words.isEmpty() || messageIds.isEmpty()) return@synchronized emptyMap()
         val sql = """
             SELECT doc.mid, snippet(body, 2, '', '', '…', 28) FROM body JOIN doc ON doc.rowid = body.rowid
             WHERE body MATCH ? AND +body.rowid IN (SELECT rowid FROM doc WHERE mid IN (${messageIds.joinToString { "?" }}))
         """.trimIndent()
-        return conn.prepareStatement(sql).use { st ->
+        reading.prepareStatement(sql).use { st ->
             st.setString(1, ftsMatch(words))
             messageIds.forEachIndexed { i, id -> st.setString(i + 2, id) }
             st.executeQuery().use { rs ->
@@ -318,10 +324,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      *
      * Every match is scored whatever is read of them, which is most of what a search costs: so once, and kept as numbers (#361).
      */
-    @Synchronized
-    override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking {
+    override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking = synchronized(reading) {
         val words = queryWords(query)
-        if (words.isEmpty()) return Ranking { null }
+        if (words.isEmpty()) return@synchronized Ranking { null }
         val sql = """
             SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0) / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
             FROM $times
@@ -330,7 +335,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         var rows = LongArray(1024)
         var scores = DoubleArray(1024)
         var n = 0
-        conn.prepareStatement(sql).use { st ->
+        reading.prepareStatement(sql).use { st ->
             st.setLong(1, now)
             st.setDouble(2, MailSearch.MONTH.toDouble())
             st.setString(3, ftsMatch(words))
@@ -346,17 +351,17 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
                 }
             }
         }
-        return Ranked(rows.copyOf(n), scores.copyOf(n))
+        Ranked(rows.copyOf(n), scores.copyOf(n))
     }
 
     /** What [ranking] gives: the matches' rows in `doc`, and their scores. One deleted since is left out. */
     private inner class Ranked(private val rows: LongArray, private val scores: DoubleArray) : Ranking {
         private var read = 0
 
-        override fun next(n: Int): List<SearchHit>? = synchronized(this@SearchIndex) {
+        override fun next(n: Int): List<SearchHit>? = synchronized(reading) {
             if (read == rows.size) return null
             val to = minOf(rows.size, read + n)
-            conn.prepareStatement("SELECT mid, tid FROM doc WHERE rowid = ?").use { st ->
+            reading.prepareStatement("SELECT mid, tid FROM doc WHERE rowid = ?").use { st ->
                 (read until to).mapNotNull { i ->
                     st.setLong(1, rows[i])
                     st.executeQuery().use { rs -> if (rs.next()) SearchHit(rs.getString(1), rs.getString(2), scores[i], null) else null }
