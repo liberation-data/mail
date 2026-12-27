@@ -41,6 +41,7 @@ class LanguageTest {
         val near = mapOf(
             "Galician" to "Ola a todos, chegou o orzamento do tellado e é máis caro do que pensabamos. A Marta di que a sala está libre o sábado. Eu levo as mesas e o Paulo leva as cadeiras. Quen fala co porteiro? Non sei se o veremos antes da festa.",
             "Catalan" to "La Marta diu que la sala és lliure el dissabte. Jo porto les taules i en Pere porta les cadires. Qui parla amb el porter? No sé si el veurem abans de la festa.",
+            "Catalan, with more of the words Spanish has too" to "Hola a tots, ha arribat el pressupost de la teulada i és més car del que pensàvem. No sé si el podem pagar amb el que queda a la caixa de la comunitat. La Marta diu que el paleta pot venir el dilluns o el dimarts. Si us sembla bé, li dic que vingui el dimarts a la tarda.",
             "Danish" to "Det er en god idé. Vi kan tage en bil, og de andre kan tage toget. Er I med? Så er vi der før de lukker, en time eller to.",
             "Norwegian" to "Er det noen som kan hente nøkkelen i dag? Jeg er i Bergen til i morgen, og de stenger i ettermiddag. Vi må ha den før vi kan begynne i kjelleren.",
             "Swedish" to "Kan du hämta nyckeln i dag? Jag är i Malmö till i morgon, och de stänger i eftermiddag. Vi måste ha den i kväll om vi ska börja i källaren.",

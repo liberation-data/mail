@@ -18,14 +18,14 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
     ENGLISH("English", words = "the and is to of for you that it have with are we this be on i will not can"),
     GERMAN("German", words = "der die das und ist nicht ich ein eine wir mit für auf zu den es im von bei auch wird sich noch"),
     FRENCH("French", words = "le la les des et est une un vous je que pour dans nous pas au du il de en qui sur ce"),
-    SPANISH("Spanish", words = "el la los las y es una un que para por con del no se en de lo está nos me"),
+    SPANISH("Spanish", words = "el la los las y es una un que para por con del no se en de lo está nos me", near = "i amb els és"),
     ITALIAN("Italian", words = "il la di che è per non una un sono della con gli le del si ho ci al da i"),
     PORTUGUESE("Portuguese", words = "o a os as não uma um que para com é em do da de no na se eu por", near = "non unha máis moi pero xa quen co coa"),
     DUTCH("Dutch", words = "de het een en is van niet ik voor met op dat zijn we te er aan je ook in", near = "nie ek vir julle og jeg ikke det til wy foar"),
     ;
 
     private val words = words.split(' ').filter { it.isNotEmpty() }.toSet()
-    /** Common words it hasn't, of languages not here that share many of its [words]: Galician; Afrikaans, Danish, Norwegian and Frisian. */
+    /** Common words it hasn't, of languages not here that share many of its [words]: Catalan; Galician; Afrikaans, Danish, Norwegian and Frisian. */
     private val near = near.split(' ').filter { it.isNotEmpty() }.toSet()
 
     /** Whether [text], short as it may be, can be in it: names and words of another are to be expected. */
