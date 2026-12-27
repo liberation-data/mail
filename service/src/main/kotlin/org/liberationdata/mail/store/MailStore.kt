@@ -2721,17 +2721,10 @@ class MailStore(
 
     /** [resummarise] from every thread of the account: before the reads are kept, and for tests. */
     internal fun resummariseScanned(account: String, batch: Int = PASS): Int {
-        var n = 0
-        while (true) {
-            val ids = pm.query(
-                QuerySpecification.withStatement(
-                    "MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id LIMIT \$n",
-                ).bind(mapOf("a" to account, "n" to batch)).transform(String::class.java),
-            )
-            if (ids.isEmpty()) return n
-            refreshThreads(ids.toSet())
-            n += ids.size
-        }
+        // Found once, not before each batch: that reads every thread of the account.
+        val ids = passIds("MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id", mapOf("a" to account))
+        for (some in ids.chunked(batch)) refreshThreads(some.toSet())
+        return ids.size
     }
 
     // ---- bodies and attachments ------------------------------------------------------------------------------------

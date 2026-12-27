@@ -232,8 +232,7 @@ class ImapSync(
             for (batch in missing.chunked(batchSize)) {
                 check()
                 val fetched = fetchHeaders(f, role, uidValidity, batch).map { Mapping.parse(account, it) }
-                store.saveFetchedShortly(account, fetched, ::write)
-                arrived(fetched)
+                store.saveFetchedShortly(account, fetched, arrived, ::write)
                 progress.fetchedThisRun.addAndGet(fetched.size.toLong())
                 lastUid = maxOf(lastUid, batch.max())
                 state = state!!.copy(lastUid = lastUid, lastSyncAt = clock())

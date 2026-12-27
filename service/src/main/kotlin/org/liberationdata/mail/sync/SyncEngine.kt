@@ -76,9 +76,20 @@ fun MailStore.deleteMessages(ids: Collection<String>, forget: ForgetMessages) {
  */
 const val SHORT_WRITE = 50
 
-/** [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own. */
-fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, write: (() -> Unit) -> Unit) {
-    for (some in fetched.chunked(SHORT_WRITE)) write { saveFetched(account, some) }
+/**
+ * [MailStore.saveFetched], [SHORT_WRITE] at a time, each in a [write] of its own. [stored] is told of them once, all together;
+ * should it stop or fail between two, of those stored by then, as the next sync finds them here and doesn't bring them again.
+ */
+fun MailStore.saveFetchedShortly(account: String, fetched: List<ParsedMessage>, stored: (List<ParsedMessage>) -> Unit = {}, write: (() -> Unit) -> Unit) {
+    var n = 0
+    try {
+        for (some in fetched.chunked(SHORT_WRITE)) {
+            write { saveFetched(account, some) }
+            n += some.size
+        }
+    } finally {
+        if (n > 0) stored(fetched.take(n))
+    }
 }
 
 /** [deleteMessages], [SHORT_WRITE] at a time, each in a [write] of its own. */
@@ -88,7 +99,8 @@ fun MailStore.deleteShortly(ids: Collection<String>, forget: ForgetMessages, wri
 
 /**
  * [MailStore.setLabels], [SHORT_WRITE] at a time, each in a [write] of its own: less those another write (a change made
- * here) has set the labels of since the first, which are newer than what the server said before.
+ * here) has set the labels of since the first, which are newer than what the server said before. For a server that says at each
+ * sync what the labels are (IMAP): what is left out here is found again. Not for Gmail's history, which says a change once.
  */
 fun MailStore.setLabelsShortly(account: String, labels: Map<String, Set<String>>, write: (() -> Unit) -> Unit) {
     if (labels.isEmpty()) return
@@ -416,7 +428,7 @@ class SyncEngine(
                 val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                 pending?.let(::await)
                 pending = writer.submit {
-                    store.saveFetchedShortly(account, parsed, ::write)
+                    store.saveFetchedShortly(account, parsed, write = ::write)
                     store.deleteShortly(gone, forget, ::write)
                     if (refused.isNotEmpty()) write { store.markUnfetchable(refused) }
                 }
@@ -607,7 +619,7 @@ class SyncEngine(
             // Those deleted meanwhile, as a draft's earlier copies are, cost nothing more.
             val again = notYet.ids.filterTo(LinkedHashSet()) { it !in plan.delete && Ids.message(account, it) !in stored }
             val old = notYet.listed - changes.filterIsInstance<HistoryChange.Added>().map { it.messageId }.toSet()
-            val gone = apply(account, plan.copy(fetch = plan.fetch + again), stored, listing, old)
+            val gone = apply(account, plan.copy(fetch = plan.fetch + again), listing, old)
             val found = again.count { it !in gone }
             if (found > 0) log("$found of ${again.size} messages Gmail couldn't give at first are there, asked for again")
             notYet = notYet.after(gone)
@@ -641,12 +653,13 @@ class SyncEngine(
     }
 
     /** Does what [plan] says, telling of none of [old] as arrived, and gives those of its messages to fetch that Gmail says aren't there. */
-    private fun apply(account: String, plan: HistoryPlan, stored: Map<String, Set<String>>, listing: String?, old: Set<String>): Set<String> {
+    private fun apply(account: String, plan: HistoryPlan, listing: String?, old: Set<String>): Set<String> {
         val notThere = HashSet<String>()
         store.deleteShortly(plan.delete.map { Ids.message(account, it) }, forget, ::write)
-        if (plan.labels.isNotEmpty()) {
-            val labels = plan.labels.mapKeys { Ids.message(account, it.key) }.mapValues { (id, edits) -> History.applyLabels(stored[id].orEmpty(), edits) }
-            store.setLabelsShortly(account, labels, ::write)
+        // Applied to the labels as they are by each write: another between two may have set some, and the history says each change once.
+        for (some in plan.labels.entries.chunked(SHORT_WRITE)) write {
+            val edits = some.associate { Ids.message(account, it.key) to it.value }
+            store.setLabels(account, store.labelsOf(edits.keys).mapValues { (id, now) -> History.applyLabels(now, edits.getValue(id)) })
         }
         if (plan.fetch.isNotEmpty()) {
             val pool = Executors.newFixedThreadPool(concurrency)
@@ -658,8 +671,7 @@ class SyncEngine(
                     // Marked as the listing's, whose end deletes what it didn't see.
                     val parsed = results.values.filterIsInstance<Fetch.Got>().map { Mapping.parse(account, it.message) }
                         .map { p -> if (listing == null) p else p.copy(node = p.node.copy(listedIn = listing)) }
-                    store.saveFetchedShortly(account, parsed, ::write)
-                    arrived(account, parsed.filter { it.node.providerId !in old })
+                    store.saveFetchedShortly(account, parsed, { here -> arrived(account, here.filter { it.node.providerId !in old }) }, ::write)
                     // Listed in history and gone by now: deleted since, all but always ([NotYet]).
                     val gone = results.filterValues { it is Fetch.Gone }.keys
                     store.deleteShortly(gone.map { Ids.message(account, it) }, forget, ::write)
