@@ -195,8 +195,9 @@ interface Models {
 }
 
 /** [models] with every call at [priority] or lower: the background queue's view. */
-class AtPriority(private val models: Models, private val priority: Priority) : Models by models {
-    private fun lower(p: Priority) = if (p == Priority.BACKGROUND || priority == Priority.BACKGROUND) Priority.BACKGROUND else Priority.INTERACTIVE
+class AtPriority(private val models: Models, private val priority: () -> Priority) : Models by models {
+    constructor(models: Models, priority: Priority) : this(models, { priority })
+    private fun lower(p: Priority) = if (p == Priority.BACKGROUND || priority() == Priority.BACKGROUND) Priority.BACKGROUND else Priority.INTERACTIVE
     override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?) =
         models.chat(role, messages, schema, name, lower(priority), maxTokens)
     override fun embed(texts: List<String>, priority: Priority) = models.embed(texts, lower(priority))

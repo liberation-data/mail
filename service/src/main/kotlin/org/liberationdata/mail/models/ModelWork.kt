@@ -5,7 +5,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Model work nobody is waiting for (summaries, picture descriptions, the index's embeddings): one worker, on a
- * low-priority thread, each call sent to Fornax4j at [Priority.BACKGROUND]. [submit] never blocks, so reading mail
+ * low-priority thread, each call sent to Fornax4j at [Priority.BACKGROUND] (but a summary someone asked for: Summaries). [submit] never blocks, so reading mail
  * never waits for it. With no server the job waits at the head of the queue, tried again every [retryMillis] or at
  * [wake] (the server was found), for as long as it takes. A busy server (429, 503, short of memory) has it tried again
  * after [retryMillis], then twice as long each time up to [maxRetryMillis] (30 s, 1 min, 2 min … 10 min), [BUSY_TRIES]

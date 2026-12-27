@@ -104,9 +104,9 @@ class FornaxModelsTest {
     /** A process that has ended: its pid names none. */
     private fun deadPid(): Long = ProcessBuilder("true").start().also { it.waitFor() }.pid()
 
-    private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
+    private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20), background: Duration = within) = FornaxModels(
         ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }),
-        roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
+        roles = { roles }, interactiveWithin = within, backgroundWithin = background, log = { logs += it },
     )
 
     private val schema = json.readTree("""{"type": "object", "properties": {"subject": {"type": "string"}}, "required": ["subject"]}""")
@@ -308,6 +308,15 @@ class FornaxModelsTest {
         assertFalse(caller.isAlive)
         assertIs<InterruptedException>(thrown)
         release.countDown()
+    }
+
+    @Test
+    fun `a summary asked for has as long as background work, other answers less`() {
+        writeServerJson()
+        answer = { _, a -> if (a.path == "/v1/chat/completions") Thread.sleep(800); null }
+        val m = models(within = Duration.ofMillis(300), background = Duration.ofSeconds(20))
+        m.chat(Role.SUMMARY, listOf(Message.user("x")), schema, priority = Priority.INTERACTIVE)
+        assertTrue(assertFailsWith<ModelsException.Busy> { m.chat(Role.DRAFT, listOf(Message.user("x")), schema, priority = Priority.INTERACTIVE) }.timedOut)
     }
 
     @Test

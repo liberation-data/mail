@@ -37,7 +37,7 @@ class SummariesAheadTest {
     private val ada = Ids.account("ada@example.org")
     private val day = 86_400_000L
     private val today = 1_000 * day
-    private val ahead = SummariesAhead(store, summaries, { setOf(ada) }, { setOf("ada@example.org") }, { logs += it }, { today })
+    private val ahead = SummariesAhead(store, summaries, { setOf(ada) }, { setOf("ada@example.org") }, { logs += it }, { today }, idleMillis = 0)
 
     init {
         store.saveAccount(AccountNode(id = ada, provider = "gmail", email = "ada@example.org"))
@@ -189,6 +189,79 @@ class SummariesAheadTest {
         await("over") { !summaries.read(node("a"), setOf(ada), emptySet()).writing }
         assertNull(store.summary(node("a").conversationOf))
         assertEquals(1, models.asked.size)
+    }
+
+    @Test
+    fun `one opened while it is prepared goes on as one asked for`() {
+        put("long", 1, n = 4, words = 3_000)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == 1 }
+        assertTrue(read("long").due, "so the window asks for it")
+        assertTrue(open("long").writing)
+        gate.countDown()
+        await("written") { read("long").summary != null }
+        assertEquals(setOf(Priority.INTERACTIVE), models.priorities.drop(1).toSet())
+        assertEquals(models.asked.size, models.asked.toSet().size, "no part twice")
+    }
+
+    @Test
+    fun `one opened doesn't wait for one prepared to be asked again for its notes`() {
+        put("a", 1); put("b", 2)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); (if (models.asked.size == 1) "" else "n") to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == 1 }
+        open("b")
+        gate.countDown()
+        await("both written") { read("a").summary != null && read("b").summary != null }
+        assertEquals(listOf("a", "b", "a"), about())
+    }
+
+    @Test
+    fun `one that took too long to prepare isn't prepared again, but is written when it is opened`() {
+        put("a", 1)
+        models.answer = { throw ModelsException.Busy("now", timedOut = true) }
+        assertTrue(ahead.next())
+        await("refused") { summaries.refused && summaries.idle() }
+        assertFalse(ahead.next())
+        models.answer = { "n" to "s" }
+        assertTrue(open("a").writing)
+        await("written") { read("a").summary != null }
+    }
+
+    @Test
+    fun `a model that turns out not to be there is left for as long as a busy server`() {
+        put("a", 1)
+        models.answer = { throw ModelsException.NotAvailable("qwen3-4b") }
+        assertTrue(ahead.next())
+        await("over") { summaries.idle() }
+        assertTrue(summaries.refused)
+    }
+
+    @Test
+    fun `turned off and on again, those written before are prepared again`() {
+        put("a", 1)
+        all()
+        summaries.set(false); summaries.set(true)
+        all()
+        assertEquals(listOf("a", "a"), about())
+    }
+
+    @Test
+    fun `mail that changes has them listed again, but not before the wait is over, and one gone to the Trash since is left`() {
+        put("a", 1); put("b", 2)
+        SummariesAhead(store, summaries, { setOf(ada) }, { emptySet() }, { logs += it }, { today }, idleMillis = 600_000).use { slow ->
+            assertTrue(slow.next())
+            await("idle") { summaries.idle() }
+            put("c", 0)
+            put("b", 2, labels = listOf("TRASH"))
+            assertFalse(slow.next())
+            assertEquals(listOf("a"), about())
+        }
+        all()
+        assertEquals(listOf("a", "c"), about())
     }
 
     @Test

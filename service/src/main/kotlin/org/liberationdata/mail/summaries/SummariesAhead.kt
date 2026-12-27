@@ -1,5 +1,6 @@
 package org.liberationdata.mail.summaries
 
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.PageCursor
 import org.liberationdata.mail.store.Place
@@ -8,7 +9,7 @@ import org.liberationdata.mail.store.conversationOf
 
 /**
  * Has long conversations summarised before they are opened (#659): the newest first, one at a time, of the last [DAYS]
- * days, and only while [Summaries.idle]. A conversation is looked at once, and again when it has changed. Nothing in the
+ * days, and only while [Summaries.idle]. A conversation is looked at once, and again when it has changed or summaries were turned off since. Nothing in the
  * first minutes after Mail starts. Fornax4j doesn't say yet whether something else uses the GPU, or that the computer
  * runs on its battery (fornax4j#975): until it does, there is only the priority these go at, and a pause after each.
  */
@@ -28,6 +29,12 @@ class SummariesAhead(
 ) : AutoCloseable {
     /** Conversations that need nothing, as they were then. */
     private val seen = HashMap<String, Any>()
+    /** Those there are, for the accounts they were listed for: reading 90 days of a large mailbox takes seconds, so they are listed again only once mail changed, and [idleMillis] after the last time at the soonest. */
+    private var listed: List<ThreadNode> = emptyList()
+    private var listedFor: Set<String>? = null
+    private var listedAt = 0L
+    @Volatile private var changed = false
+    private val listening = store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) changed = true }
     @Volatile private var stopping = false
     private val thread = Thread.ofPlatform().daemon().name("summaries-ahead").priority(Thread.MIN_PRIORITY).unstarted {
         try {
@@ -49,15 +56,25 @@ class SummariesAhead(
     /** Has the newest conversation that needs a summary given one; false when none does, or none can be written now. */
     internal fun next(): Boolean {
         if (!summaries.idle()) return false
+        val run = summaries.run
         val shown = shown()
         val mine = mine(shown)
-        val found = conversations(shown)
-        seen.keys.retainAll(found.mapTo(HashSet()) { it.conversationOf })
-        for (t in found) {
+        if (shown != listedFor || changed && (System.nanoTime() - listedAt) / 1_000_000 >= idleMillis) {
+            // Before they are read: what changes meanwhile has them listed once more.
+            changed = false
+            listed = conversations(shown)
+            listedFor = shown
+            listedAt = System.nanoTime()
+            seen.keys.retainAll(listed.mapTo(HashSet()) { it.conversationOf })
+        }
+        for (t in listed) {
             if (stopping) return false
-            val now = listOf(t.id, t.lastAt, t.messageCount, shown)
+            val now = listOf(t.id, t.lastAt, t.messageCount, shown, run)
             if (seen[t.conversationOf] == now) continue
-            when (summaries.prepare(t, shown, mine)) {
+            // Each look reads the conversation's bodies: not all of them on end.
+            Thread.sleep(LOOK_MILLIS)
+            // As it is now: it may be in the Trash since it was listed.
+            when (summaries.prepare(store.thread(t.id) ?: continue, shown, mine)) {
                 Summaries.Prepared.BEGUN -> return true
                 Summaries.Prepared.NOTHING -> seen[t.conversationOf] = now
                 Summaries.Prepared.LATER -> if (!summaries.idle()) return false
@@ -90,6 +107,7 @@ class SummariesAhead(
 
     override fun close() {
         stopping = true
+        listening.close()
         thread.interrupt()
         if (thread.isAlive) thread.join(2_000)
     }
@@ -98,6 +116,7 @@ class SummariesAhead(
         /** How far back conversations are prepared: older ones have their summary written when they are opened. */
         const val DAYS = 90
         private const val PAGE = 200
+        private const val LOOK_MILLIS = 20L
         private val PLACES = listOf(Place.INBOX, Place.ARCHIVE, Place.SENT)
     }
 }
