@@ -133,6 +133,21 @@ class SummariserTest {
     }
 
     @Test
+    fun `an answer without notes is asked for again, once, and then its summary stands for them`() {
+        val mail = listOf(message(1, "Hello"))
+        val models = StandIn { "" to "It is booked." }
+        val done = Summariser(null, mail).write(models)!!
+        assertEquals("It is booked." to "It is booked.", done.text to done.notes)
+        assertEquals(2, models.asked.size)
+        val once = StandIn().apply { answer = { (if (asked.size == 1) "" else "Who and what.") to "It is booked." } }
+        assertEquals("Who and what.", Summariser(null, mail).write(once)!!.notes)
+        assertEquals(2, once.asked.size)
+        val none = StandIn { "Who and what." to "" }
+        assertFailsWith<ModelsException.Failed> { Summariser(null, mail).write(none) }
+        assertEquals(1, none.asked.size)
+    }
+
+    @Test
     fun `a language that can be told is asked for by name, and an answer in another asked for again, once`() {
         val japanese = listOf(message(1, "17日で仮予約しました。ポスターは田中さんに頼むつもりです。"))
         val models = StandIn { "7月17日的会场已预约。" to "海报由田中负责。" }
