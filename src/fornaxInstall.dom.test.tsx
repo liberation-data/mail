@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_INSTALL, useFornaxInstall } from './fornaxInstall'
-import type { InstallView } from './fornaxInstall'
+import type { Install, InstallView } from './fornaxInstall'
 import { FornaxInstallView, installSteps } from './fornaxInstallView'
 import { ModelsStatusView } from './modelsView'
 import type { ModelsStatus } from './models'
@@ -188,6 +188,20 @@ describe('installing Fornax4j', () => {
       expect(screen.getByText('Fornax4j isn’t running')).toBeTruthy()
       cleanup()
     }
+  })
+
+  it('where Mail can install none, Settings is as it is without this', () => {
+    const status: ModelsStatus = { ...none, stuck: 'not-installed' }
+    const page = (install?: Install) => {
+      const { container } = render(<ModelsStatusView status={status} loaded checking={false} onCheck={() => {}} install={install} />)
+      const html = container.innerHTML
+      cleanup()
+      return html
+    }
+    const with_ = page({ view: NO_INSTALL, install: () => {}, cancel: () => {} })
+    expect(with_).toBe(page())
+    expect(with_).toContain('fornax4j.org')
+    expect(with_).not.toMatch(/>Install</)
   })
 
   it('isn’t asked about when not wanted', async () => {
