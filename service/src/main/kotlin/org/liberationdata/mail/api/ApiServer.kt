@@ -1301,11 +1301,18 @@ class ApiServer(
             (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
+        // Its life in the log (#664): begun now, and ended with its answer, whichever way that comes.
+        val begunAt = System.nanoTime()
+        log(SendLog.begun(asked, logAccount(asked)))
+        val reply = { status: Int, body: Any? ->
+            log(SendLog.ended(asked, status, body, (System.nanoTime() - begunAt) / 1_000_000))
+            send(ex, status, body)
+        }
         // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
-        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
+        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> reply(status, body) }
         // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
         val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
-        if (going?.sendId != asked.sendId) return send(ex, 400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
+        if (going?.sendId != asked.sendId) return reply(400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
@@ -1314,7 +1321,15 @@ class ApiServer(
         } finally {
             changing.computeIfPresent(event) { _, held -> held.copy(tries = held.tries - 1).takeIf { it.tries > 0 } }
         }
-        send(ex, answer.first, answer.second)
+        reply(answer.first, answer.second)
+    }
+
+    /** The account [asked] goes from, as the log names it ([SendLog.account]): as [sendAsked] chooses it for a message. */
+    private fun logAccount(asked: SendRequest): String {
+        val shown = shown().toList()
+        val id = asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull() ?: return SendLog.account(null, 0)
+        // Its kind from its id ("imap:…"): no read of the store, which a send mustn't wait on for a log line.
+        return SendLog.account(id.substringBefore(':'), shown.indexOf(id) + 1)
     }
 
     /** The change or cancellation [sendId] of an event being sent now, by so many [tries] of it at once. */

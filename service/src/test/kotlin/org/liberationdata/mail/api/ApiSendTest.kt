@@ -54,9 +54,11 @@ class ApiSendTest {
         store.close()
     }
 
+    private val logged = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     private fun serve(secret: String? = this.secret, outbox: Outbox? = this.outbox): Int {
         val port = ServerSocket(0).use { it.localPort }
-        servers += ApiServer(store, null, port, outbox = outbox, secret = secret).also { it.start() }
+        servers += ApiServer(store, null, port, outbox = outbox, secret = secret, log = { logged += it }).also { it.start() }
         return port
     }
 
@@ -77,6 +79,21 @@ class ApiSendTest {
         // A retry says so, for the outbox to look in Gmail before it sends.
         assertEquals(200, post(port, body = message.replace("}", ""","retry":true}""")).first)
         assertEquals(true, sent.last().second.retry)
+    }
+
+    @Test
+    fun `each send is logged as it starts and as it ends, by a hash of its send id, never an address or a subject (#664)`() {
+        val port = serve()
+        val ref = SendLog.ref("0b5b1a52-6c6e-4c1f")
+        assertEquals(200, post(port).first)
+        fails = SendRefusedException("tess@example.org was turned down")
+        assertEquals(400, post(port).first)
+        val sends = logged.filter { it.startsWith("Send $ref: ") }
+        assertEquals("Send $ref: started, a message from Gmail account 1 with no files", sends[0])
+        assertTrue(Regex("Send $ref: sent, in \\d+ ms").matches(sends[1]), sends[1])
+        assertEquals("Send $ref: started, a message from Gmail account 1 with no files", sends[2])
+        assertTrue(Regex("Send $ref: not sent \\(HTTP 400\\), in \\d+ ms").matches(sends[3]), sends[3])
+        assertTrue(logged.none { "example" in it || "Hi" in it }, logged.toString())
     }
 
     @Test
