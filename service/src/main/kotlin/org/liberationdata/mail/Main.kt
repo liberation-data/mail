@@ -145,7 +145,7 @@ fun main(args: Array<String>) {
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
             val preferences = Preferences(dataDir.resolve("preferences.json"))
-            // The local models, on a Fornax4j server found on this computer (never started by Mail), and the
+            // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch's first look, Check again), and the
             // background queue for model work nobody waits for.
             val models = models(preferences)
             val modelWork = ModelWork(models, log = ::say).start()
