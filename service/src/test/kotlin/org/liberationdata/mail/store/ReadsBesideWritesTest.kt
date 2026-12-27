@@ -1,6 +1,7 @@
 package org.liberationdata.mail.store
 
 import java.nio.file.Files
+import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -64,6 +65,30 @@ class ReadsBesideWritesTest {
                     over.countDown()
                     writer.join()
                 }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    /** As a sync's short writes come, one after another: a change made in the window goes after the one going on, not after them all (#665). */
+    @Test
+    fun `a write waiting has its turn before the next of a thread that writes again and again`() {
+        val dir = Files.createTempDirectory("reads-beside-writes")
+        try {
+            MailStore(dir.resolve("mail.db")).use { store ->
+                val order = (1..20).map {
+                    val turns = Collections.synchronizedList(mutableListOf<String>())
+                    lateinit var change: Thread
+                    store.alone {
+                        change = thread { store.alone { turns += "change" } }
+                        while (change.state != Thread.State.WAITING) Thread.sleep(1)
+                    }
+                    store.alone { turns += "sync" }
+                    change.join()
+                    turns.toList()
+                }
+                assertEquals(setOf(listOf("change", "sync")), order.toSet())
             }
         } finally {
             dir.toFile().deleteRecursively()
