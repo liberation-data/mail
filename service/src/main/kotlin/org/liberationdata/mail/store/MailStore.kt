@@ -40,7 +40,7 @@ class MailStore(
     internal val writeTimes: WriteTimes = WriteTimes(log),
 ) : AutoCloseable {
 
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = "$file${Checkpoints.OFF}"))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
     private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
@@ -55,13 +55,17 @@ class MailStore(
         RetiredIndexes.drop(pm, log)
     }
 
-    override fun close() = drivine.close()
+    override fun close() {
+        checkpoints.close()
+        drivine.close()
+    }
 
     val changes = Changes()
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
     private val lock = ReentrantLock()
+    private val checkpoints = Checkpoints(file, lock, log = log)
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 
     /** Whether every thread has its listings ([ListingNode]), so list pages read them; until then, the threads themselves. */
@@ -105,6 +109,7 @@ class MailStore(
         } finally {
             pending.remove()
         }
+        checkpoints.wrote()
         for ((kind, ids) in changed) changes.publish(kind, ids)
         result
     }
@@ -462,6 +467,7 @@ class MailStore(
      */
     fun flushToDisk() {
         val log = file.resolveSibling("${file.fileName}-wal")
+        WriteOut.of(log)
         runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
     }
 
