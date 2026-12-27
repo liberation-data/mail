@@ -17,6 +17,8 @@ const KEY = 'mail.fornaxOffer'
 export const OFFER_AFTER_MS = 10_000
 /** Not so soon after a key or a press: Return or Space, meant for the mail, would answer it. */
 const QUIET_MS = 5_000
+/** How long an offer is asked for: the service's first look for Fornax4j, starting one, takes under a minute. */
+const GIVE_UP_MS = 120_000
 
 function shown(): boolean {
   try {
@@ -93,6 +95,12 @@ function Offer({ fetcher, inFront, pressed, onDone }: { readonly fetcher: typeof
   useEffect(() => {
     if (open ? !offer : view === NO_INSTALL ? here : !offered) done.current()
   }, [open, offer, view, here, offered])
+  // Nor is it asked for ever when no answer says either: Fornax4j stopped by someone, say, or a service that can't be asked.
+  useEffect(() => {
+    if (open || offered) return
+    const timer = setTimeout(() => done.current(), GIVE_UP_MS)
+    return () => clearTimeout(timer)
+  }, [open, offered])
   const body = useRef<HTMLDivElement>(null)
   useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, state)
   if (!open || !offer) return null

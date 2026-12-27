@@ -94,6 +94,25 @@ describe('the offer to install Fornax4j', () => {
     expect(title()).toBeTruthy()
   })
 
+  it('asks no more once some minutes brought no answer', async () => {
+    // Stopped by someone, with no reason why it doesn't run; the service unreachable; the offer's own question failed.
+    for (const [s, v] of [[{ ...none, stuck: null }, offered], [null, offered], [none, null]] as const) {
+      status = s as ModelsStatus
+      view = v as InstallView
+      const failing = vi.fn(async (url: string) => (url.startsWith('/api/models/install') ? v : s) ? fetcher(url) : (asked.push(`GET ${url}`), new Response('', { status: 502 }))) as unknown as typeof fetch
+      render(<FornaxOffer fetcher={failing} />)
+      await settle(OFFER_AFTER_MS)
+      await settle(110_000)
+      expect(asked.filter(a => a === 'GET /api/models').length).toBeGreaterThan(9)
+      await settle(10_000)
+      asked = []
+      await settle(120_000)
+      expect(asked).toEqual([])
+      cleanup()
+    }
+    expect(localStorage.length).toBe(0)
+  })
+
   it('waits while someone types or has something open', async () => {
     const field = document.body.appendChild(document.createElement('input'))
     field.focus()
