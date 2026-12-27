@@ -85,6 +85,8 @@ class FornaxModels(
         require(role != Role.EMBED) { "embed is not a chat role" }
         val model = roles()[role]
         val body = obj().put("model", model).put("stream", false)
+            // A model that can think first may do nothing else until its answer is cut off (Qwen3.5).
+            .put("enable_thinking", false)
         body.putArray("messages").also { list -> messages.forEach { list.add(message(it)) } }
         body.putObject("response_format").put("type", "json_schema").putObject("json_schema")
             .put("name", name).put("strict", true).set<JsonNode>("schema", schema)

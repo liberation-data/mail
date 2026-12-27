@@ -28,8 +28,8 @@ data class SummaryShown(val text: String, val model: String, val writtenAt: Long
  * background work ([ModelWork]), and only the conversation asked for last waits its turn, so going through the mail makes no queue.
  *
  * A conversation is long with [MESSAGES] messages and [WORDS] words of their own ([OwnWords]); not one in Quiet, Spam or
- * the Trash, and drafts don't count. The summary is kept ([SummaryNode]), and messages that came since are added to its
- * notes when it is asked for again. The whole is read again when a message it covers is gone, when an older one turned up,
+ * the Trash, and drafts don't count. The summary is kept ([SummaryNode]). When it is asked for again and messages came
+ * since, they are added to its notes if the whole is more than one call; else, and in any case, the whole is read again when a message it covers is gone, when an older one turned up,
  * after [UPDATES] times, and when the person asks.
  */
 class Summaries(
@@ -153,7 +153,7 @@ class Summaries(
                 store.saveSummary(node.copy(text = kept.node.text, notes = kept.node.notes, model = kept.node.model, modelTitle = kept.node.modelTitle, writtenAt = kept.node.writtenAt, updates = kept.node.updates)) { wanted(started) }
                 return null
             }
-            return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added), started, read)
+            if (!Summariser.oneCall(texts)) return Want(node.copy(updates = kept.node.updates + 1), Summariser(kept.node.notes, added), started, read)
         }
         if (texts.sumOf { OwnWords.count(it.text) } < WORDS) return null
         return Want(node, Summariser(null, texts.filter { it.text.isNotEmpty() }), started, read)

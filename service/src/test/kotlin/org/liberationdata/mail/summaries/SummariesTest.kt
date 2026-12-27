@@ -56,6 +56,9 @@ class SummariesTest {
         assertTrue(logs.none { "word" in it || "Ada" in it || "example" in it }, "words of the mail in the log: $logs")
     }
 
+    /** About 9,000 tokens, more than a call takes. */
+    private val long = words("long", 3_000)
+
     private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
 
     /** A message stored with its body, [n] days in. */
@@ -163,7 +166,10 @@ class SummariesTest {
     @Test
     fun `what came since is added to the notes, and the old summary shows meanwhile`() {
         for (n in 1..3) put(n)
+        // More than one call: a shorter one is read again whole.
+        put(1, long)
         written()
+        models.asked.clear()
         put(4, "One more thing")
         assertEquals(1, read().summary!!.newer)
         val gate = CountDownLatch(1)
@@ -174,7 +180,7 @@ class SummariesTest {
         gate.countDown()
         await("written") { !read().writing }
         assertEquals(SummaryShown("Tess has one more thing.", "Qwen3 4B Instruct 2507", now, 4, 0), read().summary)
-        assertEquals(listOf("notes of 3"), models.asked.last().path("notes").map { it.asText() })
+        assertEquals(listOf("notes of 2"), models.asked.last().path("notes").map { it.asText() })
         assertEquals(listOf("One more thing"), models.asked.last().path("messages").map { it.path("text").asText() })
         // One that says nothing itself is covered with no model asked.
         put(5, "")
@@ -182,14 +188,30 @@ class SummariesTest {
         assertFalse(covered.writing)
         assertEquals(5 to 0, covered.summary!!.let { it.messages to it.newer }, "said at once, as no event will")
         assertEquals(covered, read())
-        assertEquals(2, models.asked.size)
+        assertEquals(1, models.asked.size)
+    }
+
+    @Test
+    fun `one that is a single call is read again whole when more came, not added to notes`() {
+        for (n in 1..3) put(n)
+        written()
+        put(4, "One more thing")
+        assertEquals(4, written().messages)
+        assertEquals(listOf(null, null), models.asked.map { it.get("notes") })
+        assertEquals(4, models.asked.last().path("messages").size())
     }
 
     @Test
     fun `the whole is read again when a message is gone or an older one turned up, after ten updates, and when asked`() {
-        for (n in 1..4) put(n)
-        fun wholeRead() = assertFalse(models.asked.last().has("notes"), "from the messages, not the notes")
+        put(1, long)
+        for (n in 2..4) put(n)
+        fun wholeRead() {
+            assertFalse(models.asked.first().has("notes"), "from the messages, not the notes")
+            assertTrue(models.asked.size > 1)
+            models.asked.clear()
+        }
         written()
+        wholeRead()
         store.deleteMessages(listOf(Ids.message(ada, "m2")))
         assertNull(read().summary, "a summary with words of a message no longer here isn't shown")
         written()
@@ -200,7 +222,8 @@ class SummariesTest {
         for (n in 10 until 10 + Summaries.UPDATES) {
             put(n, "More $n")
             written()
-            assertTrue(models.asked.last().has("notes"))
+            assertTrue(models.asked.single().has("notes"))
+            models.asked.clear()
         }
         put(30, "The last")
         written()
