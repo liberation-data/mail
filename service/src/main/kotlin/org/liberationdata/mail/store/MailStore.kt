@@ -165,6 +165,10 @@ class MailStore(
      * each in a write of its own, so that others' go between (#678). [named] is told of the kept files of each, in the
      * write that forgets them; [gone] of the messages and those files once it is written, with the lock let go.
      *
+     * Each conversation goes with what is kept of it alone. The account's sums (how many threads a place lists, how much
+     * mail an address has) aren't counted down, which took about as long again as all the rest: they go with the account, and
+     * the next start puts them right should it stop partway ([keepListings], [keepPeople], [keepReads]).
+     *
      * How far its sync has got goes first. Stopped partway, the account is still there: signed in to again, everything is
      * listed again, where it would else take the messages gone from here for ones it has.
      */
@@ -176,17 +180,25 @@ class MailStore(
             // Not the folders themselves: by its UIDVALIDITY a sync knows whether what is still here is the server's.
             for (f in folders(id)) saveFolder(f.copy(lastUid = null, messages = null, complete = null, lastSyncAt = null, delta = null, relisting = null))
         }
-        val threads = pairs("MATCH (m:Message) WHERE m.account = \$a RETURN {a: m.threadId, b: m.id}", mapOf("a" to id)).groupBy({ it.first }, { it.second }).values
-        val some = ArrayList<String>()
+        val threads = pairs("MATCH (m:Message) WHERE m.account = \$a RETURN {a: m.threadId, b: m.id}", mapOf("a" to id)).groupBy({ it.first }, { it.second })
+        val some = LinkedHashMap<String, List<String>>()
         fun go() {
             if (some.isEmpty()) return
-            val ids = some.toList()
-            gone(ids, alone { transaction { delete(ids).first.also(named) } })
+            val ids = some.values.flatten()
+            val paths = alone {
+                transaction {
+                    delete(ids).also {
+                        for (own in listOf("Thread {id: id}", "Listing {thread: id}", "ThreadPeople {id: id}", "ThreadReads {id: id}")) exec("UNWIND \$ids AS id MATCH (n:$own) DETACH DELETE n", mapOf("ids" to some.keys.toList()))
+                        named(it)
+                    }
+                }
+            }
+            gone(ids, paths)
             some.clear()
         }
-        for (messages in threads) {
-            if (some.size + messages.size > batch) go()
-            some += messages
+        for ((thread, messages) in threads) {
+            if (some.values.sumOf { it.size } + messages.size > batch) go()
+            some[thread] = messages
         }
         go()
     }
@@ -1986,17 +1998,24 @@ class MailStore(
     fun deleteMessages(ids: Collection<String>): List<String> {
         if (ids.isEmpty()) return emptyList()
         return transaction {
-            noteDeparted(ids)
-            val (paths, threads) = delete(ids)
-            changed(Changes.Kind.MAIL, threads)
+            val list = ids.toList()
+            val threads = threadsOfMessages(ids)
+            noteDeparted(list)
+            val paths = delete(list)
+            // A split whose message is gone goes too: the rest of its part goes back where threading puts it. Not an IMAP
+            // account's yet: moved by another app, its message comes back under another id ([settleSplits]).
+            val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }.filter { Ids.providerOf(it) != "imap" }
+            val regrouped = splits.flatMap { forget(it).orEmpty() }.toSet()
+            refreshThreads(threads - regrouped)
             paths
         }
     }
 
-    /** [deleteMessages] with nothing noted: the kept files, and the threads the window isn't told of yet. Call in a transaction. */
-    private fun delete(ids: Collection<String>): Pair<List<String>, Set<String>> {
-        val list = ids.toList()
-        val threads = threadsOfMessages(ids)
+    /**
+     * Messages [list] with their bodies, files' records, relationships and Message-IDs nothing else holds, for
+     * [deleteMessages] and [removeMessages]: the paths of their kept files. Their threads are left. Call in a transaction.
+     */
+    private fun delete(list: List<String>): List<String> {
         val linked = messageIdsOf(list)
         val paths = list.chunked(500).flatMap { batch ->
             pm.query(
@@ -2016,12 +2035,7 @@ class MailStore(
             exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
         }
         dropUnheldMessageIds(linked)
-        // A split whose message is gone goes too: the rest of its part goes back where threading puts it. Not an IMAP
-        // account's yet: moved by another app, its message comes back under another id ([settleSplits]).
-        val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }.filter { Ids.providerOf(it) != "imap" }
-        val regrouped = splits.flatMap { forget(it).orEmpty() }.toSet()
-        refresh(threads - regrouped)
-        return paths to threads - regrouped
+        return paths
     }
 
     // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but up to drivine4j

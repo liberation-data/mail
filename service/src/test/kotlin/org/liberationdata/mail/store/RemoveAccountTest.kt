@@ -16,6 +16,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -113,6 +114,22 @@ class RemoveAccountTest {
         assertNotNull(store.thread(Ids.thread(kept, "t1")))
         store.removeAccount(gone)
         assertEquals(listOf(kept), store.accounts().map { it.id })
+    }
+
+    @Test
+    fun `stopped partway, what is counted of the account is put right by the next start's checks, and another's stays right (#678)`() {
+        store.saveFetched(gone, (2..5).map { n ->
+            Mapping.parse(gone, GmailMessage("m$n", "t$n", listOf("INBOX"), "kiwi", 1000L * n, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "gone@example.com", "subject" to "Kiwi $n")))
+        })
+        fun counted(account: String) = store.placeCount(account, Place.INBOX) to store.correspondents(account).first.sumOf { it.count }
+        assertEquals(5L to 5, counted(gone))
+        var parts = 0
+        assertFailsWith<IllegalStateException> { store.removeMessages(gone, batch = 2, named = {}) { _, _ -> if (++parts == 2) error("stopped") } }
+        assertEquals(1L to 1, counted(kept))
+        store.keepListings(); store.keepPeople(); store.keepReads()
+        assertEquals(1L to 1, counted(gone))
+        assertEquals(1L to 1, counted(kept))
+        assertEquals(1, store.threads(gone, Place.INBOX, 10, null).size)
     }
 
     @Test
