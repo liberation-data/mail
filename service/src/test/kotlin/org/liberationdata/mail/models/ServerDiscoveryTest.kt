@@ -267,6 +267,56 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `installed or updated while Mail is open, Fornax4j is started by itself, once for each change (#31)`() {
+        val d = discovery()
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        // Installed, but from before a launcher could start a shared server: tried once, and said until it changes.
+        installLauncher(then = "echo 'no such option' >&2; exit 2")
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        repeat(3) { assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck) }
+        assertEquals(1, runs().size)
+        // Changed, but a look that may start none still starts none.
+        installLauncher()
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find()).stuck)
+        assertEquals(1, runs().size)
+        assertTrue(assertIs<Found.Running>(d.find(Start.IF_CHANGED)).startedByMail)
+        assertEquals(2, runs().size)
+    }
+
+    @Test
+    fun `turning the link to the version installed is a change too, and one that ran and was stopped stays stopped (#31)`() {
+        // As install.sh has it: current links to the version's folder, here with no record.
+        val old = installLauncher(then = "exit 2").parent.parent
+        Files.delete(install.resolve("install.json"))
+        val current = Files.createSymbolicLink(install.resolve("current"), old)
+        val d = discovery()
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        val new = Files.createDirectories(install.resolve("fornax-cli-0.4.10/bin")).resolve("fornax")
+        Files.move(old.resolve("bin/fornax"), new)
+        Files.writeString(new, Files.readString(new).replace("exit 2", "umask 077; mkdir -p '${file.parent}' && cp '${dir.resolve("prepared.json")}' '$file' && exit 0"))
+        Files.delete(current)
+        Files.createSymbolicLink(current, new.parent.parent)
+        assertIs<Found.Running>(d.find(Start.IF_CHANGED))
+        // Stopped, and installed anew: nobody asked for it.
+        Files.delete(file)
+        Files.writeString(new, "\n", java.nio.file.StandardOpenOption.APPEND)
+        assertEquals(Found.NotRunning(ServerDiscovery.NOT_RUNNING), d.find(Start.IF_CHANGED))
+        assertEquals(2, runs().size)
+    }
+
+    @Test
+    fun `a launcher there but refused, and one that fails, are installed and not started (#31)`() {
+        Files.createDirectories(home.resolve(".local/bin"))
+        val open = Files.writeString(home.resolve(".local/bin/fornax"), "#!/bin/sh\necho open >> '$launched'\n")
+        Files.setPosixFilePermissions(open, PosixFilePermissions.fromString("rwxrwxrwx"))
+        assertEquals(Stuck.NOT_STARTED, assertIs<Found.NotRunning>(discovery().find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+        installLauncher(then = "exit 1")
+        assertEquals(Stuck.NOT_STARTED, assertIs<Found.NotRunning>(discovery().find(Start.ALLOWED)).stuck)
+    }
+
+    @Test
     fun `FORNAX_SERVER_COMMAND, an override naming any program, makes Mail start none`() {
         installLauncher()
         val other = Files.writeString(dir.resolve("other"), "#!/bin/sh\necho other >> '$launched'\n")
@@ -304,7 +354,10 @@ class ServerDiscoveryTest {
         version = "0.5.0"
         assertEquals(Found.NeedsUpdate("0.5.0"), discovery().find())
         version = "0.3.16"
-        assertIs<Found.NotRunning>(discovery().find()).also { assertTrue("older" in it.why, it.why) }
+        assertIs<Found.NotRunning>(discovery().find()).also {
+            assertTrue("older" in it.why, it.why)
+            assertEquals(Stuck.TOO_OLD to "0.3.16", it.stuck to it.version)
+        }
         version = "0.4.5"
         assertIs<Found.Running>(discovery().find())
         assertTrue(ServerDiscovery.newer("1.0.0"))

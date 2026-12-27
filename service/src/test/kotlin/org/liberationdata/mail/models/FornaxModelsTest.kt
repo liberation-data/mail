@@ -371,14 +371,14 @@ class FornaxModelsTest {
             assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
             assertFalse(Files.exists(runs))
             // Check again (start): run once, and Settings is told Mail started it, on later looks too.
-            val started = m.status(check = true, start = true)
+            val started = m.status(check = true, start = Start.ALLOWED)
             assertEquals(ModelsStatus.RUNNING, started.state)
             assertTrue(started.startedByMail)
             assertEquals(1, Files.readAllLines(runs).size)
             assertTrue(m.status().startedByMail, "what was found last, without looking")
             assertTrue(m.status(check = true).startedByMail)
             // Found running, a start asked again runs nothing.
-            assertTrue(m.status(start = true).startedByMail)
+            assertTrue(m.status(start = Start.ALLOWED).startedByMail)
             assertEquals(1, Files.readAllLines(runs).size)
             // Another server in its place: not Mail's.
             val other = ProcessBuilder("sleep", "30").start()

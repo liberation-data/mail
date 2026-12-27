@@ -11,6 +11,7 @@ import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.models.RoleStatus
+import org.liberationdata.mail.models.Start
 import java.time.ZoneOffset
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -47,7 +48,7 @@ internal class StandIn(@Volatile var answer: (JsonNode) -> Pair<String, String> 
         return Done(json.valueToTree(mapOf("notes" to notes, "summary" to text)), model)
     }
     override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not asked here")
-    override fun status(check: Boolean, start: Boolean) = ModelsStatus(state, "0.4.7", listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
+    override fun status(check: Boolean, start: Start) = ModelsStatus(state, "0.4.7", listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
 }
 
 /** One summary written: in one call, or in parts and then the whole. */

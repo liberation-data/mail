@@ -9,6 +9,7 @@ import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.models.RoleStatus
+import org.liberationdata.mail.models.Start
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
 import java.net.URI
@@ -28,12 +29,12 @@ class ApiModelsTest {
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
     /** Each status asked: whether to look again, and whether a server may be started. */
-    private val checks = mutableListOf<Pair<Boolean, Boolean>>()
+    private val checks = mutableListOf<Pair<Boolean, Start>>()
 
     private val models = object : Models {
         override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
         override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
-        override fun status(check: Boolean, start: Boolean): ModelsStatus {
+        override fun status(check: Boolean, start: Start): ModelsStatus {
             checks += check to start
             return ModelsStatus(
                 if (check) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING,
@@ -41,7 +42,9 @@ class ApiModelsTest {
                 listOf(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = false),
                     RoleStatus("embed", "qwen3-embedding-0.6b", null, available = if (check) false else null, loaded = false)),
                 checked = 1234,
-                startedByMail = start,
+                startedByMail = start == Start.ALLOWED,
+                stuck = if (check) null else "too-old",
+                needs = if (check) null else "0.4.8",
             )
         }
     }
@@ -75,6 +78,7 @@ class ApiModelsTest {
         assertEquals(200, last.statusCode())
         val body = json.readTree(last.body())
         assertEquals("not-running", body.path("state").asText())
+        assertEquals("too-old" to "0.4.8", body.path("stuck").asText() to body.path("needs").asText())
         assertEquals("qwen3-4b", body.path("roles")[0].path("model").asText())
         assertEquals("Qwen3 4B Instruct 2507", body.path("roles")[0].path("title").asText())
         assertEquals(true, body.path("roles")[0].path("available").asBoolean())
@@ -84,9 +88,9 @@ class ApiModelsTest {
         assertEquals("0.4.5", checked.path("version").asText())
         assertEquals(false, checked.path("roles")[1].path("available").asBoolean())
         // A GET, which any web page can make, looks again but never starts Fornax4j.
-        assertEquals(listOf(false to false, true to false), checks)
+        assertEquals(listOf(false to Start.NEVER, true to Start.NEVER), checks)
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail", "stuck", "needs"), checked.fieldNames().asSequence().toSet())
     }
 
     @Test
@@ -97,7 +101,7 @@ class ApiModelsTest {
         assertEquals(emptyList(), checks)
         val res = post(port, "/api/models/check", SECRET)
         assertEquals(200, res.statusCode())
-        assertEquals(listOf(true to true), checks)
+        assertEquals(listOf(true to Start.ALLOWED), checks)
         val checked = json.readTree(res.body())
         assertEquals("running", checked.path("state").asText())
         assertEquals(true, checked.path("startedByMail").asBoolean())

@@ -25,7 +25,7 @@ class ModelWorkTest {
             embedding(texts)
             return Done(texts.map { floatArrayOf(1f) }, ModelName("qwen3-embedding-0.6b", null))
         }
-        override fun status(check: Boolean, start: Boolean) = ModelsStatus(ModelsStatus.RUNNING, "0.4.5", emptyList(), 0)
+        override fun status(check: Boolean, start: Start) = ModelsStatus(ModelsStatus.RUNNING, "0.4.5", emptyList(), 0)
     }
 
     private fun await(what: String, test: () -> Boolean) {

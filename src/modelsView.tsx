@@ -1,4 +1,5 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
+import type { ReactNode } from 'react'
 import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, ModelsStatus, RoleStatus } from './models'
@@ -38,7 +39,7 @@ export function ModelsStatusView({
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
-            {checking ? 'Checking…' : 'Check again'}
+            {startable(status) ? (checking ? 'Starting…' : 'Start Fornax4j') : checking ? 'Checking…' : 'Check again'}
           </Button>
         </div>
       )}
@@ -59,6 +60,33 @@ export function ModelsStatusView({
   )
 }
 
+/** Whether pressing the button may start Fornax4j: not where it is known that Mail can't. */
+const startable = (s: ModelsStatus | null): boolean => s?.state === 'not-running' && (!s.stuck || s.stuck === 'not-started')
+
+/** Why Fornax4j isn't running, and what to do: a title and a sentence or two. */
+function absent({ stuck, version, needs }: ModelsStatus): readonly [string, ReactNode] {
+  switch (stuck) {
+    case 'not-installed':
+      return [
+        'Fornax4j isn’t installed',
+        <>
+          Mail works without it, but writes no summaries. You can get it at{' '}
+          <a href="https://fornax4j.org/" target="_blank" rel="noreferrer">fornax4j.org</a>. Mail starts it by itself once it is installed.
+        </>,
+      ]
+    case 'too-old':
+      return version
+        ? [`Fornax4j ${version} is too old for Mail`, `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it, then restart it. Mail joins it by itself.`]
+        : ['The Fornax4j on this computer is too old for Mail to start', `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it. Mail starts it by itself once it is updated.`]
+    case 'not-started':
+      return ['Fornax4j hasn’t started', 'It is installed, and Mail tried to start it, but it isn’t running yet. Mail keeps looking for it. If it doesn’t come, start it again here.']
+    case 'not-here':
+      return ['Fornax4j isn’t running', 'Mail can’t start it on this computer yet. Start it in a terminal, and Mail finds it by itself.']
+    default:
+      return ['Fornax4j isn’t running', 'Mail works without it, but writes no summaries.']
+  }
+}
+
 function Summary({ status }: { readonly status: ModelsStatus | null }) {
   if (!status) return <p className="signin-status bad" role="status">Mail couldn’t reach its service to ask about its models.</p>
   switch (status.state) {
@@ -77,18 +105,16 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
           This Fornax4j is newer than Mail can use. Update Liberation Mail to use its models.
         </p>
       )
-    default:
+    default: {
+      const [title, text] = absent(status)
       return (
         <div className="models-absent" role="status">
-          <p className="models-absent-title">Fornax4j isn’t running</p>
-          <p className="desk-text-small desk-text-muted">
-            Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
-            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds. If Fornax4j is installed, Mail
-            starts it when Mail opens and when you choose Check again.
-          </p>
-          <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />
+          <p className="models-absent-title">{title}</p>
+          <p className="desk-text-small desk-text-muted">Mail’s AI runs on Fornax4j, on this computer. {text}</p>
+          {status.stuck === 'not-here' && <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />}
         </div>
       )
+    }
   }
 }
 
