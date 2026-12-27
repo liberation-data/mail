@@ -264,6 +264,12 @@ tasks.withType<Test> {
     useJUnitPlatform()
     // Side by side on CI's runner, of 4 cores: one at a time, they took nearly the job's 30 minutes.
     if (System.getenv("CI") != null) maxParallelForks = 3
+    // -PtestHalf=1 or 2: half the test classes, for two of CI's runners, as all of them came to the 30 minutes again (#681).
+    // By a class's name, so each is in one half and there is no list to keep; a class in another goes with that one.
+    providers.gradleProperty("testHalf").orNull?.let { half ->
+        require(half == "1" || half == "2") { "testHalf is 1 or 2, not $half" }
+        exclude { f -> !f.isDirectory && f.name.removeSuffix(".class").substringBefore('$').hashCode().mod(2) + 1 != half.toInt() }
+    }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Never the real mailbox, token or database: tests use fixtures and temp files.
     systemProperty("mail.test", "true")
