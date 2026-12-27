@@ -2359,6 +2359,7 @@ button.attached-open:focus-visible {
 .first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
 /* The offer to install Fornax4j, and the install: Settings › On-device AI, and first run. */
 .fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-install:focus { outline: none; }
 .fornax-install :is(p, ul) { margin: 0; }
 .fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
 .fornax-install-folder { overflow-wrap: anywhere; }

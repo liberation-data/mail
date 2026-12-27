@@ -9,6 +9,8 @@ import type { ModelsStatus } from './models'
 /* The offer to install Fornax4j, once over the mail (#31), against a made-up service. */
 
 const MB = 1024 * 1024
+let summaries = true
+vi.mock('./accounts', async original => ({ ...(await original<object>()), usePreferences: () => [{ summaries }, async () => null] }))
 const offer = { version: '0.5.0', downloadBytes: 120 * MB, diskBytes: 300 * MB, folder: '/home/ada/.local/share/fornax' }
 const offered: InstallView = { ...NO_INSTALL, state: 'offered', offer }
 const none: ModelsStatus = {
@@ -95,10 +97,24 @@ describe('the offer to install Fornax4j', () => {
     view = { ...offered, state: 'installed' }
     await settle(30_000)
     expect(screen.getByText('Fornax4j is installed')).toBeTruthy()
-    expect(screen.getByText('Qwen3 4B is downloaded next. Settings › On-device AI shows how far it is.')).toBeTruthy()
+    expect(screen.getByText('Qwen3 4B is downloaded next, once Fornax4j has started. Settings › On-device AI shows how far it is.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
     await settle()
     expect(screen.queryByText('Fornax4j is installed')).toBeNull()
+  })
+
+  it('says that summaries are off, where they are', async () => {
+    const line = 'Summaries are off until you turn them on in Settings › Reading.'
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    expect(screen.queryByText(line)).toBeNull()
+    cleanup()
+    localStorage.clear()
+    summaries = false
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    expect(screen.getByText(line)).toBeTruthy()
+    summaries = true
   })
 
   it('installs with the model, and goes on in the background when closed', async () => {
@@ -112,5 +128,66 @@ describe('the offer to install Fornax4j', () => {
     await settle()
     expect(screen.queryByText('Installing Fornax4j')).toBeNull()
     expect(asked.some(a => a.startsWith('DELETE'))).toBe(false)
+  })
+
+  it('comes once with two windows open, over the one in front', async () => {
+    let front = 1
+    render(<><FornaxOffer fetcher={fetcher} inFront={() => front === 1} /><FornaxOffer fetcher={fetcher} inFront={() => front === 2} /></>)
+    front = 0
+    await settle(OFFER_AFTER_MS * 2)
+    expect(title()).toBeNull()
+    expect(localStorage.length).toBe(0)
+    front = 1
+    await settle(2000)
+    expect(screen.getAllByText('Install Fornax4j?')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    front = 2
+    await settle(OFFER_AFTER_MS)
+    expect(title()).toBeNull()
+  })
+
+  it('waits for the keyboard to rest, so Return or Space for the mail doesn’t answer it', async () => {
+    render(<FornaxOffer fetcher={fetcher} />)
+    for (let n = 0; n < 10; n++) {
+      await settle(2000)
+      fireEvent.keyDown(document.body, { key: ' ' })
+    }
+    expect(title()).toBeNull()
+    await settle(7000)
+    expect(title()).toBeTruthy()
+  })
+
+  it('keeps the keyboard in the sheet as its buttons change, and a double-click on Install doesn’t close it', async () => {
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    const sheet = screen.getByRole('dialog')
+    const box = screen.getByRole('checkbox')
+    expect(document.activeElement).toBe(box)
+    fireEvent.keyDown(box, { key: 'Enter' })
+    await settle()
+    expect(asked.at(-1)).toMatch(/^POST/)
+    expect(document.activeElement).toBe(sheet)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in the background' }), { detail: 2 })
+    expect(screen.getByText('Installing Fornax4j')).toBeTruthy()
+    screen.getByRole('button', { name: 'Continue in the background' }).focus()
+    view = { ...offered, state: 'installed' }
+    await settle(500)
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    expect(document.activeElement).toBe(sheet)
+  })
+
+  it('stays while the service can’t be asked, and once Fornax4j came another way is closed for good', async () => {
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    const answer = status
+    status = null as unknown as ModelsStatus
+    await settle(10_000)
+    expect(title()).toBeTruthy()
+    status = { ...none, stuck: null }
+    await settle(10_000)
+    expect(title()).toBeNull()
+    status = answer
+    await settle(30_000)
+    expect(title()).toBeNull()
   })
 })

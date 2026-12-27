@@ -108,6 +108,41 @@ describe('installing Fornax4j', () => {
     expect(asked.at(-1)?.method).toBe('POST')
   })
 
+  it('begun without the model, here or in another window, is shown and tried again without it', async () => {
+    answers = [{ ...installing, model: false }]
+    render(<Page />)
+    await settle()
+    expect(screen.queryByText(/downloaded next/)).toBeNull()
+    answers = [{ ...offered, state: 'refused', refusal: 'network', model: false }]
+    await settle(100)
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }))
+    await settle()
+    expect(asked.at(-1)).toEqual({ method: 'POST', body: { version: '0.5.0', model: false } })
+  })
+
+  it('once installed, says how Fornax4j is and starts it, as soon as that is known', async () => {
+    const install = { view: { ...offered, state: 'installed' as const }, install: () => {}, cancel: () => {} }
+    const page = (stuck: ModelsStatus['stuck']) => <ModelsStatusView status={{ ...none, stuck }} loaded checking={false} onCheck={() => {}} install={install} />
+    const { rerender } = render(page('not-installed'))
+    expect(screen.getByText('Fornax4j is installed')).toBeTruthy()
+    rerender(page('not-started'))
+    expect(screen.queryByText('Fornax4j is installed')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Start Fornax4j' })).toBeTruthy()
+  })
+
+  it('keeps the keyboard in it as its button goes, and a double-click presses once', async () => {
+    render(<Page />)
+    await settle()
+    answers = [installing]
+    screen.getByText('Install').focus()
+    fireEvent.click(screen.getByText('Install'), { detail: 1 })
+    await settle()
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Installing Fornax4j' }))
+    fireEvent.click(screen.getByText('Cancel'), { detail: 2 })
+    await settle()
+    expect(asked.some(a => a.method === 'DELETE')).toBe(false)
+  })
+
   it('has each step as it stands', () => {
     expect(states(installing)).toEqual(['working', 'waiting', 'waiting'])
     expect(states({ ...installing, phase: 'switching' })).toEqual(['done', 'done', 'working'])

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
 import { Button, Checkbox, Checklist } from '@liberation-data/desk/react'
 import type { TaskProgress, TaskState } from '@liberation-data/desk/react'
 import { size } from './source'
@@ -82,33 +83,62 @@ export function InstallSteps({ view, model, inSettings = false, onRetry }: { rea
       <Checklist items={installSteps(view)} label="Installing Fornax4j" onRetry={onRetry} />
       {view.state === 'refused' && <p className="desk-text-small desk-text-muted">Nothing was installed.</p>}
       {model && (view.state === 'installing' || view.state === 'installed') && (
-        <p className="desk-text-small desk-text-muted">{model.name} is downloaded next.{!inSettings && ' Settings › On-device AI shows how far it is.'}</p>
+        <p className="desk-text-small desk-text-muted">{model.name} is downloaded next, once Fornax4j has started.{!inSettings && ' Settings › On-device AI shows how far it is.'}</p>
       )}
     </>
   )
+}
+
+/** A press, but not the second of a double-click: the buttons change under the pointer. */
+export const once = (press: () => void) => (e: MouseEvent) => {
+  if (e.detail <= 1) press()
+}
+
+/** Focus on something in the [root] that goes as [state] changes, such as the button pressed, moves to the root: said by its name, and not left on nothing. */
+export function useKeepsFocus(root: () => HTMLElement | null, state: string): void {
+  const held = useRef<Element | null>(null)
+  const now = useRef(root)
+  now.current = root
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof Element && now.current()?.contains(e.target)) held.current = e.target
+    }
+    document.addEventListener('focusin', onFocus)
+    return () => document.removeEventListener('focusin', onFocus)
+  }, [])
+  useEffect(() => {
+    if (!held.current || held.current.isConnected) return
+    held.current = null
+    if (!document.activeElement || document.activeElement === document.body) now.current()?.focus({ preventScroll: true })
+  }, [state])
 }
 
 /** In Settings: the offer and its button; the install as it goes. */
 export function FornaxInstallView({ install: { view, install, cancel }, model }: { readonly install: Install; readonly model: OfferedModel | null }) {
   const [ticked, setTicked] = useState(true)
   const { offer, state } = view
+  const root = useRef<HTMLDivElement>(null)
+  const title = useId()
+  useKeepsFocus(() => root.current, state)
   if (!offer) return null
-  const go = () => install(ticked && model !== null)
+  // One begun already, here or in another window, is as it was begun.
+  const withModel = view.model ?? ticked
+  const go = () => install(withModel && model !== null)
   if (state !== 'offered') {
     return (
-      <div className="fornax-install">
-        <p className="models-absent-title">{state === 'installed' ? 'Fornax4j is installed' : 'Installing Fornax4j'}</p>
-        <InstallSteps view={view} model={ticked ? model : null} inSettings onRetry={go} />
-        {state === 'installing' && <div className="fornax-install-actions"><Button onClick={cancel}>Cancel</Button></div>}
+      <div ref={root} className="fornax-install" role="group" aria-labelledby={title} tabIndex={-1}>
+        <p id={title} className="models-absent-title" role="status">{state === 'installed' ? 'Fornax4j is installed' : 'Installing Fornax4j'}</p>
+        <InstallSteps view={view} model={withModel ? model : null} inSettings onRetry={go} />
+        {state === 'installing' && <div key="cancel" className="fornax-install-actions"><Button onClick={once(cancel)}>Cancel</Button></div>}
       </div>
     )
   }
   return (
-    <div className="fornax-install">
-      <p className="models-absent-title">Fornax4j isn’t installed</p>
+    <div ref={root} className="fornax-install" role="group" aria-labelledby={title} tabIndex={-1}>
+      <p id={title} className="models-absent-title" role="status">Fornax4j isn’t installed</p>
       <OfferText offer={offer} model={model} ticked={ticked} onTick={setTicked} />
-      <div className="fornax-install-actions">
-        <Button intent="default" onClick={go}>Install</Button>
+      <div key="install" className="fornax-install-actions">
+        <Button intent="default" onClick={once(go)}>Install</Button>
       </div>
     </div>
   )

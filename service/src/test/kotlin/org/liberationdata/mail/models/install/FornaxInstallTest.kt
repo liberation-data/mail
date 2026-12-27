@@ -120,23 +120,26 @@ class FornaxInstallTest {
         assertTrue(joined.await(10, TimeUnit.SECONDS))
         assertEquals(true, withModel)
 
-        fun after(model: Boolean, state: String = ModelsStatus.RUNNING, available: Boolean? = false): List<String> {
+        fun after(model: Boolean, state: String = ModelsStatus.RUNNING, available: Boolean? = false, runsAt: Int = 0): List<String> {
             val did = mutableListOf<String>()
             joinInstalled(object : Models {
                 override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
                 override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
                 override fun status(check: Boolean, start: Start): ModelsStatus {
                     did += "$start"
-                    return ModelsStatus(state, null, listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
+                    val runs = did.size > runsAt
+                    return ModelsStatus(if (runs) state else ModelsStatus.NOT_RUNNING, null, listOf(RoleStatus("summary", "qwen3-4b", null, available.takeIf { runs }, false)), 0)
                 }
                 override fun download(role: Role, cancel: Boolean): ModelsStatus { did += "$role"; return ModelsStatus(state, null, emptyList(), 0) }
-            }, model)
+            }, model, within = java.time.Duration.ofMillis(if (runsAt > 0) 10_000 else 0), everyMs = 1)
             return did
         }
         assertEquals(listOf("ALLOWED", "SUMMARY"), after(model = true))
         assertEquals(listOf("ALLOWED"), after(model = false))
         assertEquals(listOf("ALLOWED"), after(model = true, available = true))
         assertEquals(listOf("ALLOWED"), after(model = true, state = ModelsStatus.NOT_RUNNING, available = null))
+        assertEquals(listOf("ALLOWED"), after(model = true, state = ModelsStatus.NEEDS_UPDATE, available = null))
+        assertEquals(listOf("ALLOWED", "NEVER", "NEVER", "SUMMARY"), after(model = true, runsAt = 2), "slow to start: waited for, and started once")
     }
 
     @Test
@@ -169,5 +172,56 @@ class FornaxInstallTest {
         until("installed")
         install.cancel()
         assertEquals("installed", install.now().state)
+    }
+
+    @Test
+    fun `whether the model comes with it is said to every window, and once it failed too`() {
+        install.look()
+        assertEquals(null, install.now().model)
+        install.start("0.5.0", model = false)
+        assertTrue(install.start("0.5.0", model = true), "the one under way, as it was begun")
+        assertEquals(false, install.now().model)
+        installer.ends.completeExceptionally(InstallException(Refusal.NETWORK, "gone"))
+        assertEquals(false, until("refused").model)
+    }
+
+    @Test
+    fun `one that failed is said for a while, then what is on offer is asked for again`() {
+        install.look()
+        now += 3_600_000
+        install.start("0.5.0")
+        installer.ends.completeExceptionally(InstallException(Refusal.NETWORK, "gone"))
+        until("refused")
+        assertEquals("refused", install.look().state, "an old offer, and only now failed")
+        installer.offer = { Offer("0.5.1", 1, 2, "/f") }
+        now += 3_600_000
+        assertEquals("offered" to "0.5.1", install.look().let { it.state to it.offer?.version })
+    }
+
+    @Test
+    fun `installed another way since it was offered, it is left alone`() {
+        install.look()
+        running = true
+        assertFalse(install.start("0.5.0"))
+        assertEquals(0, installer.installs.get())
+    }
+
+    @Test
+    fun `cancelled as it ended, it is installed all the same`() {
+        val done = CountDownLatch(1)
+        val late = object : Installer by installer {
+            override fun install(offer: Offer, phase: (Phase) -> Unit, bytes: (Long, Long) -> Unit) = object : Installing {
+                override fun cancel() = done.countDown()
+                override fun await() = done.await()
+            }
+        }
+        val install = FornaxInstall(late, running = { false })
+        install.look()
+        install.start("0.5.0", model = true)
+        install.cancel()
+        val end = System.nanoTime() + 10_000_000_000
+        while (install.now().state != "installed" && System.nanoTime() < end) Thread.sleep(2)
+        assertEquals("installed" to false, install.now().let { it.state to it.model })
+        assertFalse(install.start("0.5.0"), "not installed twice")
     }
 }

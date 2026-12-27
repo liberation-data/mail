@@ -24,9 +24,11 @@ export interface InstallView {
   readonly done: number | null
   readonly total: number | null
   readonly refusal: InstallRefusal | null
+  /** Whether the model for summaries comes with the install begun, whichever window began it; null when none was. */
+  readonly model: boolean | null
 }
 
-export const NO_INSTALL: InstallView = { state: 'none', offer: null, phase: null, done: null, total: null, refusal: null }
+export const NO_INSTALL: InstallView = { state: 'none', offer: null, phase: null, done: null, total: null, refusal: null, model: null }
 
 /** The view the service answers with; null when it couldn't be asked, or refused. */
 async function viewOf(asked: Promise<Response>): Promise<InstallView | null> {

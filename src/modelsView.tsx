@@ -44,7 +44,8 @@ export function ModelsStatusView({
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
   const working = status?.roles.filter(r => jobs.has(r.role)) ?? []
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
-  const installing = install && status?.state === 'not-running' && showsInstall(install.view)
+  // Installed, and the service has looked since: how Fornax4j is, and Start Fornax4j, are the page's again.
+  const installing = install && status?.state === 'not-running' && showsInstall(install.view) && (install.view.state !== 'installed' || status.stuck === 'not-installed')
   return (
     <div className="settings-rows models-status">
       {installing ? <FornaxInstallView install={install} model={offeredModel(status)} /> : <Summary status={status} />}

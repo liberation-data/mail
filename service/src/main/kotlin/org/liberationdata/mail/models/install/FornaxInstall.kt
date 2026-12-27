@@ -57,6 +57,8 @@ data class InstallView(
     val done: Long? = null,
     val total: Long? = null,
     val refusal: String? = null,
+    /** Whether the model for summaries comes with the install begun, whichever window began it; null when none was. */
+    val model: Boolean? = null,
 ) {
     companion object {
         /** Nothing to offer: a Fornax4j is running already, or this Mail can install none. */
@@ -98,8 +100,9 @@ class FornaxInstall(
         // One just installed is said with its offer, or the window that installed it would have nothing left to show.
         if (running()) return synchronized(lock) { view.takeIf { it.state == InstallView.INSTALLED } } ?: InstallView(InstallView.NONE)
         synchronized(lock) {
-            if (view.state == InstallView.INSTALLED || view.state == InstallView.REFUSED && view.offer != null) return view
-            if (view.state == InstallView.OFFERED && clock() - offeredAt < holds.toMillis()) return view
+            if (view.state == InstallView.INSTALLED) return view
+            // One that failed too: what it failed with may be gone from Fornax4j's site since.
+            if (view.offer != null && clock() - offeredAt < holds.toMillis()) return view
         }
         return synchronized(looking) {
             synchronized(lock) { if (view.state != InstallView.NONE && clock() - offeredAt < AGAIN_MS) return view }
@@ -131,26 +134,35 @@ class FornaxInstall(
      */
     fun start(version: String, model: Boolean = false): Boolean {
         val installer = installer ?: return false
+        val here = running()
         synchronized(lock) {
             if (view.state == InstallView.INSTALLING) return view.offer?.version == version
+            // Installed another way since it was offered: that one is left as it is.
+            if (here) return false
             val offer = view.offer?.takeIf { it.version == version && view.state != InstallView.INSTALLED } ?: return false
             val mine = ++turn
-            view = InstallView(InstallView.INSTALLING, offer, Phase.DOWNLOADING.json, 0, offer.downloadBytes)
+            view = InstallView(InstallView.INSTALLING, offer, Phase.DOWNLOADING.json, 0, offer.downloadBytes, model = model)
             fun on(change: (InstallView) -> InstallView) = synchronized(lock) { if (turn == mine && view.state == InstallView.INSTALLING) view = change(view) }
             val started = try {
                 installer.install(offer, phase = { p -> on { it.copy(phase = p.json) } }, bytes = { done, total -> on { it.copy(done = done, total = total) } })
             } catch (e: Exception) {
-                view = InstallView(InstallView.REFUSED, offer, refusal = refusal(e, "install"))
+                view = InstallView(InstallView.REFUSED, offer, refusal = refusal(e, "install"), model = model)
+                offeredAt = clock()
                 return true
             }
             job = started
             Thread.ofVirtual().name("fornax-install").start {
                 val ended = runCatching { started.await() }.exceptionOrNull()
                 synchronized(lock) {
-                    // Cancelled: the offer stands again already.
-                    if (turn != mine) return@start
+                    if (turn != mine) {
+                        // Cancelled: the offer stands again already. Unless it was done by then: it is installed, whatever was pressed.
+                        if (ended == null && view.state == InstallView.OFFERED) view = InstallView(InstallView.INSTALLED, offer, model = false)
+                        return@start
+                    }
                     job = null
-                    view = if (ended == null) InstallView(InstallView.INSTALLED, offer) else InstallView(InstallView.REFUSED, offer, refusal = refusal(ended, "install"))
+                    view = if (ended == null) InstallView(InstallView.INSTALLED, offer, model = model) else InstallView(InstallView.REFUSED, offer, refusal = refusal(ended, "install"), model = model)
+                    // How it ended is said for as long as an offer holds, however old the offer was.
+                    offeredAt = clock()
                 }
                 if (ended == null) runCatching { installed(model) }.onFailure { log("Fornax4j is installed, and couldn't be joined yet (${it.javaClass.simpleName})") }
             }
@@ -184,8 +196,24 @@ class FornaxInstall(
     }
 }
 
-/** Once Fornax4j is installed: starts it, and with [model] has it download the model for summaries, as the person said with Install. */
-fun joinInstalled(models: Models, model: Boolean) {
-    val now = models.status(check = true, start = Start.ALLOWED)
-    if (model && now.state == ModelsStatus.RUNNING && now.roles.any { it.role == Role.SUMMARY.json && it.available == false }) models.download(Role.SUMMARY)
+/**
+ * Once Fornax4j is installed: starts it, and with [model] has it download the model for summaries, as the person said with
+ * Install. One slow to start, or started only later (Start Fornax4j in Settings), is waited for, for [within]: looked at every
+ * [everyMs] as last found, which [org.liberationdata.mail.models.ModelsWatch] keeps up to date.
+ */
+fun joinInstalled(models: Models, model: Boolean, within: Duration = Duration.ofHours(1), everyMs: Long = 5_000) {
+    var now = models.status(check = true, start = Start.ALLOWED)
+    if (!model) return
+    val until = System.nanoTime() + within.toNanos()
+    while (now.state != ModelsStatus.NEEDS_UPDATE) {
+        // Null when it runs and couldn't list its models yet.
+        val here = now.roles.firstOrNull { it.role == Role.SUMMARY.json }?.available
+        if (now.state == ModelsStatus.RUNNING && here != null) {
+            if (!here) models.download(Role.SUMMARY)
+            return
+        }
+        if (System.nanoTime() >= until) return
+        Thread.sleep(everyMs)
+        now = models.status()
+    }
 }
