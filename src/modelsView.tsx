@@ -1,11 +1,13 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
+import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, ModelsStatus, RoleStatus } from './models'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check } = useModelsStatus()
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} />
+  const [prefs] = usePreferences()
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} summariesOff={prefs?.summaries === false} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -15,6 +17,7 @@ export function ModelsStatusView({
   checking,
   onCheck,
   jobs = JOBS_WITH_REAL_MAIL,
+  summariesOff = false,
 }: {
   readonly status: ModelsStatus | null
   readonly loaded: boolean
@@ -22,6 +25,8 @@ export function ModelsStatusView({
   readonly onCheck: () => void
   /** What the models do so far: the rest are listed as planned, and nobody is asked to download a model for them. */
   readonly jobs?: ReadonlySet<ModelJob>
+  /** Summarise long conversations is off, as it is until turned on (#663): said here, or the page reads as if they are written. */
+  readonly summariesOff?: boolean
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
@@ -30,6 +35,7 @@ export function ModelsStatusView({
   return (
     <div className="settings-rows models-status">
       <Summary status={status} />
+      {status && summariesOff && <p className="desk-text-small desk-text-muted">Summaries of long conversations are off. You can turn them on in Settings › Reading.</p>}
       {status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>

@@ -26,8 +26,8 @@ const notRunning: ModelsStatus = {
 }
 
 /** The page as HTML, its text with tags dropped. */
-const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[] } = {}) => {
-  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
+const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; summariesOff?: boolean } = {}) => {
+  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} summariesOff={opts.summariesOff ?? false} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
@@ -68,6 +68,13 @@ describe('Settings › On-device AI', () => {
     expect(text).not.toContain('Ready')
     expect(text).not.toContain('Not downloaded')
     expect(text).not.toContain('fornax pull')
+  })
+
+  it('says summaries are off while they are, whether or not Fornax4j is running (#663)', () => {
+    for (const s of [running, notRunning]) {
+      expect(render(s, { summariesOff: true }).text).toContain('Summaries of long conversations are off. You can turn them on in Settings › Reading.')
+      expect(render(s).text).not.toContain('are off')
+    }
   })
 
   it('says when Mail needs an update, and when its service can’t be reached', () => {

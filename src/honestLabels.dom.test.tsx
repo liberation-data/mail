@@ -128,6 +128,29 @@ describe('what Mail says a model did', () => {
     expect(within(reading).queryByText('Quiet')).toBeNull()
   })
 
+  it('real mail: On-device AI says summaries are off until they are turned on (#663)', async () => {
+    let summaries = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/preferences') {
+        if (init?.method === 'PUT') summaries = (JSON.parse(String(init.body)) as { summaries: boolean }).summaries
+        return Response.json({ ownRepliesRead: true, summaries })
+      }
+      if (url.startsWith('/api/models')) return Response.json({ state: 'running', version: '0.4.5', checked: 1, roles: [{ role: 'summary', model: 'qwen3-4b', title: null, available: true, loaded: false }] })
+      return service(url)
+    }))
+    const { page } = await open('service')
+    const off = 'Summaries of long conversations are off'
+    const models = await page('models')
+    await waitFor(() => expect(models.textContent).toContain(off))
+    const reading = await page('reading')
+    const toggle = within(reading).getByRole<HTMLInputElement>('switch', { name: /Summarise long conversations/ })
+    expect(toggle.getAttribute('aria-checked') ?? String(toggle.checked)).toBe('false')
+    await act(async () => toggle.click())
+    const after = await page('models')
+    await waitFor(() => expect(after.textContent).toContain('is running on this computer'))
+    expect(after.textContent).not.toContain(off)
+  })
+
   it('Load pictures from the web is in Privacy, nowhere else, and is as it was set before it moved there (#34)', async () => {
     localStorage.setItem('mail.loadImages', '1')
     try {
