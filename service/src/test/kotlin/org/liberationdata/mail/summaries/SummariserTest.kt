@@ -124,10 +124,12 @@ class SummariserTest {
         val models = StandIn { "Who and what." to "It is booked." }.apply { open = "Kofi has to find a stove." }
         val done = Summariser(null, listOf(message(1, "Hello"))).write(models)!!
         assertEquals("It is booked. Kofi has to find a stove." to "Who and what. Kofi has to find a stove.", done.text to done.notes)
-        for (nothing in listOf("", "None.", "Keine.", "なし。")) {
+        for (nothing in listOf("", "None.", "Nothing.", "Ninguno.", "Ничего.", "なし。")) {
             models.open = nothing
             assertEquals("It is booked.", Summariser(null, listOf(message(1, "Hello"))).write(models)!!.text, nothing)
         }
+        models.open = "返事を待っています。"
+        assertEquals("It is booked. 返事を待っています。", Summariser(null, listOf(message(1, "Hello"))).write(models)!!.text, "written with no spaces")
     }
 
     @Test

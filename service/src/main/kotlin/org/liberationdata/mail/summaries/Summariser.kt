@@ -35,7 +35,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     var calls = 0
         private set
 
-    /** The summary, or null once [goOn], asked before each call after the first, says it isn't wanted any more. */
+    /** The summary, or null once [goOn], asked before each call after the first (but one asked again for its language), says it isn't wanted any more. */
     fun write(models: Models, goOn: () -> Boolean = { true }): Written? {
         if (done.isEmpty() && parts.size == 1 && fits(notes, parts.first())) {
             try {
@@ -113,8 +113,8 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         val kept = said("notes", MOST_NOTES)
         val stands = said("summary", MOST_SHOWN)
         if (stands.isEmpty() || kept.isEmpty()) throw ModelsException.Failed("The summary from ${answer.model.shown} was empty.")
-        // "None.", as a model may write for nothing, in any language.
-        val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 }.orEmpty()
+        // Not "None." or "Nothing.", as a model may write for nothing in any language: a word alone, but where words have no spaces (from Thai's letters on).
+        val open = said("open", MOST_OPEN).takeIf { it.count(Char::isLetter) > 5 && (' ' in it || it.any { c -> c.isLetter() && c >= '\u0E00' }) }.orEmpty()
         if (language != null && listOf(kept, "$stands $open").any { !language.wrote(it) }) return null
         return Written("$stands $open".trim(), listOf(kept, open).filter { it.isNotEmpty() }.joinToString(" "), answer.model)
     }

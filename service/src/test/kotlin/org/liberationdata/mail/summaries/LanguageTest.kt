@@ -17,6 +17,8 @@ class LanguageTest {
         assertEquals(Language.RUSSIAN, Language.of(listOf("Нужно починить крышу до осени, но они свободны только в сентябре.")))
         assertNull(Language.of(listOf("Потрібно полагодити дах до осені, але вони вільні лише у вересні.")), "Ukrainian")
         assertNull(Language.of(listOf("Трябва да поправим покрива до есента, но те са свободни само през септември.")), "Bulgarian")
+        assertNull(Language.of(listOf("Здравейте, срещата е в петък у Марта. Господин Быков каза, че залата е свободна и че можем да влезем следобед, но първо трябва да му се обадим.")), "Bulgarian, with a Russian's name")
+        assertEquals(Language.THAI, Language.of(listOf("ห้องประชุมว่างวันศุกร์ ใครจะโทรหาผู้ดูแล")))
         assertNull(Language.of(listOf("42 !")))
     }
 
@@ -72,6 +74,7 @@ class LanguageTest {
     fun `an answer with many names in Latin letters is still in its language, and one all in other letters isn't`() {
         assertTrue(Language.JAPANESE.wrote("KubernetesクラスタをAWSからGoogle Cloudへ移行。"))
         assertTrue(Language.RUSSIAN.wrote("Kubernetes переносят в Google Cloud."))
+        assertTrue(Language.RUSSIAN.wrote("План: https://docs.example.com/shared/plans/2027/summer"), "a link's letters are no language's")
         assertFalse(Language.JAPANESE.wrote("田中さん booked the library hall."))
         assertFalse(Language.ENGLISH.wrote("Павел спросит у Олега."))
     }

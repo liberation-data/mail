@@ -29,8 +29,10 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
     private val near = near.split(' ').filter { it.isNotEmpty() }.toSet()
 
     /** Whether [text], short as it may be, can be in it: names and words of another are to be expected. */
-    fun wrote(text: String): Boolean = of(listOf(text)).let {
-        it == this || it == null && (this != JAPANESE || text.any { c -> script(c) in own }) && text.count(::isOurs) * 4 >= text.count(Char::isLetter)
+    fun wrote(text: String): Boolean {
+        val written = text.replace(LINK, " ")
+        val told = of(listOf(written))
+        return told == this || told == null && (this != JAPANESE || written.any { script(it) in own }) && written.count(::isOurs) * 4 >= written.count(Char::isLetter)
     }
 
     private fun isOurs(c: Char) = script(c).let { if (own.isEmpty()) it == UnicodeScript.LATIN else it in own || this == JAPANESE && it == UnicodeScript.HAN }
@@ -57,10 +59,11 @@ enum class Language(val shown: String, private vararg val own: UnicodeScript, wo
             return if (letters <= others) byWords(texts) else most.takeIf { it != RUSSIAN || russian(texts) }
         }
 
-        /** Many are written in Cyrillic letters. Of those with no letter Russian hasn't, it alone has ы: Ukrainian has і and Bulgarian no ы. */
+        /** Many are written in Cyrillic letters. Of those with no letter Russian hasn't, it alone has ы: Ukrainian has і, and Bulgarian no ы but in a Russian's name, and many ъ. */
         private fun russian(texts: List<String>): Boolean {
-            val letters = texts.flatMap { t -> t.lowercase().filter(::isCyrillic).toList() }.toSet()
-            return 'ы' in letters && letters.all { it in 'а'..'я' || it == 'ё' }
+            val letters = texts.map { t -> t.lowercase().filter(::isCyrillic) }
+            val n = { c: Char -> letters.sumOf { t -> t.count { it == c } } }
+            return n('ы') > n('ъ') && letters.all { t -> t.all { it in 'а'..'я' || it == 'ё' } }
         }
 
         private fun script(c: Char) = UnicodeScript.of(c.code)
