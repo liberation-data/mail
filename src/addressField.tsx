@@ -5,6 +5,8 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
 import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open } from './addresses'
+import { knownPeople } from './data'
+import { Avatar } from './ui'
 
 /*
  * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
@@ -92,11 +94,14 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
 
-  /** Labels the suggestions gave, by the rules for names from your contacts: kept for the tokens taken from them. */
-  const named = useRef(new Map<string, string>())
+  /**
+   * Who the suggestions were, by their entry: their label, by the rules for names from your contacts, kept for the
+   * tokens taken from them; their second line and circle while they are suggested.
+   */
+  const named = useRef(new Map<string, Suggested>())
   const format = (entry: string): string => {
     const known = named.current.get(entry)
-    if (known) return known
+    if (known) return known.name ?? known.email
     const { name, email } = entryParts(entry)
     if (!email) return entry.trim()
     return (name && shownAs(name, email)) || email
@@ -110,7 +115,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     const not = latest.current.map(e => entryParts(e).email).filter((e): e is string => e !== null)
     const t = text.trim()
     const people = (await suggest(t, not, asked.signal)).filter(p => addressText(p).toLowerCase() !== t.toLowerCase())
-    for (const p of people) named.current.set(addressText(p), p.name ?? p.email)
+    for (const p of people) named.current.set(addressText(p), p)
     return people.map(addressText)
   }
 
@@ -181,6 +186,9 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
         fullText={entry => entry.trim()}
         validate={entry => (notAddress(entry) ? NOT_AN_ADDRESS : null)}
         suggest={suggestFor}
+        suggestionDetail={entry => { const p = named.current.get(entry); return p ? detailOf(p) : undefined }}
+        suggestionIcon={entry => { const p = named.current.get(entry); return p && <Avatar id={personAt(p.email)} size={24} name={p.name ?? p.email} photo={p.photo} /> }}
+        markMatch
         tokenMenu={tokenMenu}
         placeholder={placeholder}
       />
@@ -188,3 +196,14 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     </div>
   )
 }
+
+/**
+ * A suggestion's second line (#671): their address under their name, after what they were found by where that isn't
+ * shown, as Compose's own list had it ("Mum", then "(Anna Berg) mum@example.org"); none under an address alone, which
+ * would say it twice. Each part isolated, as its <bdi> did, so a name written right to left doesn't turn the address.
+ */
+export const detailOf = ({ name, email, foundBy }: Suggested): string =>
+  !name ? '' : `${foundBy ? `(\u2068${foundBy}\u2069) ` : ''}\u2066${email}\u2069`
+
+/** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
+const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email

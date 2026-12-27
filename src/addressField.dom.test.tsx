@@ -2,7 +2,7 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AddressField, NOT_AN_ADDRESS } from './addressField'
+import { AddressField, detailOf, NOT_AN_ADDRESS } from './addressField'
 import { tokenNamed, tokensOf } from './addressTesting'
 import { readField } from './addresses'
 import { App, desk } from './app'
@@ -14,8 +14,11 @@ import type { Suggested } from './people'
 const ADA = { name: 'Ada Lindqvist', email: 'ada@example.org' }
 const ADAM = { name: 'Berg, Adam', email: 'adam@example.net' }
 const BARE = { name: null, email: 'adventures@example.com' }
+/** Found by a name of theirs that isn't the one shown, with a made-up photo: nothing is fetched. */
+const MUM = { name: 'Mum', email: 'anna.berg@example.org', foundBy: 'Anna Berg', photo: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }
 
-const suggest = vi.fn<(typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>>(async typed => (typed.toLowerCase().startsWith('ad') ? [ADA, ADAM, BARE] : []))
+const suggest = vi.fn<(typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>>(async typed =>
+  typed.toLowerCase().startsWith('ad') ? [ADA, ADAM, BARE] : typed.toLowerCase().startsWith('an') ? [MUM] : [])
 const submit = vi.fn()
 const changes: string[] = []
 
@@ -31,6 +34,13 @@ function Form({ start = '' }) {
 const field = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'To' })
 const value = () => screen.getByTestId('value').textContent
 const options = () => [...document.querySelectorAll<HTMLElement>('.desk-token-suggestions [role=option]')]
+/** A suggestion as drawn: its label and second line, without the isolates around their parts. */
+const plain = (t: string | null | undefined) => (t ?? '').replace(/[\u2066-\u2069]/g, '')
+const rowOf = (o: HTMLElement) => ({
+  label: plain(o.querySelector('.desk-popup-label')?.textContent),
+  detail: plain(o.querySelector('.desk-popup-text .desk-help')?.textContent) || null,
+})
+const marks = (o: HTMLElement) => [...o.querySelectorAll('mark')].map(m => m.textContent)
 const highlighted = () => options().find(o => o.getAttribute('aria-selected') === 'true')
 const type = async (text: string) => {
   await act(async () => {
@@ -78,7 +88,8 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     await waitFor(() => expect(options()).toHaveLength(3))
     expect(highlighted()).toBeUndefined()
     expect(field().getAttribute('aria-activedescendant')).toBeNull()
-    expect(options()[0]!.textContent).toBe('Ada LindqvistAda Lindqvist <ada@example.org>')
+    // The name, then the address alone under it: the name once (#671).
+    expect(rowOf(options()[0]!)).toEqual({ label: 'Ada Lindqvist', detail: 'ada@example.org' })
     // The field's own addresses aren't suggested again.
     expect(suggest).toHaveBeenLastCalledWith('ad', [], expect.any(AbortSignal))
     expect(key('Enter')).toBe(false)
@@ -86,6 +97,56 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(value()).toBe('ad')
     expect(options()).toHaveLength(0)
     expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('a suggestion shows their circle, their address under their name and the letters typed, as Compose’s list did', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    const [ada, adam, bare] = options()
+    // Their circle: initials here, hidden from a screen reader, so a row's name is its words.
+    const circle = ada!.querySelector<HTMLElement>('.desk-token-suggestion-icon .avatar')!
+    expect(circle.textContent).toBe('AL')
+    expect(circle.style.width).toBe('24px')
+    expect(circle.closest('[aria-hidden=true]')).toBeTruthy()
+    // The name once, the address under it; an address alone has no second line saying it again.
+    expect(rowOf(ada!)).toEqual({ label: 'Ada Lindqvist', detail: 'ada@example.org' })
+    expect(rowOf(adam!)).toEqual({ label: 'Berg, Adam', detail: 'adam@example.net' })
+    expect(rowOf(bare!)).toEqual({ label: 'adventures@example.com', detail: null })
+    expect(plain(ada!.querySelector('.desk-popup-text')!.textContent).split('Ada Lindqvist')).toHaveLength(2)
+    // The letters typed, marked in the name and in the address.
+    expect(marks(ada!)).toEqual(['Ad', 'ad'])
+    expect(marks(bare!)).toEqual(['ad'])
+    // Desk says how many; Mail says nothing of its own over it.
+    await waitFor(() => expect(document.querySelector('.desk-token-status')!.textContent).toBe('3 suggestions'))
+    expect(document.querySelectorAll('.address-field [role=status], .address-field [aria-live]')).toHaveLength(1)
+    // And still the safe rule: nothing highlighted, Return takes the text.
+    expect(highlighted()).toBeUndefined()
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ad'])
+  })
+
+  it('someone found by another name says it under theirs, with their photo: "Mum", then "(Anna Berg) anna.berg@…"', async () => {
+    render(<Form />)
+    await type('anna')
+    await waitFor(() => expect(options()).toHaveLength(1))
+    const [mum] = options()
+    expect(rowOf(mum!)).toEqual({ label: 'Mum', detail: '(Anna Berg) anna.berg@example.org' })
+    expect(mum!.querySelector<HTMLImageElement>('.desk-token-suggestion-icon img.avatar-picture')!.getAttribute('src')).toBe(MUM.photo)
+    expect(marks(mum!)).toEqual(['Anna'])
+    await waitFor(() => expect(document.querySelector('.desk-token-status')!.textContent).toBe('1 suggestion'))
+    expect(highlighted()).toBeUndefined()
+    key('ArrowDown')
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['Mum <anna.berg@example.org>'])
+    expect(tokenNamed(field(), 'Mum')).toBeTruthy()
+  })
+
+  it('a second line is the address, after what they were found by, each part isolated; none under an address alone', () => {
+    expect(detailOf(ADA)).toBe('\u2066ada@example.org\u2069')
+    expect(detailOf(MUM)).toBe('(\u2068Anna Berg\u2069) \u2066anna.berg@example.org\u2069')
+    expect(detailOf(BARE)).toBe('')
+    expect(detailOf({ name: null, email: 'x@example.org', foundBy: 'X' })).toBe('')
   })
 
   it('↓ highlights one, and Return takes it; the next is typed after it', async () => {
