@@ -40,7 +40,8 @@ async function viewOf(asked: Promise<Response>): Promise<InstallView | null> {
 
 export interface Install {
   readonly view: InstallView
-  readonly install: () => void
+  /** Installs what is offered, and with [model] then the model for summaries. */
+  readonly install: (model: boolean) => void
   readonly cancel: () => void
 }
 
@@ -73,9 +74,9 @@ export function useFornaxInstall(wanted: boolean, fetcher: typeof fetch = fetch,
     return () => clearInterval(timer)
   }, [installing, look, everyMs])
   const version = view.offer?.version
-  const install = useCallback(() => {
+  const install = useCallback((model: boolean) => {
     if (!version) return
-    void go(fetcher('/api/models/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version }) })).then(got => {
+    void go(fetcher('/api/models/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version, model }) })).then(got => {
       // Not on offer any more: what is, now.
       if (!got) void look()
     })

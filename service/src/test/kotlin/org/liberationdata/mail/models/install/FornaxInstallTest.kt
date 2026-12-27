@@ -5,6 +5,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import com.fasterxml.jackson.databind.JsonNode
+import org.liberationdata.mail.models.*
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -46,8 +48,9 @@ class FornaxInstallTest {
     @Volatile private var running = false
     @Volatile private var now = 1_000_000L
     private val joined = CountDownLatch(1)
+    @Volatile private var withModel: Boolean? = null
     private val log = java.util.Collections.synchronizedList(mutableListOf<String>())
-    private val install = FornaxInstall(installer, running = { running }, installed = joined::countDown, clock = { now }, log = { log += it })
+    private val install = FornaxInstall(installer, running = { running }, installed = { model -> withModel = model; joined.countDown() }, clock = { now }, log = { log += it })
 
     private fun until(state: String): InstallView {
         val end = System.nanoTime() + 10_000_000_000
@@ -103,9 +106,37 @@ class FornaxInstallTest {
         installer.ends.complete(Unit)
         until("installed")
         assertTrue(joined.await(10, TimeUnit.SECONDS))
+        assertEquals(false, withModel)
         running = true
         assertEquals("installed", install.look().state)
         assertFalse(install.start("0.5.0"))
+    }
+
+    @Test
+    fun `installed, Fornax4j is started, and downloads the model only when that was asked for and it isn't here`() {
+        install.look()
+        install.start("0.5.0", model = true)
+        installer.ends.complete(Unit)
+        assertTrue(joined.await(10, TimeUnit.SECONDS))
+        assertEquals(true, withModel)
+
+        fun after(model: Boolean, state: String = ModelsStatus.RUNNING, available: Boolean? = false): List<String> {
+            val did = mutableListOf<String>()
+            joinInstalled(object : Models {
+                override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
+                override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
+                override fun status(check: Boolean, start: Start): ModelsStatus {
+                    did += "$start"
+                    return ModelsStatus(state, null, listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
+                }
+                override fun download(role: Role, cancel: Boolean): ModelsStatus { did += "$role"; return ModelsStatus(state, null, emptyList(), 0) }
+            }, model)
+            return did
+        }
+        assertEquals(listOf("ALLOWED", "SUMMARY"), after(model = true))
+        assertEquals(listOf("ALLOWED"), after(model = false))
+        assertEquals(listOf("ALLOWED"), after(model = true, available = true))
+        assertEquals(listOf("ALLOWED"), after(model = true, state = ModelsStatus.NOT_RUNNING, available = null))
     }
 
     @Test

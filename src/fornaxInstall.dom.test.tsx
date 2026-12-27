@@ -13,7 +13,8 @@ const MB = 1024 * 1024
 const offer = { version: '0.5.0', downloadBytes: 120 * MB, diskBytes: 300 * MB, folder: '/home/ada/.local/share/fornax' }
 const offered: InstallView = { ...NO_INSTALL, state: 'offered', offer }
 const installing: InstallView = { ...offered, state: 'installing', phase: 'downloading', done: 34 * MB, total: 120 * MB }
-const none: ModelsStatus = { state: 'not-running', version: null, roles: [], checked: 0 }
+const summary = { role: 'summary' as const, model: 'qwen3-4b', title: 'Qwen3 4B', available: null, loaded: false, bytes: 2400 * MB, download: null, problem: null }
+const none: ModelsStatus = { state: 'not-running', version: null, roles: [summary], checked: 0 }
 
 let asked: { method: string; body?: unknown }[]
 let answers: (InstallView | null)[]
@@ -57,7 +58,7 @@ describe('installing Fornax4j', () => {
     answers = [installing]
     fireEvent.click(screen.getByText('Install'))
     await settle()
-    expect(asked.at(-1)).toEqual({ method: 'POST', body: { version: '0.5.0' } })
+    expect(asked.at(-1)).toEqual({ method: 'POST', body: { version: '0.5.0', model: true } })
     expect(screen.getByText('34.0 MB of 120.0 MB')).toBeTruthy()
     answers = [{ ...installing, phase: 'verifying' }]
     await settle(100)
@@ -70,6 +71,19 @@ describe('installing Fornax4j', () => {
     const before = asked.length
     await settle(1000)
     expect(asked).toHaveLength(before)
+  })
+
+  it('has the model for summaries ticked, with how much it all is, and leaves it out when that is taken off', async () => {
+    render(<Page />)
+    await settle()
+    const box = screen.getByRole('checkbox', { name: 'Also download Qwen3 4B, 2.3 GB, for summaries' }) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    expect(screen.getByText('About 2.5 GB to download in all.')).toBeTruthy()
+    fireEvent.click(box)
+    expect(screen.queryByText(/in all/)).toBeNull()
+    fireEvent.click(screen.getByText('Install'))
+    await settle()
+    expect(asked.at(-1)).toEqual({ method: 'POST', body: { version: '0.5.0', model: false } })
   })
 
   it('one not on offer any more is looked for again', async () => {
@@ -116,13 +130,5 @@ describe('installing Fornax4j', () => {
     render(<Page wanted={false} />)
     await settle(1000)
     expect(asked).toEqual([])
-  })
-
-  it('in first run has a way past it', () => {
-    const later = vi.fn()
-    render(<FornaxInstallView install={{ view: offered, install: () => {}, cancel: () => {} }} title="Install Fornax4j?" onLater={later} />)
-    fireEvent.click(screen.getByText('Not now'))
-    expect(later).toHaveBeenCalledOnce()
-    expect(screen.getByText('Mail works without it. You can install it later in Settings › On-device AI.')).toBeTruthy()
   })
 })

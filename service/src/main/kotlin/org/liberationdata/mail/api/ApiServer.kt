@@ -178,7 +178,8 @@ import java.util.concurrent.TimeUnit
  *                                       failed. Need the secret.
  *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
  *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
- *   POST /api/models/install            installs the {version} offered, answering at once with the same; 409: it isn't on offer
+ *   POST /api/models/install            installs the {version} offered, and with {model: true} then the model
+ *                                       for summaries, answering at once with the same; 409: it isn't on offer
  *   DELETE /api/models/install          ends an install under way: the offer stands again
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
@@ -947,7 +948,7 @@ class ApiServer(
     }
 
     /**
-     * POST /api/models/install {version}: Fornax4j is installed, as it was offered to the person; DELETE: that ends. Both
+     * POST /api/models/install {version, model}: Fornax4j is installed, as it was offered to the person, then with model true the model for summaries; DELETE: that ends. Both
      * answer at once with what GET gives. Both need the secret.
      */
     private fun installFornax(ex: HttpExchange) {
@@ -958,9 +959,10 @@ class ApiServer(
             return send(ex, 200, install.now())
         }
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "Send JSON."))
-        val version = runCatching { json.readTree(ex.requestBody.readNBytes(4096))?.path("version")?.takeIf { it.isTextual }?.asText() }.getOrNull()
+        val asked = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+        val version = asked?.path("version")?.takeIf { it.isTextual }?.asText()
             ?: return send(ex, 400, mapOf("error" to "Say which version."))
-        if (!install.start(version)) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
+        if (!install.start(version, model = asked.path("model").asBoolean(false))) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
         send(ex, 200, install.now())
     }
 

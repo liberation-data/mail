@@ -1,5 +1,9 @@
 package org.liberationdata.mail.models.install
 
+import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.ModelsStatus
+import org.liberationdata.mail.models.Role
+import org.liberationdata.mail.models.Start
 import java.time.Duration
 
 /** What can be installed here now, before anything is downloaded: `org.fornax4j.api.install.Offer`, as far as Mail shows it. */
@@ -66,13 +70,14 @@ data class InstallView(
 
 /**
  * The one install of Fornax4j, for every window: what is offered, how far it is, and how it ended. Nothing is asked of the
- * network until [look], and nothing is downloaded until [start]. [running]: whether a Fornax4j server is found already,
- * when there is nothing to offer. [installed] is called once it is, to join it.
+ * network until [look], and nothing is downloaded until [start]. [running]: whether there is a Fornax4j already, a server
+ * found or one installed, when there is nothing to offer. [installed] is called once it is, to start it, and with true to
+ * have it download the model for summaries, as [start] was told ([joinInstalled]).
  */
 class FornaxInstall(
     private val installer: Installer?,
     private val running: () -> Boolean,
-    private val installed: () -> Unit = {},
+    private val installed: (model: Boolean) -> Unit = {},
     /** How long an offer found holds before it is asked for again. */
     private val holds: Duration = Duration.ofHours(1),
     private val clock: () -> Long = System::currentTimeMillis,
@@ -119,8 +124,11 @@ class FornaxInstall(
     /** What is known now, with nothing asked of anyone. */
     fun now(): InstallView = synchronized(lock) { view }
 
-    /** Installs what was offered as [version]; false when that isn't what is on offer (or none is). One under way goes on. */
-    fun start(version: String): Boolean {
+    /**
+     * Installs what was offered as [version], and with [model] then has it download the model for summaries; false when that
+     * isn't what is on offer (or none is). One under way goes on.
+     */
+    fun start(version: String, model: Boolean = false): Boolean {
         val installer = installer ?: return false
         synchronized(lock) {
             if (view.state == InstallView.INSTALLING) return view.offer?.version == version
@@ -143,7 +151,7 @@ class FornaxInstall(
                     job = null
                     view = if (ended == null) InstallView(InstallView.INSTALLED, offer) else InstallView(InstallView.REFUSED, offer, refusal = refusal(ended, "install"))
                 }
-                if (ended == null) runCatching(installed).onFailure { log("Fornax4j is installed, and couldn't be joined yet (${it.javaClass.simpleName})") }
+                if (ended == null) runCatching { installed(model) }.onFailure { log("Fornax4j is installed, and couldn't be joined yet (${it.javaClass.simpleName})") }
             }
             return true
         }
@@ -173,4 +181,10 @@ class FornaxInstall(
         /** Asked for by several windows at once, or again right after a failure: one answer does for all. */
         const val AGAIN_MS = 5_000L
     }
+}
+
+/** Once Fornax4j is installed: starts it, and with [model] has it download the model for summaries, as the person said with Install. */
+fun joinInstalled(models: Models, model: Boolean) {
+    val now = models.status(check = true, start = Start.ALLOWED)
+    if (model && now.state == ModelsStatus.RUNNING && now.roles.any { it.role == Role.SUMMARY.json && it.available == false }) models.download(Role.SUMMARY)
 }

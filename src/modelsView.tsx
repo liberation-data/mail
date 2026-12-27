@@ -7,12 +7,12 @@ import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus
 import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
 import { useFornaxInstall } from './fornaxInstall'
 import type { Install } from './fornaxInstall'
-import { FornaxInstallView, showsInstall } from './fornaxInstallView'
+import { FornaxInstallView, offeredModel, showsInstall } from './fornaxInstallView'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check, download } = useModelsStatus()
-  const install = useFornaxInstall(status?.state === 'not-running')
+  const install = useFornaxInstall(status?.stuck === 'not-installed')
   const [prefs] = usePreferences()
   return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} install={install} summariesOff={prefs?.summaries === false} />
 }
@@ -47,7 +47,7 @@ export function ModelsStatusView({
   const installing = install && status?.state === 'not-running' && showsInstall(install.view)
   return (
     <div className="settings-rows models-status">
-      {installing ? <FornaxInstallView install={install} title="Fornax4j isn’t installed" /> : <Summary status={status} />}
+      {installing ? <FornaxInstallView install={install} model={offeredModel(status)} /> : <Summary status={status} />}
       {!installing && status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>

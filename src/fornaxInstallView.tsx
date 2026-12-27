@@ -1,7 +1,10 @@
-import { Button, Checklist } from '@liberation-data/desk/react'
+import { useState } from 'react'
+import { Button, Checkbox, Checklist } from '@liberation-data/desk/react'
 import type { TaskProgress, TaskState } from '@liberation-data/desk/react'
 import { size } from './source'
-import type { Install, InstallPhase, InstallRefusal, InstallView } from './fornaxInstall'
+import type { Install, InstallOffer, InstallPhase, InstallRefusal, InstallView } from './fornaxInstall'
+import { modelName } from './models'
+import type { ModelsStatus } from './models'
 
 /* The words are shared with other apps that install Fornax4j (#31): change them there first. */
 
@@ -42,23 +45,23 @@ export function installSteps(view: InstallView): TaskProgress[] {
 /** Whether there is anything of installing to show. An offer that couldn't be had isn't: the ways to start Fornax4j by hand are. */
 export const showsInstall = (view: InstallView) => view.offer !== null
 
-/** What installing Fornax4j means, and its button; the install as it goes. In Settings, and in first run ([onLater]: a way past it). */
-export function FornaxInstallView({ install: { view, install, cancel }, title, onLater }: { readonly install: Install; readonly title: string; readonly onLater?: () => void }) {
-  const { offer, state } = view
-  if (!offer) return null
-  if (state !== 'offered') {
-    return (
-      <div className="fornax-install">
-        <p className="models-absent-title">{state === 'installed' ? 'Fornax4j is installed' : 'Installing Fornax4j'}</p>
-        <Checklist items={installSteps(view)} label="Installing Fornax4j" onRetry={install} />
-        {state === 'installing' && <div className="fornax-install-actions"><Button onClick={cancel}>Cancel</Button></div>}
-        {state === 'refused' && <p className="desk-text-small desk-text-muted">Nothing was installed.</p>}
-      </div>
-    )
-  }
+/** The model the offer can bring too: its name, and its size where known. */
+export interface OfferedModel {
+  readonly name: string
+  readonly bytes: number | null
+}
+
+/** The model for summaries, of what Settings knows of the models; null when none is named. */
+export function offeredModel(status: ModelsStatus | null): OfferedModel | null {
+  const r = status?.roles.find(r => r.role === 'summary')
+  return r ? { name: modelName(r), bytes: r.bytes ?? null } : null
+}
+
+/** What installing Fornax4j means, how much it is, and the model with it, ticked at first. */
+export function OfferText({ offer, model, ticked, onTick }: { readonly offer: InstallOffer; readonly model: OfferedModel | null; readonly ticked: boolean; readonly onTick: (on: boolean) => void }) {
+  const all = model && ticked && model.bytes !== null ? offer.downloadBytes + model.bytes : null
   return (
-    <div className="fornax-install">
-      <p className="models-absent-title">{title}</p>
+    <>
       <p>Mail can summarise long conversations. Fornax4j runs the models on this computer, so what they read stays on it.</p>
       <ul>
         <li><strong>Shared with your other apps.</strong> Mail and other apps that use Fornax4j share one copy, and its models.</li>
@@ -66,11 +69,44 @@ export function FornaxInstallView({ install: { view, install, cancel }, title, o
         <li><strong>Installed for you only,</strong> in <span className="fornax-install-folder">{offer.folder}</span>. No administrator password is needed.</li>
       </ul>
       <p>{`Fornax4j ${offer.version}: ${size(offer.downloadBytes)} to download, ${size(offer.diskBytes)} on disk.`}</p>
-      <div className="fornax-install-actions">
-        {onLater && <Button onClick={onLater}>Not now</Button>}
-        <Button intent="default" onClick={install}>Install</Button>
+      {model && <Checkbox checked={ticked} onChange={onTick} label={`Also download ${model.name}${model.bytes === null ? '' : `, ${size(model.bytes)}`}, for summaries`} />}
+      {all !== null && <p>{`About ${size(all)} to download in all.`}</p>}
+    </>
+  )
+}
+
+/** An install as it goes, and as it ended. */
+export function InstallSteps({ view, onRetry }: { readonly view: InstallView; readonly onRetry: () => void }) {
+  return (
+    <>
+      <Checklist items={installSteps(view)} label="Installing Fornax4j" onRetry={onRetry} />
+      {view.state === 'refused' && <p className="desk-text-small desk-text-muted">Nothing was installed.</p>}
+    </>
+  )
+}
+
+/** In Settings: the offer and its button; the install as it goes. */
+export function FornaxInstallView({ install: { view, install, cancel }, model }: { readonly install: Install; readonly model: OfferedModel | null }) {
+  const [ticked, setTicked] = useState(true)
+  const { offer, state } = view
+  if (!offer) return null
+  const go = () => install(ticked && model !== null)
+  if (state !== 'offered') {
+    return (
+      <div className="fornax-install">
+        <p className="models-absent-title">{state === 'installed' ? 'Fornax4j is installed' : 'Installing Fornax4j'}</p>
+        <InstallSteps view={view} onRetry={go} />
+        {state === 'installing' && <div className="fornax-install-actions"><Button onClick={cancel}>Cancel</Button></div>}
       </div>
-      {onLater && <p className="desk-text-small desk-text-muted">Mail works without it. You can install it later in Settings › On-device AI.</p>}
+    )
+  }
+  return (
+    <div className="fornax-install">
+      <p className="models-absent-title">Fornax4j isn’t installed</p>
+      <OfferText offer={offer} model={model} ticked={ticked} onTick={setTicked} />
+      <div className="fornax-install-actions">
+        <Button intent="default" onClick={go}>Install</Button>
+      </div>
     </div>
   )
 }

@@ -54,6 +54,7 @@ import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
 import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
+import { FornaxOffer } from './fornaxOffer'
 import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, ServiceSummaries } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
@@ -211,7 +212,12 @@ function MailOrWelcome() {
   if (accounts && !signedIn(accounts)) return <Welcome />
   // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
   if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
-  return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+  return (
+    <>
+      <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+      {SOURCE === 'service' && <FornaxOffer />}
+    </>
+  )
 }
 
 const renderWindow = (id: string): ReactNode => {
