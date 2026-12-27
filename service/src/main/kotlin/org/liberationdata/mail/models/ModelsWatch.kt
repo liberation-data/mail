@@ -4,7 +4,7 @@ import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 
 /**
  * Looks for the Fornax4j server as the service starts, starting it then if none runs and Fornax4j's install names a
- * launcher ([Models.status] with start), then again every [everyMillis], starting one only when that first start failed
+ * launcher ([Models.status] with start), then again every [everyMillis], starting one only when the last start failed
  * and what is installed has changed since (Fornax4j installed or updated, [Start.IF_CHANGED]): a server started later
  * (someone opens Fornax4j Studio, or runs `fornax server`) is found here, and one someone stopped stays stopped. Calls
  * [found] when one is found running after none was, so work held back for it goes on. fornax-api's own rejoin

@@ -81,7 +81,7 @@ function absent({ stuck, version, needs }: ModelsStatus): readonly [string, Reac
     case 'not-started':
       return ['Fornax4j hasn’t started', 'It is installed, and Mail tried to start it, but it isn’t running yet. Mail keeps looking for it. If it doesn’t come, start it again here.']
     case 'not-here':
-      return ['Fornax4j isn’t running', 'Mail can’t start it on this computer yet. Start it in a terminal, and Mail finds it by itself.']
+      return ['Fornax4j isn’t running', 'Mail can’t start it on Windows yet. Start it in a terminal, and Mail finds it by itself.']
     default:
       return ['Fornax4j isn’t running', 'Mail works without it, but writes no summaries.']
   }

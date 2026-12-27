@@ -98,7 +98,7 @@ describe('Settings › On-device AI', () => {
     expect(waiting.text).toContain('Fornax4j hasn’t started')
     expect(waiting.html).toContain('Start Fornax4j</button>')
     const windows = at('not-here')
-    expect(windows.text).toContain('Mail can’t start it on this computer yet.')
+    expect(windows.text).toContain('Mail can’t start it on Windows yet.')
     expect(windows.text).toContain('fornax server')
     expect(windows.html).toContain('Check again</button>')
   })
