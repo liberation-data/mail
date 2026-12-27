@@ -134,6 +134,7 @@ class FornaxModelsTest {
         val body = sent.body!!
         assertEquals("qwen3-4b", body.path("model").asText())
         assertEquals(false, body.path("stream").asBoolean())
+        assertEquals(false, body.path("enable_thinking").takeIf { it.isBoolean }?.asBoolean(), "a model that can think first answers at once")
         assertEquals(64, body.path("max_tokens").asInt())
         assertEquals("json_schema", body.path("response_format").path("type").asText())
         assertEquals("subject", body.path("response_format").path("json_schema").path("name").asText())
