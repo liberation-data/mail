@@ -195,6 +195,24 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(readField(value()!).emails).toEqual(['ada@example.org', 'bo@example.net'])
   })
 
+  it('a bracket left open in what it opens with is closed on its token, so it never takes a token after it in unsent', async () => {
+    for (const [start, closed, sent] of [
+      ['<ada@example.org', '<ada@example.org>', ['ada@example.org', 'bo@example.net']],
+      ['ada@example.org (Ada', 'ada@example.org (Ada)', ['ada@example.org', 'bo@example.net']],
+      ['"Calder, Tess', '"Calder, Tess"', ['bo@example.net']],
+    ] as const) {
+      render(<Form start={start} />)
+      // The text Send reads is closed as the token is, before any edit: the two read alike.
+      expect(tokensOf(field())).toEqual([closed])
+      expect(value()).toBe(closed)
+      await type('Bo <bo@example.net>')
+      key('Enter')
+      expect(tokensOf(field())).toHaveLength(2)
+      expect(readField(value()!).emails).toEqual(sent)
+      cleanup()
+    }
+  })
+
   it('one that isn’t an address is still a token, marked, with its reason', async () => {
     render(<Form />)
     await type('ada')

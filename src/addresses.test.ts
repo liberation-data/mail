@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { enteredOf, entriesOf, entryParts, fieldOf, noOneWords, notAddress, notAddressWords, readField, recipients } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -66,7 +66,7 @@ describe('a field as tokens (#671)', () => {
   it('is its entries again, then the text still typed: what a draft keeps', () => {
     expect(fieldOf(['Ada <ada@example.org>', 'bo@example.net'], ' cy@ex ')).toBe('Ada <ada@example.org>, bo@example.net, cy@ex')
     expect(fieldOf([], '  ')).toBe('')
-    for (const { field } of cases.cases) expect(readField(fieldOf(entriesOf(field)))).toEqual(readField(field))
+    for (const { field } of cases.cases.filter(c => !open(c.field))) expect(readField(fieldOf(entriesOf(field)))).toEqual(readField(field))
   })
   it('gives each entry’s name and address, or no address', () => {
     expect(entryParts('"Lindqvist, Ada" <Ada@Example.org>')).toEqual({ name: 'Lindqvist, Ada', email: 'ada@example.org' })
@@ -85,5 +85,83 @@ describe('a field’s tokens, read together as the service reads the field (#671
     expect(enteredOf('ada@example.org (Ada, Lindqvist)')).toEqual(['ada@example.org (Ada, Lindqvist)'])
     // As the service reads it: a token with an open bracket would take every one after it in, unsent.
     expect(readField('ada@example.org (Ada, bo@example.net (Bo)').emails).toEqual(['ada@example.org'])
+  })
+})
+
+/*
+ * One scanner reads a field (#671): the tokens it shows, what Compose and the service read it to send, and whether text
+ * typed is still open. Each row's emails and bad are in address-cases.json too, so the service's test holds it to them.
+ */
+describe('a field’s tokens are who it goes to, on tricky text (#671)', () => {
+  const rows: readonly { readonly field: string; readonly tokens: readonly string[] }[] = [
+    { field: '"Lindqvist, Ada" <ada@example.org>; "Reed; Priya" <priya@example.net>', tokens: ['"Lindqvist, Ada" <ada@example.org>', '"Reed; Priya" <priya@example.net>'] },
+    { field: '"Ada \\"Ace\\", L" <ada@example.org>, bo@example.net', tokens: ['"Ada \\"Ace\\", L" <ada@example.org>', 'bo@example.net'] },
+    // An escaped backslash closes the quote for the scanner; mailbox (as Headers.mailbox) reads it as open: not an address, so it stops Send.
+    { field: '"Ada \\\\" <ada@example.org>, bo@example.net', tokens: ['"Ada \\\\" <ada@example.org>', 'bo@example.net'] },
+    { field: 'ada@example.org (Ada (Lindqvist)), bo@example.net', tokens: ['ada@example.org (Ada (Lindqvist))', 'bo@example.net'] },
+    { field: '<ada,x@example.org>, bo@example.net', tokens: ['<ada,x@example.org>', 'bo@example.net'] },
+    { field: 'ada@evil.example <bo@example.net>', tokens: ['ada@evil.example <bo@example.net>'] },
+    { field: 'Ada <Lindqvist> <ada@example.org>', tokens: ['Ada <Lindqvist> <ada@example.org>'] },
+    { field: 'Team: a@example.org, b@example.org; c@example.org', tokens: ['a@example.org', 'b@example.org', 'c@example.org'] },
+    { field: '"Team: A" <a@example.org>', tokens: ['"Team: A" <a@example.org>'] },
+    { field: 'Tëss <tess+news@bücher.example>, ada+x@example.org', tokens: ['Tëss <tess+news@bücher.example>', 'ada+x@example.org'] },
+    { field: 'ada@example.org,; ,', tokens: ['ada@example.org'] },
+    { field: ' \t ada@example.org \n, bo@example.net ', tokens: ['ada@example.org', 'bo@example.net'] },
+    // A line break parts entries only as pasted (enteredOf): the service reads it as one, not an address.
+    { field: 'ada@example.org\nbo@example.net', tokens: ['ada@example.org\nbo@example.net'] },
+    { field: 'Team:;', tokens: [] },
+  ]
+  const shared = (field: string) => cases.cases.find(c => c.field === field)
+  for (const { field, tokens } of rows) {
+    it(JSON.stringify(field), () => {
+      // Read by the service's rule, as the service's own test reads the same row.
+      expect(shared(field), 'in address-cases.json').toBeDefined()
+      expect(readField(field)).toEqual({ emails: shared(field)!.emails, bad: shared(field)!.bad })
+      // The tokens shown, each its own entry, none open.
+      expect(entriesOf(field)).toEqual(tokens)
+      for (const t of tokens) {
+        expect(entriesOf(t)).toEqual([t])
+        expect(open(t)).toBe(false)
+      }
+      // Its tokens put back together are read as the field was, and each token is read as it is alone.
+      const joined = fieldOf(tokens)
+      expect(readField(joined)).toEqual(readField(field))
+      expect(entriesOf(joined)).toEqual(tokens)
+      expect([...new Set(tokens.flatMap(t => readField(t).emails))]).toEqual(readField(field).emails)
+      expect(tokens.filter(notAddress)).toEqual(readField(field).bad)
+      // Typed or pasted, the same tokens, but a line break parts them too.
+      if (!field.includes('\n')) expect(enteredOf(field)).toEqual(tokens)
+    })
+  }
+  it('names an entry that is not an address as its token holds it, `;` in its quotes and all, for the keyboard to go to it', () => {
+    const field = 'bo@example.net, "Reed; Priya" <priya@exam>'
+    expect(readField(field).bad).toEqual(['"Reed; Priya" <priya@exam>'])
+    expect(entriesOf(field)).toContain(readField(field).bad[0])
+  })
+  it('a line pasted parts entries too, outside quotes and brackets', () => {
+    expect(enteredOf('ada@example.org\nbo@example.net')).toEqual(['ada@example.org', 'bo@example.net'])
+    expect(enteredOf('"Ada\nL" <ada@example.org>')).toEqual(['"Ada\nL" <ada@example.org>'])
+  })
+
+  it('one left open at the end, as a draft or a link may hold it, is closed on its token, and never takes in one after it', () => {
+    for (const [field, token] of [
+      ['<ada@example.org', '<ada@example.org>'],
+      ['ada@example.org (Ada', 'ada@example.org (Ada)'],
+      ['"Calder, Tess', '"Calder, Tess"'],
+      ['"Ada \\', '"Ada \\\\"'],
+      ['<"Ada (x', '<"Ada (x">'],
+      ['<a (b', '<a (b)>'],
+      ['bo@example.net, ada@example.org (Ada, cy@example.net (Cy)', 'ada@example.org (Ada, cy@example.net (Cy))'],
+    ] as const) {
+      expect(open(field)).toBe(true)
+      expect(enteredOf(field)).toEqual([])
+      const tokens = entriesOf(field)
+      expect(tokens.at(-1)).toBe(token)
+      expect(open(token)).toBe(false)
+      const more = [...tokens, 'Dee <dee@example.org>']
+      expect(entriesOf(fieldOf(more))).toEqual(more)
+      expect(readField(fieldOf(more)).emails).toEqual([...new Set(more.flatMap(t => readField(t).emails))])
+      expect(readField(fieldOf(more)).emails).toContain('dee@example.org')
+    }
   })
 })

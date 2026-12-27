@@ -60,6 +60,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   /** What this field last gave as its value, and the entries it gave it from: the value come back is those entries again. */
   const [, redraw] = useState(0)
   const last = useRef<{ readonly value: string; readonly entries: readonly string[] } | null>(null)
+  /** Whether the value made elsewhere ended open, which its last token closes (entriesOf). */
+  const closing = useRef(false)
   // Not a memo of the value alone: a token made of the text typed can leave the value as it was ("ada@example.org"
   // typed, then the same as a token), and the entries are new all the same.
   if (last.current?.value !== value) {
@@ -67,6 +69,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     const t = typed.current.trim()
     const made = t && value.trimEnd().endsWith(t) ? value.trimEnd().slice(0, -t.length) : value
     last.current = { value, entries: entriesOf(made) }
+    closing.current = open(made)
   }
   const entries = last.current.entries
   const latest = useRef(entries)
@@ -81,6 +84,13 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     onChange(v)
     redraw(n => n + 1)
   }
+  // The text Compose keeps is closed as its token is, so what Send reads is what the tokens show, before any edit too.
+  useLayoutEffect(() => {
+    if (!closing.current) return
+    closing.current = false
+    give(latest.current, typed.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
 
   /** Labels the suggestions gave, by the rules for names from your contacts: kept for the tokens taken from them. */
   const named = useRef(new Map<string, string>())
@@ -138,7 +148,8 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   useImperativeHandle(ref, () => ({
     focus: () => input()?.focus(),
     focusEntry: (entry: string) => {
-      const at = latest.current.indexOf(entry)
+      // As its token holds it: readField names an entry as written, which a token closes if it was left open.
+      const at = latest.current.indexOf(entriesOf(entry)[0] ?? entry)
       const token = at < 0 ? null : wrap.current?.querySelectorAll<HTMLElement>('.desk-token[data-token-id]')[at]
       if (token) return token.focus()
       const field = input()

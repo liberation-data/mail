@@ -23,17 +23,29 @@ const trimChars = (s: string, chars: string): string => {
   return s.slice(from, to)
 }
 
-/** Headers.splitList: split at top-level commas (and a group's `:` and `;`), outside quotes, angle brackets and comments. */
-function splitList(value: string): string[] {
+/**
+ * The one scanner of an address list (#671), Headers.splitList's: entries part at top-level commas and semicolons (and a
+ * group's `:`), never inside quotes (where `\\` escapes), `<…>` or `(comments)`, which nest. The field's tokens, what
+ * Compose and the service read, and whether text being typed is still open all come from it, so they can't differ.
+ * [lines]: a line break at top level parts entries too, as a list pasted from another mail app does. [closers]: what
+ * closes the quote and brackets left open at the end, '' for none.
+ */
+function scan(value: string, lines = false): { readonly entries: string[]; readonly closers: string } {
   const out: string[] = []
   let cur = ''
   let quoted = false
+  let escaped = false
   let angle = 0
   let comment = 0
   for (let i = 0; i < value.length; i++) {
     const c = value[i]!
-    if (quoted && c === '\\' && i + 1 < value.length) cur += c + value[++i]!
-    else if (c === '"' && comment === 0) {
+    if (quoted && c === '\\') {
+      if (i + 1 < value.length) cur += c + value[++i]!
+      else {
+        cur += c
+        escaped = true
+      }
+    } else if (c === '"' && comment === 0) {
       quoted = !quoted
       cur += c
     } else if (quoted) cur += c
@@ -53,13 +65,15 @@ function splitList(value: string): string[] {
     } else if (angle > 0) cur += c
     // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
     else if (c === ':' && !cur.includes('@')) cur = ''
-    else if (c === ',' || c === ';') {
+    else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
       out.push(cur)
       cur = ''
     } else cur += c
   }
   out.push(cur)
-  return out.map(trim).filter(s => s !== '')
+  // A quote opens only outside comments; a comment may open inside `<…>`: so the quote first, then comments, then `>`.
+  const closers = (quoted ? (escaped ? '\\"' : '"') : '') + ')'.repeat(comment) + '>'.repeat(angle)
+  return { entries: out.map(trim).filter(s => s !== ''), closers }
 }
 
 /** The last [ch] in [text] outside double quotes, or -1. */
@@ -100,7 +114,9 @@ const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(emai
 export function readField(field: string): { readonly emails: readonly string[]; readonly bad: readonly string[] } {
   const emails: string[] = []
   const bad: string[] = []
-  for (const part of splitList(field.replaceAll(';', ',')).map(trim).filter(s => s !== '')) {
+  // Addresses.parse first makes each ';' a ','; splitList parts at either alike, so who it goes to is the same, and
+  // an entry is named as written, as its token holds it.
+  for (const part of scan(field).entries) {
     const email = mailbox(part)
     if (email === null || !valid(email)) bad.push(part)
     else if (!emails.includes(email)) emails.push(email)
@@ -151,34 +167,21 @@ export function sameAddress(email: string): string {
  * service keep the text; the field shows its entries.
  */
 
-/** The entries of [field], as readField reads them, each as written: a token each. */
-export const entriesOf = (field: string): string[] => splitList(field).map(trim).filter(s => s !== '')
+/**
+ * The entries of [field], as readField reads them, each as written: a token each. One left open at the end (`<ada@…`,
+ * `ada@… (Ada`, from a draft or a link) is closed on its token: else the text of any token after it would be read
+ * inside it, and the message would go to none of them, or to them and not to it.
+ */
+export function entriesOf(field: string): string[] {
+  const { entries, closers } = scan(field)
+  return closers ? [...entries.slice(0, -1), entries.at(-1)! + scan(entries.at(-1)!).closers] : entries
+}
 
 /** The entries of text pasted or typed in a field: lines, as another mail app copies a list, part them too. None while a quote, `<` or `(` is open. */
-export const enteredOf = (text: string): string[] => (open(text) ? [] : entriesOf(text.replace(/\r?\n/g, ',')))
+export const enteredOf = (text: string): string[] => (open(text) ? [] : scan(text, true).entries)
 
-/**
- * Whether [text] is an entry still being written: a quoted name, an `<address>` or a `(comment)` not closed, whose comma
- * is its own. As splitList reads them: a token with one left open would take every token after it into one entry, and
- * the service would send to none of those.
- */
-export function open(text: string): boolean {
-  let quoted = false
-  let angle = 0
-  let comment = 0
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (quoted && c === '\\') i++
-    else if (c === '"' && comment === 0) quoted = !quoted
-    else if (quoted) continue
-    else if (c === '(') comment++
-    else if (c === ')' && comment > 0) comment--
-    else if (comment > 0) continue
-    else if (c === '<') angle++
-    else if (c === '>' && angle > 0) angle--
-  }
-  return quoted || angle > 0 || comment > 0
-}
+/** Whether [text] is an entry still being written: a quoted name, an `<address>` or a `(comment)` not closed, whose comma is its own. */
+export const open = (text: string): boolean => scan(text).closers !== ''
 
 /** A field's text from its [entries], and [typed], the text not yet an entry, last: what a draft keeps and Send reads. */
 export const fieldOf = (entries: readonly string[], typed = ''): string => [...entries, typed.trim()].filter(s => s !== '').join(', ')
