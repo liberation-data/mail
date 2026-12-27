@@ -36,7 +36,7 @@ class SummariesTest {
     private val models = StandIn { a -> "notes of ${a.path("messages").size()}" to "Ada waits for you." }
     private val logs = ConcurrentLinkedQueue<String>()
     private val work = ModelWork(models, { logs += it }, retryMillis = 20, maxRetryMillis = 20).start()
-    private val preferences = Preferences(null)
+    private val preferences = Preferences(null).apply { update { it.copy(summaries = true) } }
     @Volatile private var now = 1_000_000L
     private val summaries = Summaries(store, files, models, work, preferences, { logs += it }, { now })
     private val told = ConcurrentLinkedQueue<String>()
@@ -82,6 +82,26 @@ class SummariesTest {
         assertTrue(ask(thread, again).writing)
         await("written") { !read(thread).writing }
         return assertNotNull(read(thread).summary)
+    }
+
+    /** As a Mail with these [was] set starts on the store: what it is then, and whether it is on. */
+    private fun started(was: Boolean?): Pair<Boolean?, Boolean> {
+        val preferences = Preferences(dir.resolve("started.json")).apply { update { it.copy(summaries = was) } }
+        Summaries(store, files, models, work, preferences).keepOn()
+        return Preferences(dir.resolve("started.json")).get().let { it.summaries to it.wantsSummaries() }
+    }
+
+    @Test
+    fun `off until turned on, but a store that has some from when they were on by default stays on (#663)`() {
+        assertEquals(null to false, started(null))
+        for (n in 1..3) put(n)
+        written()
+        assertEquals(true to true, started(null))
+        // What someone set stands.
+        assertEquals(false to false, started(false))
+        summaries.set(false)
+        assertEquals(null to false, started(null), "those written are gone with the switch")
+        assertEquals(true to true, started(true))
     }
 
     @Test

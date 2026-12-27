@@ -202,6 +202,9 @@ class MailStore(
         keep
     }
 
+    /** Whether any is kept. */
+    fun hasSummaries(): Boolean = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN s.id LIMIT 1").transform(String::class.java)).isNotEmpty()
+
     /** All of them gone: how many there were. */
     fun removeSummaries(): Int = transaction { summaries().also(::removeSummaries).size }
 

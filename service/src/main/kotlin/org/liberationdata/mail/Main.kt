@@ -198,6 +198,7 @@ fun main(args: Array<String>) {
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
             // Written only when a long conversation is opened, and only with a Fornax4j running (#12).
             val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
+            runCatching { summaries.keepOn() }.onFailure { say("Whether summaries were on couldn't be told: ${it.javaClass.simpleName}") }
             val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
