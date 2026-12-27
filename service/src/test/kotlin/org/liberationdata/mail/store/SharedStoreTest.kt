@@ -36,11 +36,11 @@ class SharedStoreTest {
         val dir = Files.createTempDirectory("shared-store")
         val db = dir.resolve("mail.db")
         val reader = dir.resolve("reader.mjs").also { Files.copy(javaClass.getResourceAsStream("/shared-store-reader.mjs")!!, it) }
-        val name = "x".repeat(4_000) // Pages enough that the log checkpoints itself as the writes go on.
+        val name = "x".repeat(4_000) // Pages enough that the log is copied into the store as the writes go on.
         var written = 0
         val readers = mutableListOf<Process>()
         try {
-            MailStore(db).use { store ->
+            MailStore(db, checkpointMillis = 50).use { store ->
                 val files = ContentFiles(dir)
                 store.saveOutgoing(file("first", name)); written++
                 listOf(0, 0, 5_000).mapTo(readers) { busy ->

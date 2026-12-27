@@ -44,9 +44,11 @@ class MailStore(
     internal val readTimes: ReadTimes = ReadTimes(log),
     /** How long each write keeps the store to itself: the slow ones are logged. */
     internal val writeTimes: WriteTimes = WriteTimes(log),
+    /** How long after a write SQLite's log is copied into the store. */
+    checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
     private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
@@ -61,13 +63,17 @@ class MailStore(
         RetiredIndexes.drop(pm, log)
     }
 
-    override fun close() = drivine.close()
+    override fun close() {
+        checkpoints.close()
+        drivine.close()
+    }
 
     val changes = Changes()
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
     private val lock = ReentrantLock()
+    private val checkpoints = Checkpoints(file, lock, waitMillis = checkpointMillis, log = log)
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 
     /** Whether every thread has its listings ([ListingNode]), so list pages read them; until then, the threads themselves. */
@@ -96,6 +102,8 @@ class MailStore(
         // And for when each message and file is from ([keepTimeSpans]).
         timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
             (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
+        // What the last run left in the log, and what the schema's making wrote, in no [transaction].
+        checkpoints.wrote()
     }
 
     /**
@@ -111,6 +119,7 @@ class MailStore(
         } finally {
             pending.remove()
         }
+        checkpoints.wrote()
         for ((kind, ids) in changed) changes.publish(kind, ids)
         result
     }
@@ -468,6 +477,7 @@ class MailStore(
      */
     fun flushToDisk() {
         val log = file.resolveSibling("${file.fileName}-wal")
+        WriteOut.of(log)
         runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
     }
 
