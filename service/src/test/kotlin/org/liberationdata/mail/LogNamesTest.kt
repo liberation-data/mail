@@ -25,15 +25,26 @@ class LogNamesTest {
     }
 
     @Test
+    fun `nor one of an unusual kind`() {
+        val unusual = listOf("\"ada b\"@example.com", "राम@उदाहरण.भारत", "jo\u0308rg@bu\u0308cher.example", "j%C3%B6rg%40b%C3%BCcher.example",
+            "ada@mail_1.example.com", "ada@localhost", "ada@exampl", "ada@cafe.example", "ada@192.168.1.5", "ada@[IPv6:2001:db8::1]")
+        for (address in unusual) assertEquals("to <an address>: no", names.without("to <$address>: no"))
+        // Mail takes an IMAP account of such an address.
+        assertEquals("Signed in as IMAP account 1", LogNames { listOf("imap:ada@192.168.1.5") }.without("Signed in as ada@192.168.1.5"))
+        assertEquals("IMAP account 1:m:12", LogNames { listOf("imap:\"ada\"@example.com") }.without("imap:\"ada\"@example.com:m:12"))
+    }
+
+    @Test
     fun `what only looks like one is left`() {
-        for (line in listOf("Mail service on http://127.0.0.1:5198/api/", "java.lang.Thread@1a2b3c", "vite@7.1.2", "at sun.nio.ch (@Volatile)", "node_modules/@electron/rebuild", "50%40"))
+        for (line in listOf("Mail service on http://127.0.0.1:5198/api/", "java.lang.Thread@1a2b3c", "Thread@abcdef12[done]", "a Thread@abcdef12.", "java.base@25.0.1/java.lang", "vite@7.1.2", "at sun.nio.ch (@Volatile)", "node_modules/@electron/rebuild", "50%40"))
             assertEquals(line, names.without(line))
     }
 
     @Test
     fun `a long line takes no time`() {
         val begun = System.nanoTime()
-        names.without("a".repeat(500_000) + " @ " + "a.".repeat(250_000))
+        for (line in listOf("a".repeat(200_000) + " @ " + "a.".repeat(100_000), "a@".repeat(100_000), "\"".repeat(200_000) + "@", "\"\\a".repeat(60_000) + "@", "1@" + "a".repeat(200_000), "a@1.".repeat(50_000)))
+            names.without(line)
         assertTrue(System.nanoTime() - begun < 5_000_000_000)
     }
 }
