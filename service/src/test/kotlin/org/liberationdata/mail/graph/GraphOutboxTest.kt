@@ -106,6 +106,17 @@ class GraphOutboxTest {
         assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
     }
 
+    @Test
+    fun `a message whose account is signed out of as it goes is not stored again (#184)`() {
+        sync()
+        store.arriving = { if ("POST /me/sendMail" in ms.requests && store.account(acct) != null) store.removeAccount(acct) }
+        runCatching { outbox().deliver(acct, hello()) }
+        store.arriving = null
+        assertEquals(1, ms.sent.size)
+        assertNull(store.account(acct))
+        assertEquals(emptyList(), store.held(acct))
+    }
+
     private fun people(n: com.fasterxml.jackson.databind.JsonNode, field: String) = n.path(field).map { it.path("emailAddress").path("address").asText() }
 
     @Test

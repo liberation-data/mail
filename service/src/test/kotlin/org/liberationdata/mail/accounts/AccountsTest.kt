@@ -449,6 +449,41 @@ class AccountsTest {
     }
 
     @Test
+    fun `while an account is signed out of, Get new mail neither waits for that nor says it needs signing in (#678)`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        accounts.add(SignedIn("bob@example.org", token("bob@example.org")))
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("m1", "t1", listOf("INBOX"), "", 1000L, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>")))))
+        val asked = mutableListOf<Set<String>>()
+        // Looked at as its work is stopped, and again as its messages go.
+        val leaving = Thread.currentThread()
+        store.arriving = {
+            if (Thread.currentThread() === leaving) asked += java.util.concurrent.CompletableFuture.supplyAsync { accounts.checkNow(java.time.Duration.ofMillis(100)).keys }.get(20, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        assertTrue(accounts.remove(ada))
+        store.arriving = null
+        assertTrue(asked.size >= 2 && asked.none { "ada@example.org" in it }, "$asked")
+    }
+
+    @Test
+    fun `files that couldn't be deleted are said so when signing out stops partway too (#678)`() {
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val messages = (1..120).map { n -> Mapping.parse(ada, GmailMessage("m$n", "t$n", listOf("INBOX"), "", 1000L * n, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>"))) }
+        store.saveFetched(ada, messages)
+        val bodies = messages.map { BodyNode(id = it.node.id, threadId = it.node.threadId, account = ada, htmlFile = ContentFiles(dir).saveHtml(it.node.id, "<p>kiwi</p>")) }
+        store.saveContent(bodies.map { MailStore.Content(it.id, it.threadId, it, emptyList()) })
+        // A folder that isn't empty, in each one's place.
+        for (b in bodies) dir.resolve(b.htmlFile!!).let { Files.delete(it); Files.createFile(Files.createDirectory(it).resolve("x")) }
+        store.arriving = { if (secrets.get("ada@example.org") == null && store.messages(bodies.map { it.id }).size < 120) error("no room") }
+        assertTrue(runCatching { accounts.remove(ada) }.isFailure)
+        store.arriving = null
+        assertEquals(1, logged.count { "files of ada@example.org couldn't be deleted" in it }, "$logged")
+    }
+
+    @Test
     fun `a search index that can't be written keeps none of an account's files on the disk`() {
         val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).also { it.close() }
         val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})

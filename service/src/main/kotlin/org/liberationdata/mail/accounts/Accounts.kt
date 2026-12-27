@@ -705,7 +705,7 @@ class Accounts(
      */
     private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
 
-    /** The accounts whose sign-in [forgetAccount] is taking away, until they are off the list or that has failed: not in [all] meanwhile. */
+    /** The accounts [forgetAccount] is taking away, until they are off the list or that has failed: not in [all] once their sign-in has gone, nor asked by [checkNow]. */
     private val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val keyring = Keyring.of(secrets)
@@ -1198,7 +1198,8 @@ class Accounts(
      * first, once for all of them. Gives the accounts not checked, by address, and why; empty when all is well.
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
-        val entries = list.all()
+        // Not one being signed out of: it has no work to start, which would wait for all of that, a minute or more (#678).
+        val entries = list.all().filter { it.id !in leaving }
         val until = System.nanoTime() + within.toNanos()
         // Left locked, an account at work that has its sign-in still is checked all the same.
         val open = keyring.state == KeyringState.OPEN || (entries.isNotEmpty() && keyring.ask() == KeyringState.OPEN)
@@ -1547,13 +1548,13 @@ class Accounts(
      */
     private fun forget(entry: AccountEntry) {
         var left = 0
-        store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
-            left += files.deleteEach(paths)
-            // One that can't be written says so below, with the rest gone.
-            runCatching { index?.removeMessages(ids) }
-        }
         var kept = emptyList<String>()
         try {
+            store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
+                left += files.deleteEach(paths)
+                // One that can't be written says so below, with the rest gone.
+                runCatching { index?.removeMessages(ids) }
+            }
             store.alone {
                 // A draft of no account outlasts this one: it goes now if its message went, as nothing knows that after.
                 store.writeUnwritten()
@@ -1759,14 +1760,15 @@ class Accounts(
         val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
-        runs.remove(id)?.stop(signedOut = true)
-        sendersOpened.remove(id)
-        // Its work has been told to stop, so it isn't noted again ([learnAliases]).
-        forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }
-        // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
-        // signed out, should forget fail, so it can be signed out of again, or in to.
+        // Left out of [all] once its sign-in has gone, and of [checkNow]; listed again, signed out, should forget fail, so it
+        // can be signed out of again, or in to.
         leaving += id
         val left = try {
+            runs.remove(id)?.stop(signedOut = true)
+            sendersOpened.remove(id)
+            // Its work has been told to stop, so it isn't noted again ([learnAliases]).
+            forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }
+            // A refresh still in flight can't put the sign-in back after (SignIns).
             removeSignIn(entry).also { forget(entry) }
         } finally {
             leaving -= id
