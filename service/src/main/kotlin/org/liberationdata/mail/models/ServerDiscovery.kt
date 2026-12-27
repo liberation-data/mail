@@ -4,8 +4,11 @@ import org.fornax4j.api.ServerDiscovery.RunningServer
 import org.fornax4j.api.ServerDiscovery as Fornax4jDiscovery
 import org.fornax4j.api.SharedServer
 import org.fornax4j.api.SharedServerException
+import org.fornax4j.api.internal.AccountHome
+import org.fornax4j.api.internal.InstallRecord
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.time.Duration
@@ -30,13 +33,14 @@ import java.time.Instant
  *     trip) and takes the answer only when it is the same server: same url, pid and token. So a server that died, its pid
  *     gone to another process and its port to another program between two requests, is never sent it.
  *   - Its version: any of Fornax4j's 0.4 line ([VERSIONS]); one newer is "Mail needs an update", one older isn't used.
- *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Check again, which
- *     needs the app's secret), never in a service run by Mail's own tests (mail.test), only
+ *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Start Fornax4j and
+ *     Check again, which need the app's secret; [Start.IF_CHANGED]: the later looks, once what is installed has changed
+ *     after a start that failed), never in a service run by Mail's own tests (mail.test), only
  *     when none runs, and only with the launcher Fornax4j's installer recorded (install.json) or put in place (its
  *     current/bin/fornax, or ~/.local/bin/fornax): Mail names no launcher of its own (no serverCommand), and fornax-api
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
  *     The server it starts is detached: it keeps running after Mail quits, for every app, until Fornax4j Studio's Stop
- *     server (or kill) ends it. A server stopped while Mail runs is not started again until one of those two.
+ *     server (or kill) ends it. A server stopped while Mail runs is not started again until someone asks, or Mail next opens.
  *   - In a service run by Mail's own tests (mail.test) none is looked for unless FORNAX_DATA_DIR names a data directory:
  *     never the account's real one, which fornax-api finds from the OS whatever HOME the test gives.
  *
@@ -108,10 +112,10 @@ class ServerDiscovery(
     /** The pid of the server Mail started, while it is the one found: Settings says Mail started it. */
     @Volatile private var startedPid: Long? = null
 
-    /** A start that failed: what it came to, and what was then at each path the launcher was looked for. */
-    private class Failed(val found: Found.NotRunning, val at: Map<Path, String?>)
+    /** A start that failed: what it came to, and what was installed just before it ([installed]). */
+    private class Failed(val found: Found.NotRunning, val before: Map<Path, String?>)
 
-    /** Mail's last start, when it failed: what a look gives while none runs. Null once one runs, so one stopped later is only that. */
+    /** Mail's last start, when it failed: what a look gives while none runs. Null once one runs, one Mail can't use too, so one stopped later is only that. */
     @Volatile private var failed: Failed? = null
 
     /**
@@ -122,10 +126,12 @@ class ServerDiscovery(
     fun find(start: Start = Start.NEVER): Found {
         if (ownTestsOnly) return Found.NotRunning(TESTS)
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
-        val allowed = mayStart && (start == Start.ALLOWED || (start == Start.IF_CHANGED && failed?.let { stamps(it.at.keys) != it.at } == true))
+        val allowed = mayStart && (start == Start.ALLOWED || (start == Start.IF_CHANGED && failed?.let { installed() != it.before } == true))
         val overridden = allowed && !env(SharedServer.SERVER_COMMAND_ENV).isNullOrBlank()
         val found = join(mayStart = allowed && !overridden)
         if (found is Found.NotRunning && found == Found.NotRunning(NOT_RUNNING)) return if (overridden) Found.NotRunning(OVERRIDDEN) else failed?.found ?: found
+        // One running that Mail can't use (its version said) is one running too.
+        if (found is Found.NeedsUpdate || (found is Found.NotRunning && found.version != null)) failed = null
         if (found !is Found.Running) return found
         failed = null
         // Running.startedByMail from join: started by this very call.
@@ -151,45 +157,64 @@ class ServerDiscovery(
         try {
             Found.Running(server(SharedServer.connect(options(false))))
         } catch (_: SharedServerException.NotRunning) {
-            if (!mayStart) Found.NotRunning(NOT_RUNNING)
-            else Found.Running(server(SharedServer.connect(options(true))), startedByMail = true)
+            if (mayStart) start() else Found.NotRunning(NOT_RUNNING)
         }
     } catch (e: SharedServerException.IncompatibleServer) {
         if (newer(e.found())) Found.NeedsUpdate(e.found())
         else Found.NotRunning("Fornax4j ${e.found()} is running, older than Mail uses ($VERSIONS): update Fornax4j", Stuck.TOO_OLD, e.found())
-    } catch (e: SharedServerException.NotInstalled) {
-        val looked = e.searched().map(Path::of)
-        // A launcher that is there was refused (others could change it, say): installed, and not to be started.
-        val there = looked.any { it.fileName?.toString() == "fornax" && Files.exists(it) }
-        failure("Mail can't start Fornax4j: ${firstLine(e.message)}", if (there) Stuck.NOT_STARTED else Stuck.NOT_INSTALLED, looked)
-    } catch (e: SharedServerException.ServerStartFailed) {
-        // 2, a usage mistake: a launcher from before `server --detach`, as connect makes none.
-        failure(firstLine(e.message), if (e.exitCode() == USAGE) Stuck.TOO_OLD else Stuck.NOT_STARTED, listOf(Path.of(e.launcher())))
-    } catch (e: SharedServerException.StartTimedOut) {
-        // It may be starting still: found by a later look then. Nothing is watched, as the launcher did run.
-        failure(firstLine(e.message), Stuck.NOT_STARTED, emptyList())
     } catch (e: IllegalStateException) {
         // Any other failure to join or start (SharedServerException), a shared-server config that isn't taken, or an
         // account whose home the OS can't give: fornax-api says which, and its first line goes to the log.
         Found.NotRunning(firstLine(e.message))
-    } catch (e: UnsupportedOperationException) {
-        // Windows: a running server is joined, but fornax-api can't start one there yet.
-        failure(firstLine(e.message), Stuck.NOT_HERE, emptyList())
     }
-
-    private fun failure(why: String, stuck: Stuck, looked: List<Path>): Found =
-        Found.NotRunning(why, stuck).also { failed = Failed(it, stamps(looked)) }
 
     /**
-     * What is at each of [paths], null for nothing: the file it leads to, which one it is, when it was written and its
-     * size. An install that puts another version in place, by a new file or by turning a link, changes one of them.
+     * Starts one, none running, keeping why when it fails ([failed]). What was installed is noted before, so an install
+     * put in place meanwhile is a change.
      */
-    private fun stamps(paths: Collection<Path>): Map<Path, String?> = paths.associateWith { p ->
-        runCatching {
-            val a = Files.readAttributes(p, BasicFileAttributes::class.java)
-            "${p.toRealPath()} ${a.fileKey()} ${a.lastModifiedTime()} ${a.size()}"
-        }.getOrNull()
+    private fun start(): Found {
+        val before = installed()
+        // One that fails in none of the ways below isn't tried again until someone asks.
+        failed = null
+        fun failure(why: String, stuck: Stuck) = Found.NotRunning(why, stuck).also { failed = Failed(it, before) }
+        return try {
+            Found.Running(server(SharedServer.connect(options(true))), startedByMail = true)
+        } catch (e: SharedServerException.NotInstalled) {
+            // A launcher that is there was refused (others could change it, say): installed, and not to be started.
+            val there = before.any { (path, stamp) -> path.fileName?.toString() == "fornax" && stamp != null }
+            failure("Mail can't start Fornax4j: ${firstLine(e.message)}", if (there) Stuck.NOT_STARTED else Stuck.NOT_INSTALLED)
+        } catch (e: SharedServerException.ServerStartFailed) {
+            // 2, a usage mistake: a launcher from before `server --detach`, as connect makes none.
+            failure(firstLine(e.message), if (e.exitCode() == USAGE) Stuck.TOO_OLD else Stuck.NOT_STARTED)
+        } catch (e: SharedServerException.StartTimedOut) {
+            // It may be starting still: found by a later look then.
+            failure(firstLine(e.message), Stuck.NOT_STARTED)
+        } catch (e: UnsupportedOperationException) {
+            // Windows: a running server is joined, but fornax-api can't start one there yet.
+            failure(firstLine(e.message), Stuck.NOT_HERE)
+        }
     }
+
+    /**
+     * What is installed: at each place fornax-api looks for the install record and the launcher, and at the launcher the
+     * record names, the file it leads to, which one it is, when it was written and its size (null for nothing). An install
+     * or update, by a new file, another launcher recorded or a link turned, changes one of them. The places are
+     * fornax-api's own (its internal package, public but free to change: checked against the version pinned).
+     */
+    private fun installed(): Map<Path, String?> = runCatching {
+        val home = AccountHome.home()
+        val os = System.getProperty("os.name")
+        val records = InstallRecord.recordHomes(env, os, home).map { it.resolve(InstallRecord.FILE) }
+        val named = records.firstOrNull { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
+            ?.let { runCatching { InstallRecord.read(it).orElse(null)?.launcher() }.getOrNull() }
+        val bin = InstallRecord.absolute(env("FORNAX_BIN_DIR")) ?: Path.of(home, ".local", "bin")
+        (records + listOfNotNull(named) + InstallRecord.homes(env, os, home).map { it.resolve("current/bin/fornax") } + listOf(bin.resolve("fornax"))).associateWith { p ->
+            runCatching {
+                val a = Files.readAttributes(p, BasicFileAttributes::class.java)
+                "${p.toRealPath()} ${a.fileKey()} ${a.lastModifiedTime()} ${a.size()}"
+            }.getOrNull()
+        }
+    }.getOrDefault(emptyMap())
 
     private fun server(s: RunningServer) = FornaxServer(s.url(), s.port(), s.pid(), s.version(), FornaxKey(s.token().reveal()), s.pidStarted())
 

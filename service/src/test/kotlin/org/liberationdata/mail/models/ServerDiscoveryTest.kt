@@ -306,6 +306,63 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `another launcher recorded, the one that failed left as it was, is a change (#31)`() {
+        // As install.sh run with another FORNAX_HOME leaves it: the record names the new one, the old one stays.
+        val old = installLauncher(then = "exit 2")
+        val d = discovery()
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        val new = Files.createDirectories(home.resolve(".local/elsewhere/bin")).resolve("fornax")
+        Files.copy(old, new, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
+        Files.writeString(new, Files.readString(old).replace("exit 2", "umask 077; mkdir -p '${file.parent}' && cp '${dir.resolve("prepared.json")}' '$file' && exit 0"))
+        val record = install.resolve("install.json")
+        Files.writeString(record, Files.readString(record).replace(old.toString(), new.toString()))
+        assertIs<Found.Running>(d.find(Start.IF_CHANGED))
+        assertEquals(2, runs().size)
+    }
+
+    @Test
+    fun `an update put in place while a start is under way is a change too (#31)`() {
+        val next = dir.resolve("next")
+        val launcher = installLauncher()
+        Files.move(launcher, next)
+        installLauncher(then = "mv '$next' '$launcher'; exit 2")
+        val d = discovery()
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        assertIs<Found.Running>(d.find(Start.IF_CHANGED))
+        assertEquals(2, runs().size)
+    }
+
+    @Test
+    fun `a server Mail can't use ran and was stopped, so it stays stopped, whatever is installed since (#31)`() {
+        for (other in listOf("0.5.0", "0.3.16")) {
+            val d = discovery()
+            assertEquals(Stuck.NOT_INSTALLED, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+            write()
+            version = other
+            d.find(Start.IF_CHANGED)
+            Files.delete(file)
+            installLauncher()
+            assertEquals(Found.NotRunning(ServerDiscovery.NOT_RUNNING), d.find(Start.IF_CHANGED))
+            assertEquals(emptyList(), runs())
+            install.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a start after a change that fails in a way fornax-api has no name for isn't tried over and over (#31)`() {
+        installLauncher(then = "exit 2")
+        val d = discovery()
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
+        installLauncher()
+        // The server it starts doesn't say its version (no JSON), and then goes.
+        version = "\""
+        assertNull(assertIs<Found.NotRunning>(d.find(Start.IF_CHANGED)).stuck)
+        Files.delete(file)
+        repeat(3) { assertEquals(Found.NotRunning(ServerDiscovery.NOT_RUNNING), d.find(Start.IF_CHANGED)) }
+        assertEquals(2, runs().size)
+    }
+
+    @Test
     fun `a launcher there but refused, and one that fails, are installed and not started (#31)`() {
         Files.createDirectories(home.resolve(".local/bin"))
         val open = Files.writeString(home.resolve(".local/bin/fornax"), "#!/bin/sh\necho open >> '$launched'\n")
@@ -334,6 +391,7 @@ class ServerDiscoveryTest {
         installLauncher(mode = "rwxrwxr-x")
         val found = assertIs<Found.NotRunning>(discovery().find(Start.ALLOWED))
         assertTrue("group" in found.why || "refused" in found.why, found.why)
+        assertEquals(Stuck.NOT_STARTED, found.stuck, "it is installed")
         assertEquals(emptyList(), runs())
     }
 
