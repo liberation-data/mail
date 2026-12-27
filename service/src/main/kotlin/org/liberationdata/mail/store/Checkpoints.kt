@@ -24,7 +24,9 @@ import kotlin.concurrent.withLock
  * only where the disk was quick with that. On a slow one the log grows on till a quiet moment, or till [most] pages: the
  * writes then wait all the same, as it would fill the disk in a first sync of hours. Nor does it start again while
  * anything is being read that began before all was copied: with one read after another there may always be such a one, so
- * past [most] pages those are waited for too, [READS] ms at most, and again at the next try.
+ * past [most] pages those are waited for too, [READS] ms at most, and again at the next try. But while a long read keeps
+ * [pages] pages or more from being copied, the lock isn't taken: the writes would wait for nothing, or, were that read
+ * to end just then, for all of them to be copied. The log grows on till it ends.
  */
 internal class Checkpoints(private val file: Path, private val lock: ReentrantLock, private val pages: Int = PAGES, private val long: Int = LONG, private val most: Int = MOST, private val waitMillis: Long = WAIT, private val quickNanos: Long = QUICK, private val log: (String) -> Unit = {}) : AutoCloseable {
     private val worker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "mail-checkpoint").apply { isDaemon = true } }
@@ -63,8 +65,8 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         if (grown < long) return
         // What was written during the copying: how long that takes says how long the writes would wait for the last of it.
         val from = System.nanoTime()
-        copy()
-        if (System.nanoTime() - from < quickNanos || grown >= most) lock.withLock { ask(if (grown >= most) "RESTART" else "PASSIVE") }
+        val left = copy().left
+        if (left < pages && (System.nanoTime() - from < quickNanos || grown >= most)) lock.withLock { ask(if (grown >= most) "RESTART" else "PASSIVE") }
     }
 
     /** How many [pages] the log has, and how many of them are [copied] into the store. */

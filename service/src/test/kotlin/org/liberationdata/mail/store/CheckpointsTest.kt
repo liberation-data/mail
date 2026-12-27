@@ -13,6 +13,7 @@ import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** The store's log is copied into it beside the writes, not by them (#665). */
@@ -135,6 +136,26 @@ class CheckpointsTest {
                 log().first < 20
             }
             assertTrue(again, "it goes on growing: ${log()}")
+        }
+    }
+
+    @Test
+    fun `while a long read keeps much from being copied, however long the log, no write waits for it`() {
+        Checkpoints(file, lock, pages = 5, long = 50, most = 100, quickNanos = Long.MAX_VALUE).use { c ->
+            DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                r.autoCommit = false
+                r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                write(100)
+                // Done with another write holding the store.
+                lock.withLock {
+                    val copier = thread { c.copy() }
+                    while (copier.isAlive) { assertFalse(lock.hasQueuedThread(copier), "it waits for the store"); Thread.sleep(1) }
+                }
+                assertTrue(log().second >= 100, "${log()}")
+            }
+            c.copy()
+            write(1)
+            assertTrue(log().first < 20, "it goes on growing: ${log()}")
         }
     }
 
