@@ -175,6 +175,11 @@ class SummariesAheadTest {
         models.answer = { a -> if (a.about() == "a") throw ModelsException.Failed("no") else "n" to "s" }
         all()
         assertEquals(listOf("a", "b"), about())
+        // Opened, it has a try of its own.
+        assertTrue(read("a").due)
+        models.answer = { "n" to "s" }
+        open("a")
+        await("a written") { read("a").summary != null }
     }
 
     @Test

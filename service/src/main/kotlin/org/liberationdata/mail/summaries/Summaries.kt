@@ -110,7 +110,7 @@ class Summaries(
         val want = want(asked, kept(asked), mine, again = false) ?: return if (idle()) Prepared.NOTHING else Prepared.LATER
         want.ahead = true
         val submit = synchronized(lock) {
-            if (settled[TOOK_LONG + want.node.id] == want.read) return Prepared.NOTHING
+            if (settled[PREPARING + want.node.id] == want.read) return Prepared.NOTHING
             if (want.run != run || listOfNotNull(waiting, current, ahead).isNotEmpty()) return Prepared.LATER
             ahead = want
             refused = false
@@ -281,7 +281,7 @@ class Summaries(
             if (want.ahead) {
                 // Not tried again from here, as one asked for meanwhile would wait for that: it is prepared again later, unless it takes too long.
                 refused = true
-                if (e.timedOut) synchronized(lock) { settle(TOOK_LONG + want.node.id, want.read) }
+                if (e.timedOut) synchronized(lock) { settle(PREPARING + want.node.id, want.read) }
                 return ended()
             }
             if (synchronized(lock) { waiting == null } && wanted(want)) throw e
@@ -307,7 +307,7 @@ class Summaries(
         synchronized(lock) {
             over = current
             current = null
-            if (gaveUp && over != null && !over.busy) settle(over.node.id, over.read)
+            if (gaveUp && over != null && !over.busy) settle((if (over.ahead) PREPARING else "") + over.node.id, over.read)
             else if (madeWay && over != null && waiting != null && over.node.id != waiting?.node?.id && wanted(over.run)) ahead = over
             more = waiting != null || ahead != null
             queued = more
@@ -331,8 +331,8 @@ class Summaries(
         /** Times a summary is added to before the whole conversation is read again, so small mistakes don't add up. */
         const val UPDATES = 10
         private const val REMEMBERED = 500
-        /** Before the id in [settled] of one that took too long to prepare: that doesn't count against it when it is asked for. */
-        private const val TOOK_LONG = "ahead "
+        /** Before the id in [settled] of one that failed or took too long as it was prepared: it isn't prepared again, but that doesn't count against it when it is asked for. */
+        private const val PREPARING = "preparing "
 
         /** What a message is covered as ([SummaryNode.covers]). */
         internal fun keyOf(m: MessageNode): String = m.messageId ?: m.id
