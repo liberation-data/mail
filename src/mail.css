@@ -2100,6 +2100,25 @@ button.attached-open:focus-visible {
   margin: 0;
 }
 
+/* Drawn here, as the browser's own is white where nothing is done yet, in the dark too. */
+.models-progress {
+  appearance: none;
+  inline-size: 100%;
+  block-size: var(--desk-space-2);
+  overflow: hidden;
+  border: 1px solid var(--desk-control-edge, color-mix(in srgb, var(--desk-ink) 55%, var(--desk-surface)));
+  border-radius: var(--desk-radius-small);
+  background: var(--desk-recess);
+}
+
+.models-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.models-progress::-webkit-progress-value {
+  background: var(--desk-accent-mark);
+}
+
 .models-absent a {
   color: var(--desk-link);
 }
@@ -2271,6 +2290,13 @@ button.attached-open:focus-visible {
 .first-look-title h2 { font-size: var(--desk-text-title); font-weight: 600; }
 .first-look-column p { max-inline-size: var(--desk-measure); }
 .first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
+/* The offer to install Fornax4j, and the install: Settings › On-device AI, and once over the mail. */
+.fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-install:focus { outline: none; }
+.fornax-install :is(p, ul) { margin: 0; }
+.fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
+.fornax-install-folder { overflow-wrap: anywhere; }
+.fornax-install-actions { display: flex; gap: var(--desk-space-2); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }

@@ -17,6 +17,7 @@ require('./overlay-scrollbars.cjs').switchOn(app.commandLine);
 const { createOutboxGuard, keptUnsaid, outboxLines } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { slowWindow } = require('./slow-window.cjs');
+const { withoutAddresses } = require('./log-names.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
@@ -57,7 +58,7 @@ const logPath = path.join(os.tmpdir(), `liberation-mail-${os.userInfo().username
 const logStream = fs.createWriteStream(logPath, { flags: 'a', mode: 0o600 });
 printsToNobody();
 const write = (level, args) => {
-  const line = args.map(a => (a instanceof Error ? a.stack ?? a.message : String(a))).join(' ');
+  const line = withoutAddresses(args.map(a => (a instanceof Error ? a.stack ?? a.message : String(a))).join(' '));
   if (logStream.writable) logStream.write(`[${new Date().toISOString()}] ${level === 'error' ? 'ERROR: ' : ''}${line}\n`);
   (level === 'error' ? console.error : console.log)(line);
 };

@@ -37,7 +37,6 @@ import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncProblem
 import java.io.IOException
 import java.net.InetSocketAddress
-import java.net.ServerSocket
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.time.Duration
@@ -47,6 +46,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.test.AfterTest
@@ -507,21 +507,24 @@ class GetNewMailTest {
 
     @Test
     fun `Gmail's wait after a lost network ends when asked`() {
-        // A port nothing listens on at first: each try fails at once, and the waits between grow to a minute.
-        val port = ServerSocket(0).use { it.localPort }
-        val gmail = gmail("http://127.0.0.1:$port/gmail")
-        var done = 0L
-        val call = thread { gmail.profile(); done = System.nanoTime() }
-        until("no answer") { gmail.silentSince != null }
-        Thread.sleep(6_000) // Into the third wait, with a second or more of it left.
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", port), 0)
+        // Each connection ends with no answer at first: each try fails at once, and the waits between grow to a minute. The
+        // port is held all the while: let go of and taken again, it may be another program's by then (#693).
+        val lost = AtomicBoolean(true)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/gmail") { ex ->
+            if (lost.get()) return@createContext ex.close()
             val bytes = jacksonObjectMapper().writeValueAsBytes(mapOf("emailAddress" to "me@example.com", "messagesTotal" to 0, "threadsTotal" to 0, "historyId" to "1"))
             ex.sendResponseHeaders(200, bytes.size.toLong())
             ex.responseBody.use { it.write(bytes) }
         }
         server.start()
+        val gmail = gmail("http://127.0.0.1:${server.address.port}/gmail")
+        var done = 0L
+        val call = thread { gmail.profile(); done = System.nanoTime() }
         try {
+            until("no answer") { gmail.silentSince != null }
+            Thread.sleep(6_000) // Into the third wait, with a second or more of it left.
+            lost.set(false)
             val asked = System.nanoTime()
             gmail.retryNow()
             call.join(20_000)

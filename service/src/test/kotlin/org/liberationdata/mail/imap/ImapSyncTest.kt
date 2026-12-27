@@ -1265,6 +1265,186 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a large file fetched ahead gives way between its parts to a read someone waits for in the same folder, and comes whole (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+
+        // The fetch ahead is asked whether it has come to be wanted as it waits and between its parts: at the third,
+        // a read someone waits for comes to the same folder.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val askedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            if (asked.incrementAndGet() == 3) {
+                urgent = kotlin.concurrent.thread { connection.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { askedThen.set(asked.get()) } }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent read never waited" }
+                    Thread.sleep(2)
+                }
+            }
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // It went at once, not once the file was read: the fetch ahead, having given way, is asked again as it waits its turn back.
+        assertTrue(askedThen.get() in 3..10, "went at ask ${askedThen.get()}")
+        assertTrue(asked.get() - askedThen.get() > 10, "most of the file read after it: asked ${asked.get()} times")
+    }
+
+    @Test
+    fun `a folder reopened for a read someone waits for closes between a fetch ahead's parts, and that file is read again whole in the folder opened afresh (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+        val before = connection.withFolder("INBOX") { it }
+
+        // At the fetch ahead's third ask, between its parts, a read someone waits for has the folder opened afresh
+        // (as ImapContent does for a message the folder kept open doesn't know yet).
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        // The first ask to find the old folder closed: seen on the fetch's own thread, so however late the urgent one runs on.
+        val closedAt = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            val n = asked.incrementAndGet()
+            if (n == 3) {
+                urgent = kotlin.concurrent.thread { connection.reopen("INBOX") { true } }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent close never waited" }
+                    Thread.sleep(2)
+                }
+            } else if (n > 3 && closedAt.get() < 0 && !before.isOpen) closedAt.set(n)
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // Closed while the file was read, not once it was; the file then read again from its start (an ask between each part).
+        assertTrue(closedAt.get() > 3, "closed at ask ${closedAt.get()}")
+        assertTrue(asked.get() - closedAt.get() >= pdf.size / org.liberationdata.mail.gmail.MimeParts.PIECE, "read again whole: asked ${asked.get()} times")
+        assertTrue(!before.isOpen)
+        assertNotSame(before, connection.withFolder("INBOX") { it })
+    }
+
+    @Test
+    fun `a read someone waits for that closes the folder after its last read there doesn't wait for a fetch ahead to end (#672)`() {
+        append("INBOX", message("Hello"))
+        connection.withFolder("INBOX", messages = ImapConnection.REOPEN_AFTER - 1) { }
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val let = java.util.concurrent.CountDownLatch(1)
+        // A fetch ahead that gives way between its parts until let go (read again in the folder opened afresh).
+        val ahead = kotlin.concurrent.thread {
+            connection.withFolder("INBOX") { f ->
+                reading.countDown()
+                while (let.count > 0) {
+                    connection.giveWay(f)
+                    Thread.sleep(5)
+                }
+            }
+        }
+        reading.await()
+        val urgent = kotlin.concurrent.thread { connection.withFolder("INBOX", urgent = { true }) { } }
+        urgent.join(10_000)
+        val wentFirst = !urgent.isAlive
+        let.countDown()
+        listOf(ahead, urgent).forEach { it.join(10_000) }
+        assertTrue(wentFirst, "the urgent read waited for the fetch ahead to end before its folder was closed")
+    }
+
+    @Test
+    fun `a folder's close interrupted as it waits its turn leaves its thread interrupted, so a stopped fetch stops (#672)`() {
+        append("INBOX", message("Hello"))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val let = java.util.concurrent.CountDownLatch(1)
+        val holder = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); let.await() } }
+        reading.await()
+        var stillTold: Boolean? = null
+        val closer = kotlin.concurrent.thread {
+            connection.reopen("INBOX")
+            stillTold = Thread.currentThread().isInterrupted
+        }
+        val end = System.nanoTime() + 10_000_000_000
+        while (closer.state != Thread.State.TIMED_WAITING) {
+            check(System.nanoTime() < end) { "the close never waited" }
+            Thread.sleep(2)
+        }
+        closer.interrupt()
+        closer.join(10_000)
+        let.countDown()
+        holder.join(10_000)
+        assertEquals(true, stillTold)
+    }
+
+    @Test
+    fun `a read someone waits for that waited long for its folder is logged by kind and role, never by name (#672)`() {
+        val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+        append("INBOX", message("Hello"))
+        ImapConnection(settings, { password }, log = { said += it }).use { c ->
+            // Each holds the folder until the urgent read waits, then over a second more, however slow the machine.
+            val urgent = Thread.currentThread()
+            fun holdLong() {
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent read never waited" }
+                    Thread.sleep(2)
+                }
+                Thread.sleep(1_100)
+            }
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { c.withFolder("INBOX", what = "file", role = FolderRole.INBOX) { reading.countDown(); holdLong() } }
+            reading.await()
+            c.withFolder("INBOX", what = "file", role = FolderRole.INBOX, urgent = { true }) { }
+            file.join(10_000)
+            // One that went at once, and one in a folder of no known role: as nothing, and as "a folder".
+            c.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { }
+            val again = java.util.concurrent.CountDownLatch(1)
+            val other = kotlin.concurrent.thread { c.withFolder("INBOX", what = "names") { again.countDown(); holdLong() } }
+            again.await()
+            c.withFolder("INBOX", urgent = { true }) { }
+            other.join(10_000)
+        }
+        assertEquals(2, said.size, "$said")
+        assertTrue(Regex("""IMAP: an urgent file waited \d+ ms for its turn in Inbox, behind background file ×1""").matches(said[0]), said[0])
+        assertTrue(Regex("""IMAP: an urgent read waited \d+ ms for its turn in a folder, behind background names ×1""").matches(said[1]), said[1])
+        assertTrue(said.none { "INBOX" in it || email in it })
+    }
+
+    @Test
     fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly the server's mail (#678)`() {
         val uids = (1..6).map { append("INBOX", message("In $it", id = "in$it@example.com"), at = 1_700_000_000_000 + it * 100_000) }
         append("Sent", message("Re: In 1", from = email, to = "tess@example.com", id = "re1@example.org", inReplyTo = "in1@example.com"), Flags.Flag.SEEN, at = 1_700_000_900_000)
