@@ -1111,15 +1111,13 @@ export function Compose() {
     const ccRead = readField(cc)
     const bccEntries = readField(bcc)
     if (toRead.bad.length || ccRead.bad.length || bccEntries.bad.length) {
+      waitLog('not sent, as Compose says')
       setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, bcc: bccEntries.bad, told: was.told + 1 }))
       return
     }
     // Someone in To, Cc or Bcc is enough, as in Apple Mail (#248, #254). No one in any (nothing typed, or commas alone:
     // someone taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
-    if (!recipients(to, cc, bcc).length) {
-      toast.show({ message: noOneWords({ bcc: bccShown }), tone: 'bad' })
-      return
-    }
+    if (!recipients(to, cc, bcc).length) return refuse(noOneWords({ bcc: bccShown }))
     // Every file listed goes, or nothing does. Said at once, whatever else is on its way (#158).
     const not = files.rows.filter(r => r.state !== 'kept' && r.state !== 'coming')
     if (not.length) {

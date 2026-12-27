@@ -217,6 +217,26 @@ describe('a forward with the service', () => {
     expect(lines[2]).toMatch(new RegExp(`^Outbox ${ref}: queued, a forward from .* with 1 file \\(2 KB\\); it waits 10 s for Undo$`))
   })
 
+  it.each([
+    ['no one', ''],
+    ['not an address', 'sam'],
+  ])('Send pressed while the text comes, then To changed to %s: the log says Compose didn’t send it, not that Send was called off (#664)', async (_, to) => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    let come = () => {}
+    text = new Promise(r => (come = r))
+    known = true
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: to } })
+    come()
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(lines.slice(1)).toEqual([expect.stringMatching(new RegExp(`^Outbox ${ref}: not sent, as Compose says after \\d+ s waiting in Compose$`))])
+  })
+
   it('Send pressed while the text comes, then the window closed: the log says nothing went (#664)', async () => {
     const lines: string[] = []
     vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
