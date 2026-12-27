@@ -72,6 +72,28 @@ describe('the offer to install Fornax4j', () => {
     expect(localStorage.length).toBe(0)
   })
 
+  it('asks no more once there is nothing to offer', async () => {
+    for (const [s, v] of [[{ ...none, state: 'running' as const, stuck: null }, offered], [{ ...none, stuck: 'too-old' as const }, offered], [none, NO_INSTALL], [none, { ...offered, state: 'installing' as const }]] as const) {
+      status = s
+      view = v
+      render(<FornaxOffer fetcher={fetcher} />)
+      await settle(OFFER_AFTER_MS * 2)
+      expect(asked).toContain('GET /api/models')
+      asked = []
+      await settle(60_000)
+      expect(asked).toEqual([])
+      cleanup()
+    }
+    // Fornax4j not looked for yet, as while Mail's service starts: asked again.
+    status = { ...none, stuck: null }
+    view = offered
+    render(<FornaxOffer fetcher={fetcher} />)
+    await settle(OFFER_AFTER_MS)
+    status = none
+    await settle(12_000)
+    expect(title()).toBeTruthy()
+  })
+
   it('waits while someone types or has something open', async () => {
     const field = document.body.appendChild(document.createElement('input'))
     field.focus()

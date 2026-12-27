@@ -96,19 +96,13 @@ export const once = (press: () => void) => (e: MouseEvent) => {
 
 /** Focus on something in the [root] that goes as [state] changes, such as the button pressed, moves to the root: said by its name, and not left on nothing. */
 export function useKeepsFocus(root: () => HTMLElement | null, state: string): void {
-  const held = useRef<Element | null>(null)
   const now = useRef(root)
   now.current = root
+  // Read as it is drawn, before what had the focus goes: focus that left the root earlier isn't taken back.
+  const held = useRef(false)
+  held.current = root()?.contains(document.activeElement) ?? false
   useEffect(() => {
-    const onFocus = (e: FocusEvent) => {
-      if (e.target instanceof Element && now.current()?.contains(e.target)) held.current = e.target
-    }
-    document.addEventListener('focusin', onFocus)
-    return () => document.removeEventListener('focusin', onFocus)
-  }, [])
-  useEffect(() => {
-    if (!held.current || held.current.isConnected) return
-    held.current = null
+    if (!held.current) return
     if (!document.activeElement || document.activeElement === document.body) now.current()?.focus({ preventScroll: true })
   }, [state])
 }

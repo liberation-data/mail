@@ -2357,7 +2357,7 @@ button.attached-open:focus-visible {
 .first-look-title h2 { font-size: var(--desk-text-title); font-weight: 600; }
 .first-look-column p { max-inline-size: var(--desk-measure); }
 .first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
-/* The offer to install Fornax4j, and the install: Settings › On-device AI, and first run. */
+/* The offer to install Fornax4j, and the install: Settings › On-device AI, and once over the mail. */
 .fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
 .fornax-install:focus { outline: none; }
 .fornax-install :is(p, ul) { margin: 0; }

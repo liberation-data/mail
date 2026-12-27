@@ -72,7 +72,13 @@ export function useFornaxInstall(wanted: boolean, fetcher: typeof fetch = fetch,
   const installing = view.state === 'installing'
   useEffect(() => {
     if (!installing) return
-    const timer = setInterval(() => void look(), everyMs)
+    // One at a time: each look lets the one before go, and a service slow to answer would never be heard.
+    let asking = false
+    const timer = setInterval(() => {
+      if (asking) return
+      asking = true
+      void look().then(() => (asking = false))
+    }, everyMs)
     return () => clearInterval(timer)
   }, [installing, look, everyMs])
   const version = view.offer?.version

@@ -7,7 +7,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { Button, Sheet } from '@liberation-data/desk/react'
 import { usePreferences } from './accounts'
-import { useFornaxInstall } from './fornaxInstall'
+import { NO_INSTALL, useFornaxInstall } from './fornaxInstall'
 import { InstallSteps, OfferText, offeredModel, once, useKeepsFocus } from './fornaxInstallView'
 import { useModelsStatus } from './models'
 
@@ -86,10 +86,13 @@ function Offer({ fetcher, inFront, pressed, onDone }: { readonly fetcher: typeof
     const timer = setInterval(show, 2_000)
     return () => clearInterval(timer)
   }, [open, offered, pressed])
-  // Nothing to offer any more (Fornax4j came another way): closed for good, not back over the mail later.
+  // Fornax4j runs, or something other than none installed keeps it from that. Not running with no reason: not looked for yet, maybe.
+  const here = status !== null && (status.state !== 'not-running' || (Boolean(status.stuck) && status.stuck !== 'not-installed'))
+  // Open, and nothing to offer any more (Fornax4j came another way): closed for good, not back over the mail later. Not
+  // open, and nothing to offer: no more is asked until the window is next opened. NO_INSTALL itself: no answer yet.
   useEffect(() => {
-    if (open && !offer) done.current()
-  }, [open, offer])
+    if (open ? !offer : view === NO_INSTALL ? here : !offered) done.current()
+  }, [open, offer, view, here, offered])
   const body = useRef<HTMLDivElement>(null)
   useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, state)
   if (!open || !offer) return null

@@ -143,6 +143,35 @@ describe('installing Fornax4j', () => {
     expect(asked.some(a => a.method === 'DELETE')).toBe(false)
   })
 
+  it('takes no focus back that had left it before its button went', async () => {
+    answers = [installing]
+    render(<Page />)
+    await settle()
+    screen.getByText('Cancel').focus()
+    screen.getByText('Cancel').blur()
+    answers = [offered]
+    await settle(100)
+    expect(screen.getByText('Install')).toBeTruthy()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('shows how far it is with a service slower to answer than it is asked', async () => {
+    let view = installing
+    const slow = vi.fn(async () => {
+      const now = view
+      await new Promise(done => setTimeout(done, 250))
+      return Response.json(now)
+    }) as unknown as typeof fetch
+    function Slow() {
+      return <ModelsStatusView status={none} loaded checking={false} onCheck={() => {}} install={useFornaxInstall(true, slow, 100)} />
+    }
+    render(<Slow />)
+    await settle(300)
+    view = { ...installing, phase: 'verifying' }
+    await settle(2000)
+    expect(screen.getByText('Checking that it comes from Fornax4j…')).toBeTruthy()
+  })
+
   it('has each step as it stands', () => {
     expect(states(installing)).toEqual(['working', 'waiting', 'waiting'])
     expect(states({ ...installing, phase: 'switching' })).toEqual(['done', 'done', 'working'])
