@@ -66,7 +66,7 @@ class SummariesTest {
     }
 
     private fun node(thread: String = "t", acct: String = ada) = store.thread(Ids.thread(acct, thread))!!
-    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again)
+    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = models.beforeAnswering { summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again) }
     private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown, setOf("ada@example.org"))
 
     private fun await(what: String, test: () -> Boolean) {
@@ -290,7 +290,7 @@ class SummariesTest {
         for ((i, t) in listOf("a", "b").withIndex()) for (n in 1..3) put(i * 10 + n, words("$t${n}x", 150), t)
         ModelWork(models, capacity = 1).start().use { work ->
             val summaries = Summaries(store, files, models, work, preferences)
-            fun ask(t: String) = summaries.ask(node(t), setOf(ada), emptySet())
+            fun ask(t: String) = models.beforeAnswering { summaries.ask(node(t), setOf(ada), emptySet()) }
             for (drop in listOf({ summaries.set(false); summaries.set(true) }, { work.submit("other") {}; Unit })) {
                 val gate = CountDownLatch(1)
                 val asked = models.asked.size
@@ -404,7 +404,7 @@ class SummariesTest {
                 for (n in 1..3) put(n)
                 val asked = models.asked.size
                 told.clear()
-                assertTrue(summaries.ask(node(), setOf(ada), emptySet()).writing)
+                assertTrue(models.beforeAnswering { summaries.ask(node(), setOf(ada), emptySet()) }.writing)
                 await("tried") { models.asked.size == asked + 1 }
                 stop()
                 await("let go") { told.isNotEmpty() }
