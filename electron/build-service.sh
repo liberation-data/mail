@@ -14,7 +14,7 @@
 # When all it is made from is as it was last time, electron/service is left alone: made again, its files have new dates,
 # and the service's class archive, which the JVM uses only with the files it was made with, is no use (class-archive.cjs).
 #
-#   JAVA_HOME   the JDK to build and link with (21 or later; default: the one java on the PATH belongs to)
+#   JAVA_HOME   the JDK to build and link with (22 or later; default: the one java on the PATH belongs to)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 out="$here/electron/service"
@@ -23,7 +23,7 @@ jdk="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}
 # On Windows (Git Bash, as release.yml runs this) JAVA_HOME is C:\...: Git Bash's own form, so tests and globs work. The
 # JDK's tools print CRLF there, which is taken off wherever their output is read.
 if command -v cygpath > /dev/null; then jdk="$(cygpath -u "$jdk")"; fi
-[ -x "$jdk/bin/jlink" ] || { echo "No jlink in $jdk: set JAVA_HOME to a JDK 21 or later" >&2; exit 1; }
+[ -x "$jdk/bin/jlink" ] || { echo "No jlink in $jdk: set JAVA_HOME to a JDK 22 or later" >&2; exit 1; }
 
 if [ -z "${MAIL_SKIP_GRADLE:-}" ]; then
   (cd "$here/service" && ./gradlew --no-daemon -q installDist)

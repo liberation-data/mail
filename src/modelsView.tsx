@@ -67,6 +67,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <p className="desk-text-small desk-text-muted" role="status">
           Fornax4j{status.version ? ` ${status.version}` : ''} is running on this computer.{' '}
           Its models do Mail’s AI here, and your mail is never sent anywhere to be read.
+          {status.startedByMail &&
+            ' Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.'}
         </p>
       )
     case 'needs-update':
@@ -81,7 +83,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
           <p className="models-absent-title">Fornax4j isn’t running</p>
           <p className="desk-text-small desk-text-muted">
             Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
-            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds.
+            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds. If Fornax4j is installed, Mail
+            starts it when Mail opens and when you choose Check again.
           </p>
           <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />
         </div>

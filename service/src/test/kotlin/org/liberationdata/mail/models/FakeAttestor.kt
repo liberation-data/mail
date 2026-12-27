@@ -7,8 +7,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Fornax4j's side of the attestation, written apart from [Attestation] (as fornax-server's Attestation.answer is), so
- * the tests check Mail's challenge against the contract and not against itself: a well-formed challenge whose mac is
+ * Fornax4j's side of the attestation, for the tests' made-up server, written from the contract (as fornax-server's
+ * Attestation.answer is), so fornax-api's challenge is answered as a real server answers it: a well-formed challenge whose mac is
  * HMAC-SHA256(SHA-256(token), "fornax-challenge.v1." + nonce) gets base64url(HMAC-SHA256(K, "fornax-attest.v1." +
  * nonce)); anything else gets null (no answer, as the server sends none).
  */

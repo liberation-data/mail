@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { SOURCE } from './source'
 
 /*
- * Mail's local models, as the Mail service finds them (GET /api/models): whether Fornax4j runs on this computer, and
+ * Mail's local models, as the Mail service finds them (GET /api/models; POST /api/models/check for Check again): whether Fornax4j runs on this computer, and
  * each role's model. The service finds the server itself and never gives the app its address or key.
  */
 
@@ -36,6 +36,8 @@ export interface ModelsStatus {
   readonly version: string | null
   readonly roles: readonly RoleStatus[]
   readonly checked: number
+  /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
+  readonly startedByMail?: boolean
 }
 
 /** What each role does, in Settings' words, in the order shown. */
@@ -50,7 +52,8 @@ export const ROLE_LABELS: readonly (readonly [ModelJob, string])[] = [
 /** The status, or null when the service can't say (not reachable, or a service from before models). */
 export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch): Promise<ModelsStatus | null> {
   try {
-    const res = await fetcher(check ? '/api/models?check=1' : '/api/models')
+    // Check again is a write: it may start Fornax4j, so the app's secret goes with it (app-protocol.cjs).
+    const res = await (check ? fetcher('/api/models/check', { method: 'POST' }) : fetcher('/api/models'))
     if (!res.ok) return null
     return (await res.json()) as ModelsStatus
   } catch {
@@ -60,7 +63,7 @@ export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch)
 
 /**
  * The status while shown, asked again every [everyMs] (the service looks for Fornax4j every 30 s), and a check that
- * looks again now. `loaded` is false until the first answer.
+ * looks again now, and starts Fornax4j when it is installed and not running. `loaded` is false until the first answer.
  */
 export function useModelsStatus(
   fetcher: typeof fetch = fetch,

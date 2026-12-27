@@ -120,11 +120,15 @@ describe('appHandler', () => {
     // Unlock, for the keyring: the same.
     expect((await handle(new Request(`${ORIGIN}/api/keyring/unlock`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
+    // Check again in Settings › On-device AI, which may start Fornax4j: the same.
+    expect((await handle(new Request(`${ORIGIN}/api/models/check`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:6123/api/models/check')
+    expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
     for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(4)
+    expect(fetcher).toHaveBeenCalledTimes(5)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {

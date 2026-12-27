@@ -3,9 +3,12 @@ package org.liberationdata.mail.models
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 
 /**
- * Looks for the Fornax4j server again every [everyMillis] (Mail never starts one: someone opens Fornax4j Studio, or
- * runs `fornax server`, and Mail finds it here), and calls [found] when one is found running after none was, so work
- * held back for it goes on.
+ * Looks for the Fornax4j server as the service starts, starting it then if none runs and Fornax4j's install names a
+ * launcher ([Models.status] with start), then again every [everyMillis] without starting one: a server started later
+ * (someone opens Fornax4j Studio, or runs `fornax server`) is found here, and one someone stopped stays stopped. Calls
+ * [found] when one is found running after none was, so work held back for it goes on. fornax-api's own rejoin
+ * (Fornax.shared's onRejoin) doesn't do this: it joins again only when a request finds the server it was on gone, and
+ * needs a server running to begin with, so this timer stays.
  */
 class ModelsWatch(
     private val models: Models,
@@ -15,8 +18,10 @@ class ModelsWatch(
     @Volatile private var stopping = false
     private val thread: Thread = Thread.ofPlatform().daemon().name("models-watch").priority(Thread.MIN_PRIORITY).unstarted {
         var running = false
+        var first = true
         while (!stopping) {
-            val now = runCatching { models.status(check = true).state == ModelsStatus.RUNNING }.getOrDefault(false)
+            val now = runCatching { models.status(check = true, start = first).state == ModelsStatus.RUNNING }.getOrDefault(false)
+            first = false
             if (now && !running) found()
             running = now
             try {

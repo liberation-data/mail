@@ -59,6 +59,15 @@ describe('a program a test starts', () => {
     expect(JSON.parse(await said(process.execPath, ['-e', script]))).toEqual(['here', REFUSED, REFUSED.replace('mail.invalid', '192.0.2.1')])
   })
 
+  it('passes on no variable that would send a service it starts to the real Fornax4j (#402)', async () => {
+    const names = ['FORNAX_DATA_DIR', 'FORNAX_SERVER_COMMAND', 'FORNAX_HOME', 'FORNAX_BIN_DIR']
+    // As a person's own shell may have them: the real shared server's data directory, say.
+    const env = { ...process.env, ...Object.fromEntries(names.map(name => [name, join(dir, name)])) }
+    const script = `console.log(JSON.stringify(${JSON.stringify(names)}.map(name => process.env[name] ?? null)))`
+    expect(JSON.parse(await said(process.execPath, ['-e', script], env))).toEqual(names.map(() => null))
+    expect(names.map(name => process.env[name] ?? null)).toEqual(names.map(() => null))
+  })
+
   it.skipIf(spawnSync('javac', ['-version']).status !== 0)('reaches this computer alone: Java', async () => {
     const source = join(dir, 'Ask.java')
     writeFileSync(source, `public class Ask {

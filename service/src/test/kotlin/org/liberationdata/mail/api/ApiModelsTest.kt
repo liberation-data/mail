@@ -21,25 +21,27 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
-/** GET /api/models: the models' status for Settings › On-device AI, with no account needed. */
+/** GET /api/models and POST /api/models/check: the models' status for Settings › On-device AI, with no account needed. */
 class ApiModelsTest {
     private val dir = Files.createTempDirectory("api-models")
     private val store = MailStore(dir.resolve("mail.db"))
     private val http = HttpClient.newHttpClient()
     private val json = jacksonObjectMapper()
-    private val checks = mutableListOf<Boolean>()
+    /** Each status asked: whether to look again, and whether a server may be started. */
+    private val checks = mutableListOf<Pair<Boolean, Boolean>>()
 
     private val models = object : Models {
         override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> = error("not here")
         override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not here")
-        override fun status(check: Boolean): ModelsStatus {
-            checks += check
+        override fun status(check: Boolean, start: Boolean): ModelsStatus {
+            checks += check to start
             return ModelsStatus(
                 if (check) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING,
                 if (check) "0.4.5" else null,
                 listOf(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = false),
                     RoleStatus("embed", "qwen3-embedding-0.6b", null, available = if (check) false else null, loaded = false)),
                 checked = 1234,
+                startedByMail = start,
             )
         }
     }
@@ -47,12 +49,18 @@ class ApiModelsTest {
     private val servers = mutableListOf<ApiServer>()
     private fun serve(models: Models?): Int {
         val port = ServerSocket(0).use { it.localPort }
-        servers += ApiServer(store, null, port, models = models).also { it.start() }
+        servers += ApiServer(store, null, port, models = models, secret = SECRET).also { it.start() }
         return port
     }
 
     private fun get(port: Int, path: String): HttpResponse<String> =
         http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).GET().build(), HttpResponse.BodyHandlers.ofString())
+
+    private fun post(port: Int, path: String, secret: String?): HttpResponse<String> = http.send(
+        HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).POST(HttpRequest.BodyPublishers.noBody())
+            .apply { secret?.let { header("X-Mail-Secret", it) } }.build(),
+        HttpResponse.BodyHandlers.ofString(),
+    )
 
     @AfterTest
     fun stop() {
@@ -75,9 +83,25 @@ class ApiModelsTest {
         assertEquals("running", checked.path("state").asText())
         assertEquals("0.4.5", checked.path("version").asText())
         assertEquals(false, checked.path("roles")[1].path("available").asBoolean())
-        assertEquals(listOf(false, true), checks)
+        // A GET, which any web page can make, looks again but never starts Fornax4j.
+        assertEquals(listOf(false to false, true to false), checks)
         // Only what the app shows: no token, no URL.
-        assertEquals(setOf("state", "version", "roles", "checked"), checked.fieldNames().asSequence().toSet())
+        assertEquals(setOf("state", "version", "roles", "checked", "startedByMail"), checked.fieldNames().asSequence().toSet())
+    }
+
+    @Test
+    fun `Check again, with the app's secret only, looks again and may start Fornax4j with the launcher its install names`() {
+        val port = serve(models)
+        assertEquals(403, post(port, "/api/models/check", null).statusCode())
+        assertEquals(403, post(port, "/api/models/check", "not-it").statusCode())
+        assertEquals(emptyList(), checks)
+        val res = post(port, "/api/models/check", SECRET)
+        assertEquals(200, res.statusCode())
+        assertEquals(listOf(true to true), checks)
+        val checked = json.readTree(res.body())
+        assertEquals("running", checked.path("state").asText())
+        assertEquals(true, checked.path("startedByMail").asBoolean())
+        assertEquals(404, post(serve(null), "/api/models/check", SECRET).statusCode())
     }
 
     @Test
@@ -85,5 +109,9 @@ class ApiModelsTest {
         val res = get(serve(null), "/api/models")
         assertEquals(404, res.statusCode())
         assertNull(json.readTree(res.body()).get("state"))
+    }
+
+    private companion object {
+        const val SECRET = "the-app-secret-for-this-run"
     }
 }
