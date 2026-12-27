@@ -60,6 +60,45 @@ const megabytes = (bytes: number) => (bytes < 100 * 1024 ? `${Math.max(1, Math.r
 export const seconds = (ms: number): string => `${Math.max(0, Math.round(ms / 1000))} s`
 export const duration = (ms: number): string => (ms < 10_000 ? `${Math.max(0, Math.round(ms))} ms` : seconds(ms))
 
+/** How Send's wait in Compose ends without the message going to the Outbox, as the log says it. */
+export const WAIT_ENDS = {
+  /** Don't send yet, or a question asked once it could go answered Cancel. */
+  calledOff: 'Send was called off',
+  /** Compose said why it can't go (no one in To, a file not attached, …). */
+  refused: 'not sent, as Compose says',
+  /** Its window closed. */
+  closed: 'Compose was closed, nothing sent,',
+  /** A forward's text couldn't be had: the person is asked what to do. */
+  noText: 'not sent: the forwarded text could not be had',
+} as const
+export type WaitEnd = keyof typeof WAIT_ENDS
+
+/**
+ * Send's wait in Compose, for a forward's text or files (#664): one way in, [start], and one way out, [end], however it
+ * ends. [end] with 'queued' (the message goes to the Outbox) logs nothing and gives how long it waited, for the Outbox's
+ * own line; any other end is logged with that time. A second [start] while it waits, or an [end] when it doesn't, does
+ * nothing.
+ */
+export function composeWait(sendId: () => string, now: () => number = () => Date.now(), log: (line: string) => void = toAppLog) {
+  let from: number | null = null
+  return {
+    /** Send was pressed, and waits here for [what]. */
+    start(what: string): void {
+      if (from !== null) return
+      from = now()
+      log(`Outbox ${logRef(sendId())}: Send pressed; it waits in Compose for ${what}`)
+    },
+    /** The wait ended [how]: how long it was (ms), or undefined when Send wasn't waiting. */
+    end(how: WaitEnd | 'queued'): number | undefined {
+      if (from === null) return undefined
+      const waited = now() - from
+      from = null
+      if (how !== 'queued') log(`Outbox ${logRef(sendId())}: ${WAIT_ENDS[how]} after ${seconds(waited)} waiting in Compose`)
+      return waited
+    },
+  }
+}
+
 type LogNative = { mailNative?: { outboxLog?: (line: string) => void } }
 
 /** Writes [line] to the desktop app's log; nowhere without it. Never throws: the log is no reason for a send to fail. */

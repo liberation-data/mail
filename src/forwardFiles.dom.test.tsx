@@ -22,6 +22,8 @@ describe('a forward with the service', () => {
   let looked: Promise<void> | null
   let refused: boolean
   let saved: { attachments: string[]; open: boolean }[]
+  // A file of the person's: never attached, or once this settles.
+  let upload: Promise<void> | null
   const thread = (): ThreadJson => {
     const from = { email: 'zoe@example.net', name: 'Zoe' }
     const to = [{ email: ADA, name: null }]
@@ -45,6 +47,7 @@ describe('a forward with the service', () => {
     looked = null
     refused = false
     saved = []
+    upload = null
     vi.stubGlobal('EventSource', class { addEventListener() {} close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
@@ -57,7 +60,11 @@ describe('a forward with the service', () => {
       }
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: listed && url.includes('place=inbox') ? [thread()] : [], next: null, total: 1, totals: {} })
       if (url.endsWith('/bodies')) await text
-      if (url.startsWith('/api/outgoing?name=')) return new Promise<Response>(() => {})
+      if (url.startsWith('/api/outgoing?name=')) {
+        if (!upload) return new Promise<Response>(() => {})
+        await upload
+        return Response.json({ id: OUT.replace(/.$/, '9'), name: 'plan.pdf', type: 'application/pdf', size: 1, kind: 'pdf' })
+      }
       if (url.endsWith('/bodies')) return Response.json({ messages: [{ id: `${THREAD}:m`, text: 'Here it is.', html: null, fetched: true, ...(pictures.length ? { pictures: pictures.map(p => ({ ...p, mimeType: 'image/png', size: 4000, inline: true, local: true, thumb: false, kind: 'photo' })) } : {}) }] })
       if (url.startsWith('/api/outgoing/limit')) return Response.json({ bytes: 25 * 1024 * 1024, file: 1 })
       if (url === '/api/outgoing?attachment=att:1') return Response.json({ id: OUT, name: 'lease.pdf', type: 'application/pdf', size: 2048, kind: 'pdf' })
@@ -249,6 +256,46 @@ describe('a forward with the service', () => {
     act(() => app.desk.close(app.desk.getState().stack.at(-1)!))
     await settle()
     expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`, expect.stringMatching(new RegExp(`^Outbox ${ref}: Compose was closed, nothing sent, after \\d+ s waiting in Compose$`))])
+  })
+
+  it('Send pressed while the text comes, then Don’t send yet: the log says Send was called off (#664)', async () => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    text = new Promise(() => {})
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.submit(form)
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    fireEvent.click(within(form).getByRole('button', { name: 'Don’t send yet' }))
+    await settle()
+    expect(outbox.items).toHaveLength(0)
+    expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`, expect.stringMatching(new RegExp(`^Outbox ${ref}: Send was called off after \\d+ s waiting in Compose$`))])
+  })
+
+  it('Send pressed while the text comes, which can’t be had, then Send without it while a file comes: the log ends the first wait, and counts the second (#664)', async () => {
+    const lines: string[] = []
+    vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
+    let fail = () => {}
+    text = new Promise((_, no) => (fail = () => no(new TypeError('network'))))
+    let arrive = () => {}
+    upload = new Promise(r => (arrive = r))
+    const { form, outbox } = await forward()
+    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'plan.pdf')] } })
+    fireEvent.submit(form)
+    const ref = lines[0]?.slice(7, 15) ?? ''
+    fail()
+    await settle()
+    fireEvent.click(within(form).getByRole('button', { name: 'Send without it' }))
+    arrive()
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(lines).toEqual([
+      `Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`,
+      expect.stringMatching(new RegExp(`^Outbox ${ref}: not sent: the forwarded text could not be had after \\d+ s waiting in Compose$`)),
+      // What it waits for is the known label edge after Send without it: not pinned here.
+      expect.stringMatching(new RegExp(`^Outbox ${ref}: Send pressed; it waits in Compose for `)),
+      expect.stringMatching(new RegExp(`^Outbox ${ref}: queued, a forward .* after \\d+ s waiting in Compose; it waits 10 s for Undo$`)),
+    ])
   })
 
   it('sent without its text, its draft names the files the message does, so the service takes it for that message and removes it', async () => {

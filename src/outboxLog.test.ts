@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOutbox, LATE_MS, SLOW_SEND_MS } from './outbox'
 import type { KeptMessages } from './outbox'
-import { accountLabel, filesWords, kindOf, logRef, toAppLog } from './outboxLog'
+import { accountLabel, composeWait, filesWords, kindOf, logRef, toAppLog } from './outboxLog'
+import type { WaitEnd } from './outboxLog'
 import type { Outgoing, SendResult } from './source'
 
 const sendId = 'id-0000000000000001'
@@ -65,6 +66,54 @@ describe('how the log names a message and its account (#664)', () => {
       delete g.mailNative
     }
     expect(lines).toEqual(['Outbox 00000000: x'])
+  })
+})
+
+describe('Send’s wait in Compose, in the log (#664)', () => {
+  const made = () => {
+    let at = 1_000
+    const lines: string[] = []
+    const wait = composeWait(() => sendId, () => at, line => lines.push(line))
+    return { wait, lines, pass: (ms: number) => void (at += ms) }
+  }
+
+  it.each<[string, WaitEnd | 'queued', string | null]>([
+    ['called off', 'calledOff', 'Send was called off after 7 s waiting in Compose'],
+    ['refused by Compose', 'refused', 'not sent, as Compose says after 7 s waiting in Compose'],
+    ['Compose closed', 'closed', 'Compose was closed, nothing sent, after 7 s waiting in Compose'],
+    ['the forwarded text not to be had', 'noText', 'not sent: the forwarded text could not be had after 7 s waiting in Compose'],
+    ['queued: the Outbox says it, with the time given', 'queued', null],
+  ])('ends once, %s', (_, how, said) => {
+    const { wait, lines, pass } = made()
+    wait.start('the forwarded text')
+    pass(7_000)
+    expect(wait.end(how)).toBe(7_000)
+    expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`, ...(said ? [`Outbox ${ref}: ${said}`] : [])])
+    // Ended: no other way out says anything more, and a later Send without waiting gives no time.
+    for (const again of ['calledOff', 'refused', 'closed', 'noText', 'queued'] as const) expect(wait.end(again)).toBeUndefined()
+    expect(lines).toHaveLength(said ? 2 : 1)
+  })
+
+  it('Send without it pressed as it waits goes on with the same wait, counted from the first press', () => {
+    const { wait, lines, pass } = made()
+    wait.start('the forwarded text')
+    pass(3_000)
+    wait.start('1 file still being fetched or uploaded')
+    pass(4_000)
+    expect(wait.end('queued')).toBe(7_000)
+    expect(lines).toEqual([`Outbox ${ref}: Send pressed; it waits in Compose for the forwarded text`])
+  })
+
+  it('a wait begun again after one ended is counted from then', () => {
+    const { wait, lines, pass } = made()
+    wait.start('the forwarded text')
+    pass(2_000)
+    wait.end('noText')
+    pass(5_000)
+    wait.start('1 file still being fetched or uploaded')
+    pass(1_000)
+    expect(wait.end('queued')).toBe(1_000)
+    expect(lines.at(-1)).toBe(`Outbox ${ref}: Send pressed; it waits in Compose for 1 file still being fetched or uploaded`)
   })
 })
 
