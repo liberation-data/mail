@@ -112,7 +112,9 @@ import java.util.concurrent.TimeUnit
  *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
  *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
- *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
+ *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet).
+ *                                       ?make=1: a picture's is made now, its file downloaded first if need be, and kept
+ *                                       only if Download attachments would (#658); with none to be had, the file if it is here
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
  *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first:
@@ -418,6 +420,8 @@ class ApiServer(
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
+    /** Whose servers [account]'s mail is on, in words ([Accounts.serviceOf]). */
+    private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
@@ -460,7 +464,9 @@ class ApiServer(
                 ex.requestURI.rawQuery.orEmpty().split('&').any { it.startsWith("place=") }
             if (placePage) firstPages!!.begin()
             try {
-                handle(ex)
+                // An events stream is open for as long as the window is: nothing to time.
+                if (ex.requestMethod != "GET" || ex.requestURI.rawPath == "/api/events") handle(ex)
+                else store.readTimes.answer({ asked(ex.requestURI) }) { handle(ex) }
             } catch (_: IOException) {
                 // The window went away mid-answer.
             } catch (e: Exception) {
@@ -488,6 +494,26 @@ class ApiServer(
         mailContacts.close()
         guestReplies.close()
     }
+
+    /**
+     * What [uri] asks for, for the log ([ReadTimes]): the API's own words (`threads place=media`, `media kind=photo with words`),
+     * never an id, an address or the words searched for.
+     */
+    private fun asked(uri: URI): String = runCatching {
+        val path = uri.rawPath.split('/').filter { it.isNotEmpty() }.drop(1)
+        val q = params(uri)
+        listOfNotNull(
+            path.firstOrNull()?.takeIf { WORD.matches(it) } ?: "something",
+            // An id, then what of it.
+            path.getOrNull(1)?.let { "…" },
+            path.getOrNull(2)?.takeIf { WORD.matches(it) },
+            q["place"]?.let(Place::of)?.let { "place=${it.id}" },
+            q["kind"]?.let(MediaKind::of)?.let { "kind=${it.id}" },
+            "with words".takeIf { !q["q"].isNullOrBlank() },
+            "by id".takeIf { q["ids"] != null },
+            "a page further down".takeIf { q["before"] != null || q["after"] != null },
+        ).joinToString(" ")
+    }.getOrDefault("something")
 
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
@@ -589,7 +615,7 @@ class ApiServer(
                 publishCopy(ex, runCatching { invites.publishAnswered(event) }.getOrNull() ?: return send(ex, 404, mapOf("error" to "no such event")))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
-            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown, make = q["make"] == "1")
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
@@ -1224,7 +1250,7 @@ class ApiServer(
             } else {
                 val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
                 val account = a.account ?: Ids.accountOf(from)
-                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
+                val service = serviceOf(account)
                 val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
                 val path = a.localPath?.let { this.files?.file(it) } ?: try {
                     contentOf(account)?.fileNow(from)?.second
@@ -1752,22 +1778,41 @@ class ApiServer(
     /** An attachment of an account shown and its file: from disk, or fetched now and kept. Null once it has answered [ex]. */
     private fun localFile(ex: HttpExchange, id: String, shown: Set<String>): Pair<AttachmentNode, java.nio.file.Path>? {
         val a = shownAttachment(id, shown) ?: return null.also { send(ex, 404, mapOf("error" to "no such file")) }
-        val content = contentOf(a.account ?: Ids.accountOf(id))
+        val account = a.account ?: Ids.accountOf(id)
+        val content = contentOf(account)
         val path = a.localPath?.let { files?.file(it) }
             ?: try {
                 content?.fileNow(id)?.second
-            } catch (e: IOException) {
-                return null.also { send(ex, 502, mapOf("error" to "Gmail did not answer")) }
+            } catch (e: Exception) {
+                // Not only an IOException: an IMAP connection has its own. Nor only no answer: a sign-in refused, or no room to keep it.
+                log("A file couldn't be fetched (${e.javaClass.simpleName})")
+                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} didn't give Mail the file just now. Try again in a moment.")) }
             }
-            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail")) }
+            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from ${serviceOf(account)}")) }
         return a to path
     }
 
-    /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
-    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
+    /**
+     * A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. [make]: a
+     * picture's is made now, its file downloaded first if need be, behind anything someone opens ([ContentFetcher.thumbNow]);
+     * a picture Mail can't make one of is given itself, as [file] gives it.
+     */
+    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>, make: Boolean = false) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: if (!make || FileKind.of(a.mimeType, a.name) != FileKind.PHOTO) null else {
+                val content = contentOf(a.account ?: Ids.accountOf(id))
+                val tile = try {
+                    // Its account isn't connected (signed out, or its password can't be read yet): the file itself, if it is here.
+                    if (content != null) content.thumbNow(id) else a.localPath?.let { files?.file(it) }?.let { ContentFetcher.ForTile(it, thumbnail = false) }
+                } catch (_: Exception) {
+                    // Not only an IOException: an IMAP connection has its own.
+                    return send(ex, 502, mapOf("error" to "the mail server did not answer"))
+                }
+                if (tile?.thumbnail == false) return serve(ex, tile.path, a.name ?: "attachment", a.mimeType, FileKind.PHOTO)
+                tile?.path
+            }
             ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }
@@ -1937,6 +1982,8 @@ class ApiServer(
     }
 
     private companion object {
+        /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
+        private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
         private val OUTGOING_DRAWN = Regex("([^/]+)/(thumb|pages)(?:(?<=pages)/([^/]+))?")
         /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */

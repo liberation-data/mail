@@ -1280,6 +1280,29 @@ img.photo {
   background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
 }
 
+/* One still to come: its place, saying so, and the picture itself out of sight until it is whole. */
+span.photo-coming {
+  position: relative;
+  display: grid;
+  place-content: center;
+  overflow: hidden;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.photo-coming .coming {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+}
+
+/* Too small for the word: its label still says it. */
+.attached-thumb.photo-coming > span {
+  display: none;
+}
+
 /* A PDF's first page as its thumbnail: the top of the page, where its title is. */
 img.photo.page {
   object-position: top;

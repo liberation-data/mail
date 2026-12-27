@@ -414,6 +414,9 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
         Drawn.Busy -> false
     }
 
+    /** Makes and records [a]'s thumbnail from its [bytes], which aren't kept: a file downloaded only for its tile (#658). */
+    fun makeAlone(a: AttachmentNode, bytes: ByteArray): Boolean = files.staging().use { staged -> make(a, staged.path(staged.file(a.id, bytes))!!) }
+
     /**
      * Saves a thumbnail and records it on its Attachment. Not when that went meanwhile (its message deleted, its
      * account signed out): false then.

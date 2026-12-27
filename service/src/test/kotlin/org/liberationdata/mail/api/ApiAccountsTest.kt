@@ -15,13 +15,17 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.ImapFolders
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.FolderNode
+import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -46,8 +50,9 @@ class ApiAccountsTest {
     private val http = HttpClient.newHttpClient()
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
     private val files = ContentFiles(dir)
+    private val secrets = MemorySecrets()
     private val accounts = Accounts(
-        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
+        store, secrets, AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
         pictureSources = listOf(org.liberationdata.mail.pictures.Gravatar(connect = { _, _ -> error("never asked") }), org.liberationdata.mail.pictures.DomainIcons(connect = { _, _ -> error("never asked") })),
         outboxFor = { _, _, _ ->
@@ -289,6 +294,27 @@ class ApiAccountsTest {
         assertEquals(404, call("PUT", "/api/accounts/${enc(ada)}", """{"aliases":["ada.l@example.net"]}""").first)
         assertEquals(emptyList<String>(), call("PUT", "/api/accounts/${enc(cy)}", """{"aliases":[]}""").second["aliases"])
         assertEquals(2, told.size)
+    }
+
+    @Test
+    fun `a file whose IMAP server doesn't answer is said so, naming the server, as one gone from it is (#662)`() {
+        // Nothing listens there: refused at once, on this computer.
+        val cy = "imap:cy@example.net"
+        AccountList(dir.resolve("accounts.json")).update { it + AccountEntry("cy@example.net", provider = "imap", imap = ImapSettings("other", null, "127.0.0.1", 1, "ssl", "127.0.0.1", 1, "ssl", "cy")) }
+        secrets.put("imap:cy@example.net", "made up")
+        accounts.startAll(idle = true)
+        val mid = Ids.message(cy, "m1")
+        val thread = Ids.thread(cy, "t1")
+        store.saveStubs(cy, listOf(MessageNode(id = mid, account = cy, providerId = ImapFolders.providerId(FolderRole.INBOX, 7, 1), threadId = thread)))
+        store.saveContent(listOf(MailStore.Content(mid, thread, null, listOf(0, 1).map { i ->
+            AttachmentNode("$mid:a:$i", mid, cy, thread, 1000, "$i", null, "plan$i.pdf", "application/pdf", 100, inline = false, listed = true)
+        })))
+        // No folder of its kind any more: the message is nowhere there.
+        assertEquals(404 to mapOf<String, Any?>("error" to "gone from 127.0.0.1"), call("GET", "/api/attachments/${enc("$mid:a:0")}/content"))
+        store.saveFolder(FolderNode("$cy:f:inbox", cy, "inbox", "INBOX", 7))
+        for (path in listOf("/content", "/pages", "/pages/1")) {
+            assertEquals(502 to mapOf<String, Any?>("error" to "127.0.0.1 didn't give Mail the file just now. Try again in a moment."), call("GET", "/api/attachments/${enc("$mid:a:1")}$path"), path)
+        }
     }
 
     @Test

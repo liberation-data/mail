@@ -92,6 +92,8 @@ function pageWrite(method, pathname) {
 function patience(pathname, body) {
   const long = 5 * 60000;
   if (pathname === '/api/outgoing') return long;
+  // A tile's picture may wait for the files of those before it to be downloaded (#658).
+  if (/^\/api\/attachments\/[^/]+\/thumb$/.test(pathname)) return long;
   if (pathname !== '/api/send') return 60000;
   try {
     return JSON.parse(new TextDecoder().decode(body)).attachments?.length > 0 ? long : 60000;

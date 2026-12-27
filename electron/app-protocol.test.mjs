@@ -1,3 +1,4 @@
+import { createServer } from 'node:http'
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -63,6 +64,24 @@ describe('appHandler', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await res.json()).toEqual({ threads: [] })
+  })
+
+  it('slow answers hold up no other (#658): a grid of pictures still to come, and something asked for beside them', async () => {
+    const waiting = []
+    const server = createServer((req, res) => void (req.url.includes('/thumb') ? waiting.push(res) : res.end('{}')))
+    await new Promise(done => server.listen(0, '127.0.0.1', done))
+    try {
+      const handle = appHandler({ root, service: () => `http://127.0.0.1:${server.address().port}` })
+      const tiles = Array.from({ length: 20 }, (_, n) => handle(new Request(`${ORIGIN}/api/attachments/f${n}/thumb?make=1`)))
+      await vi.waitFor(() => expect(waiting).toHaveLength(20))
+      expect((await handle(new Request(`${ORIGIN}/api/threads`))).status).toBe(200)
+      expect(waiting.some(res => res.writableEnded)).toBe(false)
+      for (const res of waiting) res.end('x')
+      for (const tile of await Promise.all(tiles)) expect(await tile.text()).toBe('x')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
   })
 
   it('passes on what the service says of a file: its name, and how it may be shown', async () => {
@@ -143,6 +162,8 @@ describe('appHandler', () => {
     expect(asked('{}')).toBe(60000)
     expect(asked('not JSON')).toBe(60000)
     expect(patience('/api/outgoing')).toBe(5 * 60000)
+    // A tile's picture waits for the downloads of those before it (#658).
+    expect(patience('/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
     expect(patience('/api/threads')).toBe(60000)
   })
 
