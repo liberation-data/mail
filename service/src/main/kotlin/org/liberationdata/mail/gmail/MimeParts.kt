@@ -88,17 +88,37 @@ object MimeParts {
         return part
     }
 
-    /** A part's data, its transfer encoding undone; the raw data where the encoding is unknown. */
-    fun bytes(part: Part): ByteArray = try {
-        part.inputStream.use { it.readAllBytes() }
-    } catch (e: MessagingException) {
-        val raw = when (part) {
-            is MimeBodyPart -> runCatching { part.rawInputStream }.getOrNull()
-            is MimeMessage -> runCatching { part.rawInputStream }.getOrNull()
-            else -> null
+    /**
+     * A part's data, its transfer encoding undone; the raw data where the encoding is unknown. Read [PIECE] bytes at a time,
+     * [between] run after each: what it throws ends the read.
+     */
+    fun bytes(part: Part, between: () -> Unit = {}): ByteArray {
+        val input = try {
+            part.inputStream
+        } catch (e: MessagingException) {
+            when (part) {
+                is MimeBodyPart -> runCatching { part.rawInputStream }.getOrNull()
+                is MimeMessage -> runCatching { part.rawInputStream }.getOrNull()
+                else -> null
+            } ?: throw e
         }
-        raw?.use { it.readAllBytes() } ?: throw e
+        return input.use { read(it, between) }
     }
+
+    /** All of [input], [PIECE] bytes at a time, [between] run after each. */
+    internal fun read(input: java.io.InputStream, between: () -> Unit): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val piece = ByteArray(PIECE)
+        while (true) {
+            val n = input.readNBytes(piece, 0, PIECE)
+            if (n > 0) out.write(piece, 0, n)
+            if (n < PIECE) return out.toByteArray()
+            between()
+        }
+    }
+
+    /** As much as Angus fetches of a part at once (mail.imap.fetchsize's default). */
+    const val PIECE = 16 * 1024
 
     private fun baseType(part: Part): String =
         runCatching { ContentType(part.contentType).baseType }.getOrNull()?.lowercase(Locale.ROOT) ?: "text/plain"
