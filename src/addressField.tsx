@@ -1,294 +1,209 @@
 import { useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react'
-import type { KeyboardEvent, Ref } from 'react'
-import { createPortal } from 'react-dom'
-import { TextField } from '@liberation-data/desk/react'
-import { addressesIn, addressText, isTyped, marked, suggestPeople, taking, typingAt } from './people'
+import type { Ref } from 'react'
+import { menuAction, menuSeparator, TokenField } from '@liberation-data/desk/react'
+import type { MenuItem } from '@liberation-data/desk/react'
+import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
+import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open } from './addresses'
 import { knownPeople } from './data'
 import { Avatar } from './ui'
 
 /*
- * A field of addresses (To, Cc) that suggests people from the mail as one is typed (#152): a combobox, as ARIA has it,
- * over Desk's TextField, with Desk's pop-up list. The field keeps the keyboard and stays plain text. As in Apple Mail, the
- * first one shown is chosen, and Return or Tab takes whoever is chosen; ↓ and ↑ choose another, or none. An address
- * typed whole is kept as typed: no one is chosen for it but that address itself, with its name. Return in the field
- * never sends the message (#230): with the list showing it takes the one chosen, or only closes the list.
+ * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
+ * entered is one token, as in Apple Mail, with the person's name on it and the address on hover and focus. People from
+ * the mail are suggested as one is typed (#152).
+ *
+ * NEVER A WRONG ADDRESS LOCKED IN (desk#461, the safe rule): the list opens with no one highlighted; a suggestion is
+ * taken only once ↓ or ↑ has highlighted it, or by a click. Return, Tab, a comma or leaving the field with no one
+ * highlighted makes a token of exactly what was typed, never a suggestion. Return never sends the message (#230).
+ *
+ * The field is still text to everything else: its value is the text the service reads ("Ada <ada@example.org>,
+ * bo@example.net"), its tokens' entries and then the text typed that isn't a token yet, so a draft keeps a half-typed
+ * address and Send reads it, and Send is there while the first address is typed. A command marked `endsEditing`
+ * (Send) makes that text a token first, as typed.
  */
 
-/** How far the list keeps from its field and from the window's edges. */
-const GAP = 4
-const MARGIN = 8
-/** How long the typing rests before the count is read out. */
-const PAUSE = 600
-/** Less room than this below, and more above: the list goes above. */
-const ENOUGH = 120
-
-interface Found {
-  readonly people: readonly Suggested[]
-  readonly typed: string
+/** What Compose does with a field: puts the keyboard in it, or on an entry of it. */
+export interface AddressFieldHandle {
+  /** The keyboard to the text, after the tokens. */
+  readonly focus: () => void
+  /** The keyboard to [entry]'s token, else to the text: where an entry that isn't an address is. */
+  readonly focusEntry: (entry: string) => void
+  /** Whether the keyboard is in the field. */
+  readonly hasFocus: () => boolean
+  /** Puts [entries] in, as tokens, before any text typed. */
+  readonly add: (entries: readonly string[]) => void
 }
 
-export function AddressField({ label, value, onChange, placeholder, error, ref, suggest = suggestPeople }: {
+/** Another field a token's menu can move it to: Move to Cc. */
+export interface MoveTo {
+  readonly label: string
+  readonly add: (entries: readonly string[]) => void
+}
+
+/** What a token says is wrong with an entry that isn't an address: still a token, in the bad colour (desk#461, rule 5). */
+export const NOT_AN_ADDRESS = 'Not an email address. Choose someone from the list or type a whole address.'
+
+export function AddressField({ label, value, onChange, placeholder, error, ref, suggest = suggestPeople, moveTo = [] }: {
   readonly label: string
   readonly value: string
   readonly onChange: (value: string) => void
   readonly placeholder?: string
-  /** What is wrong with what is in it, or what stops it going, said beside it (#235). */
+  /** What is wrong with what is in it, or what stops it going, said below it (#235). */
   readonly error?: string | undefined
-  /** The field itself, for Compose to take the keyboard to. */
-  readonly ref?: Ref<HTMLInputElement>
+  readonly ref?: Ref<AddressFieldHandle>
   readonly suggest?: (typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>
+  /** The other fields a token's menu moves it to. */
+  readonly moveTo?: readonly MoveTo[]
 }) {
-  const id = useId()
-  const input = useRef<HTMLInputElement>(null)
-  useImperativeHandle(ref, () => input.current!, [])
-  const list = useRef<HTMLUListElement>(null)
-  const [found, setFound] = useState<Found | null>(null)
-  /**
-   * The address of the one chosen: it stays chosen if it is in the next answer too. Null: none, chosen with ↓ or ↑.
-   * Undefined: the person hasn't chosen, and the first shown is (`first`).
-   */
-  const [chosen, setChosen] = useState<string | null | undefined>(undefined)
-  const asking = useRef<AbortController>(undefined)
-  /** Where the caret was when it was last typed in: moved since, the list is of something else. */
-  const typedAt = useRef(0)
-  const people = found?.people ?? []
-  const active = chosen === undefined ? first(people, found?.typed ?? '') : people.findIndex(p => p.email === chosen)
-
-  const close = () => {
-    asking.current?.abort()
-    setFound(null)
-    setChosen(undefined)
+  const wrap = useRef<HTMLDivElement>(null)
+  /** The text typed and not yet a token, as the field last said it. */
+  const typed = useRef('')
+  /** What this field last gave as its value, and the entries it gave it from: the value come back is those entries again. */
+  const [, redraw] = useState(0)
+  const last = useRef<{ readonly value: string; readonly entries: readonly string[] } | null>(null)
+  /** Whether the value made elsewhere ended open, which its last token closes (entriesOf). */
+  const closing = useRef(false)
+  // Not a memo of the value alone: a token made of the text typed can leave the value as it was ("ada@example.org"
+  // typed, then the same as a token), and the entries are new all the same.
+  if (last.current?.value !== value) {
+    // Made elsewhere (a reply's people, a draft, a Bcc read later): its entries, but for the text still being typed.
+    const t = typed.current.trim()
+    const made = t && value.trimEnd().endsWith(t) ? value.trimEnd().slice(0, -t.length) : value
+    last.current = { value, entries: entriesOf(made) }
+    closing.current = open(made)
   }
-  useEffect(() => () => asking.current?.abort(), [])
-  /** Shows [people] for what was [typed]; someone chosen and not among them is chosen no more, and the first is again. */
-  const show = (people: readonly Suggested[], typed: string) => {
-    setFound(people.length ? { people, typed } : null)
-    setChosen(was => (people.some(p => p.email === was) ? was : undefined))
+  const entries = last.current.entries
+  const latest = useRef(entries)
+  latest.current = entries
+  const give = (next: readonly string[], text: string) => {
+    latest.current = next
+    typed.current = text
+    const v = fieldOf(next, text)
+    last.current = { value: v, entries: next }
+    // Said each time, as the text going and its token coming are two changes in one, and may give the value it had:
+    // then Compose doesn't draw again, and the field draws its new entries itself.
+    onChange(v)
+    redraw(n => n + 1)
   }
-
-  const ask = async (text: string, caret: number) => {
-    asking.current?.abort()
-    typedAt.current = caret
-    const at = typingAt(text, caret)
-    if (!at) return close()
-    const asked = (asking.current = new AbortController())
-    // Until the answer, only those of the list who are still who is typed: Return takes no one else.
-    show(people.filter(p => isTyped(p, at.typed)), at.typed)
-    const answer = (await suggest(at.typed, addressesIn(text, at), asked.signal)).filter(p => addressText(p).toLowerCase() !== at.typed.toLowerCase())
-    if (!asked.signal.aborted) show(answer, at.typed)
-  }
-
-  /** Where the caret goes once the text taken is in the field. */
-  const caret = useRef<number | null>(null)
+  // The text Compose keeps is closed as its token is, so what Send reads is what the tokens show, before any edit too.
   useLayoutEffect(() => {
-    if (caret.current !== null) input.current?.setSelectionRange(caret.current, caret.current)
-    caret.current = null
+    if (!closing.current) return
+    closing.current = false
+    give(latest.current, typed.current)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
-  /** Whether the text is going in, and not being typed. */
-  const inserting = useRef(false)
-  const take = (who: Suggested) => {
-    const field = input.current
-    const at = field && typingAt(field.value, field.selectionStart ?? field.value.length)
-    close()
-    if (!field || !at) return
-    const put = taking(field.value, at, who)
-    field.focus()
-    field.setSelectionRange(put.from, put.to)
-    caret.current = put.caret
-    // As if typed, so the browser's Undo takes it back.
-    inserting.current = true
-    const typed = typeof document.execCommand === 'function' && document.execCommand('insertText', false, put.text)
-    inserting.current = false
-    if (!typed) onChange(field.value.slice(0, put.from) + put.text + field.value.slice(put.to))
+
+  /**
+   * Who the suggestions were, by their entry: their label, by the rules for names from your contacts, kept for the
+   * tokens taken from them; their second line and circle while they are suggested.
+   */
+  const named = useRef(new Map<string, Suggested>())
+  const format = (entry: string): string => {
+    const known = named.current.get(entry)
+    if (known) return known.name ?? known.email
+    const { name, email } = entryParts(entry)
+    if (!email) return entry.trim()
+    return (name && shownAs(name, email)) || email
   }
 
-  const open = people.length > 0
-  const onKeyDown = (e: KeyboardEvent) => {
-    // A key that ends or steps through an input method's own list is that list's.
-    if (e.nativeEvent.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
-    // Return held down took someone: it doesn't go on to take another, nor to anything else.
-    if (e.key === 'Enter' && e.repeat) return e.preventDefault()
-    const step = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
-    if (!open) {
-      const field = input.current
-      if (step !== 1 || !field || !typingAt(field.value, field.selectionStart ?? 0)) return
-      // Else it takes the caret to the field's end.
-      e.preventDefault()
-      void ask(field.value, field.selectionStart ?? 0)
-      return
-    }
-    if (step) {
-      e.preventDefault()
-      // The list stays as it is from here: an answer still to come would change it under the one chosen.
-      asking.current?.abort()
-      // Round through none chosen, which is back to what was typed.
-      const next = (active + 1 + step + people.length + 1) % (people.length + 1)
-      setChosen(people[next - 1]?.email ?? null)
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      // Return with no one chosen only closes the list: the field keeps what was typed, and the Return goes no further.
-      if (e.key === 'Enter') e.preventDefault()
-      if (active < 0) return close()
-      e.preventDefault()
-      take(people[active]!)
-    }
+  const asking = useRef<AbortController>(undefined)
+  useEffect(() => () => asking.current?.abort(), [])
+  const suggestFor = async (text: string): Promise<readonly string[]> => {
+    asking.current?.abort()
+    const asked = (asking.current = new AbortController())
+    const not = latest.current.map(e => entryParts(e).email).filter((e): e is string => e !== null)
+    const t = text.trim()
+    const people = (await suggest(t, not, asked.signal)).filter(p => addressText(p).toLowerCase() !== t.toLowerCase())
+    for (const p of people) named.current.set(addressText(p), p)
+    return people.map(addressText)
+  }
+
+  const tokenMenu = (entry: string, token: { readonly remove: () => void }): readonly MenuItem[] => {
+    const email = entryParts(entry).email
+    return [
+      menuAction('Copy Address', () => void navigator.clipboard?.writeText(email ?? entry.trim()).catch(() => {})),
+      menuAction('Remove', token.remove),
+      ...(moveTo.length ? [menuSeparator(), ...moveTo.map(to => menuAction(`Move to ${to.label}`, () => {
+        token.remove()
+        to.add([entry])
+      }))] : []),
+    ]
   }
 
   /*
-   * Escape, and Close window in the desktop app (app.tsx, which gives it to the document), close the list and not the
-   * window under it: as Desk's own layers do, heard before anything else. So does a press anywhere else.
+   * What is wrong is shown once (HIG §6, Token fields): a bad token's reason is under the field already, so the words
+   * Compose says as Send is pressed are the text's description alone, unless a bad entry is still text, not a token.
    */
-  useEffect(() => {
-    if (!open) return
-    const onEscape = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return
-      e.preventDefault()
-      e.stopPropagation()
-      close()
-    }
-    const onPress = (e: PointerEvent) => {
-      if (!list.current?.contains(e.target as Node) && e.target !== input.current) close()
-    }
-    document.addEventListener('keydown', onEscape, true)
-    document.addEventListener('pointerdown', onPress, true)
-    return () => {
-      document.removeEventListener('keydown', onEscape, true)
-      document.removeEventListener('pointerdown', onPress, true)
-    }
-  }, [open])
-
-  // Drawn in the body, over the window, as Desk's popovers are: Compose's fields scroll in a short window, and would cut
-  // it. Held in the window all the same, where there is room for it, and follows the field.
+  const said = entries.some(notAddress) && !(typed.current.trim() && notAddress(typed.current))
+  const input = () => wrap.current?.querySelector<HTMLInputElement>('.desk-token-input') ?? null
+  // What is said below it is the text's description, and marks it wrong, as a text field's error is (#235).
+  const errorId = useId()
   useLayoutEffect(() => {
-    if (!open) return
-    const place = () => {
-      const box = input.current?.getBoundingClientRect()
-      const panel = list.current
-      if (!box || !panel) return
-      const frame = input.current!.closest('[data-desk-window]')?.getBoundingClientRect()
-      const top = Math.max(frame?.top ?? 0, 0) + MARGIN
-      const bottom = Math.min(frame?.bottom ?? innerHeight, innerHeight) - MARGIN
-      const below = bottom - box.bottom - GAP
-      const above = box.top - GAP - top
-      const up = below < ENOUGH && above > below
-      Object.assign(panel.style, {
-        left: `${box.left}px`,
-        width: `${box.width}px`,
-        maxHeight: `${Math.max(up ? above : below, 0)}px`,
-        top: up ? 'auto' : `${box.bottom + GAP}px`,
-        bottom: up ? `${innerHeight - box.top + GAP}px` : 'auto',
-      })
+    const field = input()
+    if (!field) return
+    if (error) {
+      field.setAttribute('aria-invalid', 'true')
+      field.setAttribute('aria-describedby', errorId)
+    } else {
+      field.removeAttribute('aria-invalid')
+      field.removeAttribute('aria-describedby')
     }
-    place()
-    const onScroll = (e: Event) => {
-      if (e.target !== list.current) place()
-    }
-    addEventListener('resize', place)
-    document.addEventListener('scroll', onScroll, true)
-    return () => {
-      removeEventListener('resize', place)
-      document.removeEventListener('scroll', onScroll, true)
-    }
-  }, [open, found])
-  useEffect(() => {
-    if (active >= 0) list.current?.children[active]?.scrollIntoView?.({ block: 'nearest' })
-  }, [active])
-
-  /** How many, and who Return takes, read out once the typing rests rather than at every letter. */
-  const [said, setSaid] = useState('')
-  const count = people.length
-  const taken = useRef<Suggested | undefined>(undefined)
-  taken.current = people[active]
-  useEffect(() => {
-    if (!count) return setSaid('')
-    const rests = setTimeout(() => {
-      const who = taken.current
-      setSaid(`${count} ${count === 1 ? 'person' : 'people'} suggested. ${who ? `Return takes ${who.name ?? who.email}${count > 1 ? '; Down Arrow chooses another' : ''}.` : 'Press Down Arrow to choose.'}`)
-    }, PAUSE)
-    return () => clearTimeout(rests)
-  }, [count, found])
+  }, [error, errorId])
+  useImperativeHandle(ref, () => ({
+    focus: () => input()?.focus(),
+    focusEntry: (entry: string) => {
+      // As its token holds it: readField names an entry as written, which a token closes if it was left open.
+      const at = latest.current.indexOf(entriesOf(entry)[0] ?? entry)
+      const token = at < 0 ? null : wrap.current?.querySelectorAll<HTMLElement>('.desk-token[data-token-id]')[at]
+      if (token) return token.focus()
+      const field = input()
+      field?.focus()
+      field?.setSelectionRange(field.value.length, field.value.length)
+    },
+    hasFocus: () => Boolean(wrap.current?.contains(document.activeElement)),
+    add: (more: readonly string[]) => give([...latest.current, ...more], typed.current),
+  }), [])
 
   return (
-    <>
-      <TextField
-        ref={input}
+    <div
+      ref={wrap}
+      className="address-field"
+      // A comma or semicolon inside a quoted name, an <address> or a (comment) being typed ("Reed, Priya") is part of it, not the
+      // end of a token: typed as text, which makes no token until the quote or bracket is closed.
+      onKeyDownCapture={e => {
+        const field = e.target as HTMLInputElement
+        if ((e.key === ',' || e.key === ';') && (field.classList.contains('desk-token-input') || field.classList.contains('desk-token-edit')) && open(field.value.slice(0, field.selectionStart ?? field.value.length))) e.stopPropagation()
+      }}
+    >
+      <TokenField<string>
         label={label}
-        value={value}
+        value={entries as string[]}
+        onChange={next => give(next, typed.current)}
+        onTextChange={text => give(latest.current, text)}
+        parse={enteredOf}
+        format={format}
+        fullText={entry => entry.trim()}
+        validate={entry => (notAddress(entry) ? NOT_AN_ADDRESS : null)}
+        suggest={suggestFor}
+        suggestionDetail={entry => { const p = named.current.get(entry); return p ? detailOf(p) : undefined }}
+        suggestionIcon={entry => { const p = named.current.get(entry); return p && <Avatar id={personAt(p.email)} size={24} name={p.name ?? p.email} photo={p.photo} /> }}
+        markMatch
+        tokenMenu={tokenMenu}
         placeholder={placeholder}
-        error={error}
-        role="combobox"
-        aria-autocomplete="list"
-        aria-expanded={open}
-        aria-controls={open ? `${id}-people` : undefined}
-        aria-activedescendant={active >= 0 ? `${id}-${active}` : undefined}
-        autoComplete="off"
-        onChange={e => {
-          onChange(e.target.value)
-          if (!inserting.current) void ask(e.target.value, e.target.selectionStart ?? e.target.value.length)
-        }}
-        onKeyDown={onKeyDown}
-        onSelect={e => {
-          if (e.currentTarget.selectionStart !== typedAt.current) close()
-        }}
-        onBlur={close}
       />
-      {open && createPortal(
-        <ul
-          ref={list}
-          id={`${id}-people`}
-          role="listbox"
-          aria-label="People"
-          className="desk-popup-list people-list"
-          // The field keeps the keyboard.
-          onMouseDown={e => e.preventDefault()}
-        >
-          {people.map((p, i) => (
-            <li
-              key={p.email}
-              id={`${id}-${i}`}
-              role="option"
-              aria-selected={i === active}
-              aria-label={[p.name, p.foundBy, p.email].filter(Boolean).join(', ')}
-              className="desk-popup-option"
-              data-active={i === active || undefined}
-              onClick={() => take(p)}
-            >
-              {/* Their photo in your contacts (#481), else their initials: the address book's own, not a message's claim. */}
-              <Avatar id={personAt(p.email)} size={28} name={p.name ?? p.email} photo={p.photo} />
-              <span className="people-text">
-                {p.name && (
-                  // Runs, and is cut, the way the name itself does: nothing around it that would hide which that is.
-                  <bdi className="people-name">
-                    <Marked text={p.name} typed={found!.typed} />
-                    {p.foundBy && <span className="desk-help people-found"> (<bdi><Marked text={p.foundBy} typed={found!.typed} /></bdi>)</span>}
-                  </bdi>
-                )}
-                <bdi dir="ltr" className={p.name ? 'desk-help people-address' : 'people-address'}><Marked text={p.email} typed={found!.typed} address /></bdi>
-              </span>
-            </li>
-          ))}
-        </ul>,
-        document.body,
-      )}
-      <span className="visually-hidden" role="status">{said}</span>
-    </>
+      {error && <span id={errorId} className={said ? 'visually-hidden' : 'desk-error'}>{error}</span>}
+    </div>
   )
 }
 
+/**
+ * A suggestion's second line (#671): their address under their name, after what they were found by where that isn't
+ * shown, as Compose's own list had it ("Mum", then "(Anna Berg) mum@example.org"); none under an address alone, which
+ * would say it twice. Each part isolated, as its <bdi> did, so a name written right to left doesn't turn the address.
+ */
+export const detailOf = ({ name, email, foundBy }: Suggested): string =>
+  !name ? '' : `${foundBy ? `(\u2068${foundBy}\u2069) ` : ''}\u2066${email}\u2069`
+
 /** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
 const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email
-
-/** An address as typed whole: "ada@example.org", with a dot in its domain. */
-const WHOLE = /^[^\s@<>",;]+@[^\s@<>",;.]+(\.[^\s@<>",;.]+)+$/
-
-/**
- * Who is chosen until the person chooses: the first, as Apple Mail's list has it. For an address typed whole, only
- * that address (shown for the name that goes with it); else none, so Return keeps what was typed.
- */
-export function first(people: readonly Suggested[], typed: string): number {
-  if (!WHOLE.test(typed)) return people.length ? 0 : -1
-  return people.findIndex(p => p.email.toLowerCase() === typed.toLowerCase())
-}
-
-const Marked = ({ text, typed, address }: { readonly text: string; readonly typed: string; readonly address?: boolean }) =>
-  marked(text, typed, address).map((p, i) => (p.mark ? <mark key={i}>{p.text}</mark> : p.text))

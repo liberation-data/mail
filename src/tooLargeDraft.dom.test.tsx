@@ -5,6 +5,7 @@ import { App, desk } from './app'
 import { drafts, MOST_DRAFT_BYTES } from './drafts'
 import { CLOSE_TOO_LARGE, TOO_LARGE, TOO_LARGE_TO_SEND } from './others'
 import { outbox } from './outbox'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /*
  * A draft too large to keep (#445), over the made-up mail, whose drafts keep to the service's limit: Compose says so
@@ -101,7 +102,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('closed anyway, the version saved before stays in Drafts, closed', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     await write(form(), 'The first part.')
     await waitFor(() => expect(drafts.items[0]?.html).toContain('The first part.'), { timeout: 5000 })
     await write(form(), TOO_MUCH)
@@ -130,7 +131,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('Send says it is too large to send and leaves the window, as nothing would take it (#454)', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
     await write(form(), TOO_MUCH)
     fireEvent.submit(form())
@@ -141,7 +142,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('Send refuses one that can still be saved, as its text goes twice; shortened, it goes', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
     await write(form(), 'a'.repeat(MOST_DRAFT_BYTES / 2 + 1))
     fireEvent.submit(form())

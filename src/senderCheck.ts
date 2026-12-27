@@ -153,6 +153,46 @@ export function brandsOf(domains: Iterable<string>): Brands {
 export const domainsOf = (addresses: Iterable<string>): string[] => [...addresses].map(a => a.slice(a.lastIndexOf('@') + 1)).filter(Boolean)
 
 /**
+ * [s] without the characters at its end that [drop] says go, each a UTF-16 unit: as /[x]+$/ drops them, but in one pass.
+ * That pattern is tried at each place of a long run of them and fails there when something else comes after, so a name
+ * drawn on a token at each render (people.ts, shownAs) would take time that grows as its square (#671).
+ */
+export function withoutEnd(s: string, drop: (c: string) => boolean): string {
+  let to = s.length
+  while (to > 0 && drop(s[to - 1]!)) to--
+  return s.slice(0, to)
+}
+
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u
+/** The character (code point) of [s] that starts at [i]; [pointBefore]: the one that ends just before [end]. */
+const pointAt = (s: string, i: number): string => String.fromCodePoint(s.codePointAt(i)!)
+const pointBefore = (s: string, end: number): string => {
+  const low = s.charCodeAt(end - 1)
+  const high = end >= 2 ? s.charCodeAt(end - 2) : 0
+  return low >= 0xdc00 && low <= 0xdfff && high >= 0xd800 && high <= 0xdbff ? s.slice(end - 2, end) : s[end - 1]!
+}
+
+/**
+ * [word] without what isn't a letter or digit at either end, as /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu drops it, but in
+ * one pass: that pattern's second half takes a long run of signs inside a word time that grows as its square (#671).
+ */
+export function wordOf(word: string): string {
+  let from = 0
+  while (from < word.length) {
+    const c = pointAt(word, from)
+    if (LETTER_OR_DIGIT.test(c)) break
+    from += c.length
+  }
+  let to = word.length
+  while (to > from) {
+    const c = pointBefore(word, to)
+    if (LETTER_OR_DIGIT.test(c)) break
+    to -= c.length
+  }
+  return word.slice(from, to)
+}
+
+/**
  * What a display name claims that its address doesn't bear out, or null. Rule (a), an address in the name, stands
  * alone; the others are rule (b), shown only for a first-time sender (`showsAddress`).
  */
@@ -170,7 +210,7 @@ export function nameClaim(name: string | null | undefined, address: string, bran
   // Each run between separators with an @ inside it (found run by run, so a long name takes linear time).
   for (const m of said.matchAll(/[^\s<>()[\]"',;:]+/gu)) {
     if (!/^.+@.+$/su.test(m[0])) continue
-    const named = m[0].replace(/[.]+$/, '')
+    const named = withoutEnd(m[0], c => c === '.')
     const other = parseAddress(named)
     // "Sam@Home" names no address.
     if (!other) continue
@@ -184,7 +224,7 @@ export function nameClaim(name: string | null | undefined, address: string, bran
   // front of the sender's own ("paypal.com.secure-login.example" from secure-login.example).
   for (const word of said.split(/\s+/)) {
     if (word.includes('@')) continue
-    const bare = word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '').replace(/^[a-z]+:\/\//i, '').replace(/[/?#].*$/, '')
+    const bare = wordOf(word).replace(/^[a-z]+:\/\//i, '').replace(/[/?#].*$/, '')
     if (!/^[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)+$/u.test(bare)) continue
     const labels = bare.split('.')
     if (!endsDomain(labels.at(-1)!, labels.at(-2))) continue

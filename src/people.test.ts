@@ -1,65 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ME, THREADS } from './data'
 import type { Thread } from './data'
-import { addressesIn, addressText, automated, fieldShown, marked, peopleIn, suggested, suggestPeople, taking, typingAt } from './people'
+import { addressText, automated, fieldShown, peopleIn, suggested, suggestPeople } from './people'
+import { entriesOf } from './addresses'
 
-const at = (text: string) => {
-  const caret = text.indexOf('|')
-  return typingAt(text.replace('|', ''), caret)
-}
-
-describe('what is being typed', () => {
-  it('is the address at the caret, between commas and semicolons', () => {
-    expect(at('ad|')).toEqual({ from: 0, to: 2, typed: 'ad' })
-    expect(at('bo@example.net, ad|')).toEqual({ from: 16, to: 18, typed: 'ad' })
-    expect(at('bo@example.net;ad|, cy@example.net')).toEqual({ from: 15, to: 17, typed: 'ad' })
-    expect(at('"Berg, Bo" <bo@example.net>, ada l|')?.typed).toBe('ada l')
-    // A comma in a comment parts nothing for the service: someone put in there would take bo's place.
-    expect(at('bo@example.net (work, ad|')?.from).toBe(0)
-    expect(at('bo@example.net (Bo), ad|')?.typed).toBe('ad')
-  })
-  it('may be in quotes, or in angle brackets after a name', () => {
-    expect(at('"lind|')).toEqual({ from: 0, to: 5, typed: 'lind' })
-    expect(at('"lind, a|')?.typed).toBe('lind, a')
-    expect(at('Ada <ad|')).toEqual({ from: 0, to: 7, typed: 'ad' })
-    expect(at('Ada <ad|>')).toBeNull()
-  })
-  it('is nothing in the middle of an address, after a whole one, or with no letter or digit', () => {
-    for (const text of ['ad|a', '|ada', 'Ada <ada@example.org>|', '|', 'ada@example.org, |', '@|', '"|']) expect(at(text)).toBeNull()
-  })
-})
-
-describe('taking someone', () => {
-  const put = (text: string, name: string | null, email: string) => {
-    const caret = text.indexOf('|')
-    const bare = text.replace('|', '')
-    const t = taking(bare, typingAt(bare, caret)!, { name, email })
-    const now = bare.slice(0, t.from) + t.text + bare.slice(t.to)
-    return `${now.slice(0, t.caret)}|${now.slice(t.caret)}`
-  }
-  it('puts them in place of what was typed, and goes on to the next', () => {
-    expect(put('ad|', 'Ada Lindqvist', 'ada@example.org')).toBe('Ada Lindqvist <ada@example.org>, |')
-    expect(put('bo@example.net, ad|', null, 'ada@example.org')).toBe('bo@example.net, ada@example.org, |')
-    expect(put('bo@example.net,ad|', null, 'ada@example.org')).toBe('bo@example.net, ada@example.org, |')
-    expect(put('ad|, bo@example.net', 'Ada', 'ada@example.org')).toBe('Ada <ada@example.org>, |bo@example.net')
-    expect(put('Someone <ad|', 'Ada', 'ada@example.org')).toBe('Ada <ada@example.org>, |')
-  })
+describe('someone taken', () => {
   it('quotes a name that needs it, as the service reads it', () => {
     expect(addressText({ name: "Dr. Ada O'Brien-Lee", email: 'a@example.org' })).toBe("Dr. Ada O'Brien-Lee <a@example.org>")
     expect(addressText({ name: 'Lindqvist, Ada', email: 'a@example.org' })).toBe('"Lindqvist, Ada" <a@example.org>')
     expect(addressText({ name: 'Ada "Ace" <L>', email: 'a@example.org' })).toBe('"Ada \\"Ace\\" <L>" <a@example.org>')
     expect(addressText({ name: 'Zoë', email: 'z@example.org' })).toBe('"Zoë" <z@example.org>')
     expect(addressText({ name: 'Ada, "x" <L>; (=:', email: 'd@example.org' })).toBe('"Ada, \\"x\\" <L>; (=:" <d@example.org>')
-    // Read back as one address, its commas its own.
-    expect(addressesIn('"Lindqvist, Ada; \\"A\\"" <A@example.org>, bo@example.net')).toEqual(['a@example.org', 'bo@example.net'])
+    // Read back as one entry, its commas its own (#671).
+    expect(entriesOf('"Lindqvist, Ada; \\"A\\"" <A@example.org>, bo@example.net')).toEqual(['"Lindqvist, Ada; \\"A\\"" <A@example.org>', 'bo@example.net'])
   })
   it('a field is shown without the comma after its last address', () => {
     expect(fieldShown('Ada <a@example.org>, ')).toBe('Ada <a@example.org>')
     expect(fieldShown('a@example.org, b@example.org')).toBe('a@example.org, b@example.org')
-  })
-  it('knows who is in the field already, but for the one being typed', () => {
-    const text = 'Ada <ADA@example.org>, bo@example.net, cy@example.net'
-    expect(addressesIn(text, typingAt(text, text.length)!)).toEqual(['ada@example.org', 'bo@example.net'])
   })
 })
 
@@ -108,20 +65,6 @@ describe('someone’s name', () => {
     expect(['harbour ch', 'mum', 'choir anna@'].map(t => isTyped(mum, t))).toEqual([true, true, true])
     expect(isTyped(mum, 'harbourx')).toBe(false)
     vi.doUnmock('./source')
-  })
-})
-
-describe('what was typed, marked', () => {
-  const marks = (text: string, typed: string, address = false) => marked(text, typed, address).map(p => (p.mark ? `[${p.text}]` : p.text)).join('')
-  it('at the start of a word, whatever its case and accents', () => {
-    expect(marks('Zoë Ångström', 'zoe ang')).toBe('[Zoë] [Ång]ström')
-    expect(marks('Zoe\u0308 B', 'zoe')).toBe('[Zoe\u0308] B')
-    expect(marks('Groß', 'gros')).toBe('[Groß]')
-    expect(marks('Hannah', 'an')).toBe('Hannah')
-    expect(marks('👋 Ada', 'ad')).toBe('👋 [Ad]a')
-    expect(marks('ada@mail.example.com', 'mail.e', true)).toBe('ada@[mail.e]xample.com')
-    expect(marks('cy@example.com', 'com', true)).toBe('cy@example.com')
-    expect(marks('cy@harbour.co.uk', 'co', true)).toBe('cy@harbour.co.uk')
   })
 })
 

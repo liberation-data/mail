@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /* Forwarding on real mail's path, against a made-up service: what files a message has is known only once it is asked. */
 
@@ -122,7 +123,7 @@ describe('a forward with the service', () => {
     const { form, outbox } = await forward()
     expect(form.querySelector('.ProseMirror')!.textContent).toContain('Here it is.')
     expect(within(form).getByText('Mail couldn’t find out what files are on the message you’re forwarding.')).toBeTruthy()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(0)
     expect(screen.getByText(/^Not sent\. Mail couldn’t find out/)).toBeTruthy()
@@ -139,7 +140,7 @@ describe('a forward with the service', () => {
     let answer = () => {}
     held = new Promise(r => (answer = r))
     const { form, app } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     act(() => app.desk.close(app.desk.getState().stack.at(-1)!))
     await settle()
     expect(saved.at(-1)).toMatchObject({ open: false, attachments: ['forwarded:'] })
@@ -168,7 +169,7 @@ describe('a forward with the service', () => {
     let fail = () => {}
     text = new Promise((_, no) => (fail = () => no(new TypeError('network'))))
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'plan.pdf')] } })
     fireEvent.submit(form)
     fail()
@@ -187,7 +188,7 @@ describe('a forward with the service', () => {
     text = new Promise(r => (come = r))
     known = true
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(0)
     const { logRef } = await import('./outboxLog')
@@ -208,7 +209,7 @@ describe('a forward with the service', () => {
     text = new Promise(r => (come = r))
     known = true
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: '' } })
     fireEvent.submit(form)
     const ref = lines[0]?.slice(7, 15) ?? ''
@@ -234,10 +235,10 @@ describe('a forward with the service', () => {
     text = new Promise(r => (come = r))
     known = true
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     const ref = lines[0]?.slice(7, 15) ?? ''
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: to } })
+    replaceAddresses(addressInput(form, 'To'), to)
     come()
     await settle()
     expect(outbox.items).toHaveLength(0)
@@ -250,7 +251,7 @@ describe('a forward with the service', () => {
     text = new Promise(() => {})
     known = true
     const { form, app } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     const ref = lines[0]?.slice(7, 15) ?? ''
     act(() => app.desk.close(app.desk.getState().stack.at(-1)!))
@@ -263,7 +264,7 @@ describe('a forward with the service', () => {
     vi.stubGlobal('mailNative', { outboxLog: (line: string) => lines.push(line) })
     text = new Promise(() => {})
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     const ref = lines[0]?.slice(7, 15) ?? ''
     fireEvent.click(within(form).getByRole('button', { name: 'Don’t send yet' }))
@@ -280,7 +281,7 @@ describe('a forward with the service', () => {
     let arrive = () => {}
     upload = new Promise(r => (arrive = r))
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'plan.pdf')] } })
     fireEvent.submit(form)
     const ref = lines[0]?.slice(7, 15) ?? ''
@@ -302,7 +303,7 @@ describe('a forward with the service', () => {
     text = Promise.reject(new TypeError('network'))
     text.catch(() => {})
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.click(within(form).getByRole('button', { name: 'Send without it' }))
     await settle()
     expect(outbox.items[0]!.message).not.toHaveProperty('attachments')
@@ -325,7 +326,7 @@ describe('a forward with the service', () => {
   it('or left out, it goes without', async () => {
     away = true
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     const leave = within(form).getByRole('button', { name: 'Leave them out' })
     leave.focus()
     fireEvent.click(leave)
@@ -338,7 +339,7 @@ describe('a forward with the service', () => {
   it('one with no files starts with none, and Send doesn’t wait', async () => {
     const { form, outbox } = await forward()
     expect(within(form).queryByRole('list', { name: 'Attachments' })).toBeNull()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(1)
   })
@@ -353,7 +354,7 @@ describe('a forward with the service', () => {
     expect(within(form).getByRole('button', { name: 'Remove plan.png' })).toBeTruthy()
     expect(within(form).queryByText(/small picture/)).toBeNull()
     expect(form.querySelector('.ProseMirror')!.contains(document.activeElement)).toBe(true)
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     expect(outbox.items[0]!.message.attachments).toEqual([OUT.replace(/.$/, '1')])
   })
@@ -452,7 +453,7 @@ describe('a forward with the service', () => {
   it('taken back from the Outbox, one sent without it says so still, and attaches it', async () => {
     pictures = [{ id: 'pic:1', name: 'plan.png' }]
     const { form, outbox } = await forward()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     const { sendId } = outbox.items[0]!.message
     const { reopen } = await import('./outbox')
@@ -472,7 +473,7 @@ describe('a forward with the service', () => {
     fireEvent.click(within(form).getByRole('button', { name: 'Attach it' }))
     await settle()
     expect(within(form).queryByText(/small picture/)).toBeNull()
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'sam@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'sam@example.org')
     fireEvent.submit(form)
     expect(outbox.items).toHaveLength(0)
     refused = false

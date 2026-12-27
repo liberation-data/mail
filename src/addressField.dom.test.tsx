@@ -2,396 +2,357 @@
 import { act, cleanup, createEvent, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AddressField } from './addressField'
+import { AddressField, detailOf, NOT_AN_ADDRESS } from './addressField'
+import { tokenNamed, tokensOf } from './addressTesting'
+import { readField } from './addresses'
 import { App, desk } from './app'
 import { drafts } from './drafts'
-import { suggested } from './people'
 import type { Suggested } from './people'
-import { brandsOf } from './senderCheck'
 
-/** The list of people under To and Cc, driven as a person does: typed in, by key and by click. */
+/** To as tokens (#671), driven as a person does: typed in, by key and by click. The safe rule is desk#461's. */
 
 const ADA = { name: 'Ada Lindqvist', email: 'ada@example.org' }
 const ADAM = { name: 'Berg, Adam', email: 'adam@example.net' }
 const BARE = { name: null, email: 'adventures@example.com' }
+/** Found by a name of theirs that isn't the one shown, with a made-up photo: nothing is fetched. */
+const MUM = { name: 'Mum', email: 'anna.berg@example.org', foundBy: 'Anna Berg', photo: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=' }
 
-const suggest = vi.fn<(typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>>(async typed => (typed.toLowerCase().startsWith('ad') ? [ADA, ADAM, BARE] : []))
+const suggest = vi.fn<(typed: string, not: readonly string[], signal: AbortSignal) => Promise<readonly Suggested[]>>(async typed =>
+  typed.toLowerCase().startsWith('ad') ? [ADA, ADAM, BARE] : typed.toLowerCase().startsWith('an') ? [MUM] : [])
 const submit = vi.fn()
+const changes: string[] = []
 
 function Form({ start = '' }) {
   const [value, setValue] = useState(start)
   return (
     <form onSubmit={e => { e.preventDefault(); submit() }}>
-      <AddressField label="To" value={value} onChange={setValue} suggest={suggest} />
+      <AddressField label="To" value={value} onChange={v => { changes.push(v); setValue(v) }} suggest={suggest} moveTo={[{ label: 'Cc', add: () => {} }]} />
+      <output data-testid="value">{value}</output>
     </form>
   )
 }
-const field = () => screen.getByLabelText<HTMLInputElement>('To')
-const options = () => screen.queryAllByRole('option')
-const chosen = () => options().find(o => o.getAttribute('aria-selected') === 'true')?.querySelector('.people-text')?.textContent
-const type = async (value: string, caret = value.length) => {
+const field = () => screen.getByRole<HTMLInputElement>('combobox', { name: 'To' })
+const value = () => screen.getByTestId('value').textContent
+const options = () => [...document.querySelectorAll<HTMLElement>('.desk-token-suggestions [role=option]')]
+/** A suggestion as drawn: its label and second line, without the isolates around their parts. */
+const plain = (t: string | null | undefined) => (t ?? '').replace(/[\u2066-\u2069]/g, '')
+const rowOf = (o: HTMLElement) => ({
+  label: plain(o.querySelector('.desk-popup-label')?.textContent),
+  detail: plain(o.querySelector('.desk-popup-text .desk-help')?.textContent) || null,
+})
+const marks = (o: HTMLElement) => [...o.querySelectorAll('mark')].map(m => m.textContent)
+const highlighted = () => options().find(o => o.getAttribute('aria-selected') === 'true')
+const type = async (text: string) => {
   await act(async () => {
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    set.call(field(), value)
-    field().setSelectionRange(caret, caret)
+    set.call(field(), text)
+    field().setSelectionRange(text.length, text.length)
     fireEvent(field(), new Event('input', { bubbles: true }))
   })
 }
 /** Presses [key]; whether the field was left to act on it too. */
 const key = (key: string, more: object = {}) => {
   const e = createEvent.keyDown(field(), { key, ...more })
-  fireEvent(field(), e)
+  act(() => void fireEvent(field(), e))
   return !e.defaultPrevented
 }
 
-describe('people suggested as an address is typed', () => {
+describe('To, Cc and Bcc as tokens (#671)', () => {
   afterEach(() => {
     cleanup()
     suggest.mockClear()
     submit.mockClear()
+    changes.length = 0
   })
 
-  it('shows them under the field, name and address, the first chosen, and says how many and whom Return takes', async () => {
+  it('opens what it holds as tokens: the name on each, the address on hover, and the text as it was', () => {
+    render(<Form start={'Ada Lindqvist <ada@example.org>, "Berg, Adam" <adam@example.net>, bo@example.net'} />)
+    expect(tokensOf(field())).toEqual(['Ada Lindqvist <ada@example.org>', '"Berg, Adam" <adam@example.net>', 'bo@example.net'])
+    expect(tokenNamed(field(), 'Ada Lindqvist').title).toBe('Ada Lindqvist <ada@example.org>')
+    expect(tokenNamed(field(), 'Berg, Adam')).toBeTruthy()
+    expect(tokenNamed(field(), 'bo@example.net').title).toBe('')
+    // Nothing done, nothing changed: the draft's text is the same.
+    expect(changes).toEqual([])
+  })
+
+  it('a name that is another address is never a token’s label: the address it goes to is', () => {
+    render(<Form start={'"support@harbourbank.example" <x@elsewhere.example>, "Ada" <ada@example.org>'} />)
+    expect(tokenNamed(field(), 'x@elsewhere.example')).toBeTruthy()
+    expect(tokenNamed(field(), 'support@harbourbank.example')).toBeUndefined()
+    expect(tokenNamed(field(), 'Ada')).toBeTruthy()
+  })
+
+  it('suggests people with nothing highlighted, so Return makes a token of exactly what was typed', async () => {
     render(<Form />)
-    expect(field().getAttribute('aria-expanded')).toBe('false')
     await type('ad')
-    expect(options().map(o => o.getAttribute('aria-label'))).toEqual(['Ada Lindqvist, ada@example.org', 'Berg, Adam, adam@example.net', 'adventures@example.com'])
-    expect([...options()[0]!.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Ad', 'ad'])
-    expect(chosen()).toContain('ada@example.org')
-    expect(field().getAttribute('role')).toBe('combobox')
-    expect(field().getAttribute('aria-expanded')).toBe('true')
-    expect(field().getAttribute('aria-controls')).toBe(screen.getByRole('listbox').id)
-    expect(field().getAttribute('aria-activedescendant')).toBe(options()[0]!.id)
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('3 people suggested. Return takes Ada Lindqvist; Down Arrow chooses another.'))
-    await type('adz')
-    await type('zz')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    expect(highlighted()).toBeUndefined()
+    expect(field().getAttribute('aria-activedescendant')).toBeNull()
+    // The name, then the address alone under it: the name once (#671).
+    expect(rowOf(options()[0]!)).toEqual({ label: 'Ada Lindqvist', detail: 'ada@example.org' })
+    // The field's own addresses aren't suggested again.
+    expect(suggest).toHaveBeenLastCalledWith('ad', [], expect.any(AbortSignal))
+    expect(key('Enter')).toBe(false)
+    expect(tokensOf(field())).toEqual(['ad'])
+    expect(value()).toBe('ad')
     expect(options()).toHaveLength(0)
-    expect(screen.getByRole('status').textContent).toBe('')
+    expect(submit).not.toHaveBeenCalled()
   })
 
-  it('shows each one’s photo in your contacts (#481), else their initials', async () => {
-    const photo = `/api/pictures/${'f'.repeat(64)}`
-    suggest.mockResolvedValueOnce([{ ...ADA, photo }, ADAM])
+  it('a suggestion shows their circle, their address under their name and the letters typed, as Compose’s list did', async () => {
     render(<Form />)
     await type('ad')
-    expect(options()[0]!.querySelector('img.avatar-picture')!.getAttribute('src')).toBe(photo)
-    expect(options()[1]!.querySelector('img')).toBeNull()
-    expect(options()[1]!.querySelector('.avatar')!.textContent).not.toBe('')
-    // A picture, hidden from screen readers: the row says who it is in words.
-    expect(options()[0]!.querySelector('.avatar')!.getAttribute('aria-hidden')).toBe('true')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    const [ada, adam, bare] = options()
+    // Their circle: initials here, hidden from a screen reader, so a row's name is its words.
+    const circle = ada!.querySelector<HTMLElement>('.desk-token-suggestion-icon .avatar')!
+    expect(circle.textContent).toBe('AL')
+    expect(circle.style.width).toBe('24px')
+    expect(circle.closest('[aria-hidden=true]')).toBeTruthy()
+    // The name once, the address under it; an address alone has no second line saying it again.
+    expect(rowOf(ada!)).toEqual({ label: 'Ada Lindqvist', detail: 'ada@example.org' })
+    expect(rowOf(adam!)).toEqual({ label: 'Berg, Adam', detail: 'adam@example.net' })
+    expect(rowOf(bare!)).toEqual({ label: 'adventures@example.com', detail: null })
+    expect(plain(ada!.querySelector('.desk-popup-text')!.textContent).split('Ada Lindqvist')).toHaveLength(2)
+    // The letters typed, marked in the name and in the address.
+    expect(marks(ada!)).toEqual(['Ad', 'ad'])
+    expect(marks(bare!)).toEqual(['ad'])
+    // Desk says how many; Mail says nothing of its own over it.
+    await waitFor(() => expect(document.querySelector('.desk-token-status')!.textContent).toBe('3 suggestions'))
+    expect(document.querySelectorAll('.address-field [role=status], .address-field [aria-live]')).toHaveLength(1)
+    // And still the safe rule: nothing highlighted, Return takes the text.
+    expect(highlighted()).toBeUndefined()
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ad'])
   })
 
-  it('says what someone was found by, when their name isn’t it, and takes them by their name', async () => {
-    suggest.mockResolvedValueOnce([{ name: 'Mum', email: 'mum@example.org', unshown: 'Anna Berg', foundBy: 'Anna Berg' }])
+  it('someone found by another name says it under theirs, with their photo: "Mum", then "(Anna Berg) anna.berg@…"', async () => {
     render(<Form />)
     await type('anna')
-    expect(options()[0]!.querySelector('.people-text')!.textContent).toBe('Mum (Anna Berg)mum@example.org')
-    expect(options()[0]!.getAttribute('aria-label')).toBe('Mum, Anna Berg, mum@example.org')
-    // The name is the row's own text, so the row runs its way: a <bdi> takes no direction from one within it.
-    expect(options()[0]!.querySelector('bdi.people-name')!.firstChild!.textContent).toBe('Mum')
-    expect([...options()[0]!.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Anna'])
-    key('Enter')
-    expect(field().value).toBe('Mum <mum@example.org>, ')
-  })
-
-  it('↓ and ↑ go through them, and through none; Return takes the chosen one, and goes on to the next', async () => {
-    render(<Form start="bo@example.net, " />)
-    await type('bo@example.net, ad')
-    expect(suggest).toHaveBeenLastCalledWith('ad', ['bo@example.net'], expect.anything())
-    expect(chosen()).toContain('ada@example.org')
-    expect(key('ArrowDown')).toBe(false)
-    expect(chosen()).toContain('adam@example.net')
-    expect(field().getAttribute('aria-activedescendant')).toBe(options()[1]!.id)
-    key('ArrowUp')
-    key('ArrowUp')
-    expect(chosen()).toBeUndefined()
-    expect(field().hasAttribute('aria-activedescendant')).toBe(false)
-    key('ArrowUp')
-    expect(chosen()).toBe('adventures@example.com')
-    key('ArrowUp')
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('bo@example.net, "Berg, Adam" <adam@example.net>, ')
-    expect(field().selectionStart).toBe(field().value.length)
-    expect(options()).toHaveLength(0)
-    expect(submit).not.toHaveBeenCalled()
-  })
-
-  it('Tab takes the chosen one and stays; with none chosen, Tab moves on and Return only closes the list', async () => {
-    render(<Form />)
-    await type('ad')
-    expect(key('Tab')).toBe(false)
-    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
-    await type('ad')
-    key('ArrowUp')
-    expect(key('Tab')).toBe(true)
-    expect(field().value).toBe('ad')
-    expect(options()).toHaveLength(0)
-    await type('ada')
-    key('ArrowUp')
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('ada')
-    expect(options()).toHaveLength(0)
-    expect(submit).not.toHaveBeenCalled()
-  })
-
-  it('a click takes one, and the field keeps the keyboard', async () => {
-    render(<Form />)
-    field().focus()
-    await type('ad, cy@example.net', 2)
-    const press = createEvent.mouseDown(options()[0]!)
-    fireEvent(options()[0]!, press)
-    expect(press.defaultPrevented).toBe(true)
-    fireEvent.mouseUp(options()[0]!)
-    fireEvent.click(options()[0]!)
-    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, cy@example.net')
-    expect(field().selectionStart).toBe('Ada Lindqvist <ada@example.org>, '.length)
-    expect(document.activeElement).toBe(field())
-  })
-
-  it('someone goes in as typing does, in place of what was typed, so that Undo takes them back', async () => {
-    const insert = vi.fn((_: string, _ui: boolean, text: string) => {
-      const { value, selectionStart: from, selectionEnd: to } = field()
-      expect(value.slice(from!, to!)).toBe('ad')
-      void type(value.slice(0, from!) + text + value.slice(to!), from! + text.length)
-      return true
-    })
-    Object.assign(document, { execCommand: insert })
-    try {
-      render(<Form />)
-      await type('bo@example.net, ad, cy@example.net', 18)
-      const asked = suggest.mock.calls.length
-      await act(async () => void key('Enter'))
-      expect(insert).toHaveBeenCalledExactlyOnceWith('insertText', false, 'Ada Lindqvist <ada@example.org>')
-      expect(field().value).toBe('bo@example.net, Ada Lindqvist <ada@example.org>, cy@example.net')
-      expect(field().selectionStart).toBe('bo@example.net, Ada Lindqvist <ada@example.org>, '.length)
-      expect(suggest).toHaveBeenCalledTimes(asked)
-    } finally {
-      Reflect.deleteProperty(document, 'execCommand')
-    }
-  })
-
-  it('Escape closes the list and nothing else hears it; the next Escape is the window’s', async () => {
-    const heard = vi.fn()
-    render(<div onKeyDown={heard}><Form /></div>)
-    await type('ad')
-    expect(key('Escape')).toBe(false)
-    expect(options()).toHaveLength(0)
-    expect(field().value).toBe('ad')
-    expect(heard).not.toHaveBeenCalled()
-    expect(key('Escape')).toBe(true)
-    expect(heard).toHaveBeenCalledTimes(1)
-    // ↓ opens it again.
-    await act(async () => void key('ArrowDown'))
-    expect(options()).toHaveLength(3)
-  })
-
-  it('typing on keeps every letter and forgets a choice no longer there; one still there stays chosen', async () => {
-    render(<Form />)
-    await type('ad')
-    key('ArrowDown')
-    await type('ada')
-    expect(field().value).toBe('ada')
-    expect(chosen()).toContain('adam@example.net')
-    suggest.mockResolvedValueOnce([ADA, BARE])
-    await type('adam')
-    expect(field().value).toBe('adam')
-    // Adam isn't there: the first is chosen again.
-    expect(chosen()).toContain('ada@example.org')
-  })
-
-  it('a late answer to what was typed before is dropped', async () => {
-    render(<Form />)
-    let late: (p: readonly Suggested[]) => void = () => {}
-    suggest.mockReturnValueOnce(new Promise(r => (late = r)))
-    await type('b')
-    await type('ad')
-    expect(suggest.mock.calls[0]![2].aborted).toBe(true)
-    await act(async () => late([BARE]))
-    expect(options()).toHaveLength(3)
-    // Nor does one come up in a field left meanwhile.
-    suggest.mockReturnValueOnce(new Promise(r => (late = r)))
-    await type('ada')
-    fireEvent.blur(field())
-    await act(async () => late([BARE]))
-    expect(options()).toHaveLength(0)
-  })
-
-  it('closes as the field is left, as something else is pressed, and as the caret goes elsewhere', async () => {
-    render(<Form />)
-    act(() => field().focus())
-    const closes = async (how: () => void) => {
-      await type('')
-      await type('ad')
-      expect(options()).toHaveLength(3)
-      act(how)
-      expect(options()).toHaveLength(0)
-    }
-    await closes(() => void fireEvent.pointerDown(document.body))
-    await closes(() => {
-      field().setSelectionRange(0, 0)
-      fireEvent.keyUp(field(), { key: 'Home' })
-    })
-    await closes(() => void fireEvent.blur(field()))
-  })
-
-  it('an input method’s own keys are left to it', async () => {
-    render(<Form />)
-    await type('ad')
-    expect(key('ArrowDown', { isComposing: true })).toBe(true)
-    expect(chosen()).toContain('ada@example.org')
-    key('ArrowDown')
-    // Safari's Return that ends a composition comes after it, and is told by its code alone.
-    expect(key('Enter', { keyCode: 229 })).toBe(true)
-    expect(field().value).toBe('ad')
-  })
-
-  it('a choice made for other letters is never taken while the answer is on its way, nor comes back with the old letters', async () => {
-    render(<Form />)
-    await type('ad')
-    key('ArrowDown')
-    suggest.mockReturnValue(new Promise(() => {}))
-    await type('bo')
-    expect(options()).toHaveLength(0)
-    expect(key('Enter')).toBe(true)
-    expect(field().value).toBe('bo')
-    suggest.mockReset().mockImplementation(async typed => (typed === 'ad' ? [ADA, ADAM, BARE] : []))
-    await type('ad')
-    key('ArrowDown')
-    await type('adx')
-    await type('ad')
-    expect(options()).toHaveLength(3)
-    expect(chosen()).toContain('ada@example.org')
-  })
-
-  it('someone found by a name that isn’t shown stays, and stays chosen, while more of that name is typed', async () => {
-    render(<Form />)
-    // Her own domain bears her whole name, and this address is at another.
-    const ada = suggested('Ada Lindqvist', 'al87@mailhost.example', brandsOf(['adalindqvist.example']))
-    expect(ada.name).toBeNull()
-    suggest.mockResolvedValueOnce([ada])
-    await type('ada')
-    suggest.mockReturnValueOnce(new Promise(() => {}))
-    await type('ada l')
-    expect(chosen()).toBe('al87@mailhost.example')
-    suggest.mockReturnValueOnce(new Promise(() => {}))
-    await type('ada b')
-    expect(options()).toHaveLength(0)
-    suggest.mockResolvedValueOnce([ada])
-    await type('ada')
-    key('Enter')
-    expect(field().value).toBe('al87@mailhost.example, ')
-  })
-
-  it('the list stays as it is from ↓ on: an answer still to come changes nothing under it', async () => {
-    render(<Form />)
-    await type('ad')
-    let late: (p: readonly Suggested[]) => void = () => {}
-    suggest.mockReturnValueOnce(new Promise(r => (late = r)))
-    await type('ada')
-    expect(options()).toHaveLength(2)
-    key('ArrowDown')
-    expect(chosen()).toContain('adam@example.net')
-    await act(async () => late([ADA]))
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('"Berg, Adam" <adam@example.net>, ')
-  })
-
-  it('Return held down takes someone and doesn’t go on to send', async () => {
-    render(<Form />)
-    await type('ad')
-    key('ArrowDown')
-    expect(key('Enter')).toBe(false)
-    expect(key('Enter', { repeat: true })).toBe(false)
-    expect(key('Enter')).toBe(true)
-  })
-
-  it('↓ that asks for the list leaves the caret where it is, before others in the field', async () => {
-    render(<Form />)
-    await type('ad, cy@example.net', 2)
-    key('Escape')
-    await act(async () => expect(key('ArrowDown')).toBe(false))
-    expect(options()).toHaveLength(3)
-    await type('')
-    expect(key('ArrowDown')).toBe(true)
-  })
-
-  it('says how many once the typing pauses, not at every letter', async () => {
-    vi.useFakeTimers()
-    try {
-      render(<Form />)
-      const heard: string[] = []
-      for (const [typed, answer] of [['a', [ADA, ADAM, BARE]], ['ad', [ADA, ADAM]], ['ada', [ADA]]] as const) {
-        suggest.mockResolvedValueOnce(answer)
-        await type(typed)
-        await act(() => vi.advanceTimersByTimeAsync(150))
-        heard.push(screen.getByRole('status').textContent!)
-      }
-      expect(heard).toEqual(['', '', ''])
-      await act(() => vi.advanceTimersByTimeAsync(1000))
-      expect(screen.getByRole('status').textContent).toBe('1 person suggested. Return takes Ada Lindqvist.')
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('Ctrl+Return or ⌘Return with one chosen is not a choice: it is the window’s', async () => {
-    render(<Form />)
-    await type('ad')
-    key('ArrowDown')
-    expect(key('Enter', { ctrlKey: true })).toBe(true)
-    expect(key('Enter', { metaKey: true })).toBe(true)
-    expect(field().value).toBe('ad')
-  })
-
-  it('an address typed whole isn’t suggested back, but for the name it goes with', async () => {
-    render(<Form />)
-    suggest.mockResolvedValueOnce([{ name: null, email: 'ada@example.org' }])
-    await type('ada@example.org')
-    expect(options()).toHaveLength(0)
-    suggest.mockResolvedValueOnce([ADA])
-    await type('Ada@example.org')
     await waitFor(() => expect(options()).toHaveLength(1))
-  })
-
-  it('an address typed whole is kept by Return: no one else is chosen for it, but its own name is', async () => {
-    render(<Form />)
-    suggest.mockResolvedValueOnce([ADA])
-    await type('ada@example.or')
-    expect(options()).toHaveLength(1)
-    expect(chosen()).toBeUndefined()
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('1 person suggested. Press Down Arrow to choose.'))
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('ada@example.or')
-    expect(options()).toHaveLength(0)
-    suggest.mockResolvedValueOnce([ADA])
-    await type('Ada@example.org')
-    expect(chosen()).toContain('ada@example.org')
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('Ada Lindqvist <ada@example.org>, ')
-    expect(submit).not.toHaveBeenCalled()
-  })
-
-  it('typed on to a whole address before the answer comes, the list still shown chooses no one else for it', async () => {
-    render(<Form />)
-    await type('ad')
-    expect(chosen()).toContain('ada@example.org')
-    suggest.mockReturnValueOnce(new Promise(() => {}))
-    await type('ada@example.or')
-    expect(options().map(o => o.querySelector('.people-text')?.textContent)).toEqual(['Ada Lindqvistada@example.org'])
-    expect(chosen()).toBeUndefined()
-    expect(key('Enter')).toBe(false)
-    expect(field().value).toBe('ada@example.or')
-  })
-
-  it('past a comma the list of the word before is gone, and Return and Tab take no one', async () => {
-    render(<Form />)
-    await type('ad')
-    expect(options()).toHaveLength(3)
-    await type('ad, ')
-    expect(options()).toHaveLength(0)
-    expect(key('Tab')).toBe(true)
+    const [mum] = options()
+    expect(rowOf(mum!)).toEqual({ label: 'Mum', detail: '(Anna Berg) anna.berg@example.org' })
+    expect(mum!.querySelector<HTMLImageElement>('.desk-token-suggestion-icon img.avatar-picture')!.getAttribute('src')).toBe(MUM.photo)
+    expect(marks(mum!)).toEqual(['Anna'])
+    await waitFor(() => expect(document.querySelector('.desk-token-status')!.textContent).toBe('1 suggestion'))
+    expect(highlighted()).toBeUndefined()
+    key('ArrowDown')
     key('Enter')
-    expect(field().value).toBe('ad, ')
+    expect(tokensOf(field())).toEqual(['Mum <anna.berg@example.org>'])
+    expect(tokenNamed(field(), 'Mum')).toBeTruthy()
+  })
+
+  it('a second line is the address, after what they were found by, each part isolated; none under an address alone', () => {
+    expect(detailOf(ADA)).toBe('\u2066ada@example.org\u2069')
+    expect(detailOf(MUM)).toBe('(\u2068Anna Berg\u2069) \u2066anna.berg@example.org\u2069')
+    expect(detailOf(BARE)).toBe('')
+    expect(detailOf({ name: null, email: 'x@example.org', foundBy: 'X' })).toBe('')
+  })
+
+  it('a name can’t close the isolates and turn the address round: what the service sends loses its controls first', async () => {
+    const people = [{ name: 'Mum\u2069\u202E', email: 'anna@example.org', saved: true, foundBy: 'Anna\u2069\u202E Berg\u2066', foundBySaved: true }]
+    const fetcher = (async () => Response.json({ people })) as unknown as typeof fetch
+    vi.resetModules()
+    vi.doMock('./source', () => ({ SOURCE: 'service' }))
+    const { suggestPeople } = await import('./people')
+    const [mum] = await suggestPeople('anna', [], undefined, fetcher)
+    vi.doUnmock('./source')
+    expect(mum!.name).toBe('Mum')
+    expect(detailOf(mum!)).toBe('(\u2068Anna Berg\u2069) \u2066anna@example.org\u2069')
+  })
+
+  it('↓ highlights one, and Return takes it; the next is typed after it', async () => {
+    render(<Form start="bo@example.net" />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    expect(suggest).toHaveBeenLastCalledWith('ad', ['bo@example.net'], expect.any(AbortSignal))
+    key('ArrowDown')
+    key('ArrowDown')
+    expect(highlighted()!.textContent).toContain('adam@example.net')
+    key('ArrowUp')
+    expect(highlighted()!.textContent).toContain('ada@example.org')
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['bo@example.net', 'Ada Lindqvist <ada@example.org>'])
+    expect(value()).toBe('bo@example.net, Ada Lindqvist <ada@example.org>')
+  })
+
+  it('↑ from the first goes back to the text as typed; Return then takes the text', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    key('ArrowDown')
+    key('ArrowUp')
+    expect(highlighted()).toBeUndefined()
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ad'])
+  })
+
+  it('typing on clears the highlight: what is taken is never a suggestion for other text', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    key('ArrowDown')
+    await type('ada@example.com')
+    expect(highlighted()).toBeUndefined()
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ada@example.com'])
+  })
+
+  it.each([['Tab'], [','], [';']])('%s with nothing highlighted makes a token of the text as typed', async k => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    key(k)
+    expect(tokensOf(field())).toEqual(['ad'])
+  })
+
+  it('Tab with one highlighted takes it, and goes on as Tab does', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    key('ArrowDown')
+    expect(key('Tab')).toBe(true)
+    expect(tokensOf(field())).toEqual(['Ada Lindqvist <ada@example.org>'])
+  })
+
+  it('a click takes one; hovering highlights nothing', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    fireEvent.mouseEnter(options()[1]!)
+    fireEvent.mouseMove(options()[1]!)
+    expect(highlighted()).toBeUndefined()
+    act(() => void fireEvent.click(options()[1]!))
+    expect(tokensOf(field())).toEqual(['"Berg, Adam" <adam@example.net>'])
+    expect(tokenNamed(field(), 'Berg, Adam')).toBeTruthy()
+  })
+
+  it('Escape closes the list and keeps the text', async () => {
+    render(<Form />)
+    await type('ad')
+    await waitFor(() => expect(options()).toHaveLength(3))
+    act(() => void fireEvent.keyDown(field(), { key: 'Escape' }))
+    expect(options()).toHaveLength(0)
+    expect(field().value).toBe('ad')
+    expect(tokensOf(field())).toEqual([])
+  })
+
+  it('text not yet a token is in the value, so a draft keeps it and Send reads it', async () => {
+    render(<Form start="bo@example.net" />)
+    await type('ada@exa')
+    expect(value()).toBe('bo@example.net, ada@exa')
+    expect(tokensOf(field())).toEqual(['bo@example.net'])
+  })
+
+  it('a comma inside a quoted name being typed is the name’s, not the end of a token', async () => {
+    render(<Form />)
+    await type('"Reed')
+    expect(key(',')).toBe(true)
+    await type('"Reed, Priya" <priya@example.net>')
+    expect(tokensOf(field())).toEqual([])
+    key(',')
+    expect(tokensOf(field())).toEqual(['"Reed, Priya" <priya@example.net>'])
+    expect(tokenNamed(field(), 'Reed, Priya')).toBeTruthy()
+  })
+
+  it('a comma inside a bracket being typed is the bracket’s: a token never takes the next one in unsent', async () => {
+    render(<Form />)
+    await type('ada@example.org (Ada')
+    expect(key(',')).toBe(true)
+    expect(tokensOf(field())).toEqual([])
+    await type('ada@example.org (Ada)')
+    key(',')
+    await type('bo@example.net (Bo)')
+    key('Enter')
+    expect(tokensOf(field())).toEqual(['ada@example.org (Ada)', 'bo@example.net (Bo)'])
+    expect(readField(value()!).emails).toEqual(['ada@example.org', 'bo@example.net'])
+  })
+
+  it('a bracket left open in what it opens with is closed on its token, so it never takes a token after it in unsent', async () => {
+    for (const [start, closed, sent] of [
+      ['<ada@example.org', '<ada@example.org>', ['ada@example.org', 'bo@example.net']],
+      ['ada@example.org (Ada', 'ada@example.org (Ada)', ['ada@example.org', 'bo@example.net']],
+      ['"Calder, Tess', '"Calder, Tess"', ['bo@example.net']],
+    ] as const) {
+      render(<Form start={start} />)
+      // The text Send reads is closed as the token is, before any edit: the two read alike.
+      expect(tokensOf(field())).toEqual([closed])
+      expect(value()).toBe(closed)
+      // Said up once, and not again: the value come back closed is the field's own.
+      expect(changes).toEqual([closed])
+      await type('Bo <bo@example.net>')
+      key('Enter')
+      expect(tokensOf(field())).toHaveLength(2)
+      expect(readField(value()!).emails).toEqual(sent)
+      cleanup()
+      changes.length = 0
+    }
+  })
+
+  it('closes a value made elsewhere once, and says nothing of one already closed or of text being typed', async () => {
+    function Loaded() {
+      const [v, setV] = useState('')
+      return (
+        <>
+          <AddressField label="To" value={v} onChange={x => { changes.push(x); setV(x) }} suggest={suggest} />
+          <button type="button" onClick={() => setV('bo@example.net, <ada@example.org')}>Open</button>
+          <button type="button" onClick={() => setV('cy@example.net')}>Other</button>
+          <output data-testid="value">{v}</output>
+        </>
+      )
+    }
+    render(<Loaded />)
+    expect(changes).toEqual([])
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Other' })))
+    expect(changes).toEqual([])
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Open' })))
+    expect(changes).toEqual(['bo@example.net, <ada@example.org>'])
+    expect(tokensOf(field())).toEqual(['bo@example.net', '<ada@example.org>'])
+    await type('"Reed, Pri')
+    expect(changes).toEqual(['bo@example.net, <ada@example.org>', 'bo@example.net, <ada@example.org>, "Reed, Pri'])
+    expect(tokensOf(field())).toEqual(['bo@example.net', '<ada@example.org>'])
+  })
+
+  it('one that isn’t an address is still a token, marked, with its reason', async () => {
+    render(<Form />)
+    await type('ada')
+    key('Enter')
+    const token = tokenNamed(field(), 'ada')
+    expect(token.dataset.invalid).toBe('true')
+    const reason = token.getAttribute('aria-describedby')!.split(' ').map(id => document.getElementById(id)?.textContent).join(' ')
+    expect(reason).toBe(`ada: ${NOT_AN_ADDRESS}`)
+  })
+
+  it('a list pasted from another mail app makes a token of each', async () => {
+    render(<Form />)
+    const paste = createEvent.paste(field(), { clipboardData: { getData: () => 'Ada Lindqvist <ada@example.org>; bo@example.net\n"Berg, Adam" <adam@example.net>' } })
+    act(() => void fireEvent(field(), paste))
+    expect(tokensOf(field())).toEqual(['Ada Lindqvist <ada@example.org>', 'bo@example.net', '"Berg, Adam" <adam@example.net>'])
+  })
+
+  it('removing a token takes the whole address; there are no commas to leave behind', () => {
+    render(<Form start="Ada Lindqvist <ada@example.org>, bo@example.net" />)
+    act(() => void fireEvent.click(screen.getByRole('button', { name: 'Remove Ada Lindqvist' })))
+    expect(value()).toBe('bo@example.net')
+    expect(tokensOf(field())).toEqual(['bo@example.net'])
+  })
+
+  it('a double-click edits a token as its whole text, and Return puts it back', () => {
+    render(<Form start="Ada Lindqvist <ada@exmaple.org>" />)
+    act(() => void fireEvent.doubleClick(tokenNamed(field(), 'Ada Lindqvist')))
+    const edit = screen.getByRole<HTMLInputElement>('combobox', { name: 'Edit Ada Lindqvist' })
+    expect(edit.value).toBe('Ada Lindqvist <ada@exmaple.org>')
+    fireEvent.change(edit, { target: { value: 'Ada Lindqvist <ada@example.org>' } })
+    act(() => void fireEvent.keyDown(edit, { key: 'Enter' }))
+    expect(value()).toBe('Ada Lindqvist <ada@example.org>')
+  })
+
+  it('a token’s menu copies its address, removes it, and moves it to another field', () => {
+    render(<Form start="Ada Lindqvist <ada@example.org>" />)
+    act(() => void fireEvent.contextMenu(tokenNamed(field(), 'Ada Lindqvist')))
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Copy Address', 'Remove', 'Move to Cc'])
+    act(() => void fireEvent.click(screen.getByRole('menuitem', { name: 'Move to Cc' })))
+    expect(value()).toBe('')
   })
 })
 
@@ -399,9 +360,10 @@ it('in Compose, someone taken is in the draft kept', async () => {
   render(<App />)
   act(() => desk.setRoute(desk.openInstance('compose', { route: 'new' }), 'new'))
   await type('te')
-  await waitFor(() => expect(screen.getByRole('listbox', { name: 'People' }).children).toHaveLength(1))
-  act(() => void key('Enter'))
-  expect(field().value).toBe('Tess Calder <tess@harbourside.example>, ')
-  await waitFor(() => expect(drafts.items.map(d => d.to)).toEqual(['Tess Calder <tess@harbourside.example>, ']))
+  await waitFor(() => expect(options()).toHaveLength(1))
+  key('ArrowDown')
+  key('Enter')
+  expect(tokensOf(field())).toEqual(['Tess Calder <tess@harbourside.example>'])
+  await waitFor(() => expect(drafts.items.map(d => d.to)).toEqual(['Tess Calder <tess@harbourside.example>']))
   cleanup()
 })
