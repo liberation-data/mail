@@ -164,9 +164,11 @@ import java.util.concurrent.TimeUnit
  *                                       uncertain: true when it may have gone, looked: true when it was looked for too and not found, or
  *                                       not all of Sent could be looked through: the person decides; locked: true when it waits for
  *                                       the keyring, and wasn't tried
- *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
- *                                       each role's model (id, title, available, loaded); check=1 looks again first.
- *                                       Never the server's token or URL.
+ *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version,
+ *                                       startedByMail) and each role's model (id, title, available, loaded); check=1 looks
+ *                                       again first, never starting one. Never the server's token or URL.
+ *   POST /api/models/check              Check again: as check=1, and Fornax4j started when none runs and its install
+ *                                       names a launcher. Needs the secret.
  *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
  *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
  *   POST /api/models/install            installs the {version} offered, answering at once with the same; 409: it isn't on offer
@@ -426,6 +428,8 @@ class ApiServer(
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
+    /** Whose servers [account]'s mail is on, in words ([Accounts.serviceOf]). */
+    private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
@@ -526,6 +530,7 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/check") return checkModels(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
@@ -550,6 +555,7 @@ class ApiServer(
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+            // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check is Check again).
             return send(ex, 200, models.status(check = q["check"] == "1"))
         }
         if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
@@ -975,6 +981,17 @@ class ApiServer(
         send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
     }
 
+    /**
+     * POST /api/models/check: Settings' Check again. Fornax4j looked for now, and started when none runs and its install
+     * names a launcher ([org.liberationdata.mail.models.Models.status] with start). Needs the secret, as a write does:
+     * starting a program is a change no web page may ask for. No body; answers as GET /api/models does.
+     */
+    private fun checkModels(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can start Fornax4j."))
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        send(ex, 200, models.status(check = true, start = true))
+    }
+
     /** What the window's steps did, for Undo. */
     private val steps = Steps()
 
@@ -1261,7 +1278,7 @@ class ApiServer(
             } else {
                 val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
                 val account = a.account ?: Ids.accountOf(from)
-                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
+                val service = serviceOf(account)
                 val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
                 val path = a.localPath?.let { this.files?.file(it) } ?: try {
                     contentOf(account)?.fileNow(from)?.second
@@ -1312,11 +1329,18 @@ class ApiServer(
             (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
+        // Its life in the log (#664): begun now, and ended with its answer, whichever way that comes.
+        val begunAt = System.nanoTime()
+        log(SendLog.begun(asked, logAccount(asked)))
+        val reply = { status: Int, body: Any? ->
+            log(SendLog.ended(asked, status, body, (System.nanoTime() - begunAt) / 1_000_000))
+            send(ex, status, body)
+        }
         // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
-        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
+        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> reply(status, body) }
         // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
         val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
-        if (going?.sendId != asked.sendId) return send(ex, 400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
+        if (going?.sendId != asked.sendId) return reply(400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
@@ -1325,7 +1349,19 @@ class ApiServer(
         } finally {
             changing.computeIfPresent(event) { _, held -> held.copy(tries = held.tries - 1).takeIf { it.tries > 0 } }
         }
-        send(ex, answer.first, answer.second)
+        reply(answer.first, answer.second)
+    }
+
+    /** The account [asked] goes from, as the log names it ([SendLog.account]): as [sendAsked] chooses it for a message. */
+    private fun logAccount(asked: SendRequest): String {
+        // A change or cancellation goes from the invitation's own account, whatever it asks: the store knows which.
+        if (asked.change != null || asked.cancel != null) return SendLog.INVITATION_ACCOUNT
+        val shown = shown().toList()
+        // An answer to an invitation, from the account the invitation is in.
+        val id = asked.invite?.let { Ids.accountOf(it.message) } ?: asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull()
+            ?: return SendLog.account(null, 0)
+        // Its kind from its id ("imap:…"): no read of the store, which a send mustn't wait on for a log line.
+        return SendLog.account(id.substringBefore(':'), shown.indexOf(id) + 1)
     }
 
     /** The change or cancellation [sendId] of an event being sent now, by so many [tries] of it at once. */
@@ -1789,14 +1825,17 @@ class ApiServer(
     /** An attachment of an account shown and its file: from disk, or fetched now and kept. Null once it has answered [ex]. */
     private fun localFile(ex: HttpExchange, id: String, shown: Set<String>): Pair<AttachmentNode, java.nio.file.Path>? {
         val a = shownAttachment(id, shown) ?: return null.also { send(ex, 404, mapOf("error" to "no such file")) }
-        val content = contentOf(a.account ?: Ids.accountOf(id))
+        val account = a.account ?: Ids.accountOf(id)
+        val content = contentOf(account)
         val path = a.localPath?.let { files?.file(it) }
             ?: try {
                 content?.fileNow(id)?.second
-            } catch (e: IOException) {
-                return null.also { send(ex, 502, mapOf("error" to "Gmail did not answer")) }
+            } catch (e: Exception) {
+                // Not only an IOException: an IMAP connection has its own. Nor only no answer: a sign-in refused, or no room to keep it.
+                log("A file couldn't be fetched (${e.javaClass.simpleName})")
+                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} didn't give Mail the file just now. Try again in a moment.")) }
             }
-            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail")) }
+            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from ${serviceOf(account)}")) }
         return a to path
     }
 

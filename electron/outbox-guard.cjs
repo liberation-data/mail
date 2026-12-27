@@ -178,4 +178,31 @@ function createOutboxGuard(ask, { before = 0 } = {}) {
   };
 }
 
-module.exports = { outboxQuestion, createOutboxGuard, keptUnsaid };
+/**
+ * The page's lines of its Outbox's life (src/outboxLog.ts, #664), and its count, for the app's log, so whoever restarts
+ * Mail can see from the log alone what waits and why, without opening anything. A line from the page is taken only in
+ * the shape the page writes: `Outbox <8 hex digits>: ` and the app's own words, numbers and punctuation, short; anything
+ * else (an address's @, quotes, another script) is dropped, so a mistake in the page can't put what a message says here.
+ */
+const LINE = /^Outbox [0-9a-f]{8}: [A-Za-z0-9 ,.;:()'’+/-]{1,300}$/;
+
+function outboxLines({ log }) {
+  let waiting = 0;
+  return {
+    /** A line from the page: logged as it is, if it has the shape above. */
+    told(line) {
+      if (typeof line === 'string' && LINE.test(line)) log(line);
+    },
+    /** The Outbox's count as the page reports it (`mail:outbox`): a line when it changes. */
+    counted(count) {
+      if (!isCount(count) || count === waiting) return;
+      waiting = count;
+      log(`Outbox: ${count} waiting`);
+    },
+    get waiting() {
+      return waiting;
+    },
+  };
+}
+
+module.exports = { outboxQuestion, createOutboxGuard, keptUnsaid, outboxLines };

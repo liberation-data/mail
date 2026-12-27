@@ -36,7 +36,7 @@ class SummariesTest {
     private val models = StandIn { a -> "notes of ${a.path("messages").size()}" to "Ada waits for you." }
     private val logs = ConcurrentLinkedQueue<String>()
     private val work = ModelWork(models, { logs += it }, retryMillis = 20, maxRetryMillis = 20).start()
-    private val preferences = Preferences(null)
+    private val preferences = Preferences(null).apply { update { it.copy(summaries = true) } }
     @Volatile private var now = 1_000_000L
     private val summaries = Summaries(store, files, models, work, preferences, { logs += it }, { now })
     private val told = ConcurrentLinkedQueue<String>()
@@ -66,7 +66,7 @@ class SummariesTest {
     }
 
     private fun node(thread: String = "t", acct: String = ada) = store.thread(Ids.thread(acct, thread))!!
-    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again)
+    private fun ask(thread: String = "t", again: Boolean = false, shown: Set<String> = setOf(ada, bob), acct: String = ada, only: String? = null) = models.beforeAnswering { summaries.ask(node(thread, acct), shown, setOf("ada@example.org"), only, again) }
     private fun read(thread: String = "t", shown: Set<String> = setOf(ada, bob), acct: String = ada) = summaries.read(node(thread, acct), shown, setOf("ada@example.org"))
 
     private fun await(what: String, test: () -> Boolean) {
@@ -82,6 +82,26 @@ class SummariesTest {
         assertTrue(ask(thread, again).writing)
         await("written") { !read(thread).writing }
         return assertNotNull(read(thread).summary)
+    }
+
+    /** As a Mail with these [was] set starts on the store: what it is then, and whether it is on. */
+    private fun started(was: Boolean?): Pair<Boolean?, Boolean> {
+        val preferences = Preferences(dir.resolve("started.json")).apply { update { it.copy(summaries = was) } }
+        Summaries(store, files, models, work, preferences).keepOn()
+        return Preferences(dir.resolve("started.json")).get().let { it.summaries to it.wantsSummaries() }
+    }
+
+    @Test
+    fun `off until turned on, but a store that has some from when they were on by default stays on (#663)`() {
+        assertEquals(null to false, started(null))
+        for (n in 1..3) put(n)
+        written()
+        assertEquals(true to true, started(null))
+        // What someone set stands.
+        assertEquals(false to false, started(false))
+        summaries.set(false)
+        assertEquals(null to false, started(null), "those written are gone with the switch")
+        assertEquals(true to true, started(true))
     }
 
     @Test
@@ -270,7 +290,7 @@ class SummariesTest {
         for ((i, t) in listOf("a", "b").withIndex()) for (n in 1..3) put(i * 10 + n, words("$t${n}x", 150), t)
         ModelWork(models, capacity = 1).start().use { work ->
             val summaries = Summaries(store, files, models, work, preferences)
-            fun ask(t: String) = summaries.ask(node(t), setOf(ada), emptySet())
+            fun ask(t: String) = models.beforeAnswering { summaries.ask(node(t), setOf(ada), emptySet()) }
             for (drop in listOf({ summaries.set(false); summaries.set(true) }, { work.submit("other") {}; Unit })) {
                 val gate = CountDownLatch(1)
                 val asked = models.asked.size
@@ -384,7 +404,7 @@ class SummariesTest {
                 for (n in 1..3) put(n)
                 val asked = models.asked.size
                 told.clear()
-                assertTrue(summaries.ask(node(), setOf(ada), emptySet()).writing)
+                assertTrue(models.beforeAnswering { summaries.ask(node(), setOf(ada), emptySet()) }.writing)
                 await("tried") { models.asked.size == asked + 1 }
                 stop()
                 await("let go") { told.isNotEmpty() }

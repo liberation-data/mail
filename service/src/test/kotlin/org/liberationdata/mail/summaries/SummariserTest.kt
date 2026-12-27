@@ -12,6 +12,8 @@ import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
 import org.liberationdata.mail.models.RoleStatus
 import java.time.ZoneOffset
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -29,6 +31,10 @@ internal class StandIn(@Volatile var answer: (JsonNode) -> Pair<String, String> 
     @Volatile var state = ModelsStatus.RUNNING
     @Volatile var available: Boolean? = true
     @Volatile var model = ModelName("qwen3-4b", "Qwen3 4B Instruct 2507")
+    private val answering = ReentrantLock()
+
+    /** [block], with nothing answered until it is done: what is asked for in it is still being written as it ends. */
+    fun <T> beforeAnswering(block: () -> T): T = answering.withLock(block)
 
     override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> {
         assertEquals(Role.SUMMARY, role)
@@ -36,11 +42,12 @@ internal class StandIn(@Volatile var answer: (JsonNode) -> Pair<String, String> 
         asked.add(data)
         sent.add(messages)
         priorities.add(priority)
+        answering.withLock { }
         val (notes, text) = answer(data)
         return Done(json.valueToTree(mapOf("notes" to notes, "summary" to text)), model)
     }
     override fun embed(texts: List<String>, priority: Priority): Done<List<FloatArray>> = error("not asked here")
-    override fun status(check: Boolean) = ModelsStatus(state, "0.4.7", listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
+    override fun status(check: Boolean, start: Boolean) = ModelsStatus(state, "0.4.7", listOf(RoleStatus("summary", "qwen3-4b", null, available, false)), 0)
 }
 
 /** One summary written: in one call, or in parts and then the whole. */

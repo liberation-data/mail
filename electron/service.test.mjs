@@ -268,7 +268,7 @@ describe('serviceCommand', () => {
   })
 
   it('leaves compact object headers and the native trim out on a runtime before 25, or one whose version it can’t read', () => {
-    for (const release of ['21.0.5', null]) {
+    for (const release of ['24.0.2', null]) {
       const { args } = serviceCommand({ env: {}, roots: [staged(release)], port: 6000, parentPid: 42, platform: 'linux' })
       expect(args.join(' ')).not.toContain('TrimNativeHeap')
       expect(args).toContain('-Xmx2g')
@@ -333,8 +333,9 @@ describe('serviceCommand', () => {
 
   it('says what to do when Java is too old, rather than start it; one whose version it can’t read is tried', () => {
     const command = version => () => serviceCommand({ env: { MAIL_JAVA: '/old/bin/java' }, roots: [staged('25')], port: 6000, parentPid: 42, version: () => version })
-    expect(command(17)).toThrow('/old/bin/java is Java 17. Mail needs Java 21 or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.')
-    expect(command(21)).not.toThrow()
+    expect(command(17)).toThrow('/old/bin/java is Java 17. Mail needs Java 22 or later. Install it, then try again; or set JAVA_HOME or MAIL_JAVA, then quit and open Mail again.')
+    expect(command(21)).toThrow('/old/bin/java is Java 21. Mail needs Java 22 or later.')
+    expect(command(22)).not.toThrow()
     expect(command(null)).not.toThrow()
   })
 

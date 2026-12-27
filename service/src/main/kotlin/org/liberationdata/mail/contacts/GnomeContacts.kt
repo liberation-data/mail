@@ -8,7 +8,7 @@ import org.freedesktop.dbus.connections.impl.DBusConnectionBuilder
 import org.freedesktop.dbus.interfaces.DBus
 import org.freedesktop.dbus.interfaces.DBusInterface
 import org.freedesktop.dbus.interfaces.ObjectManager
-import org.liberationdata.mail.models.ServerDiscovery
+import org.liberationdata.mail.accountHome
 import org.liberationdata.mail.store.Thumbnailer
 import java.net.URI
 import java.nio.file.Files
@@ -127,7 +127,7 @@ class GnomeContacts(
         private const val WITH_EMAIL = "(exists \"email\")"
 
         /** Where Evolution Data Server keeps photos: its data (a local address book's) and its cache (an online account's), as GLib finds them. It runs in the person's session, so in the account's own home, also when the app gives Mail another (#642). */
-        fun evolutionFolders(env: Map<String, String> = System.getenv(), home: String = ServerDiscovery.accountHome()): List<Path> = listOf(
+        fun evolutionFolders(env: Map<String, String> = System.getenv(), home: String = accountHome()): List<Path> = listOf(
             env["XDG_DATA_HOME"]?.takeIf { it.startsWith("/") } ?: "$home/.local/share",
             env["XDG_CACHE_HOME"]?.takeIf { it.startsWith("/") } ?: "$home/.cache",
         ).map { Path.of(it, "evolution") }

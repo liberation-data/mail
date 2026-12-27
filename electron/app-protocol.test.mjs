@@ -38,6 +38,17 @@ describe('assetPath', () => {
 })
 
 describe('appHandler', () => {
+  it('tells how long the service took to answer, or to fail, and nothing of the page’s own files (#665)', async () => {
+    const answered = vi.fn()
+    let fetcher = async () => new Response('[]')
+    const handler = appHandler({ root: ui(), service: () => 'http://127.0.0.1:1', fetcher: (...a) => fetcher(...a), answered })
+    await handler(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    await handler(new Request(`${ORIGIN}/index.html`))
+    fetcher = async () => { throw new TypeError('fetch failed') }
+    expect((await handler(new Request(`${ORIGIN}/api/threads/change`, { method: 'POST', body: '{}' }))).status).toBe(502)
+    expect(answered.mock.calls).toEqual([['GET', '/api/threads', expect.any(Number), true], ['POST', '/api/threads/change', expect.any(Number), false]])
+  })
+
   const root = ui()
 
   it('serves the page with its type and a policy that keeps it to its own files', async () => {
@@ -120,11 +131,15 @@ describe('appHandler', () => {
     // Unlock, for the keyring: the same.
     expect((await handle(new Request(`${ORIGIN}/api/keyring/unlock`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
+    // Check again in Settings › On-device AI, which may start Fornax4j: the same.
+    expect((await handle(new Request(`${ORIGIN}/api/models/check`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:6123/api/models/check')
+    expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
     for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(4)
+    expect(fetcher).toHaveBeenCalledTimes(5)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {

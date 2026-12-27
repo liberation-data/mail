@@ -1,4 +1,5 @@
 import { Button, CodeBlock } from '@liberation-data/desk/react'
+import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, ModelsStatus, RoleStatus } from './models'
 import { useFornaxInstall } from './fornaxInstall'
@@ -9,7 +10,8 @@ import { FornaxInstallView, showsInstall } from './fornaxInstallView'
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check } = useModelsStatus()
   const install = useFornaxInstall(status?.state === 'not-running')
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} install={install} />
+  const [prefs] = usePreferences()
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} install={install} summariesOff={prefs?.summaries === false} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -20,6 +22,7 @@ export function ModelsStatusView({
   onCheck,
   jobs = JOBS_WITH_REAL_MAIL,
   install,
+  summariesOff = false,
 }: {
   readonly status: ModelsStatus | null
   readonly loaded: boolean
@@ -29,6 +32,8 @@ export function ModelsStatusView({
   readonly jobs?: ReadonlySet<ModelJob>
   /** The offer to install Fornax4j, where none runs. */
   readonly install?: Install
+  /** Summarise long conversations is off, as it is until turned on (#663): said here, or the page reads as if they are written. */
+  readonly summariesOff?: boolean
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
@@ -45,7 +50,12 @@ export function ModelsStatusView({
           </Button>
         </div>
       )}
-      {working.length > 0 && <RoleRows roles={working} />}
+      {status && (summariesOff || working.length > 0) && (
+        <div className="models-absent">
+          {summariesOff && <p className="desk-text-small desk-text-muted">Summaries of long conversations are off. You can turn them on in Settings › Reading.</p>}
+          {working.length > 0 && <RoleRows roles={working} />}
+        </div>
+      )}
       {planned.length > 0 && (
         <div className="models-absent">
           <p className="desk-text-small desk-text-muted">Planned, and not used by Mail yet:</p>
@@ -65,6 +75,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <p className="desk-text-small desk-text-muted" role="status">
           Fornax4j{status.version ? ` ${status.version}` : ''} is running on this computer.{' '}
           Its models do Mail’s AI here, and your mail is never sent anywhere to be read.
+          {status.startedByMail &&
+            ' Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.'}
         </p>
       )
     case 'needs-update':
@@ -79,7 +91,8 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
           <p className="models-absent-title">Fornax4j isn’t running</p>
           <p className="desk-text-small desk-text-muted">
             Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio and turn on Settings › Other apps › Let other apps use these models (it applies when
-            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds.
+            Studio next starts), or start it in a terminal. Mail looks for it every 30 seconds. If Fornax4j is installed, Mail
+            starts it when Mail opens and when you choose Check again.
           </p>
           <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />
         </div>

@@ -75,6 +75,14 @@ class Summaries(
         return view(asked)
     }
 
+    /**
+     * As Mail starts, before any are removed ([MailStore.sweepSummaries]): a store with summaries is from when they were on
+     * until someone turned them off (before #663), and stays so, as the setting then is kept as on. Nothing where it has been set.
+     */
+    fun keepOn() {
+        if (preferences.get().summaries == null && store.hasSummaries()) preferences.update { it.copy(summaries = it.summaries ?: true) }
+    }
+
     /** Settings › Reading › Summarise long conversations. Off: those kept are gone, and so is one being written. */
     fun set(on: Boolean) {
         preferences.update { it.copy(summaries = on) }

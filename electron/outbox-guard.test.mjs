@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import guard from './outbox-guard.cjs'
-const { createOutboxGuard, keptUnsaid, outboxQuestion } = guard
+const { createOutboxGuard, keptUnsaid, outboxLines, outboxQuestion } = guard
 
 /** True to go ahead: nothing to ask, or the person chose to. */
 const mayLeave = async (guard, leaving) => !guard.asks(leaving) || guard.ask(leaving)
@@ -388,5 +388,61 @@ describe('quitting from outside, with messages in the Outbox (#494)', () => {
     expect(unsaid.get()).toBe(0)
     unsaid.set(1)
     expect(logError).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('the Outbox in the app’s log (#664)', () => {
+  it('logs the page’s lines of the shape it writes, and nothing else', () => {
+    const log = vi.fn()
+    const lines = outboxLines({ log })
+    const good = [
+      'Outbox 0a1b2c3d: queued, a forward from IMAP account 2 with 1 file (2.3 MB), after 37 s waiting in Compose; it waits 10 s for Undo',
+      'Outbox 0a1b2c3d: Send pressed; it waits in Compose for the list of the forwarded message’s files',
+      'Outbox 0a1b2c3d: taken out (Undo, Edit or Remove) after 4 s in the Outbox',
+      // The page's longest lines (outbox.ts, others.tsx): taken whole.
+      'Outbox 0a1b2c3d: send started (try 12), after 3600 s in the Outbox; its timer ran 3590 s late, with the window hidden, no network connection',
+      'Outbox 0a1b2c3d: may have been sent, looked for in Sent and not found; the send took 120 s, with the window hidden, no network connection. It waits for Send again or Edit',
+      'Outbox 0a1b2c3d: Send pressed; it waits in Compose for 12 files still being fetched or uploaded',
+      'Outbox 0a1b2c3d: Compose was closed, nothing sent, after 4 s waiting in Compose',
+    ]
+    good.forEach(l => lines.told(l))
+    const bad = [
+      'Outbox 0a1b2c3d: sent to tess@example.org',
+      'Outbox 0a1b2c3d: subject "Hello"',
+      'Outbox 0a1b2c3d: Привет',
+      'Outbox 0A1B2C3D: queued',
+      'Outbox: 3 waiting',
+      'Outbox 0a1b2c3d: ' + 'x'.repeat(301),
+      'Outbox 0a1b2c3d: two\nlines',
+      // Lookalikes and other line breaks and marks: an at sign of another width, a line or paragraph separator, NEL,
+      // right-to-left marks, a zero-width space, and a newline after a whole good line.
+      'Outbox 0a1b2c3d: sent to tess\uFF20example.org',
+      'Outbox 0a1b2c3d: two\u2028lines',
+      'Outbox 0a1b2c3d: two\u2029lines',
+      'Outbox 0a1b2c3d: two\u0085lines',
+      'Outbox 0a1b2c3d: sent\u200F\u202Egro.elpmaxe',
+      'Outbox 0a1b2c3d: se\u200Bnt',
+      'Outbox 0a1b2c3d: sent\n',
+      'Outbox 0a1b2c3d: sent\r',
+      'Outbox 0a1b2c3d: ' + 'x'.repeat(1_000_000),
+      42,
+      null,
+    ]
+    bad.forEach(l => lines.told(l))
+    expect(log.mock.calls).toEqual(good.map(l => [l]))
+  })
+
+  it('logs the count whenever it changes, and keeps it for quitting', () => {
+    const log = vi.fn()
+    const lines = outboxLines({ log })
+    lines.counted(0)
+    lines.counted(2)
+    lines.counted(2)
+    lines.counted(-1)
+    lines.counted(1.5)
+    lines.counted(0)
+    expect(log.mock.calls).toEqual([['Outbox: 2 waiting'], ['Outbox: 0 waiting']])
+    lines.counted(1)
+    expect(lines.waiting).toBe(1)
   })
 })

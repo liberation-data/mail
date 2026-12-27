@@ -24,6 +24,12 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
 /**
+ * How many threads or messages one write of a pass over the whole store does: other writes, a change made in the window
+ * among them, go between two (#665).
+ */
+private const val PASS = 100
+
+/**
  * The mail graph on Drivine, in one SQLite file. Nodes are saved with the object manager (`saveAll`, batched);
  * relationships and reads are Cypher, which Drivine compiles to SQL over its node and edge tables.
  *
@@ -36,11 +42,15 @@ class MailStore(
     log: (String) -> Unit = {},
     /** What its reads take: the slow ones are logged. */
     internal val readTimes: ReadTimes = ReadTimes(log),
+    /** How long each write keeps the store to itself: the slow ones are logged. */
+    internal val writeTimes: WriteTimes = WriteTimes(log),
+    /** How long after a write SQLite's log is copied into the store. */
+    checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
-    private val gom = drivine.graphObjectManager(DB)
-    private val pm = readTimes.timing(drivine.persistenceManager(DB))
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
+    private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
+    private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
     init {
         val catalog = SchemaCatalog.fromFragments(
@@ -53,13 +63,21 @@ class MailStore(
         RetiredIndexes.drop(pm, log)
     }
 
-    override fun close() = drivine.close()
+    override fun close() {
+        checkpoints.close()
+        drivine.close()
+    }
 
     val changes = Changes()
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
-    private val lock = ReentrantLock()
+    /**
+     * One write at a time, in the order they came. A lock that isn't fair goes back to the thread that has just let it go, so a
+     * sync's short writes, one after another, would keep a change made in the window waiting for many of them (#665).
+     */
+    private val lock = ReentrantLock(true)
+    private val checkpoints = Checkpoints(file, lock, waitMillis = checkpointMillis, log = log)
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 
     /** Whether every thread has its listings ([ListingNode]), so list pages read them; until then, the threads themselves. */
@@ -88,21 +106,24 @@ class MailStore(
         // And for when each message and file is from ([keepTimeSpans]).
         timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
             (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
+        // What the last run left in the log, and what the schema's making wrote, in no [transaction].
+        checkpoints.wrote()
     }
 
     /**
      * One write at a time, in one transaction; the threads it changed are published once it commits. A transaction
      * inside another is part of it.
      */
-    fun <T> transaction(block: () -> T): T = lock.withLock {
-        if (pending.get() != null) return block()
+    fun <T> transaction(block: () -> T): T = writeTimes.hold(lock) {
+        if (pending.get() != null) return@hold block()
         val changed = EnumMap<Changes.Kind, MutableSet<String>>(Changes.Kind::class.java)
         pending.set(changed)
         val result = try {
-            drivine.transaction { block() }
+            writeTimes.committing { within -> drivine.transaction { within(block) } }
         } finally {
             pending.remove()
         }
+        checkpoints.wrote()
         for ((kind, ids) in changed) changes.publish(kind, ids)
         result
     }
@@ -116,7 +137,7 @@ class MailStore(
      */
     fun <T> alone(block: () -> T): T {
         if (!lock.isHeldByCurrentThread) arriving?.invoke()
-        return lock.withLock(block)
+        return writeTimes.hold(lock, block)
     }
 
     /** For tests: run by a thread come to [alone] and not in it yet, so one can be kept there while something else happens. */
@@ -201,6 +222,9 @@ class MailStore(
         if (keep) gom.save(s, nullPolicy = NullPolicy.CLEAR)
         keep
     }
+
+    /** Whether any is kept. */
+    fun hasSummaries(): Boolean = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN s.id LIMIT 1").transform(String::class.java)).isNotEmpty()
 
     /** All of them gone: how many there were. */
     fun removeSummaries(): Int = transaction { summaries().also(::removeSummaries).size }
@@ -457,6 +481,7 @@ class MailStore(
      */
     fun flushToDisk() {
         val log = file.resolveSibling("${file.fileName}-wal")
+        WriteOut.of(log)
         runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
     }
 
@@ -1118,7 +1143,7 @@ class MailStore(
      * an IMAP account's mail stored before replies to a message not held were joined ([AccountNode.siblingsJoined]). Gives the count.
      * Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredConversations(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun joinStoredConversations(account: String, batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         var n = 0
         for (some in passIds(STORED_WITH_MESSAGE_ID, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return n
@@ -1203,7 +1228,7 @@ class MailStore(
      * them ([joinBySubject]), [batch] at a time, each batch in its own transaction: once per account, for mail stored
      * before. Gives the count of replies looked at. Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredSubjects(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun joinStoredSubjects(account: String, batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         for (some in passIds(STORED_WITH_SUBJECT, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return 0
             val keys = messages(some).mapNotNull { m -> m.subject?.let(Subjects::key)?.let { mapOf("m" to m.id, "k" to it) } }
@@ -2097,7 +2122,7 @@ class MailStore(
      * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
      * Once they are kept, it checks them instead ([checkPeople]), and gives how many threads it kept again.
      */
-    fun keepPeople(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepPeople(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (peopleKept) return checkPeople(batch, stop)
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (p:ThreadPeople) RETURN p.id")).distinct().sorted()
         val (n, all) = inBatches(ids, batch, stop, ::keepPeopleStored)
@@ -2299,7 +2324,7 @@ class MailStore(
      * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
      * Once they are kept, it checks them instead ([checkReads]), and gives how many threads it kept again.
      */
-    fun keepReads(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepReads(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (readsKept) return checkReads(batch, stop)
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (r:ThreadReads) RETURN r.id")).distinct().sorted()
         val (n, all) = inBatches(ids, batch, stop) { some ->
@@ -2434,7 +2459,7 @@ class MailStore(
      * [stop] says so, the rest left for the next start (what is listed already is found unchanged then, and not written).
      * Once they are kept, it checks them instead ([checkListings]), and gives how many threads it listed again.
      */
-    fun keepListings(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepListings(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (listingsKept) return checkListings(batch, stop)
         // Those listed already too: a thread gone that a store from other rules lists.
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (l:Listing) RETURN DISTINCT l.thread")).distinct().sorted()
@@ -2632,7 +2657,7 @@ class MailStore(
      * it has finished, a search with no words, and Media, read all of an account's, as before. After that, for what a Mail from
      * before them stored meanwhile. Gives how many it changed; ends between batches once [stop] says so, the rest left for the next start.
      */
-    fun keepTimeSpans(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepTimeSpans(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         var n = 0
         for (a in accounts().map { it.id }) for ((all, some, set) in listOf(MESSAGE_SPANS, FILE_SPANS)) {
             if (stop()) return n
@@ -2706,21 +2731,14 @@ class MailStore(
      * returns how many. Safe to run at every start: once done it finds none. Once the reads are kept, it has nothing to
      * do: their one-time pass summarised those threads again, and each start's check does ([keepReads]), in the background.
      */
-    fun resummarise(account: String, batch: Int = 500): Int = if (readsKept) 0 else resummariseScanned(account, batch)
+    fun resummarise(account: String, batch: Int = PASS): Int = if (readsKept) 0 else resummariseScanned(account, batch)
 
     /** [resummarise] from every thread of the account: before the reads are kept, and for tests. */
-    internal fun resummariseScanned(account: String, batch: Int = 500): Int {
-        var n = 0
-        while (true) {
-            val ids = pm.query(
-                QuerySpecification.withStatement(
-                    "MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id LIMIT \$n",
-                ).bind(mapOf("a" to account, "n" to batch)).transform(String::class.java),
-            )
-            if (ids.isEmpty()) return n
-            refreshThreads(ids.toSet())
-            n += ids.size
-        }
+    internal fun resummariseScanned(account: String, batch: Int = PASS): Int {
+        // Found once, not before each batch: that reads every thread of the account.
+        val ids = passIds("MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id", mapOf("a" to account))
+        for (some in ids.chunked(batch)) refreshThreads(some.toSet())
+        return ids.size
     }
 
     // ---- bodies and attachments ------------------------------------------------------------------------------------
@@ -3106,7 +3124,7 @@ class MailStore(
     private fun setOnMessages(sets: Map<String, Map<String, Any?>>) = messageSets(sets).forEach { (cypher, params) -> exec(cypher, params) }
 
     private fun exec(cypher: String, params: Map<String, Any?>) =
-        pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
+        writeTimes.write(params.values.maxOfOrNull { (it as? Collection<*>)?.size ?: 1 } ?: 1) { pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params)) }
 
     companion object {
         const val DB = "mail"

@@ -26,8 +26,8 @@ const notRunning: ModelsStatus = {
 }
 
 /** The page as HTML, its text with tags dropped. */
-const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[] } = {}) => {
-  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
+const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; summariesOff?: boolean } = {}) => {
+  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} summariesOff={opts.summariesOff ?? false} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
@@ -44,6 +44,7 @@ describe('Settings › On-device AI', () => {
     expect(text).not.toContain('fornax pull')
     expect(html).not.toMatch(/models-state bad/)
     expect(html).not.toContain('Check again')
+    expect(text).not.toContain('Mail started it')
   })
 
   it('once Mail uses some, says which, and how to download one of those that is missing', () => {
@@ -56,18 +57,32 @@ describe('Settings › On-device AI', () => {
     expect(render(notRunning, { jobs: ['draft'] }).text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works')
   })
 
+  it('says when Mail started Fornax4j, and that it keeps running after Mail quits', () => {
+    expect(render({ ...running, startedByMail: true }).text).toContain(
+      'your mail is never sent anywhere to be read. Mail started it. It keeps running after you quit Mail, for your other apps too; stop it in Fornax4j Studio.',
+    )
+  })
+
   it('says how to start Fornax4j when it isn’t running, with a way to look again', () => {
     const { text, html } = render(notRunning)
     expect(text).toContain('Fornax4j isn’t running')
     expect(text).toContain('Mail’s AI runs on Fornax4j, on this computer. Mail works without it, but writes no summaries. Open Fornax4j Studio')
     expect(text).toContain('Settings › Other apps › Let other apps use these models (it applies when Studio next starts)')
     expect(text).toContain('fornax server')
+    expect(text).toContain('If Fornax4j is installed, Mail starts it when Mail opens and when you choose Check again.')
     expect(html).toContain('Check again')
     // The models are still named, with no state.
     expect(text).toContain('Summaries Qwen3 4B Instruct 2507')
     expect(text).not.toContain('Ready')
     expect(text).not.toContain('Not downloaded')
     expect(text).not.toContain('fornax pull')
+  })
+
+  it('says summaries are off while they are, whether or not Fornax4j is running (#663)', () => {
+    for (const s of [running, notRunning]) {
+      expect(render(s, { summariesOff: true }).text).toContain('Summaries of long conversations are off. You can turn them on in Settings › Reading.')
+      expect(render(s).text).not.toContain('are off')
+    }
   })
 
   it('says when Mail needs an update, and when its service can’t be reached', () => {
@@ -100,7 +115,9 @@ describe('models', () => {
     const fetcher = vi.fn(async (url: string) => new Response(JSON.stringify(running), { status: 200 }))
     expect(await fetchModels(false, fetcher as unknown as typeof fetch)).toEqual(running)
     expect(await fetchModels(true, fetcher as unknown as typeof fetch)).toEqual(running)
-    expect(fetcher.mock.calls.map(c => c[0])).toEqual(['/api/models', '/api/models?check=1'])
+    expect(fetcher.mock.calls.map(c => c[0])).toEqual(['/api/models', '/api/models/check'])
+    // Check again may start Fornax4j: a POST, which the app sends with its secret, never a GET a web page could make.
+    expect((fetcher.mock.calls[1] as unknown[])[1]).toEqual({ method: 'POST' })
   })
 
   it('gives null when the service can’t say', async () => {

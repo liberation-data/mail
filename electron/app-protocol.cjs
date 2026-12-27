@@ -75,11 +75,11 @@ function assetPath(root, pathname, exists = fs.existsSync) {
 /**
  * The changes Mail's page may ask of the service, each sent on with the app's secret: sending a message, adding an
  * IMAP account (its address and app password, typed in the page, or one of GNOME's by its id), naming or signing out of an account (its drafts copied
- * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, having a conversation's summary written (#12), moving a message to a new conversation and back (#656), and Get new mail (the sync run now). Any other write is refused here. (A Google sign-in starts in
+ * to its own Drafts first, #66, and the copies missing from its Sent made, #571), saving or deleting a draft, keeping a file to attach, whether this computer's contacts are read, having a conversation's summary written (#12), moving a message to a new conversation and back (#656), Get new mail (the sync run now), and Check again in Settings › On-device AI (which may start Fornax4j). Any other write is refused here. (A Google sign-in starts in
  * the app itself, main.cjs, which opens Google's page in the browser.)
  */
 function pageWrite(method, pathname) {
-  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/keyring/unlock' || pathname === '/api/models/install' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
+  if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
   if (method === 'PUT' && (pathname === '/api/preferences' || pathname === '/api/contacts/computer')) return true;
   if (method === 'DELETE' && pathname === '/api/models/install') return true;
   return (method === 'PUT' || method === 'DELETE') && /^\/api\/(accounts|drafts)\/[^/]+$/.test(pathname);
@@ -108,8 +108,9 @@ function patience(pathname, body) {
  * null while there is none: the page gets 503, as from a service that is starting); everything else is a file of root.
  * Reads are GET and HEAD. The writes are those [pageWrite] allows, which go on with this run's [secret] in
  * X-Mail-Secret: the service changes nothing without it, and only this handler has it, so only Mail's own page can.
+ * answered(method, path, ms, got) is told how long the service took to begin its answer, or to fail (got false; slow-window.cjs).
  */
-function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false }) {
+function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false, answered = () => {} }) {
   const csp = contentSecurityPolicy({ dev });
   return async request => {
     const url = new URL(request.url);
@@ -121,6 +122,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
       if (!read && !write) return json(405, { error: 'Mail makes no such change' });
       const base = service();
       if (!base) return json(503, { error: 'The Mail service is starting' });
+      const from = performance.now();
+      let got = false;
       try {
         // A file to attach goes on as it comes, never held whole here.
         const streamed = url.pathname === '/api/outgoing';
@@ -137,6 +140,7 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
           // The events stream stays open as long as the page: cut off, it would miss what comes before it is back.
           ...(url.pathname === '/api/events' ? {} : { signal: AbortSignal.timeout(patience(url.pathname, body)) }),
         });
+        got = true;
         const headers = new Headers();
         // A file's too: its name, and how it may be shown.
         for (const name of ['content-type', 'cache-control', 'content-disposition', 'content-security-policy', 'x-content-type-options']) {
@@ -148,6 +152,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
         // A send may have reached the service, and Gmail, before its answer was lost (or the time ran out).
         if (send) return json(502, { error: `The Mail service did not answer (${error.name}). Look in Sent; Send again won't send it twice.`, uncertain: true });
         return json(502, { error: `The Mail service did not answer (${error.name})` });
+      } finally {
+        answered(request.method, url.pathname, performance.now() - from, got);
       }
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('GET only', { status: 405 });

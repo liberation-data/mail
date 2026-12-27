@@ -15,13 +15,17 @@ import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.ImapFolders
 import org.liberationdata.mail.imap.ImapSettings
 import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftNode
+import org.liberationdata.mail.store.FolderNode
+import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.URI
@@ -46,8 +50,9 @@ class ApiAccountsTest {
     private val http = HttpClient.newHttpClient()
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
     private val files = ContentFiles(dir)
+    private val secrets = MemorySecrets()
     private val accounts = Accounts(
-        store, MemorySecrets(), AccountList(dir.resolve("accounts.json")), files, null,
+        store, secrets, AccountList(dir.resolve("accounts.json")), files, null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
         pictureSources = listOf(org.liberationdata.mail.pictures.Gravatar(connect = { _, _ -> error("never asked") }), org.liberationdata.mail.pictures.DomainIcons(connect = { _, _ -> error("never asked") })),
         outboxFor = { _, _, _ ->
@@ -292,6 +297,27 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `a file whose IMAP server doesn't answer is said so, naming the server, as one gone from it is (#662)`() {
+        // Nothing listens there: refused at once, on this computer.
+        val cy = "imap:cy@example.net"
+        AccountList(dir.resolve("accounts.json")).update { it + AccountEntry("cy@example.net", provider = "imap", imap = ImapSettings("other", null, "127.0.0.1", 1, "ssl", "127.0.0.1", 1, "ssl", "cy")) }
+        secrets.put("imap:cy@example.net", "made up")
+        accounts.startAll(idle = true)
+        val mid = Ids.message(cy, "m1")
+        val thread = Ids.thread(cy, "t1")
+        store.saveStubs(cy, listOf(MessageNode(id = mid, account = cy, providerId = ImapFolders.providerId(FolderRole.INBOX, 7, 1), threadId = thread)))
+        store.saveContent(listOf(MailStore.Content(mid, thread, null, listOf(0, 1).map { i ->
+            AttachmentNode("$mid:a:$i", mid, cy, thread, 1000, "$i", null, "plan$i.pdf", "application/pdf", 100, inline = false, listed = true)
+        })))
+        // No folder of its kind any more: the message is nowhere there.
+        assertEquals(404 to mapOf<String, Any?>("error" to "gone from 127.0.0.1"), call("GET", "/api/attachments/${enc("$mid:a:0")}/content"))
+        store.saveFolder(FolderNode("$cy:f:inbox", cy, "inbox", "INBOX", 7))
+        for (path in listOf("/content", "/pages", "/pages/1")) {
+            assertEquals(502 to mapOf<String, Any?>("error" to "127.0.0.1 didn't give Mail the file just now. Try again in a moment."), call("GET", "/api/attachments/${enc("$mid:a:1")}$path"), path)
+        }
+    }
+
+    @Test
     fun `signing out of an account takes its people from who to write to`() {
         store.saveFetched(bob, listOf(Mapping.parse(bob, GmailMessage("m2", "t2", listOf("INBOX"), "hi", 3000, 100, "text/plain", mapOf("from" to "Teo <teo@example.com>", "to" to "bob@example.org", "subject" to "Hi")))))
         @Suppress("UNCHECKED_CAST") fun people() = (call("GET", "/api/people?q=te").second["people"] as List<Map<String, Any?>>).map { it["name"] }.toSet()
@@ -439,14 +465,14 @@ class ApiAccountsTest {
 
     @Test
     fun `the settings - anyone on this machine reads them, only the app changes them, and only to true or false`() {
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to true), call("GET", "/api/preferences", withSecret = false))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to false), call("GET", "/api/preferences", withSecret = false))
         assertEquals(403, call("PUT", "/api/preferences", """{"ownRepliesRead":false}""", withSecret = false).first)
         for (bad in listOf("""{"ownRepliesRead":"false"}""", """{"ownRepliesRead":null}""", "{oops")) {
             assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         }
         assertEquals(true, accounts.preferences.get().ownRepliesRead)
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to true), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to true), call("PUT", "/api/preferences", "{}"))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to false), call("PUT", "/api/preferences", """{"ownRepliesRead":false}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to false, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to false), call("PUT", "/api/preferences", "{}"))
         assertEquals(false, accounts.preferences.get().ownRepliesRead)
     }
 
@@ -455,7 +481,7 @@ class ApiAccountsTest {
         assertEquals(403, call("PUT", "/api/preferences", """{"name":"Robin"}""", withSecret = false).first)
         for (bad in listOf("""{"name":1}""", """{"name":["Robin"]}""")) assertEquals(400, call("PUT", "/api/preferences", bad).first, bad)
         assertNull(accounts.nameOf("ada@example.org"))
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to true), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to "Robin Example", "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to false), call("PUT", "/api/preferences", """{"name":" Robin\r\nExample "}"""))
         assertEquals("Robin Example", call("GET", "/api/preferences", withSecret = false).second["name"])
         call("PUT", "/api/accounts/$ada", """{"name":"Robin at work"}""")
         assertEquals("Robin at work", accounts.nameOf("ada@example.org"))
@@ -463,7 +489,7 @@ class ApiAccountsTest {
         // The account list shows each account's own name only.
         @Suppress("UNCHECKED_CAST") val list = call("GET", "/api/accounts").second["accounts"] as List<Map<String, Any?>>
         assertEquals(listOf("Robin at work", null), list.map { it["name"] })
-        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to true), call("PUT", "/api/preferences", """{"name":null}"""))
+        assertEquals(200 to mapOf<String, Any?>("ownRepliesRead" to true, "name" to null, "downloadAttachments" to "recent", "pictureLookups" to true, "pictureServices" to false, "summaries" to false), call("PUT", "/api/preferences", """{"name":null}"""))
         assertNull(accounts.nameOf("bob@example.org"))
     }
 

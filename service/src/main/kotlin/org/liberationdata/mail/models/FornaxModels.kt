@@ -17,18 +17,20 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
 /*
- * [Models] on a Fornax4j server running on this computer, found by [ServerDiscovery], over its OpenAI-shaped HTTP API
- * (Fornax4j's "OpenAI-compatible server" guide):
+ * [Models] on the Fornax4j server this user's apps share on this computer, found by [ServerDiscovery] (fornax-api's
+ * SharedServer), over its OpenAI-shaped HTTP API (Fornax4j's "OpenAI-compatible server" guide):
  *
  *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
  *   POST /v1/embeddings         vectors, as floats
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
- * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery token today), sent only to a server
- * that has just attested it holds that key ([ServerDiscovery]: before every request, a fresh nonce each time), and `X-Fornax-Priority` ([Priority]). Errors
- * are OpenAI's ({"error": {"message", "type", "param", "code"}}) and become [ModelsException]s. A refused token or a
- * server that stopped answering sends Mail to find the server again; so does [status] with check, which the app's
- * Check Again and the service's timer call. Mail never starts a server: with none, the feature says so.
+ * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery file's token), sent only to a server
+ * that has just proved it holds that token ([ServerDiscovery.stillRunning], fornax-api's find: before every request, a
+ * fresh nonce each time), and `X-Fornax-Priority` ([Priority]). Errors are OpenAI's ({"error": {"message", "type",
+ * "param", "code"}}) and become [ModelsException]s. A refused token or a server that stopped answering sends Mail to
+ * find the server again; so does [status] with check, which the app's Check again and the service's timer call. Only
+ * [status] with start, Check again's and the service's first look, may start a server, and only with the launcher
+ * Fornax4j's install names ([ServerDiscovery]): with none, the feature says so.
  */
 class FornaxModels(
     private val discovery: ServerDiscovery,
@@ -57,14 +59,14 @@ class FornaxModels(
      * that carries the key); else found now (attested as it is found) when none has been looked for yet or the one found
      * failed to attest. One that fails is dropped, and nothing is sent to it.
      */
-    private fun server(): FornaxServer = when (val f = found.let { if (it == null || (it is Found.Running && !discovery.stillRunning(it.server))) refind() else it }) {
+    private fun server(): FornaxServer = when (val f = found.let { if (it == null || (it is Found.Running && !discovery.stillRunning(it.server))) refind(Start.NEVER) else it }) {
         is Found.Running -> f.server
         is Found.NeedsUpdate -> throw ModelsException.NeedsUpdate()
         is Found.NotRunning -> throw ModelsException.NoServer()
     }
 
     @Synchronized
-    private fun refind(): Found = discovery.findAndSay(found).also { found = it }
+    private fun refind(start: Start): Found = discovery.findAndSay(found, start).also { found = it }
 
     override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> {
         require(role != Role.EMBED) { "embed is not a chat role" }
@@ -109,9 +111,9 @@ class FornaxModels(
         return Done(vectors, nameOf(answered))
     }
 
-    override fun status(check: Boolean): ModelsStatus {
-        if (!check) last?.let { return it }
-        val f = refind()
+    override fun status(check: Boolean, start: Boolean): ModelsStatus {
+        if (!check && !start) last?.let { return it }
+        val f = refind(if (start) Start.ALLOWED else Start.NEVER)
         val roles = roles()
         val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
             runCatching { listModels(running.server) }.onFailure {
@@ -126,6 +128,7 @@ class FornaxModels(
                 is Found.NotRunning -> ModelsStatus.NOT_RUNNING
             },
             version = (f as? Found.Running)?.server?.version,
+            startedByMail = (f as? Found.Running)?.startedByMail == true,
             roles = Role.entries.map { role ->
                 val id = roles[role]
                 val entry = listed?.get(id.lowercase())

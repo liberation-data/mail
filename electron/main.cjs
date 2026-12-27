@@ -14,8 +14,9 @@ if (ownZone) process.env.TZ = ownZone;
 const { app, BrowserWindow, Menu, dialog, ipcMain, protocol, screen, session, shell, systemPreferences } = require('electron');
 // Before the app is ready, as Chromium reads its features then: on Linux, scroll bars over the content (#205).
 require('./overlay-scrollbars.cjs').switchOn(app.commandLine);
-const { createOutboxGuard, keptUnsaid } = require('./outbox-guard.cjs');
+const { createOutboxGuard, keptUnsaid, outboxLines } = require('./outbox-guard.cjs');
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
+const { slowWindow } = require('./slow-window.cjs');
 const { createOpener } = require('./open-file.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
@@ -62,6 +63,7 @@ const write = (level, args) => {
 };
 const log = (...args) => write('info', args);
 const logError = (...args) => write('error', args);
+const slow = slowWindow({ log });
 
 log('==================== Mail starting ====================');
 log('App path:', app.getAppPath(), isDev ? '(dev)' : '');
@@ -752,6 +754,8 @@ ipcMain.on('mail:drafts-flushed', (event, id, unsaved, saved) => {
 // How many Compose windows the page has open, in the log as it changes, so quitting's line can say what had no answer.
 const composing = composeWindows({ log });
 ipcMain.on('mail:compose-windows', (event, count) => fromPage(event) && composing.told(count));
+// The page was slow to answer a click or a key, or the service a request of its (slow-window.cjs).
+ipcMain.on('mail:slow-window', (event, what, waited, worked, drawn) => fromPage(event) && slow.told(what, waited, worked, drawn));
 /** What a flush left unsaved, in the log by draft id only. */
 const logFlush = (when, { answered, unsaved }) => {
   if (!answered) log(`${when}: the page did not confirm its drafts were saved`);
@@ -772,9 +776,13 @@ async function askOutbox(options, signal) {
   return response;
 }
 const outboxGuard = createOutboxGuard(askOutbox, { before: unsaid.get() });
+// The Outbox's life in the log (#664): the page's lines, and its count whenever that changes.
+const outboxLog = outboxLines({ log });
+ipcMain.on('mail:outbox-log', (event, line) => fromPage(event) && outboxLog.told(line));
 ipcMain.on('mail:outbox', (event, count, drafts, unkept, noDraft) => {
   if (!fromPage(event)) return;
   outboxGuard.report(count, drafts, unkept, noDraft);
+  outboxLog.counted(count);
   quit.recheck();
   // Said as the page starts, once it hears what it is told: one that died is back (page-life.cjs).
   if (event.sender === mainWindow?.webContents) pageLife?.up();
@@ -953,7 +961,7 @@ app.whenReady().then(async () => {
   spelling = spellcheck.useBundled(session.defaultSession, { from: dictionaries.from, log });
   // Before the splash, which is served as Mail's page is; /api/* answers 503 until the service does.
   const ui = path.join(__dirname, 'ui');
-  protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET }));
+  protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET, answered: slow.answered }));
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
   updates = connectUpdates({ fromPage, send: tellUpdates, quitting: quit, log });
@@ -1029,6 +1037,8 @@ const quit = createQuit({
   hide: () => mainWindow?.hide(),
   stopService: leaving => {
     const { count: left, toSay } = outboxGuard.leftUnasked(leaving);
+    // Asked about or not: what the page last said its Outbox held (#664).
+    log(`Quitting: Outbox: ${outboxLog.waiting} waiting`);
     if (left) {
       log(`Quitting: ${left} waiting ${left === 1 ? 'message' : 'messages'} kept`);
       unsaid.set(toSay);

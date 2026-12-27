@@ -64,6 +64,9 @@ dependencies {
     // Pictures javax.imageio doesn't read itself: WebP, and the CMYK JPEGs scanners make. Pure Java.
     implementation("com.twelvemonkeys.imageio:imageio-webp:3.15.3")
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
+    // Finding (and, with its install's launcher, starting) the Fornax4j server this user's apps share: Fornax4j's own
+    // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22.
+    implementation("org.fornax4j:fornax-api:0.4.9")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
     // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).
@@ -77,13 +80,14 @@ dependencies {
 
 kotlin {
     compilerOptions {
-        jvmTarget = JvmTarget.JVM_21
+        jvmTarget = JvmTarget.JVM_22
     }
 }
 
+// Java 22 at least: fornax-api, which finds Fornax4j's server, is built for it (it asks the OS through the FFM API).
 java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
+    sourceCompatibility = JavaVersion.VERSION_22
+    targetCompatibility = JavaVersion.VERSION_22
 }
 
 // Test and container libraries the service must never ship (#9), and the database stacks left out above (#32): its
@@ -260,6 +264,12 @@ tasks.withType<Test> {
     useJUnitPlatform()
     // Side by side on CI's runner, of 4 cores: one at a time, they took nearly the job's 30 minutes.
     if (System.getenv("CI") != null) maxParallelForks = 3
+    // -PtestHalf=1 or 2: half the test classes, for two of CI's runners, as all of them came to the 30 minutes again (#681).
+    // By a class's name, so each is in one half and there is no list to keep; a class in another goes with that one.
+    providers.gradleProperty("testHalf").orNull?.let { half ->
+        require(half == "1" || half == "2") { "testHalf is 1 or 2, not $half" }
+        exclude { f -> !f.isDirectory && f.name.removeSuffix(".class").substringBefore('$').hashCode().mod(2) + 1 != half.toInt() }
+    }
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // Never the real mailbox, token or database: tests use fixtures and temp files.
     systemProperty("mail.test", "true")
@@ -272,6 +282,11 @@ tasks.withType<Test> {
         val dir = root.get().folder.toString()
         systemProperty("java.io.tmpdir", dir)
         environment("TMPDIR", dir)
+        // Never the real Fornax4j: fornax-api finds the account's home through the tests' own AccountHome source
+        // (TestAccountHome, in this run's folder), and none of the variables that would send it to a real install, a
+        // real data directory or a launcher of their own reach the tests.
+        listOf("FORNAX_DATA_DIR", "FORNAX_SERVER_COMMAND", "FORNAX_HOME", "FORNAX_BIN_DIR", "XDG_DATA_HOME")
+            .forEach { environment.remove(it) }
         // For RunTempFolderTest, which checks test-temp.mjs reads run folders the same.
         systemProperty("mail.test.runFolder", "${TestTemp.run.pattern}\n${TestTemp.MAX_AGE}")
         // And what this copy makes of some names, for it to ask the Node copy the same: a pattern's text alone reads
@@ -285,7 +300,7 @@ tasks.withType<Test> {
 
 // The service JVM's memory flags, the desktop app's too: package.json's mailService.jvm.memory (docs/DESKTOP.md, "The
 // service's memory"). G1, which they are for, is the JVM's own choice on 2 or more CPUs and 1.8 GB or more; not named
-// here, so JAVA_OPTS can choose another collector. Compact object headers need Java 25 (the service runs on 21): add
+// here, so JAVA_OPTS can choose another collector. Compact object headers need Java 25 (the service runs on 22): add
 // them in JAVA_OPTS on 25.
 @Suppress("UNCHECKED_CAST")
 val memoryFlags = ((groovy.json.JsonSlurper().parse(file("../package.json")) as Map<String, Any>)
