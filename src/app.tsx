@@ -650,7 +650,7 @@ const APP: DeskApp = {
       Open source under the Apache License 2.0. © 2026 Liberation Data.
     </>
   ),
-  note: SOURCE === 'service' ? 'An early build: a local model summarises long conversations, and more is to come.' : 'A demo with made-up mail: the AI is simulated.',
+  note: SOURCE === 'service' ? 'An early build: a local model can summarise long conversations, and more is to come.' : 'A demo with made-up mail: the AI is simulated.',
   settings: {
     layout: 'sidebar',
     appearance: { scheme: true, look: true },

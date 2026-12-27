@@ -60,6 +60,7 @@ class ApiSummariesTest {
             store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m$n", "t", listOf("INBOX"), null, n * 1000L, 100, "text/plain", mapOf("from" to if (n == 2) "ada@example.org" else "tess@example.com", "message-id" to "<$n-$acct>")))))
             store.saveContent(listOf(MailStore.Content(id, Ids.thread(acct, "t"), BodyNode(id = id, threadId = Ids.thread(acct, "t"), account = acct, text = (1..150).joinToString(" ") { "w$n-$it" }, plain = true), emptyList())))
         }
+        accounts.preferences.update { it.copy(summaries = true) }
         port = serve(Summaries(store, files, models, work, accounts.preferences))
     }
 
@@ -115,6 +116,14 @@ class ApiSummariesTest {
         for (method in listOf("GET", "POST")) assertEquals(404, call(method, path(eve), if (method == "POST") "{}" else null).first)
         val without = serve(null)
         for (method in listOf("GET", "POST")) assertEquals(404, call(method, path(ada), if (method == "POST") "{}" else null, at = without).first)
+        assertTrue(models.asked.isEmpty())
+    }
+
+    @Test
+    fun `off until turned on in Settings (#663)`() {
+        accounts.preferences.update { it.copy(summaries = null) }
+        assertEquals(false, call("GET", "/api/preferences").second.path("summaries").asBoolean(true))
+        assertFalse(call("POST", path(ada), "{}").second.path("writing").asBoolean())
         assertTrue(models.asked.isEmpty())
     }
 
