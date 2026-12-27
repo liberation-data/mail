@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import java.io.IOException
 import java.net.ConnectException
+import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
@@ -13,6 +14,7 @@ import java.net.http.HttpTimeoutException
 import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.CancellationException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -22,6 +24,7 @@ import java.util.concurrent.TimeUnit
  *
  *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
  *   POST /v1/embeddings         vectors, as floats
+ *   POST, DELETE /v1/models/<id>/download   has the server download a model, or stop
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
  * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery file's token), sent only to a server
@@ -66,7 +69,17 @@ class FornaxModels(
     }
 
     @Synchronized
-    private fun refind(start: Start): Found = discovery.findAndSay(found, start).also { found = it }
+    private fun refind(start: Start): Found = discovery.findAndSay(found, start).also {
+        found = it
+        // Another server may download what the last one refused to (updated, or started with downloads on).
+        if (it is Found.Running && it.server.pid != lastPid) {
+            refusedDownloads.clear()
+            lastPid = it.server.pid
+        }
+    }
+
+    /** The process of the server found last. */
+    private var lastPid: Long? = null
 
     override fun chat(role: Role, messages: List<Message>, schema: JsonNode, name: String, priority: Priority, maxTokens: Int?): Done<JsonNode> {
         require(role != Role.EMBED) { "embed is not a chat role" }
@@ -134,18 +147,53 @@ class FornaxModels(
             roles = Role.entries.map { role ->
                 val id = roles[role]
                 val entry = listed?.get(id.lowercase())
+                val state = entry?.path("state")
+                val downloading = state?.path("status")?.asText() == "downloading"
+                val loaded = state?.path("status")?.asText() == "loaded"
+                // Listed with it only when a download failed, and so not here; one still loaded can be used all the same.
+                val failed = state?.takeIf { !loaded }?.path("error")?.path("code")?.takeIf { it.isTextual }?.let { DownloadProblem.of(it.asText()) ?: DownloadProblem.FAILED }
+                val available = listed?.let { entry != null && !downloading && failed == null }
+                if (available == true || downloading) refusedDownloads.remove(id.lowercase())
                 RoleStatus(
                     role = role.json,
                     model = id,
                     title = entry?.path("title")?.takeIf { it.isTextual }?.asText() ?: titles[id.lowercase()] ?: RoleModels.KNOWN_TITLES[id.lowercase()],
-                    available = listed?.let { entry != null && entry.path("state").path("status").asText() != "downloading" },
-                    loaded = entry?.path("state")?.path("status")?.asText() == "loaded",
+                    available = available,
+                    loaded = loaded,
+                    bytes = RoleModels.KNOWN_BYTES[id.lowercase()],
+                    download = if (downloading) Downloading(state?.path("downloaded_bytes").bytes(), state?.path("total_bytes").bytes()) else null,
+                    problem = if (available == false && !downloading) refusedDownloads[id.lowercase()] ?: failed else null,
                 )
             },
             checked = clock(),
         )
         last = status
         return status
+    }
+
+    private fun JsonNode?.bytes(): Long? = this?.takeIf { it.isIntegralNumber }?.asLong()
+
+    /**
+     * Why a download was refused before it began, by the model's id in lower case: Fornax4j's list doesn't say, and still has
+     * the failure before it. Until it is asked for again, is here, or another server runs.
+     */
+    private val refusedDownloads = ConcurrentHashMap<String, DownloadProblem>()
+
+    override fun download(role: Role, cancel: Boolean): ModelsStatus {
+        val model = roles()[role]
+        refusedDownloads.remove(model.lowercase())
+        try {
+            val server = server()
+            // The id's own characters escaped, but for the slash of an org/name one, which the route has as it is.
+            val path = URI(null, null, "/v1/models/$model/download", null).rawPath
+            val req = HttpRequest.newBuilder(server.url.resolve(path))
+            send(server, if (cancel) req.DELETE() else req.POST(HttpRequest.BodyPublishers.noBody()), model, Priority.INTERACTIVE, Duration.ofSeconds(20))
+        } catch (e: ModelsException) {
+            // No server is the status's to say; and one that couldn't be stopped is still listed.
+            if (!cancel && e !is ModelsException.NoServer && e !is ModelsException.NeedsUpdate)
+                refusedDownloads[model.lowercase()] = (e as? ModelsException.NotDownloaded)?.problem ?: DownloadProblem.FAILED
+        }
+        return status(check = true)
     }
 
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
@@ -192,7 +240,8 @@ class FornaxModels(
         } catch (e: ExecutionException) {
             throw failure(e.cause ?: e, model)
         }
-        if (res.statusCode() == 200) {
+        // 202: a download begun.
+        if (res.statusCode() == 200 || res.statusCode() == 202) {
             return runCatching { json.readTree(res.body()) }.getOrNull() ?: throw ModelsException.Failed("Fornax4j gave an answer Mail couldn’t read.")
         }
         throw refused(res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null), model)
@@ -221,6 +270,7 @@ class FornaxModels(
         return when {
             // Not Mail's token any more: a new server started. Found again next time.
             status == 401 || status == 403 -> { found = null; ModelsException.NoServer("it no longer takes Mail’s key") }
+            DownloadProblem.of(code) != null -> ModelsException.NotDownloaded(DownloadProblem.of(code)!!)
             code == "model_not_found" -> ModelsException.NotAvailable(model)
             // No such route: a Fornax4j without this part of the API.
             status == 404 -> ModelsException.Failed("This Fornax4j can’t do what Mail asked; it may need an update.")

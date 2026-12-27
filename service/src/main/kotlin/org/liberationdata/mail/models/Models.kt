@@ -1,5 +1,6 @@
 package org.liberationdata.mail.models
 
+import com.fasterxml.jackson.annotation.JsonValue
 import com.fasterxml.jackson.databind.JsonNode
 
 /*
@@ -55,6 +56,9 @@ data class RoleModels(val ids: Map<Role, String>) {
             "qwen3-vl-4b" to "Qwen3-VL 4B",
         )
 
+        /** What each default model Mail uses is to download, as Fornax4j's catalogue has it: its server says only once it downloads. */
+        val KNOWN_BYTES = mapOf("qwen3-4b" to 2_497_281_120L)
+
         /** The defaults, with each role named in [overrides] (by its json name, a non-blank id) replaced. */
         fun withOverrides(overrides: Map<String, String>): RoleModels =
             RoleModels(DEFAULT.ids.mapValues { (role, id) -> overrides[role.json]?.trim()?.takeIf { it.isNotEmpty() } ?: id })
@@ -108,7 +112,42 @@ data class ModelsStatus(
  * A role's model: its id, the name Fornax4j gives it ([title], once it has listed it), whether it is on this computer
  * for Fornax4j to run ([available]; null when that isn't known, with no server running) and whether it is loaded now.
  */
-data class RoleStatus(val role: String, val model: String, val title: String?, val available: Boolean?, val loaded: Boolean)
+data class RoleStatus(
+    val role: String, val model: String, val title: String?, val available: Boolean?, val loaded: Boolean,
+    /** What it is to download, in bytes, where known. */
+    val bytes: Long? = null,
+    /** Being downloaded now, whoever asked for it. */
+    val download: Downloading? = null,
+    /** Its last download failed, and why; null while one runs and once the model is here. */
+    val problem: DownloadProblem? = null,
+)
+
+/** How far a model's download is, in bytes; null where Fornax4j doesn't know yet. */
+data class Downloading(val done: Long?, val total: Long?)
+
+/** Why a model couldn't be downloaded, as far as someone can do something about it. */
+enum class DownloadProblem(@get:JsonValue val json: String) {
+    /** The site with the models couldn't be reached. */
+    NETWORK("network"),
+    NO_SPACE("no-space"),
+    /** What came isn't the file that was published. */
+    NOT_GENUINE("not-genuine"),
+    /** This Fornax4j downloads for nobody (`--no-download-route`). */
+    OFF("off"),
+    FAILED("failed");
+
+    companion object {
+        /** By Fornax4j's error codes for a download ("Downloading a model" in its server guide); null for any other code. */
+        fun of(code: String): DownloadProblem? = when (code) {
+            "hub_unreachable", "hub_offline" -> NETWORK
+            "insufficient_disk" -> NO_SPACE
+            "checksum_mismatch" -> NOT_GENUINE
+            "download_route_off" -> OFF
+            "hub_access_denied", "hub_rate_limited", "hub_error", "cache_not_writable" -> FAILED
+            else -> null
+        }
+    }
+}
 
 /** Why a model couldn't do the work, in words the UI can show. Never holds the token or the server's URL. */
 sealed class ModelsException(message: String) : RuntimeException(message) {
@@ -122,6 +161,8 @@ sealed class ModelsException(message: String) : RuntimeException(message) {
     class Busy(detail: String, val timedOut: Boolean = false) : ModelsException("Fornax4j is busy: $detail")
     /** What was sent is more than the model can read at once. */
     class TooLong(model: String) : ModelsException("The text was too long for $model.")
+    /** Fornax4j can't download the model. */
+    class NotDownloaded(val problem: DownloadProblem) : ModelsException("Fornax4j couldn’t download the model.")
     /** Anything else: a refused request, a failed model, an answer Mail couldn't read. */
     class Failed(detail: String) : ModelsException(detail)
 }
@@ -144,6 +185,13 @@ interface Models {
      * server someone stopped stays stopped.
      */
     fun status(check: Boolean = false, start: Start = Start.NEVER): ModelsStatus
+
+    /**
+     * Has Fornax4j download [role]'s model, or with [cancel] stop that and delete what came so far, and gives the status
+     * after. Only when someone asks: it is gigabytes. It goes on by itself, in Fornax4j; [status] says how far it is, and
+     * why it failed. One under way, whoever started it, is joined.
+     */
+    fun download(role: Role, cancel: Boolean = false): ModelsStatus = status()
 }
 
 /** [models] with every call at [priority] or lower: the background queue's view. */
