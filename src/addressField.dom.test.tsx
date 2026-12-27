@@ -157,6 +157,7 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     const { suggestPeople } = await import('./people')
     const [mum] = await suggestPeople('anna', [], undefined, fetcher)
     vi.doUnmock('./source')
+    expect(mum!.name).toBe('Mum')
     expect(detailOf(mum!)).toBe('(\u2068Anna Berg\u2069) \u2066anna@example.org\u2069')
   })
 
