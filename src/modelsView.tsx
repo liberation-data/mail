@@ -163,12 +163,13 @@ function problemText(r: RoleStatus): string {
 
 function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; readonly onDownload: Models['download'] }) {
   const name = modelName(r)
-  const [asking, setAsking] = useState(false)
+  // What was asked, in the button's words, until it is answered: a look meanwhile may already find the download begun or gone.
+  const [asking, setAsking] = useState<'Starting…' | 'Stopping…' | null>(null)
   // Download becomes Cancel under the pointer: a double-click, or a press while Fornax4j is still asked, does nothing more.
   const press = (cancel: boolean) => (e: MouseEvent) => {
     if (asking || e.detail > 1) return
-    setAsking(true)
-    void onDownload(r.role, cancel).finally(() => setAsking(false))
+    setAsking(cancel ? 'Stopping…' : 'Starting…')
+    void onDownload(r.role, cancel).finally(() => setAsking(null))
   }
   // Absent from a service from before it could; off, in a Fornax4j that downloads for nobody.
   if (r.problem === undefined || r.problem === 'off') {
@@ -188,7 +189,7 @@ function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; re
         <p className="desk-text-small desk-text-muted">It goes on if you close Settings or quit Mail.</p>
         {/* The same key as Download's: one button, so the focus stays on it. */}
         <div key="button" className="models-check">
-          <Button onClick={press(true)} aria-disabled={asking}>{asking ? 'Stopping…' : 'Cancel'}</Button>
+          <Button onClick={press(true)} aria-disabled={asking !== null}>{asking ?? 'Cancel'}</Button>
         </div>
       </div>
     )
@@ -200,7 +201,7 @@ function MissingModel({ model: r, onDownload }: { readonly model: RoleStatus; re
         <p className="desk-text-small desk-text-muted">Mail needs {name}{r.bytes ? `, ${size(r.bytes)} to download` : ''}. It is kept on this computer, for your other apps too.</p>
       )}
       <div key="button" className="models-check">
-        <Button onClick={press(false)} aria-disabled={asking}>{asking ? 'Starting…' : r.problem ? 'Try again' : 'Download'}</Button>
+        <Button onClick={press(false)} aria-disabled={asking !== null}>{asking ?? (r.problem ? 'Try again' : 'Download')}</Button>
       </div>
     </div>
   )
