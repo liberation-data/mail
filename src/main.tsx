@@ -8,13 +8,17 @@ import { App, restoreDrafts } from './app'
 import { connectEvents, loadFromService, SOURCE } from './source'
 import { replaceThreads } from './store'
 import { loadDownloadChoice } from './attachments'
+import { watchSlowWindow } from './slowWindow'
 
 // Hot reload re-runs this module: reuse the root rather than make a second one on the same container.
 const container = document.getElementById('root') as (HTMLElement & { reactRoot?: Root }) | null
 // Real mail from the Mail service when asked for (VITE_MAIL_SOURCE=service); the list fills in once it answers, and
 // changes come in live from then on.
 // Hot reload re-runs this module: the stream it opened before is closed first.
-const live = globalThis as { mailEvents?: () => void }
+const live = globalThis as { mailEvents?: () => void; mailSlowWindow?: () => void; mailNative?: { slowWindow?: Parameters<typeof watchSlowWindow>[0] } }
+// How slow the window is to answer, for the app's log.
+live.mailSlowWindow?.()
+live.mailSlowWindow = watchSlowWindow(live.mailNative?.slowWindow)
 // Never the made-up mailbox in service mode: it would pass for real mail. The lists stay empty until the service
 // answers, and it is asked again every few seconds (it may still be starting, or have no account synced yet).
 if (SOURCE === 'service') {
