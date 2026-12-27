@@ -8,6 +8,7 @@ import jakarta.mail.internet.MimeBodyPart
 import jakarta.mail.internet.MimeMessage
 import jakarta.mail.internet.MimePart
 import jakarta.mail.internet.MimeUtility
+import jakarta.mail.internet.ParseException
 import java.io.InputStream
 import java.util.Locale
 
@@ -104,10 +105,15 @@ object MimeParts {
      * any reading: decoding such a part fails as an IOException, which a dropped connection also is, so the failure
      * can't tell them apart. MimeUtility.decode throws for an encoding it doesn't know, whatever its case and without
      * reading the stream it is given. It is asked of the encoding exactly as the part gives it, as the decode will be:
-     * MimeBodyPart's comes as a token, but an IMAP part's is the server's BODYSTRUCTURE string, spaces and all.
+     * MimeBodyPart's comes as a token, but an IMAP part's is the server's BODYSTRUCTURE string, spaces and all. A header
+     * it can't even parse (an unclosed quote or comment) is unknown too.
      */
     internal fun unknownEncoding(part: Part): Boolean {
-        val encoding = (part as? MimePart)?.encoding ?: return false
+        val encoding = try {
+            (part as? MimePart)?.encoding ?: return false
+        } catch (_: ParseException) {
+            return true
+        }
         return try {
             MimeUtility.decode(InputStream.nullInputStream(), encoding)
             false

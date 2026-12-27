@@ -108,6 +108,18 @@ class MimePartsBytesTest {
         }
     }
 
+    @Test
+    fun `an encoding header Jakarta Mail can't parse is unknown too, and the data comes as it is (#686)`() {
+        for (header in listOf("\"base64", "(base64")) assertContentEquals(data, MimeParts.bytes(part(data, header)), header)
+    }
+
+    @Test
+    fun `a message of one part in an unknown encoding comes as it is (#686)`() {
+        val mime = "Content-Type: text/plain\r\nContent-Transfer-Encoding: x-made-up\r\n\r\nThe words, as they came."
+        val message = MimeMessage(Session.getInstance(Properties()), mime.byteInputStream())
+        assertEquals("The words, as they came.", MimeParts.walk(message).text)
+    }
+
     /** A part whose data stops [after] bytes in, as a dropped connection does. */
     private fun dropping(content: ByteArray, encoding: String, after: Int) = object : MimeBodyPart(
         InternetHeaders().apply {
