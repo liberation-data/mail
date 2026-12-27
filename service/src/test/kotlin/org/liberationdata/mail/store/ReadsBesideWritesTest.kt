@@ -1,8 +1,10 @@
 package org.liberationdata.mail.store
 
 import java.nio.file.Files
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -35,6 +37,36 @@ class ReadsBesideWritesTest {
             assertEquals(listOf("a@example.com"), seen, "the open transaction's write is not seen yet")
             assertTrue(ms < 1_000, "the read waited ${ms} ms for the writer")
             assertEquals(2, store.accounts().size)
+        }
+    }
+
+    /** More than the store has connections: each waits for another read at most (#665). */
+    @Test
+    fun `many reads at once are answered with a write open`() {
+        val dir = Files.createTempDirectory("reads-beside-writes")
+        try {
+            MailStore(dir.resolve("mail.db")).use { store ->
+                store.saveAccount(AccountNode(id = "gmail:a@example.com", provider = "gmail", email = "a@example.com"))
+                val written = CountDownLatch(1)
+                val over = CountDownLatch(1)
+                val writer = thread {
+                    store.transaction {
+                        store.saveAccount(AccountNode(id = "gmail:b@example.com", provider = "gmail", email = "b@example.com"))
+                        written.countDown()
+                        over.await()
+                    }
+                }
+                written.await()
+                try {
+                    val reads = List(60) { CompletableFuture.supplyAsync({ store.accounts().map { it.email } }, { Thread.ofVirtual().start(it) }) }
+                    assertEquals(setOf(listOf("a@example.com")), reads.map { it.get(30, TimeUnit.SECONDS) }.toSet())
+                } finally {
+                    over.countDown()
+                    writer.join()
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
         }
     }
 }
