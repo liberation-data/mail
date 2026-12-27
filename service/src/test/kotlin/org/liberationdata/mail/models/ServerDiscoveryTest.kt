@@ -232,6 +232,24 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `a service run by Mail's own tests, with no data directory named, never reads the account's shared server`() {
+        // The account's shared server, as fornax-api finds it from the OS (here this run's account home): running.
+        val shared = Fornax4jDiscovery.dataDir().toAbsolutePath()
+        org.junit.jupiter.api.Assumptions.assumeTrue(shared.startsWith(home), "a machine config names the shared server's place")
+        val sharedFile = Fornax4jDiscovery.file(shared)
+        Files.createDirectories(sharedFile.parent)
+        Files.writeString(sharedFile, json()).also { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rw-------")) }
+        installLauncher()
+        val d = ServerDiscovery(env = emptyMap<String, String>()::get, log = { logs += it })
+        assertEquals(Found.NotRunning(ServerDiscovery.TESTS), d.find(Start.ALLOWED))
+        assertFalse(d.stillRunning(FornaxServer(java.net.URI.create("http://127.0.0.1:$port"), port, ProcessHandle.current().pid(), "0.4.9", FornaxKey(token))))
+        assertTrue(asked.isEmpty(), "asked the account's shared server")
+        assertEquals(emptyList(), runs())
+        // Outside the tests the same look joins it.
+        assertIs<Found.Running>(ServerDiscovery(env = emptyMap<String, String>()::get, tests = false, mayStart = false).find())
+    }
+
+    @Test
     fun `a server already running is joined, not started`() {
         installLauncher()
         write()

@@ -35,6 +35,8 @@ import java.time.Instant
  *     never looks on PATH. FORNAX_SERVER_COMMAND, an operator's override that names any program, makes Mail start none.
  *     The server it starts is detached: it keeps running after Mail quits, for every app, until Fornax4j Studio's Stop
  *     server (or kill) ends it. A server stopped while Mail runs is not started again until one of those two.
+ *   - In a service run by Mail's own tests (mail.test) none is looked for unless FORNAX_DATA_DIR names a data directory:
+ *     never the account's real one, which fornax-api finds from the OS whatever HOME the test gives.
  *
  * The token is never logged, never put in a URL and never given to the app: [FornaxKey.toString] hides it (as
  * fornax-api's Secret does), and only [FornaxModels] sends it, as the Bearer header, to the server found. What fornax-api
@@ -73,12 +75,17 @@ class ServerDiscovery(
     /** How long a start is waited for, the launcher's own run included (fornax-api gives it 10 s more to exit). */
     private val startWithin: Duration = Duration.ofSeconds(30),
     private val log: (String) -> Unit = {},
-    /**
-     * Whether a look may start a server at all: never in a service run by Mail's own tests (mail.test, which every Node
-     * test and end-to-end run gives the service: test/thisComputerOnly.cjs), so they never run a real install's launcher.
-     */
-    private val mayStart: Boolean = System.getProperty("mail.test") != "true",
+    /** Whether this is a service run by Mail's own tests (mail.test, which every Node test and end-to-end run gives it: test/thisComputerOnly.cjs). */
+    private val tests: Boolean = System.getProperty("mail.test") == "true",
+    /** Whether a look may start a server at all: never in Mail's own tests ([tests]), so they never run a real install's launcher. */
+    private val mayStart: Boolean = !tests,
 ) {
+    /**
+     * In Mail's own tests with no data directory named (here or by FORNAX_DATA_DIR), none is looked for: fornax-api
+     * would ask the OS for the account's real home, whatever HOME the test gives, and join the real shared server.
+     */
+    private val ownTestsOnly: Boolean get() = tests && dataDir == null && env(Fornax4jDiscovery.DATA_DIR_ENV).isNullOrBlank()
+
     /** The pid of the server Mail started, while it is the one found: Settings says Mail started it. */
     @Volatile private var startedPid: Long? = null
 
@@ -87,6 +94,7 @@ class ServerDiscovery(
      * Fornax4j's install names, then found the same way. Never writes or deletes anything of Fornax4j's.
      */
     fun find(start: Start = Start.NEVER): Found {
+        if (ownTestsOnly) return Found.NotRunning(TESTS)
         // An operator's override names any program as the launcher, and fornax-api would run it first: then Mail starts none.
         val allowed = start == Start.ALLOWED && mayStart
         val overridden = allowed && !env(SharedServer.SERVER_COMMAND_ENV).isNullOrBlank()
@@ -139,7 +147,7 @@ class ServerDiscovery(
      * at its url proving, to a fresh nonce, that it holds the token), naming the same server: the same url, pid and
      * token. Asked before every request that carries the key.
      */
-    fun stillRunning(server: FornaxServer): Boolean = runCatching {
+    fun stillRunning(server: FornaxServer): Boolean = !ownTestsOnly && runCatching {
         val now = Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null) ?: return false
         now.url() == server.url && now.pid() == server.pid && server.key.sameAs(now.token().reveal())
     }.getOrDefault(false)
@@ -152,6 +160,7 @@ class ServerDiscovery(
         /** The Fornax4j servers Mail uses: the 0.4 line (its OpenAI-shaped routes, /v1/models' titles and states). */
         const val VERSIONS = "0.4"
         const val NOT_RUNNING = "none running"
+        const val TESTS = "none looked for in Mail's own tests, as no FORNAX_DATA_DIR is set"
         const val OVERRIDDEN = "none running, and FORNAX_SERVER_COMMAND is set: Mail starts only the launcher Fornax4j's install names"
 
         /** Whether [version] is past [VERSIONS]' line (a major above 0, or 0.y with y over 4); "dev" and the like are not. */
