@@ -30,6 +30,8 @@ internal class FolderTurns(
         var urgentSince: Long? = null
         /** What held the turn while it waited urgent, by [kind]: for the log. */
         val behind = LinkedHashMap<String, Int>()
+        /** How deep its thread is in [run]s while it holds the turn: a read inside a read runs at once. Only its thread reads or changes it. */
+        var depth = 0
     }
 
     private val lock = ReentrantLock()
@@ -38,8 +40,6 @@ internal class FolderTurns(
     private val waiting = ArrayList<Place>()
     private var holder: Place? = null
     private var owner: Thread? = null
-    /** How deep [owner] is in [run]s of its own: a read inside a read runs at once. Only [owner] reads or changes it. */
-    private var depth = 0
     private var arrivals = 0L
 
     /**
@@ -47,22 +47,22 @@ internal class FolderTurns(
      * urgent while it waited, how many milliseconds it waited since it was, and behind what ([kind]: "background file"…).
      */
     fun <T> run(what: String, urgent: () -> Boolean, waited: (Long, Map<String, Int>) -> Unit = { _, _ -> }, block: () -> T): T {
-        if (lock.withLock { owner === Thread.currentThread() }) {
-            depth++
+        lock.withLock { holder.takeIf { owner === Thread.currentThread() } }?.let { mine ->
+            mine.depth++
             try {
                 return block()
             } finally {
-                depth--
+                mine.depth--
             }
         }
         val place = lock.withLock { Place(arrivals++, what, urgent) }
         take(place)
         try {
             place.urgentSince?.let { waited((nanoTime() - it) / 1_000_000, place.behind.toMap()) }
-            depth = 1
+            place.depth = 1
             return block()
         } finally {
-            depth = 0
+            place.depth = 0
             release()
         }
     }
@@ -73,7 +73,7 @@ internal class FolderTurns(
      * A read inside a read never gives way.
      */
     fun giveWay(): Boolean {
-        val me = lock.withLock { holder.takeIf { owner === Thread.currentThread() && depth == 1 } } ?: return false
+        val me = lock.withLock { holder?.takeIf { owner === Thread.currentThread() && it.depth == 1 } } ?: return false
         val ahead = me.urgent()
         lock.withLock {
             me.ahead = ahead

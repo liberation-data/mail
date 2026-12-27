@@ -125,11 +125,11 @@ class FolderTurnsTest {
     }
 
     @Test
-    fun `a large background download gives way to an urgent read between parts, then goes on before the background`() {
+    fun `a large background download gives way to an urgent read between parts, each time one comes, then goes on before the background`() {
         val parts = 8
-        val atPart3 = CountDownLatch(1)
-        val goOn = CountDownLatch(1)
-        // A file read a part at a time, as Angus fetches one: it stops at the third until let go.
+        val stops = mapOf(3 to CountDownLatch(1), 6 to CountDownLatch(1))
+        val reached = mapOf(3 to CountDownLatch(1), 6 to CountDownLatch(1))
+        // A file read a part at a time, as Angus fetches one: it stops at the third and the sixth until let go.
         val file = object : InputStream() {
             var part = 0
             override fun read(): Int = throw UnsupportedOperationException()
@@ -137,21 +137,22 @@ class FolderTurnsTest {
                 if (part == parts) return -1
                 part++
                 order += "part $part"
-                if (part == 3) {
-                    atPart3.countDown()
-                    goOn.await()
-                }
+                reached[part]?.countDown()
+                stops[part]?.await()
                 return minOf(len, MimeParts.PIECE)
             }
         }
         var got = 0
         val download = thread { turns.run("file", notUrgent) { got = MimeParts.read(file) { turns.giveWay() }.size } }
-        atPart3.await()
-        val waiting = listOf(comes("background", notUrgent), comes("urgent", urgent))
-        goOn.countDown()
-        (waiting + download).forEach { it.join(10_000) }
+        reached.getValue(3).await()
+        val first = listOf(comes("background", notUrgent), comes("urgent 1", urgent))
+        stops.getValue(3).countDown()
+        reached.getValue(6).await()
+        val second = comes("urgent 2", urgent)
+        stops.getValue(6).countDown()
+        (first + second + download).forEach { it.join(10_000) }
         assertEquals(parts * MimeParts.PIECE, got)
-        assertEquals(listOf("part 1", "part 2", "part 3", "urgent", "part 4", "part 5", "part 6", "part 7", "part 8", "background"), order)
+        assertEquals(listOf("part 1", "part 2", "part 3", "urgent 1", "part 4", "part 5", "part 6", "urgent 2", "part 7", "part 8", "background"), order)
     }
 
     @Test

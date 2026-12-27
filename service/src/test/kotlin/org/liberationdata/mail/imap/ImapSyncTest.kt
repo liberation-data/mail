@@ -1305,9 +1305,9 @@ class ImapSyncTest {
         }
         urgent!!.join(10_000)
         assertTrue(pdf.contentEquals(bytes), "the file comes whole")
-        // It went at once, not once the file was read.
-        assertEquals(3, askedThen.get())
-        assertTrue(asked.get() > 10, "asked ${asked.get()} times")
+        // It went at once, not once the file was read: the fetch ahead, having given way, is asked again as it waits its turn back.
+        assertTrue(askedThen.get() in 3..6, "went at ask ${askedThen.get()}")
+        assertTrue(asked.get() - askedThen.get() > 10, "most of the file read after it: asked ${asked.get()} times")
     }
 
     @Test
