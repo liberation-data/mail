@@ -72,8 +72,8 @@ data class PreferenceValues(
     companion object {
         /** Whether this computer's contacts are read before anyone has set it. */
         const val COMPUTER_CONTACTS = true
-        /** Whether long conversations are summarised before anyone has set it: only where Fornax4j runs, and only those opened. */
-        const val SUMMARIES = true
+        /** Whether long conversations are summarised before anyone has set it: not until what a small model writes can be relied on (#663). */
+        const val SUMMARIES = false
     }
 }
 
