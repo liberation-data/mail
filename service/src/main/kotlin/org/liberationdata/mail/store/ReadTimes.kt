@@ -60,26 +60,17 @@ class ReadTimes(private val log: (String) -> Unit, private val slowNanos: Long =
         val answer = answering.get()
         if (answer == null) {
             if (!slow) return
-            val name = asked()
+            val name = CodeNames.ofStore()
             if (named.add(name)) log("Slow read in the background: ${Read(name, took, rows, indexes())}")
             return
         }
         answer.reads++
         answer.nanos += took
         if (answer.slowest.size == NAMED && answer.slowest.last().nanos >= took) return
-        answer.slowest += Read(asked(), took, rows, if (slow) indexes() else null)
+        answer.slowest += Read(CodeNames.ofStore(), took, rows, if (slow) indexes() else null)
         answer.slowest.sortByDescending { it.nanos }
         if (answer.slowest.size > NAMED) answer.slowest.removeLast()
     }
-
-    /** The functions of this package that are asking, as `filesBySpan > filesInSpans > rows`. */
-    private fun asked(): String = StackWalker.getInstance().walk { frames ->
-        frames.filter { it.className.startsWith("$PACKAGE.") && !it.className.startsWith("$PACKAGE.ReadTimes") }
-            // A lambda's or a sequence's own function goes by the one it is written in.
-            .map { it.methodName.substringBefore('$').substringBefore('-') }
-            .filter { it.isNotEmpty() && it !in UNNAMED }
-            .limit(4).toList()
-    }.asReversed().distinct().joinToString(" > ").ifEmpty { "unnamed" }
 
     /** The indexes SQLite takes for [spec], by Drivine's names for them; `every row of` one it goes through whole, and `every row` for a table read whole. */
     private fun indexes(pm: PersistenceManager, spec: QuerySpecification<*>): String? = runCatching {
@@ -98,8 +89,6 @@ class ReadTimes(private val log: (String) -> Unit, private val slowNanos: Long =
         const val SLOW = 500L
         /** How many of a slow answer's reads are named. */
         private const val NAMED = 3
-        private const val PACKAGE = "org.liberationdata.mail.store"
-        private val UNNAMED = setOf("access", "invoke", "invokeSuspend", "hasNext", "next", "accept", "apply")
         private val INDEX = Regex("""USING (?:COVERING )?INDEX drivine_(?:ix|uq)\d*_(\w+?)_[0-9a-f]+\b""")
         private val WHOLE = Regex("""^\s*SCAN (\w+)(?: LEFT-JOIN)?$""")
         private val SUBQUERY = Regex("""^\s*(?:CO-ROUTINE|MATERIALIZE) (\w+)$""")
