@@ -956,7 +956,7 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val password = passwordOf(entry) { run }
-        val connection = ImapConnection(settings, password, signInPlace = placeOf(entry))
+        val connection = ImapConnection(settings, password, signInPlace = placeOf(entry), log = log)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.

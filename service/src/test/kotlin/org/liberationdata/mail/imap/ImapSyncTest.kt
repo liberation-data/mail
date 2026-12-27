@@ -1311,6 +1311,58 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a folder reopened for a read someone waits for closes between a fetch ahead's parts, and that file is read again whole in the folder opened afresh (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+        val before = connection.withFolder("INBOX") { it }
+
+        // At the fetch ahead's third ask, between its parts, a read someone waits for has the folder opened afresh
+        // (as ImapContent does for a message the folder kept open doesn't know yet).
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val askedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            if (asked.incrementAndGet() == 3) {
+                urgent = kotlin.concurrent.thread {
+                    connection.reopen("INBOX") { true }
+                    askedThen.set(asked.get())
+                }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent close never waited" }
+                    Thread.sleep(2)
+                }
+            }
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // Closed at once, not once the file was read; the file then read again from its start.
+        assertTrue(askedThen.get() in 3..6, "closed at ask ${askedThen.get()}")
+        assertTrue(asked.get() > askedThen.get() + pdf.size / org.liberationdata.mail.gmail.MimeParts.PIECE, "read again whole: asked ${asked.get()} times")
+        assertTrue(!before.isOpen)
+        assertNotSame(before, connection.withFolder("INBOX") { it })
+    }
+
+    @Test
     fun `a read someone waits for that waited long for its folder is logged by kind and role, never by name (#672)`() {
         val said = java.util.concurrent.CopyOnWriteArrayList<String>()
         append("INBOX", message("Hello"))
