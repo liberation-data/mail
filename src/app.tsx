@@ -23,6 +23,7 @@ import {
   useLook,
   useShortcuts,
   useTextScale,
+  useWindowId,
   windowMenuItems,
 } from '@liberation-data/desk/react'
 import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
@@ -54,6 +55,7 @@ import { checkForUpdates, UpdatesSettings } from './updatesView'
 import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
 import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
+import { FornaxOffer } from './fornaxOffer'
 import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, ServiceSummaries } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
@@ -208,10 +210,16 @@ function useFirstRun(): boolean {
 function MailOrWelcome() {
   const accounts = useAccounts()
   const look = useFirstLook()
+  const id = useWindowId()
   if (accounts && !signedIn(accounts)) return <Welcome />
   // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
   if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
-  return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+  return (
+    <>
+      <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+      {SOURCE === 'service' && <FornaxOffer inFront={() => focusedId(desk.getState()) === id} />}
+    </>
+  )
 }
 
 const renderWindow = (id: string): ReactNode => {

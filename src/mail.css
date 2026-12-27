@@ -2357,6 +2357,13 @@ button.attached-open:focus-visible {
 .first-look-title h2 { font-size: var(--desk-text-title); font-weight: 600; }
 .first-look-column p { max-inline-size: var(--desk-measure); }
 .first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
+/* The offer to install Fornax4j, and the install: Settings › On-device AI, and once over the mail. */
+.fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-install:focus { outline: none; }
+.fornax-install :is(p, ul) { margin: 0; }
+.fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
+.fornax-install-folder { overflow-wrap: anywhere; }
+.fornax-install-actions { display: flex; gap: var(--desk-space-2); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }

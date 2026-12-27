@@ -5,12 +5,16 @@ import type { MouseEvent, ReactNode } from 'react'
 import { usePreferences } from './accounts'
 import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
+import { useFornaxInstall } from './fornaxInstall'
+import type { Install } from './fornaxInstall'
+import { FornaxInstallView, offeredModel, showsInstall } from './fornaxInstallView'
 
 /** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check, download } = useModelsStatus()
+  const install = useFornaxInstall(status?.stuck === 'not-installed')
   const [prefs] = usePreferences()
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} summariesOff={prefs?.summaries === false} />
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} install={install} summariesOff={prefs?.summaries === false} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -21,6 +25,7 @@ export function ModelsStatusView({
   onCheck,
   onDownload = async () => {},
   jobs = JOBS_WITH_REAL_MAIL,
+  install,
   summariesOff = false,
 }: {
   readonly status: ModelsStatus | null
@@ -30,6 +35,8 @@ export function ModelsStatusView({
   readonly onDownload?: Models['download']
   /** What the models do so far: the rest are listed as planned, and nobody is asked to download a model for them. */
   readonly jobs?: ReadonlySet<ModelJob>
+  /** The offer to install Fornax4j, where none runs. */
+  readonly install?: Install
   /** Summarise long conversations is off, as it is until turned on (#663): said here, or the page reads as if they are written. */
   readonly summariesOff?: boolean
 }) {
@@ -37,10 +44,12 @@ export function ModelsStatusView({
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
   const working = status?.roles.filter(r => jobs.has(r.role)) ?? []
   const planned = status?.roles.filter(r => !jobs.has(r.role)) ?? []
+  // Installed, and the service has looked since: how Fornax4j is, and Start Fornax4j, are the page's again.
+  const installing = install && status?.state === 'not-running' && showsInstall(install.view) && (install.view.state !== 'installed' || status.stuck === 'not-installed')
   return (
     <div className="settings-rows models-status">
-      <Summary status={status} />
-      {status?.state !== 'running' && status?.state !== 'needs-update' && (
+      {installing ? <FornaxInstallView install={install} model={offeredModel(status)} /> : <Summary status={status} />}
+      {!installing && status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
             {startable(status) ? (checking ? 'Starting…' : 'Start Fornax4j') : checking ? 'Checking…' : 'Check again'}
