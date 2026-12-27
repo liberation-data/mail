@@ -719,7 +719,10 @@ textarea {
   border-radius: 50%;
   font-weight: 600;
   color: white;
-  background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  /* The person's hue at one lightness in OKLCH, so white initials read at 4.5:1 or more on every hue, yellow too (#697):
+     at least 4.8:1 at the lighter end, 7:1 at the darker. In HSL a yellow came out at 1.6:1. */
+  --avatar-hue: hsl(var(--hue) 55% 50%);
+  background: linear-gradient(160deg, oklch(from var(--avatar-hue) 0.54 0.09 h), oklch(from var(--avatar-hue) 0.44 0.09 h));
   position: relative;
   overflow: hidden;
 }

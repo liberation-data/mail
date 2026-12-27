@@ -93,3 +93,20 @@ export const deskFocusRing = (scheme: 'light' | 'dark') => {
 /** The cap Desk holds a derived colour's OKLCH lightness to, from its rule for the token `name`. */
 export const deskCap = (name: string) =>
   Number(new RegExp(`--${name}: var\\(--[a-z-]+, oklch\\(from var\\(--desk-accent\\) min\\(l, ([\\d.]+)\\) c h\\)\\)`).exec(deskCss)![1])
+
+/** `oklch(from <rgb> <l> <c> h)`: the colour's hue at the lightness and chroma given. */
+export const atLightnessChroma = (rgb: readonly number[], l: number, c: number) => {
+  const [, A, B] = toOklab(rgb)
+  const h = Math.atan2(B, A)
+  return fromOklab([l, c * Math.cos(h), c * Math.sin(h)])
+}
+
+/** sRGB bytes of `hsl(<h> <s>% <l>%)`. */
+export const hsl = (h: number, s: number, l: number) => {
+  const [S, L] = [s / 100, l / 100]
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12
+    return Math.round(255 * (L - S * Math.min(L, 1 - L) * Math.max(-1, Math.min(k - 3, 9 - k, 1))))
+  }
+  return [f(0), f(8), f(4)]
+}
