@@ -98,6 +98,16 @@ class MimePartsBytesTest {
         assertContentEquals("RAW-FILE-BYTES".toByteArray(), MimeParts.bytes(MimeParts.find(message, file.partId)!!))
     }
 
+    @Test
+    fun `an encoding given as it is, as an IMAP server's BODYSTRUCTURE gives it, is asked of Jakarta Mail as it is (#686)`() {
+        for (encoding in listOf(" base64 ", "")) {
+            val part = object : MimeBodyPart(InternetHeaders().apply { setHeader("Content-Type", "application/octet-stream") }, data) {
+                override fun getEncoding() = encoding
+            }
+            assertContentEquals(data, MimeParts.bytes(part), "'$encoding'")
+        }
+    }
+
     /** A part whose data stops [after] bytes in, as a dropped connection does. */
     private fun dropping(content: ByteArray, encoding: String, after: Int) = object : MimeBodyPart(
         InternetHeaders().apply {

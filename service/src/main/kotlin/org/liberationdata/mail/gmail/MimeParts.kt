@@ -103,10 +103,11 @@ object MimeParts {
      * Whether [part]'s Content-Transfer-Encoding is one Jakarta Mail can't undo (#686), asked of MimeUtility itself before
      * any reading: decoding such a part fails as an IOException, which a dropped connection also is, so the failure
      * can't tell them apart. MimeUtility.decode throws for an encoding it doesn't know, whatever its case and without
-     * reading the stream it is given; the encoding comes trimmed of the header's spaces (MimeBodyPart reads it as a token).
+     * reading the stream it is given. It is asked of the encoding exactly as the part gives it, as the decode will be:
+     * MimeBodyPart's comes as a token, but an IMAP part's is the server's BODYSTRUCTURE string, spaces and all.
      */
     internal fun unknownEncoding(part: Part): Boolean {
-        val encoding = (part as? MimePart)?.encoding?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        val encoding = (part as? MimePart)?.encoding ?: return false
         return try {
             MimeUtility.decode(InputStream.nullInputStream(), encoding)
             false
