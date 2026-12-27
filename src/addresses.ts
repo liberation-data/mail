@@ -108,12 +108,6 @@ export function readField(field: string): { readonly emails: readonly string[]; 
   return { emails, bad }
 }
 
-/** Where [entry], one of [field]'s as readField gives it, ends: between commas or semicolons, not inside another. */
-export function entryEnd(field: string, entry: string): number {
-  const at = new RegExp(`(?:^|[,;])[^\\S\\n]*${entry.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?=\\s*(?:[,;]|$))`).exec(field)
-  return at ? at.index + at[0].length : field.length
-}
-
 /** [entries] in quotation marks, as a sentence lists them: “a”, “b” and “c”. */
 export const listed = (entries: readonly string[]): string => {
   const quoted = entries.map(e => `“${e}”`)
@@ -150,3 +144,31 @@ export function sameAddress(email: string): string {
   if (domain !== 'gmail.com' && domain !== 'googlemail.com') return e
   return `${local.split('+')[0]!.replaceAll('.', '')}@gmail.com`
 }
+
+/*
+ * To, Cc and Bcc as tokens (#671): a field is still the text the service reads, and each of its entries ("Ada
+ * <ada@example.org>", "bo@example.net", or "ada" that isn't an address) is one token. A draft, the Outbox and the
+ * service keep the text; the field shows its entries.
+ */
+
+/** The entries of [field], as readField reads them, each as written: a token each. */
+export const entriesOf = (field: string): string[] => splitList(field).map(trim).filter(s => s !== '')
+
+/** The entries of text pasted or typed in a field: lines, as another mail app copies a list, part them too. */
+export const enteredOf = (text: string): string[] => entriesOf(text.replace(/\r?\n/g, ','))
+
+/** A field's text from its [entries], and [typed], the text not yet an entry, last: what a draft keeps and Send reads. */
+export const fieldOf = (entries: readonly string[], typed = ''): string => [...entries, typed.trim()].filter(s => s !== '').join(', ')
+
+/** An entry's name and address: the name before `<address>` (unquoted), or of `address (Name)`; the address as readField reads it, null for none. */
+export function entryParts(entry: string): { readonly name: string | null; readonly email: string | null } {
+  const email = mailbox(entry)
+  const lt = lastOutsideQuotes(entry, '<')
+  let name = lt >= 0 ? trim(entry.slice(0, lt)) : (/\(([^)]*)\)\s*$/.exec(entry)?.[1] ?? '')
+  if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1')
+  name = trim(name)
+  return { name: name || null, email: email !== null && valid(email) ? email : null }
+}
+
+/** Whether [entry] is no address the service would send to. */
+export const notAddress = (entry: string): boolean => readField(entry).bad.length > 0

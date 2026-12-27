@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
+import { addressInput, addressValue, replaceAddresses } from './addressTesting'
 
 /*
  * A draft made elsewhere with Bcc people, on real mail's path, against a made-up service (#254): the sync keeps no Bcc,
@@ -184,13 +185,17 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     await settle()
     return { form: () => document.querySelector<HTMLElement>('form.compose')!, outbox, app }
   }
-  const bccField = (form: HTMLElement) => within(form).queryByLabelText<HTMLInputElement>('Bcc')
+  const bccField = (form: HTMLElement) => within(form).queryByRole<HTMLInputElement>('combobox', { name: 'Bcc', hidden: true })
+  const bccValue = (form: HTMLElement) => {
+    const f = bccField(form)
+    return f ? addressValue(f) : undefined
+  }
 
   it('reads its Bcc from the server as it opens, shows it, and sends to them', async () => {
     const { form, outbox } = await openDraft()
     expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)
-    expect(within(form()).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
-    expect(bccField(form())!.value).toBe('boss@example.com')
+    expect(addressValue(addressInput(form(), 'To'))).toBe('tess@example.org')
+    expect(bccValue(form())).toBe('boss@example.com')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })
@@ -373,7 +378,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items).toHaveLength(0)
     expect(screen.getByText('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')).toBeTruthy()
     answer()
-    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    await waitFor(() => expect(bccValue(form())).toBe('boss@example.com'))
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com' })
@@ -386,7 +391,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.click(within(form()).getByRole('button', { name: 'Add Bcc' }))
     fireEvent.change(bccField(form())!, { target: { value: 'ana@example.com, kai@example.org' } })
     answer()
-    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com, ana@example.com, kai@example.org'))
+    await waitFor(() => expect(bccValue(form())).toBe('boss@example.com, ana@example.com, kai@example.org'))
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ bcc: 'boss@example.com, ana@example.com, kai@example.org' })
@@ -404,7 +409,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     // Pressed again, it asks again, and still sends nothing until the answer has come.
     fireEvent.submit(form())
     expect(outbox.items).toHaveLength(0)
-    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    await waitFor(() => expect(bccValue(form())).toBe('boss@example.com'))
     expect(asked.filter(a => a.endsWith('/bcc')).length).toBeGreaterThan(before)
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -439,14 +444,14 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     fireEvent.submit(form())
     await waitFor(() => expect(Object.values(app.desk.getState().routes ?? {})).toContain(`server-draft:${LATEST}`))
     expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(1)
-    await waitFor(() => expect(within(form()).getByLabelText<HTMLInputElement>('To').value).toBe('kai@example.org'))
+    await waitFor(() => expect(addressValue(addressInput(form(), 'To'))).toBe('kai@example.org'))
     expect(screen.getByText('Not sent. This draft was changed on another device. Check who it goes to, then send.')).toBeTruthy()
     expect(outbox.items).toHaveLength(0)
   })
 
   it('changed there, and here too: this window stays with its words, the latest version opens beside it, and this one can be sent (#347)', async () => {
     const { form, outbox, app } = await openDraft()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, ana@example.org')
     opened = { same: false, changed: true, latest: { id: LATEST, thread: `${THREAD}2` } }
     fireEvent.submit(form())
     const box = await sheet()
@@ -458,7 +463,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     await press(box, 'Open latest version')
     await waitFor(() => expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(2))
     expect(outbox.items).toHaveLength(0)
-    const mine = [...document.querySelectorAll<HTMLElement>('form.compose')].find(f => within(f).getByLabelText<HTMLInputElement>('To').value.includes('ana@'))!
+    const mine = [...document.querySelectorAll<HTMLElement>('form.compose')].find(f => addressValue(addressInput(f, 'To')).includes('ana@'))!
     fireEvent.submit(mine)
     await press(await sheet(), 'Send this version')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -481,7 +486,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     opened = { same: true, held: new Promise(r => (answer = r)) }
     fireEvent.submit(form())
     fireEvent.submit(form())
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'ana@example.org')
     await settle()
     expect(outbox.items).toHaveLength(0)
     answer()
@@ -495,7 +500,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   it('opened again, or taken back from the Outbox, before the service has answered for it: asked about still (#347)', async () => {
     const { form, outbox, open, close, app } = await openDraft()
     draftsDown = true
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, ana@example.org')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     const { reopen } = await import('./outbox')
@@ -521,7 +526,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     // Said, so nothing goes missing unseen (#67): as it opens, and as the draft here opens again.
     const said = () => within(form()).queryByText(/^Some of this draft can’t be shown here/)
     expect(said()).not.toBeNull()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, ana@example.org')
     close()
     await settle()
     expect(saved.at(-1)).toMatchObject({ server: null, openedFrom: DRAFT, open: false })
@@ -540,7 +545,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     const { form, open, close } = await openDraft(true)
     const said = () => within(form()).queryByText('Some of this draft can’t be shown here and won’t be sent. Mail leaves the original in Drafts.')
     expect(said()).not.toBeNull()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'ana@example.org')
     close()
     await settle()
     expect(saved.at(-1)).toMatchObject({ server: null, openedFrom: DRAFT, to: 'ana@example.org' })
@@ -561,7 +566,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     act(() => reopen(outbox.items[0]!.message.sendId))
     await waitFor(() => expect(form()).not.toBeNull())
     expect(said()).toBe(lacks)
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'ana@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'ana@example.org')
     draftsDown = false
     close()
     await settle()
@@ -596,7 +601,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     bcc = { people: [{ email: 'boss@example.com', name: null }] }
     fireEvent.submit(form())
     expect(await screen.findByText('Not sent yet. Mail has now read who this draft goes to in Bcc. Check them, then send.')).toBeTruthy()
-    expect(bccField(form())?.value).toBe('boss@example.com')
+    expect(bccValue(form())).toBe('boss@example.com')
     expect(canSend()).toBe(true)
     expect(outbox.items).toHaveLength(0)
     opened = { status: 502, signIn: true }
@@ -837,7 +842,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     let answer = () => {}
     bcc = { ...bcc, held: new Promise(r => (answer = r)) }
     const { form, outbox, open, close } = await openDraft()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, kai@example.org')
     close()
     await settle()
     const last = saved.at(-1)!
@@ -851,7 +856,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(outbox.items).toHaveLength(0)
     expect(screen.getByText('Not sent yet. Mail is still reading who this draft goes to in Bcc. Try again in a moment.')).toBeTruthy()
     answer()
-    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    await waitFor(() => expect(bccValue(form())).toBe('boss@example.com'))
     // Saved with them, read: not read again.
     await waitFor(() => expect(saved.at(-1)).toMatchObject({ bcc: 'boss@example.com', bccFrom: '' }))
     fireEvent.submit(form())
@@ -863,7 +868,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     let answer = () => {}
     bcc = { ...bcc, held: new Promise(r => (answer = r)) }
     const { form, close } = await openDraft()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, kai@example.org')
     close()
     await settle()
     const closed = saved.length
@@ -876,7 +881,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
   it('a draft kept before Bcc was read from the server (#257) reads it as it opens, and sends to them', async () => {
     const { form, outbox } = await openKept(keptDraft(DRAFT))
     expect(asked).toContain(`GET /api/messages/${DRAFT}/bcc`)
-    await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
+    await waitFor(() => expect(bccValue(form())).toBe('boss@example.com'))
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })
@@ -916,8 +921,8 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
 
     it('the draft made elsewhere in a window: its kept draft, opened, brings that window to the front', async () => {
       const { form, app } = await openDraft(true)
-      await waitFor(() => expect(bccField(form())?.value).toBe('boss@example.com'))
-      fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org, kai@example.org' } })
+      await waitFor(() => expect(bccValue(form())).toBe('boss@example.com'))
+      replaceAddresses(addressInput(form(), 'To'), 'tess@example.org, kai@example.org')
       await settle(1500)
       // Kept, naming the one it adopts, its Bcc read: the service gives back neither `server` nor `bccFrom` now.
       const id = String(saved.findLast(d => d.server === DRAFT)!.id)

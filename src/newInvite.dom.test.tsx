@@ -15,6 +15,7 @@ import { InviteBanner, MessageInvite } from './inviteBanner'
 import { outbox, reopen, takenBack } from './outbox'
 import type { Queued } from './outbox'
 import { OutboxToasts } from './outboxView'
+import { addressInput, addressValue, replaceAddresses, removeToken, tokenNamed } from './addressTesting'
 
 /* New invitation (#238): the window's states, Return that never sends, Send into the Outbox once, Undo back into it. */
 
@@ -25,8 +26,8 @@ const open = () => {
   })
   return () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
 }
-const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
-const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const field = (form: HTMLElement, label: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? addressInput(form, label) : within(form).getByLabelText<HTMLInputElement>(label))
+const type = (form: HTMLElement, label: string, value: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? replaceAddresses(field(form, label), value) : fireEvent.change(field(form, label), { target: { value } }))
 const press = (form: HTMLElement, name: string) => fireEvent.click(within(form).getByRole('button', { name }))
 /** Return in a field, as a browser has it: left alone, it presses the form's submit button (which happy-dom doesn't do). */
 const pressReturn = (input: HTMLInputElement) => {
@@ -258,7 +259,7 @@ describe('New Invitation, in its window', () => {
       fireEvent.click(within(sheet).getByRole('button', { name: 'Change…' }))
       await waitFor(() => expect(form()).toBeTruthy())
     }
-    const guests = () => field(form(), 'Guests').value
+    const guests = () => addressValue(field(form(), 'Guests'))
     await open(/^All dates/)
     expect(guests()).toContain('bo@example.net')
     expect(guests()).not.toContain('cy@example.net')
@@ -370,7 +371,7 @@ describe('New Invitation, in its window', () => {
     await waitFor(() => expect(form()).toBeTruthy())
     expect(within(form()).getByText(/^Tue 5 Jan 2100 and all dates after it change\. Guests get two messages/)).toBeTruthy()
     expect([field(form(), 'Date').value, field(form(), 'Times in all').value]).toEqual(['2100-01-05', '8'])
-    expect(within(form()).getByLabelText('Guests')).toBeTruthy()
+    expect(addressInput(form(), 'Guests')).toBeTruthy()
     // Another time: only the one cancelled from there on is counted as not kept.
     type(form(), 'Start', '10:00')
     expect(within(form()).getByText('1 date you changed or cancelled on its own won’t be kept.')).toBeTruthy()
@@ -428,7 +429,7 @@ describe('New Invitation, in its window', () => {
 
     act(() => changeInvite(series, '2100-01-19', true))
     // With its own guests (#619).
-    expect(field(form(), 'Guests').value).toBe('cy@example.net')
+    expect(addressValue(field(form(), 'Guests'))).toBe('cy@example.net')
     expect([field(form(), 'Date').value, field(form(), 'Where').value]).toEqual(['2100-01-20', 'Room 9'])
     type(form(), 'Start', '10:00')
     expect(kept()).toBeNull()
@@ -493,7 +494,7 @@ describe('New Invitation, in its window', () => {
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Change guests…' }))
     const form = () => [...document.querySelectorAll<HTMLElement>('form.new-invite')].at(-1)!
     await waitFor(() => expect(form()).toBeTruthy())
-    expect(within(form()).getByLabelText('Guests')).toBeTruthy()
+    expect(addressInput(form(), 'Guests')).toBeTruthy()
     press(form(), 'Cancel')
     shown.unmount()
   })
@@ -630,7 +631,7 @@ describe('New Invitation, in its window', () => {
     act(() => void reopen(sendId))
     await waitFor(() => expect(document.querySelectorAll('form.new-invite')).toHaveLength(1))
     expect(field(form(), 'What').value).toBe('Planning')
-    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(addressValue(field(form(), 'Guests'))).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
     expect(document.querySelectorAll('form.compose:not(.new-invite)')).toHaveLength(0)
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -656,7 +657,7 @@ describe('New Invitation, in its window', () => {
     expect(forms()).toHaveLength(1)
     const form = () => forms().at(-1)!
     expect(field(form(), 'What').value).toBe('Planning')
-    expect(field(form(), 'Guests').value).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
+    expect(addressValue(field(form(), 'Guests'))).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
     expect(within(form()).getByText('Times are in Europe/London.')).toBeTruthy()
     press(form(), 'Send')
     expect(await within(form()).findByText('Nothing has changed, so there is nothing to send.')).toBeTruthy()
@@ -788,31 +789,32 @@ describe('New Invitation, in its window', () => {
 
   const said = (input: HTMLInputElement) => (input.getAttribute('aria-describedby')?.split(' ') ?? []).map(id => document.getElementById(id)?.textContent ?? '').join(' ')
 
-  it('a guest that isn’t an address: said beside Guests, the window open, the keyboard at the end of it (#245)', async () => {
+  it('a guest that isn’t an address: said beside Guests, the window open, the keyboard on its token (#245, #671)', async () => {
     const form = open()
     fill(form())
-    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>')
+    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>, ')
     press(form(), 'Send')
     const guests = field(form(), 'Guests')
     await waitFor(() => expect(said(guests)).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
     expect(guests.getAttribute('aria-invalid')).toBe('true')
-    expect(document.activeElement).toBe(guests)
-    expect(guests.selectionStart).toBe(2)
+    // On the token, which says what is wrong with it.
+    expect(document.activeElement).toBe(tokenNamed(guests, 'bo'))
     expect(outbox.items).toHaveLength(0)
     expect(document.querySelectorAll('form.new-invite')).toHaveLength(1)
     // Another entry being typed isn't called wrong mid-word; the one named stays until it is changed.
-    type(form(), 'Guests', 'bo, Sushila Rao <sushila.rao@example.com>, ta')
+    fireEvent.change(guests, { target: { value: 'ta' } })
     expect(said(field(form(), 'Guests'))).toBe('“bo” isn’t an email address. Choose someone from the list or type a whole address.')
-    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>, ta')
+    removeToken(guests, 'bo')
     await waitFor(() => expect(field(form(), 'Guests').getAttribute('aria-invalid')).toBeNull())
     expect(form().querySelector('.desk-error')).toBeNull()
-    // Sent again, the one now named is "ta"; put right, it goes.
+    // Sent again, the one now named is "ta", still typed; put right, it goes.
     press(form(), 'Send')
     await waitFor(() => expect(said(field(form(), 'Guests'))).toContain('“ta” isn’t an email address.'))
-    type(form(), 'Guests', 'bo@example.net, Sushila Rao <sushila.rao@example.com>')
+    expect(document.activeElement).toBe(field(form(), 'Guests'))
+    fireEvent.change(field(form(), 'Guests'), { target: { value: 'bo@example.net' } })
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
-    expect(outbox.items[0]!.message.to).toBe('bo@example.net, Sushila Rao <sushila.rao@example.com>')
+    expect(outbox.items[0]!.message.to).toBe('Sushila Rao <sushila.rao@example.com>, bo@example.net')
   })
 
   it('Send’s key pressed in Guests itself, with no focus to move: what is wrong is read out (#245)', async () => {
@@ -823,7 +825,8 @@ describe('New Invitation, in its window', () => {
     guests.focus()
     act(() => void fireEvent.keyDown(guests, { key: 'D', code: 'KeyD', ctrlKey: true, shiftKey: true }))
     await waitFor(() => expect([...form().querySelectorAll('[role=status]')].map(s => s.textContent)).toContain('“bo” isn’t an email address. Choose someone from the list or type a whole address.'))
-    expect(document.activeElement).toBe(guests)
+    // Made a token as typed before Send read it (#671), and the keyboard on it.
+    expect(document.activeElement).toBe(tokenNamed(guests, 'bo'))
     expect(outbox.items).toHaveLength(0)
   })
 

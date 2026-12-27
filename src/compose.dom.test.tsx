@@ -11,6 +11,7 @@ import { OutboxList } from './outboxView'
 import { person, THREADS } from './data'
 import type { Thread } from './data'
 import { mergeThreads } from './store'
+import { addressInput, addressValue, removeToken, replaceAddresses, tokenNamed, tokensOf } from './addressTesting'
 
 /*
  * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
@@ -26,8 +27,8 @@ const open = (route = 'new') => {
   })
   return { id, form: () => [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)! }
 }
-const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
-const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const field = (form: HTMLElement, label: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? addressInput(form, label) : within(form).getByLabelText<HTMLInputElement>(label))
+const type = (form: HTMLElement, label: string, value: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? replaceAddresses(field(form, label), value) : fireEvent.change(field(form, label), { target: { value } }))
 const press = (within_: HTMLElement, name: string) => fireEvent.click(within(within_).getByRole('button', { name }))
 
 /** A moment on: a closing window keeps its draft just after it has gone (drafts.ts, `closing`). */
@@ -118,7 +119,7 @@ describe('what became of a message', () => {
     expect(toast.textContent).toBe("An earlier try had sent this message, so it wasn't sent again. What you changed since didn't go: it's kept in Drafts, as a new message.")
     fireEvent.click(within(toast.closest<HTMLElement>('.desk-toast')!).getByRole('button', { name: 'Open draft' }))
     const form = document.querySelector<HTMLElement>('form.compose')!
-    expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('new@example.org')
+    expect(addressValue(addressInput(form, 'To'))).toBe('new@example.org')
     expect(form.textContent).toContain('Friday, then.')
     // Open in its window now: the toast's button opens no second one.
     tell()
@@ -210,6 +211,24 @@ describe('Compose, in its window', () => {
     expect(drafts.items[0]!.html).toContain('Half a thou')
   })
 
+  it('a draft keeps its tokens, and an address still being typed, and opens again with each a token (#671)', async () => {
+    const first = open()
+    type(first.form(), 'To', 'Tess Calder <tess@harbourside.example>, ')
+    type(first.form(), 'Cc', '"Reed, Sam" <sam@example.org>, kai@exa')
+    expect(tokensOf(field(first.form(), 'To'))).toEqual(['Tess Calder <tess@harbourside.example>'])
+    expect(tokensOf(field(first.form(), 'Cc'))).toEqual(['"Reed, Sam" <sam@example.org>'])
+    act(() => desk.close(first.id))
+    await waitFor(() => expect(drafts.items).toHaveLength(1))
+    // The text the service reads, as before: the half-typed address kept too.
+    expect(drafts.items[0]).toMatchObject({ to: 'Tess Calder <tess@harbourside.example>', cc: '"Reed, Sam" <sam@example.org>, kai@exa' })
+    const again = open(`draft:${drafts.items[0]!.id}`)
+    expect(tokensOf(field(again.form(), 'To'))).toEqual(['Tess Calder <tess@harbourside.example>'])
+    expect(tokenNamed(field(again.form(), 'To'), 'Tess Calder')).toBeTruthy()
+    expect(tokensOf(field(again.form(), 'Cc'))).toEqual(['"Reed, Sam" <sam@example.org>', 'kai@exa'])
+    expect(tokenNamed(field(again.form(), 'Cc'), 'kai@exa').dataset.invalid).toBe('true')
+    expect(addressValue(field(again.form(), 'Cc'))).toBe('"Reed, Sam" <sam@example.org>, kai@exa')
+  })
+
   it('a kept draft opened again has its fields and text, and keeps its id', async () => {
     const first = open()
     type(first.form(), 'To', 'tess@example.org')
@@ -220,7 +239,7 @@ describe('Compose, in its window', () => {
     expect(drafts.items[0]!.open).toBe(false)
     const { id } = drafts.items[0]!
     const again = open(`draft:${id}`)
-    expect(field(again.form(), 'To').value).toBe('tess@example.org')
+    expect(addressValue(field(again.form(), 'To'))).toBe('tess@example.org')
     expect(field(again.form(), 'Subject').value).toBe('Saturday')
     expect(again.form().querySelector('.ProseMirror')!.textContent).toBe('Hello Tess')
     // Listed as open at once, and to be saved as open, so it opens again at the next start too.
@@ -331,7 +350,7 @@ describe('Compose, in its window', () => {
     const { id, form } = open()
     const inputs = [...form().querySelectorAll<HTMLInputElement>('input')].filter(i => ['To', 'Cc', 'Subject'].includes(i.labels?.[0]?.textContent ?? ''))
     expect(inputs.map(i => i.labels![0]!.textContent)).toEqual(['To', 'Cc', 'Subject'])
-    expect(field(form(), 'Cc').value).toBe('')
+    expect(addressValue(field(form(), 'Cc'))).toBe('')
     type(form(), 'Cc', 'sam@example.org')
     type(form(), 'Subject', 'Friday')
     act(() => desk.close(id))
@@ -339,7 +358,7 @@ describe('Compose, in its window', () => {
     expect(drafts.items[0]).toMatchObject({ to: '', cc: 'sam@example.org', subject: 'Friday' })
     const again = open(`draft:${drafts.items[0]!.id}`)
     await settle()
-    expect(field(again.form(), 'Cc').value).toBe('sam@example.org')
+    expect(addressValue(field(again.form(), 'Cc'))).toBe('sam@example.org')
     await write(again.form(), 'Are you in?')
     fireEvent.submit(again.form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -349,8 +368,8 @@ describe('Compose, in its window', () => {
   it('a reply, Reply all and a forward show Cc too, empty as before, To as before; Cc typed there is sent to (#269)', async () => {
     for (const mode of ['reply', 'replyAll', 'forward']) {
       const { form } = open(`${mode}:${THREADS[0]!.id}`)
-      expect(field(form(), 'Cc').value).toBe('')
-      if (mode !== 'forward') expect(field(form(), 'To').value).not.toBe('')
+      expect(addressValue(field(form(), 'Cc'))).toBe('')
+      if (mode !== 'forward') expect(addressValue(field(form(), 'To'))).not.toBe('')
     }
     const { form } = open(`reply:${THREADS[0]!.id}`)
     type(form(), 'Cc', 'sam@example.org')
@@ -366,17 +385,21 @@ describe('Compose, in its window', () => {
       { id: 'm-cc', from: 'tess', to: ['me', 'priya', 'noah', 'lena'], cc: ['noah', 'lena'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
     ] }]))
     const plain = open('reply:t-cc')
-    expect([field(plain.form(), 'To').value, field(plain.form(), 'Cc').value]).toEqual([person('tess').email, ''])
+    expect([addressValue(field(plain.form(), 'To')), addressValue(field(plain.form(), 'Cc'))]).toEqual([person('tess').email, ''])
     act(() => desk.close(plain.id))
     const kept = open('replyAll:t-cc')
-    expect(field(kept.form(), 'To').value).toBe(`${person('tess').email}, ${person('priya').email}`)
-    expect(field(kept.form(), 'Cc').value).toBe(`${person('noah').email}, ${person('lena').email}`)
+    expect(addressValue(field(kept.form(), 'To'))).toBe(`${person('tess').email}, ${person('priya').email}`)
+    expect(addressValue(field(kept.form(), 'Cc'))).toBe(`${person('noah').email}, ${person('lena').email}`)
+    // A token each (#671), nothing left typed.
+    expect(tokensOf(field(kept.form(), 'To'))).toEqual([person('tess').email, person('priya').email])
+    expect(tokensOf(field(kept.form(), 'Cc'))).toEqual([person('noah').email, person('lena').email])
+    expect(field(kept.form(), 'To').value).toBe('')
     await write(kept.form(), 'In')
     act(() => desk.close(kept.id))
     await waitFor(() => expect(drafts.items).toHaveLength(1))
     expect(drafts.items[0]).toMatchObject({ kind: 'replyAll', to: `${person('tess').email}, ${person('priya').email}`, cc: `${person('noah').email}, ${person('lena').email}` })
     const again = open(`draft:${drafts.items[0]!.id}`)
-    expect(field(again.form(), 'Cc').value).toBe(`${person('noah').email}, ${person('lena').email}`)
+    expect(addressValue(field(again.form(), 'Cc'))).toBe(`${person('noah').email}, ${person('lena').email}`)
     fireEvent.submit(again.form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: `${person('tess').email}, ${person('priya').email}`, cc: `${person('noah').email}, ${person('lena').email}`, inReplyTo: 'm-cc' })
@@ -387,7 +410,7 @@ describe('Compose, in its window', () => {
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message.cc).toBeUndefined()
     act(() => void reopen(outbox.items[0]!.message.sendId))
-    expect(field(again.form(), 'Cc').value).toBe('')
+    expect(addressValue(field(again.form(), 'Cc'))).toBe('')
     act(() => mergeThreads([], ['t-cc']))
   })
 
@@ -397,14 +420,14 @@ describe('Compose, in its window', () => {
     const blankForm = blank.form()
     const typed = open('replyAll:t-late2')
     type(typed.form(), 'Cc', 'zoe@example.org')
-    expect(field(blankForm, 'Cc').value).toBe('')
+    expect(addressValue(field(blankForm, 'Cc'))).toBe('')
     const ride = (id: string) => ({ ...THREADS[0]!, id, subject: 'Ride', messages: [
       { id: `m-${id}`, from: 'tess', to: ['me', 'priya', 'noah'], cc: ['noah'], at: '2026-12-19T01:00:00Z', body: 'Saturday?' },
     ] })
     act(() => mergeThreads([ride('t-late'), ride('t-late2')]))
     const to = `${person('tess').email}, ${person('priya').email}`
-    expect([field(blankForm, 'To').value, field(blankForm, 'Cc').value]).toEqual([to, person('noah').email])
-    expect([field(typed.form(), 'To').value, field(typed.form(), 'Cc').value]).toEqual([to, 'zoe@example.org'])
+    expect([addressValue(field(blankForm, 'To')), addressValue(field(blankForm, 'Cc'))]).toEqual([to, person('noah').email])
+    expect([addressValue(field(typed.form(), 'To')), addressValue(field(typed.form(), 'Cc'))]).toEqual([to, 'zoe@example.org'])
     act(() => {
       desk.close(blank.id)
       desk.close(typed.id)
@@ -427,14 +450,14 @@ describe('Compose, in its window', () => {
     const made: Thread = { ...THREADS[0]!, id: 't-web', mailbox: 'drafts', subject: 'From the phone', messages: [{ id: 'm-web', from: 'me', to: ['tess@example.org', 'sam@example.org'], cc: ['sam@example.org'], at: '2026-12-19T08:00:00Z', body: 'Hi both', draft: true }] }
     act(() => mergeThreads([made]))
     const { form } = open('server-draft:m-web')
-    expect(field(form(), 'To').value).toBe('tess@example.org')
-    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    expect(addressValue(field(form(), 'To'))).toBe('tess@example.org')
+    expect(addressValue(field(form(), 'Cc'))).toBe('sam@example.org')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     const sendId = outbox.items[0]!.message.sendId
     expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', cc: 'sam@example.org' })
     act(() => void reopen(sendId))
-    expect(field(form(), 'Cc').value).toBe('sam@example.org')
+    expect(addressValue(field(form(), 'Cc'))).toBe('sam@example.org')
     type(form(), 'Cc', '')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -451,7 +474,7 @@ describe('Compose, in its window', () => {
     await waitFor(() => expect(drafts.items).toHaveLength(1))
     expect(drafts.items[0]).toMatchObject({ cc: 'sam@example.org', server: 'm-web', open: false })
     const again = open(`draft:${drafts.items[0]!.id}`)
-    expect(field(again.form(), 'Cc').value).toBe('sam@example.org')
+    expect(addressValue(field(again.form(), 'Cc'))).toBe('sam@example.org')
     await write(again.form(), 'Are you in?')
     fireEvent.submit(again.form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -596,7 +619,7 @@ describe('Compose, in its window', () => {
     act(() => mergeThreads([lunch]))
     const { form } = open('reply:t-lunch')
     act(() => mergeThreads([{ ...lunch, messages: [...lunch.messages, { id: 'm-kai', from: 'kai', to: ['me'], at: '2026-12-19T02:00:00Z', body: 'Sunday' }] }]))
-    expect(field(form(), 'To').value).toBe('tess@harbourside.example')
+    expect(addressValue(field(form(), 'To'))).toBe('tess@harbourside.example')
     press(form(), 'Draft a reply')
     await waitFor(() => expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/get back to you shortly/))
     expect(form().querySelector('.ProseMirror')!.textContent).toMatch(/^Hi there,/)
@@ -646,8 +669,8 @@ describe('Compose, in its window', () => {
     /** The reply it is, as written, its quote once. */
     const isReply = (form: HTMLElement, body = 'Yes.Tess wrote:Saturday?') => {
       expect(bar(form)).toMatch(/^Reply/)
-      expect(field(form, 'To').value).toBe('tess@example.org')
-      expect(field(form, 'Cc').value).toBe('kai@example.org')
+      expect(addressValue(field(form, 'To'))).toBe('tess@example.org')
+      expect(addressValue(field(form, 'Cc'))).toBe('kai@example.org')
       expect(field(form, 'Subject').value).toBe('RE: Lunch!')
       expect(text(form)).toBe(body)
     }
@@ -731,7 +754,7 @@ describe('Compose, in its window', () => {
       act(() => mergeThreads([{ ...reply, messages: [{ ...reply.messages[0]!, to: ['me'], cc: [], html: '<div>Forwarded message</div>', written: { subject: 'Fwd: Lunch', to: '', cc: '', answers: { id: 'm-tess', thread: lunch.id } } }] }]))
       const { form } = open('server-draft:m-reply')
       await settle()
-      expect(field(form(), 'To').value).toBe('')
+      expect(addressValue(field(form(), 'To'))).toBe('')
       expect(field(form(), 'Subject').value).toBe('Fwd: Lunch')
       expect(text(form())).toBe('Forwarded message')
       fireEvent.submit(form())
@@ -839,7 +862,7 @@ describe('Compose, in its window', () => {
     ] }]))
     for (const mode of ['replyAll', 'forward']) {
       const { form } = open(`${mode}:t-half`)
-      expect(field(form(), 'To').value).not.toContain(person('sam').email)
+      expect(addressValue(field(form(), 'To'))).not.toContain(person('sam').email)
       expect(form().querySelector('.ProseMirror')!.textContent).toContain('Shall we sign?')
       expect(form().querySelector('.ProseMirror')!.textContent).not.toContain('offer less')
     }
@@ -1504,18 +1527,25 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     const button = input.form && [...input.form.elements].find((b): b is HTMLButtonElement => (b as HTMLButtonElement).type === 'submit')
     if (!e.defaultPrevented && button && !button.disabled) fireEvent.click(button)
   }
-  const people = () => screen.queryByRole('listbox', { name: 'People' })
+  const people = () => document.querySelector<HTMLElement>('.desk-token-suggestions')
   const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')
 
-  it("Return on a suggestion takes it, with no one chosen with ↓, and sends nothing: as the owner pressed it", async () => {
+  it('the list opens with no one highlighted; ↓ then Return takes the suggestion, and sends nothing (#671)', async () => {
     const { id, form } = open()
     const to = field(form(), 'To')
     await typeIn(to, 'te')
     await waitFor(() => expect(people()?.children).toHaveLength(1))
+    // Nothing highlighted: Return would take no one.
+    expect(people()!.querySelector('[aria-selected=true]')).toBeNull()
+    expect(to.getAttribute('aria-activedescendant')).toBeNull()
+    fireEvent.keyDown(to, { key: 'ArrowDown' })
+    expect(people()!.querySelector('[aria-selected=true]')!.textContent).toContain('Tess Calder')
     pressReturn(to)
-    expect(to.value).toBe('Tess Calder <tess@harbourside.example>, ')
+    expect(tokensOf(to)).toEqual(['Tess Calder <tess@harbourside.example>'])
+    expect(tokenNamed(to, 'Tess Calder')).toBeTruthy()
+    expect(to.value).toBe('')
     expect(people()).toBeNull()
-    // The list closed, the address whole: Return again sends nothing either.
+    // The list closed, the address a token: Return again sends nothing either.
     pressReturn(to)
     await settle()
     expect(outbox.items).toHaveLength(0)
@@ -1523,17 +1553,29 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     expect(desk.getState().stack).toContain(id)
   })
 
-  it('Return with no one chosen only closes the list, keeping what was typed', async () => {
+  it.each(['Enter', 'Tab', ','])('%s with no one highlighted makes a token of exactly what was typed, never the suggestion (#671)', async key => {
     const { form } = open()
     const to = field(form(), 'To')
     await typeIn(to, 'te')
     await waitFor(() => expect(people()).not.toBeNull())
-    fireEvent.keyDown(to, { key: 'ArrowUp' })
-    pressReturn(to)
-    expect(to.value).toBe('te')
+    if (key === 'Enter') pressReturn(to)
+    else fireEvent.keyDown(to, { key })
+    expect(tokensOf(to)).toEqual(['te'])
+    expect(to.value).toBe('')
     expect(people()).toBeNull()
     await settle()
     expect(outbox.items).toHaveLength(0)
+  })
+
+  it('↓ then ↑ back to the text: Return takes the text as typed (#671)', async () => {
+    const { form } = open()
+    const to = field(form(), 'To')
+    await typeIn(to, 'te')
+    await waitFor(() => expect(people()).not.toBeNull())
+    fireEvent.keyDown(to, { key: 'ArrowDown' })
+    fireEvent.keyDown(to, { key: 'ArrowUp' })
+    pressReturn(to)
+    expect(tokensOf(to)).toEqual(['te'])
   })
 
   it('Return in To, Cc and Subject sends nothing; Send sends', async () => {
@@ -1670,7 +1712,7 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     await settle()
     expect(dialog()).toBeNull()
     expect(document.activeElement).toBe(send)
-    expect(field(form(), 'To').value).toBe('tess@example.org')
+    expect(addressValue(field(form(), 'To'))).toBe('tess@example.org')
     expect(form().querySelector('.ProseMirror')!.textContent).toBe('See you Saturday')
     send.focus()
     fireEvent.click(send)
@@ -1772,6 +1814,60 @@ describe('Message › Send and its key, Ctrl+Shift+D off a Mac (#234)', () => {
     return opened
   }
 
+  /** A message with a subject and words, nothing in To; Bcc shown if [label] is it, and [text] typed in [label], not yet a token. */
+  const halfTyped = async (label: string, text: string) => {
+    const opened = open()
+    type(opened.form(), 'Subject', 'Saturday')
+    await write(opened.form(), 'See you there.')
+    if (label === 'Bcc') {
+      fireEvent.click(within(opened.form()).getByRole('button', { name: 'Add Bcc' }))
+      // It takes the keyboard a moment later.
+      await settle()
+    }
+    const at = field(opened.form(), label)
+    at.focus()
+    fireEvent.change(at, { target: { value: text } })
+    expect(tokensOf(at)).toEqual([])
+    return opened
+  }
+  const pressSend = async (how: string, at: Element) => {
+    if (how === 'menu') fireEvent.click(await sendItem())
+    else sendKey(at)
+  }
+
+  it.each([['To', 'menu'], ['Cc', 'menu'], ['Bcc', 'menu'], ['To', 'key'], ['Cc', 'key'], ['Bcc', 'key']])('an address half typed in %s, Send by its %s: it goes to them, %s alone enough (#671)', async (label, how) => {
+    const { id, form } = await halfTyped(label, 'tess@example.org')
+    await pressSend(how, field(form(), label))
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+    expect(outbox.items[0]!.message).toMatchObject({ [label.toLowerCase()]: 'tess@example.org', subject: 'Saturday' })
+    expect(desk.getState().stack).not.toContain(id)
+  })
+
+  it.each([['To', 'menu'], ['Cc', 'menu'], ['Bcc', 'menu'], ['To', 'key'], ['Cc', 'key'], ['Bcc', 'key']])('half typed in %s and not an address, Send by its %s: made a token as typed first, which stops it, the keyboard on it (#671)', async (label, how) => {
+    const { id, form } = await halfTyped(label, 'te')
+    await pressSend(how, field(form(), label))
+    await settle()
+    const at = field(form(), label)
+    // A token of the text as typed, never the suggestion for it (Tess Calder).
+    expect(tokensOf(at)).toEqual(['te'])
+    expect(at.value).toBe('')
+    expect(document.activeElement).toBe(tokenNamed(at, 'te'))
+    expect(form().textContent).toContain('“te” isn’t an email address. Choose someone from the list or type a whole address.')
+    expect(outbox.items).toHaveLength(0)
+    expect(desk.getState().stack).toContain(id)
+  })
+
+  it('is on while the first address is typed, before it is a token: in the menu and as the button (#671)', async () => {
+    const { form } = open()
+    const to = field(form(), 'To')
+    to.focus()
+    fireEvent.change(to, { target: { value: 'tes' } })
+    expect(tokensOf(to)).toEqual([])
+    expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false)
+    expect((await sendItem()).getAttribute('aria-disabled')).not.toBe('true')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  })
+
   it('is first in the Message menu, with its key, and on only while a message being written is in front', async () => {
     const { id } = await ready()
     const item = await sendItem()
@@ -1794,7 +1890,7 @@ describe('Message › Send and its key, Ctrl+Shift+D off a Mac (#234)', () => {
     expect(desk.getState().stack).not.toContain(id)
     const sendId = outbox.items[0]!.message.sendId
     act(() => void reopen(sendId))
-    expect(field(form(), 'To').value).toBe('tess@example.org')
+    expect(addressValue(field(form(), 'To'))).toBe('tess@example.org')
     sendKey(field(form(), 'Subject'))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message.sendId).toBe(sendId)
@@ -1937,11 +2033,12 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
 
   it('stays while the entry named is still there, though another is changed', async () => {
     const { form } = open()
-    type(form(), 'To', 'te, bo')
+    type(form(), 'To', 'te, bo, ')
     press(form(), 'Send')
     await settle()
     expect(said(field(form(), 'To'))).toBe('“te” and “bo” aren’t email addresses. Choose people from the list or type whole addresses.')
-    type(form(), 'To', 'te, bo@example.net')
+    removeToken(field(form(), 'To'), 'bo')
+    fireEvent.change(field(form(), 'To'), { target: { value: 'bo@example.net' } })
     expect(said(field(form(), 'To'))).toBe('“te” isn’t an email address. Choose someone from the list or type a whole address.')
   })
 
@@ -1974,7 +2071,9 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     await settle()
     const status = [...form().querySelectorAll('[role=status]')].map(s => s.textContent)
     expect(status).toContain('“te” isn’t an email address. Choose someone from the list or type a whole address.')
-    expect(document.activeElement).toBe(to)
+    // Made a token as typed before Send read it (#671), and the keyboard on it, which says what is wrong with it.
+    expect(tokensOf(to)).toEqual(['te'])
+    expect(document.activeElement).toBe(tokenNamed(to, 'te'))
   })
 
   it('Cc and no To: sent to Cc, as in Apple Mail, and shown in the Outbox by who it goes to (#248)', async () => {
@@ -1989,8 +2088,8 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     // Undo Send: back as it was, To empty and Cc kept, and sent again to Cc.
     const sendId = outbox.items[0]!.message.sendId
     act(() => void reopen(sendId))
-    expect(field(form(), 'To').value).toBe('')
-    expect(field(form(), 'Cc').value).toBe('Sam Reed <sam@example.org>')
+    expect(addressValue(field(form(), 'To'))).toBe('')
+    expect(addressValue(field(form(), 'Cc'))).toBe('Sam Reed <sam@example.org>')
     press(form(), 'Send')
     await waitFor(() => expect(outbox.items).toHaveLength(1))
     expect(outbox.items[0]!.message).toMatchObject({ to: '', cc: 'Sam Reed <sam@example.org>', sendId })
@@ -2019,7 +2118,8 @@ describe('Send checks To and Cc before the window closes (#235)', () => {
     const cc = field(form(), 'Cc')
     expect(said(cc)).toBe('“sam” isn’t an email address. Choose someone from the list or type a whole address.')
     expect(field(form(), 'To').getAttribute('aria-invalid')).toBeNull()
-    expect(document.activeElement).toBe(cc)
+    // On its token, which says what is wrong with it (#671).
+    expect(document.activeElement).toBe(tokenNamed(cc, 'sam'))
     expect(outbox.items).toHaveLength(0)
     expect(desk.getState().stack).toContain(id)
   })

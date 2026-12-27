@@ -7,6 +7,7 @@ import { outbox, reopen } from './outbox'
 import { THREADS } from './data'
 import type { Thread } from './data'
 import { mergeThreads } from './store'
+import { addressInput, addressValue, replaceAddresses } from './addressTesting'
 
 /*
  * Bcc in Compose (#254), over the made-up mail: a field hidden until wanted, shown by View › Show Bcc field, its key or Add
@@ -21,9 +22,13 @@ const open = (route = 'new') => {
   })
   return { id, form: () => [...document.querySelectorAll<HTMLElement>('form.compose')].at(-1)! }
 }
-const field = (form: HTMLElement, label: string) => within(form).getByLabelText<HTMLInputElement>(label)
-const bccField = (form: HTMLElement) => within(form).queryByLabelText<HTMLInputElement>('Bcc')
-const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(field(form, label), { target: { value } })
+const field = (form: HTMLElement, label: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? addressInput(form, label) : within(form).getByLabelText<HTMLInputElement>(label))
+const bccField = (form: HTMLElement) => within(form).queryByRole<HTMLInputElement>('combobox', { name: 'Bcc', hidden: true })
+const bccValue = (form: HTMLElement) => {
+  const f = bccField(form)
+  return f ? addressValue(f) : undefined
+}
+const type = (form: HTMLElement, label: string, value: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? replaceAddresses(field(form, label), value) : fireEvent.change(field(form, label), { target: { value } }))
 const settle = () => act(() => new Promise(r => setTimeout(r, 20)))
 async function write(form: HTMLElement, text: string) {
   const body = form.querySelector<HTMLElement>('.ProseMirror')!
@@ -85,7 +90,7 @@ describe('Bcc in Compose (#254)', () => {
     type(form(), 'Bcc', 'boss@example.com')
     bccKey()
     await settle()
-    expect(bccField(form())!.value).toBe('boss@example.com')
+    expect(bccValue(form())).toBe('boss@example.com')
     // Commas alone are no one: hidden, and nothing left in it.
     type(form(), 'Bcc', ' , ')
     bccKey()
@@ -93,7 +98,7 @@ describe('Bcc in Compose (#254)', () => {
     expect(bccField(form())).toBeNull()
     bccKey()
     await settle()
-    expect(bccField(form())!.value).toBe('')
+    expect(bccValue(form())).toBe('')
   })
 
   it('View › Show Bcc field: ticked while the window in front shows it, off while it holds someone', async () => {
@@ -129,7 +134,7 @@ describe('Bcc in Compose (#254)', () => {
     expect(desk.getState().stack).not.toContain(id)
     const sendId = outbox.items[0]!.message.sendId
     act(() => void reopen(sendId))
-    expect(bccField(form())!.value).toBe('Boss <boss@example.com>')
+    expect(bccValue(form())).toBe('Boss <boss@example.com>')
     type(form(), 'To', 'tess@example.org')
     fireEvent.submit(form())
     await waitFor(() => expect(outbox.items).toHaveLength(1))
@@ -184,7 +189,7 @@ describe('Bcc in Compose (#254)', () => {
     drafts.add({ id: 'd-bcc', rev: 1, account: null, kind: 'new', route: 'new', threadId: null, inReplyTo: null, to: 'tess@example.org', cc: '', bcc: 'boss@example.com', subject: 'Hi', html: '<p>Hi</p>', attachments: [], sendId: null, open: false, modifiedAt: 1 })
     const { id, form } = open('draft:d-bcc')
     await settle()
-    expect(bccField(form())!.value).toBe('boss@example.com')
+    expect(bccValue(form())).toBe('boss@example.com')
     type(form(), 'Bcc', 'boss@example.com, ana@example.com')
     act(() => desk.close(id))
     await waitFor(() => expect(drafts.items.find(d => d.id === 'd-bcc')).toMatchObject({ bcc: 'boss@example.com, ana@example.com', open: false }))
@@ -199,7 +204,7 @@ describe('Bcc in Compose (#254)', () => {
     act(() => mergeThreads([made]))
     try {
       const { form } = open('server-draft:m-web')
-      expect(bccField(form())!.value).toBe('boss@example.com')
+      expect(bccValue(form())).toBe('boss@example.com')
       fireEvent.submit(form())
       await waitFor(() => expect(outbox.items).toHaveLength(1))
       expect(outbox.items[0]!.message).toMatchObject({ to: 'tess@example.org', bcc: 'boss@example.com' })

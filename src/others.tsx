@@ -25,7 +25,8 @@ import { askForThread, Avatar, BCC_KEY, bccKeyNamed, Commands, FileThumb, fullDa
 import { setBccFieldShown } from './bccField'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { AddressField } from './addressField'
-import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
+import type { AddressFieldHandle, MoveTo } from './addressField'
+import { entriesOf, fieldOf, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
 import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, receivedDropped, sendFiles } from './sendFiles'
@@ -1009,9 +1010,9 @@ export function Compose() {
    * pressed, read by the service's own rule (addresses.ts), and the window stays, the keyboard in that field at the
    * end of the entry, so the list of people comes for it again (#235). Changing the entry lifts what was said.
    */
-  const toField = useRef<HTMLInputElement>(null)
-  const ccField = useRef<HTMLInputElement>(null)
-  const bccField = useRef<HTMLInputElement>(null)
+  const toField = useRef<AddressFieldHandle>(null)
+  const ccField = useRef<AddressFieldHandle>(null)
+  const bccField = useRef<AddressFieldHandle>(null)
   const [notAddresses, setNotAddresses] = useState<{ readonly to: readonly string[]; readonly cc: readonly string[]; readonly bcc: readonly string[]; readonly told: number }>({ to: [], cc: [], bcc: [], told: 0 })
   /** What is said of [field] once it reads [value]: the entries named still not addresses. */
   const lift = (field: 'to' | 'cc' | 'bcc', value: string) =>
@@ -1022,14 +1023,13 @@ export function Compose() {
     })
   useEffect(() => {
     if (!notAddresses.told) return
-    const [input, bad] = notAddresses.to.length ? [toField.current, notAddresses.to] : notAddresses.cc.length ? [ccField.current, notAddresses.cc] : [bccField.current, notAddresses.bcc]
+    const [field, bad] = notAddresses.to.length ? [toField.current, notAddresses.to] : notAddresses.cc.length ? [ccField.current, notAddresses.cc] : [bccField.current, notAddresses.bcc]
     const entry = bad[0]
-    if (!input || entry === undefined) return
+    if (!field || entry === undefined) return
     // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
-    if (document.activeElement === input) setSaid(notAddressWords(bad))
-    input.focus()
-    const end = entryEnd(input.value, entry)
-    input.setSelectionRange(end, end)
+    if (field.hasFocus()) setSaid(notAddressWords(bad))
+    // On its token, which says what is wrong with it (#671); one not a token yet, at the end of the text.
+    field.focusEntry(entry)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
 
@@ -1229,7 +1229,9 @@ export function Compose() {
   sendNow.current = send
 
   // Message › Send and its key (#234): what pressing Send does, the same questions and all.
-  useCommand(Commands.send, () => send(), { enabled: !waiting && !checking })
+  // It reads To, Cc and Bcc, so an address half typed in one is made a token first, as typed (#671): by the menu, which
+  // never takes the keyboard, by its key, and by the host's menu.
+  useCommand(Commands.send, () => send(), { enabled: !waiting && !checking, endsEditing: true })
 
   /** Shows the Bcc field, the keyboard in it; or hides it, when it holds no one (a comma left is no one). */
   const showBcc = (on: boolean) => {
@@ -1242,7 +1244,7 @@ export function Compose() {
         lift('bcc', '')
         save()
       }
-      if (document.activeElement === bccField.current) ccField.current?.focus()
+      if (bccField.current?.hasFocus()) ccField.current?.focus()
     }
   }
   const bccHolds = readField(bcc).emails.length + readField(bcc).bad.length > 0
@@ -1255,6 +1257,20 @@ export function Compose() {
   useEffect(() => () => {
     if (id) setBccFieldShown(id, false)
   }, [id])
+  /** A token's Move to: the other fields shown, Bcc shown first if it isn't (#671). */
+  const moveTo = (from: 'to' | 'cc' | 'bcc'): readonly MoveTo[] => [
+    ...(from !== 'to' ? [{ label: 'To', add: (e: readonly string[]) => toField.current?.add(e) }] : []),
+    ...(from !== 'cc' ? [{ label: 'Cc', add: (e: readonly string[]) => ccField.current?.add(e) }] : []),
+    ...(from !== 'bcc' ? [{
+      label: 'Bcc',
+      add: (e: readonly string[]) => {
+        if (bccField.current) return bccField.current.add(e)
+        setBcc(was => fieldOf([...entriesOf(was), ...e]))
+        setBccShown(true)
+        save()
+      },
+    }] : []),
+  ]
   const bccHint = (
     <Button
       size="small"
@@ -1324,6 +1340,7 @@ export function Compose() {
             }}
             placeholder="name@example.com"
             error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
+            moveTo={moveTo('to')}
           />
         </div>
         <div className="compose-address">
@@ -1337,6 +1354,7 @@ export function Compose() {
               save()
             }}
             error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
+            moveTo={moveTo('cc')}
           />
           {!bccShown && bccHint}
         </div>
@@ -1352,6 +1370,7 @@ export function Compose() {
                 save()
               }}
               error={notAddresses.bcc.length ? notAddressWords(notAddresses.bcc) : undefined}
+              moveTo={moveTo('bcc')}
             />
           </div>
         )}

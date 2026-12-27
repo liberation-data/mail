@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, noOneWords, notAddress, notAddressWords, readField, recipients } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -51,15 +51,27 @@ describe('what Compose says of an entry that is not an address', () => {
   })
 })
 
-describe('where an entry ends, for the keyboard to go back to it', () => {
-  it('is the entry itself, not the same letters inside another', () => {
-    const field = 'Tess Calder <tess@harbourside.example>, te'
-    expect(entryEnd(field, 'te')).toBe(field.length)
-    expect(entryEnd('te, tess@example.org', 'te')).toBe(2)
-    expect(entryEnd('bo@example.net;  te  , x', 'te')).toBe(19)
-    expect(entryEnd('a (b)?, x', 'a (b)?')).toBe(6)
+describe('a field as tokens (#671)', () => {
+  it('has an entry for each address, as readField reads them: quoted commas, groups and lines kept apart', () => {
+    expect(entriesOf('"Lindqvist, Ada" <ada@example.org>; bo@example.net,, ')).toEqual(['"Lindqvist, Ada" <ada@example.org>', 'bo@example.net'])
+    expect(entriesOf('"Lindqvist; Ada" <ada@example.org>')).toEqual(['"Lindqvist; Ada" <ada@example.org>'])
+    // Pasted: a line each, too.
+    expect(enteredOf('Ada <ada@example.org>\nbo@example.net\r\ncy')).toEqual(['Ada <ada@example.org>', 'bo@example.net', 'cy'])
+    expect(entriesOf('Friends: ada@example.org, bo@example.net;')).toEqual(['ada@example.org', 'bo@example.net'])
+    expect(entriesOf(' , ')).toEqual([])
   })
-  it('is the field’s end when it can’t be found as typed', () => {
-    expect(entryEnd('Friends: te', 'te')).toBe(11)
+  it('is its entries again, then the text still typed: what a draft keeps', () => {
+    expect(fieldOf(['Ada <ada@example.org>', 'bo@example.net'], ' cy@ex ')).toBe('Ada <ada@example.org>, bo@example.net, cy@ex')
+    expect(fieldOf([], '  ')).toBe('')
+    for (const { field } of cases.cases) expect(readField(fieldOf(entriesOf(field)))).toEqual(readField(field))
+  })
+  it('gives each entry’s name and address, or no address', () => {
+    expect(entryParts('"Lindqvist, Ada" <Ada@Example.org>')).toEqual({ name: 'Lindqvist, Ada', email: 'ada@example.org' })
+    expect(entryParts('"Ada \\"Ace\\"" <a@example.org>')).toEqual({ name: 'Ada "Ace"', email: 'a@example.org' })
+    expect(entryParts('<ada@example.org>')).toEqual({ name: null, email: 'ada@example.org' })
+    expect(entryParts('ada@example.org (Ada L)')).toEqual({ name: 'Ada L', email: 'ada@example.org' })
+    expect(entryParts('ada')).toEqual({ name: null, email: null })
+    expect(entryParts('tess@harbourside')).toEqual({ name: null, email: null })
+    expect([notAddress('ada'), notAddress('Ada <ada@example.org>')]).toEqual([true, false])
   })
 })

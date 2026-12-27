@@ -15,7 +15,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { formatShortcut } from '@liberation-data/desk'
 import { Button, Checkbox, PopUpButton, TextField, useCommand, useDesk, useWindowId, useWindowNote, useWindowRoute } from '@liberation-data/desk/react'
 import { AddressField } from './addressField'
-import { entryEnd, notAddressWords, readField, sameAddress } from './addresses'
+import type { AddressFieldHandle } from './addressField'
+import { notAddressWords, readField, sameAddress } from './addresses'
 import { canSendFrom, useAccounts } from './accounts'
 import { Icon } from './icons'
 import { outbox, takenBack } from './outbox'
@@ -265,20 +266,19 @@ export function NewInvitation() {
     setShown(still.length ? { ...rest, guests: notAddressWords(still) } : bad.length ? rest : { ...rest, ...(guests ? { guests } : {}) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form, pressed, notAddresses.bad, own.join()])
-  const guestsField = useRef<HTMLInputElement>(null)
+  const guestsField = useRef<AddressFieldHandle>(null)
   const [said, setSaid] = useState('')
   // Send pressed on a change that changes nothing (#241): said, until something is.
   const [unchanged, setUnchanged] = useState(false)
   useEffect(() => setUnchanged(false), [form])
   useEffect(() => {
-    const input = guestsField.current
+    const field = guestsField.current
     const entry = notAddresses.bad[0]
-    if (!notAddresses.told || !input || entry === undefined) return
+    if (!notAddresses.told || !field || entry === undefined) return
     // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
-    setSaid(document.activeElement === input ? notAddressWords(notAddresses.bad) : '')
-    input.focus()
-    const end = entryEnd(input.value, entry)
-    input.setSelectionRange(end, end)
+    setSaid(field.hasFocus() ? notAddressWords(notAddresses.bad) : '')
+    // On its token, which says what is wrong with it (#671); one not a token yet, at the end of the text.
+    field.focusEntry(entry)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
   /*
@@ -287,11 +287,10 @@ export function NewInvitation() {
    */
   const [guestsTold, setGuestsTold] = useState<{ readonly words: string; readonly told: number }>({ words: '', told: 0 })
   useEffect(() => {
-    const input = guestsField.current
-    if (!guestsTold.told || !input) return
-    setSaid(document.activeElement === input ? guestsTold.words : '')
-    input.focus()
-    input.setSelectionRange(input.value.length, input.value.length)
+    const field = guestsField.current
+    if (!guestsTold.told || !field) return
+    setSaid(field.hasFocus() ? guestsTold.words : '')
+    field.focus()
   }, [guestsTold])
   useWindowNote(form.summary.trim() || undefined)
   const sendId = useRef(restored?.message.sendId ?? crypto.randomUUID())
@@ -379,7 +378,8 @@ export function NewInvitation() {
   }
 
   // Message › Send and its key (#234), as in Compose: what pressing Send does.
-  useCommand(Commands.send, send)
+  // It reads Guests: an address half typed there is made a token first, as typed (#671).
+  useCommand(Commands.send, send, { endsEditing: true })
 
   return (
     <form

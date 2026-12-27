@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /* The app with its sounds: Audio is a stand-in, so nothing is ever heard. */
 
@@ -33,7 +34,7 @@ describe('the app’s sounds', () => {
       let id = ''
       act(() => void (id = desk.openInstance('compose', { route: 'new' })))
       const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
-      fireEvent.change(within(form).getByLabelText('To'), { target: { value: to } })
+      replaceAddresses(addressInput(form, 'To'), to)
       fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'Saturday' } })
       form.querySelector('.ProseMirror p')!.textContent = 'See you then'
       await pass(50)
@@ -74,7 +75,7 @@ describe('the app’s sounds', () => {
     let id = ''
     act(() => void (id = desk.openInstance('compose', { route: 'new' })))
     const form = document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)!
-    fireEvent.change(within(form).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form, 'To'), 'tess@example.org')
     fireEvent.change(within(form).getByLabelText('Subject'), { target: { value: 'The lease' } })
     fireEvent.change(form.querySelector('input[type=file]')!, { target: { files: [new File(['x'], 'a.pdf')] } })
     fireEvent.submit(form)
