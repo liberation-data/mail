@@ -55,6 +55,9 @@ describe('a field as tokens (#671)', () => {
   it('has an entry for each address, as readField reads them: quoted commas, groups and lines kept apart', () => {
     expect(entriesOf('"Lindqvist, Ada" <ada@example.org>; bo@example.net,, ')).toEqual(['"Lindqvist, Ada" <ada@example.org>', 'bo@example.net'])
     expect(entriesOf('"Lindqvist; Ada" <ada@example.org>')).toEqual(['"Lindqvist; Ada" <ada@example.org>'])
+    // Being typed: nothing yet while a quote or bracket is open.
+    expect(enteredOf('"Reed, Pri')).toEqual([])
+    expect(enteredOf('Priya <priya@exam')).toEqual([])
     // Pasted: a line each, too.
     expect(enteredOf('Ada <ada@example.org>\nbo@example.net\r\ncy')).toEqual(['Ada <ada@example.org>', 'bo@example.net', 'cy'])
     expect(entriesOf('Friends: ada@example.org, bo@example.net;')).toEqual(['ada@example.org', 'bo@example.net'])

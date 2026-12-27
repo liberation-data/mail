@@ -4,7 +4,7 @@ import { menuAction, menuSeparator, TokenField } from '@liberation-data/desk/rea
 import type { MenuItem } from '@liberation-data/desk/react'
 import { addressText, shownAs, suggestPeople } from './people'
 import type { Suggested } from './people'
-import { enteredOf, entriesOf, entryParts, fieldOf, notAddress } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, notAddress, open } from './addresses'
 
 /*
  * A field of addresses (To, Cc, Bcc, an invitation's Guests) as tokens (#671), on Desk's TokenField: each address
@@ -116,6 +116,11 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
     ]
   }
 
+  /*
+   * What is wrong is shown once (HIG §6, Token fields): a bad token's reason is under the field already, so the words
+   * Compose says as Send is pressed are the text's description alone, unless a bad entry is still text, not a token.
+   */
+  const said = entries.some(notAddress) && !(typed.current.trim() && notAddress(typed.current))
   const input = () => wrap.current?.querySelector<HTMLInputElement>('.desk-token-input') ?? null
   // What is said below it is the text's description, and marks it wrong, as a text field's error is (#235).
   const errorId = useId()
@@ -145,7 +150,16 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
   }), [])
 
   return (
-    <div ref={wrap} className="address-field">
+    <div
+      ref={wrap}
+      className="address-field"
+      // A comma or semicolon inside a quoted name or an <address> being typed ("Reed, Priya") is part of it, not the
+      // end of a token: typed as text, which makes no token until the quote or bracket is closed.
+      onKeyDownCapture={e => {
+        const field = e.target as HTMLInputElement
+        if ((e.key === ',' || e.key === ';') && (field.classList.contains('desk-token-input') || field.classList.contains('desk-token-edit')) && open(field.value.slice(0, field.selectionStart ?? field.value.length))) e.stopPropagation()
+      }}
+    >
       <TokenField<string>
         label={label}
         value={entries as string[]}
@@ -159,7 +173,7 @@ export function AddressField({ label, value, onChange, placeholder, error, ref, 
         tokenMenu={tokenMenu}
         placeholder={placeholder}
       />
-      {error && <span id={errorId} className="desk-error">{error}</span>}
+      {error && <span id={errorId} className={said ? 'visually-hidden' : 'desk-error'}>{error}</span>}
     </div>
   )
 }

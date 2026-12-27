@@ -163,6 +163,17 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     expect(tokensOf(field())).toEqual(['bo@example.net'])
   })
 
+  it('a comma inside a quoted name being typed is the name’s, not the end of a token', async () => {
+    render(<Form />)
+    await type('"Reed')
+    expect(key(',')).toBe(true)
+    await type('"Reed, Priya" <priya@example.net>')
+    expect(tokensOf(field())).toEqual([])
+    key(',')
+    expect(tokensOf(field())).toEqual(['"Reed, Priya" <priya@example.net>'])
+    expect(tokenNamed(field(), 'Reed, Priya')).toBeTruthy()
+  })
+
   it('one that isn’t an address is still a token, marked, with its reason', async () => {
     render(<Form />)
     await type('ada')

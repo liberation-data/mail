@@ -154,8 +154,22 @@ export function sameAddress(email: string): string {
 /** The entries of [field], as readField reads them, each as written: a token each. */
 export const entriesOf = (field: string): string[] => splitList(field).map(trim).filter(s => s !== '')
 
-/** The entries of text pasted or typed in a field: lines, as another mail app copies a list, part them too. */
-export const enteredOf = (text: string): string[] => entriesOf(text.replace(/\r?\n/g, ','))
+/** The entries of text pasted or typed in a field: lines, as another mail app copies a list, part them too. None while a quote or `<` is open. */
+export const enteredOf = (text: string): string[] => (open(text) ? [] : entriesOf(text.replace(/\r?\n/g, ',')))
+
+/** Whether [text] is an entry still being written: a quoted name or an `<address>` not closed, whose comma is its own. */
+export function open(text: string): boolean {
+  let quoted = false
+  let angle = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted && c === '\\') i++
+    else if (c === '"') quoted = !quoted
+    else if (!quoted && c === '<') angle++
+    else if (!quoted && c === '>' && angle > 0) angle--
+  }
+  return quoted || angle > 0
+}
 
 /** A field's text from its [entries], and [typed], the text not yet an entry, last: what a draft keeps and Send reads. */
 export const fieldOf = (entries: readonly string[], typed = ''): string => [...entries, typed.trim()].filter(s => s !== '').join(', ')
