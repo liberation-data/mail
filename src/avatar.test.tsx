@@ -73,7 +73,7 @@ describe('avatars', () => {
   it('show the initials, with the picture over them in the same circle, hidden until it has loaded', () => {
     const html = renderToStaticMarkup(<Avatar id="news@example.com" size={34} picture={`/api/pictures/${'a'.repeat(64)}`} />)
     expect(html).toContain('width:34px;height:34px')
-    expect(html).toContain('>EN<img')
+    expect(html).toContain('>EN</span><span class="avatar-initials" data-letters="1">E</span><img')
     expect(html).toMatch(/<img[^>]*class="avatar-picture"[^>]*src="\/api\/pictures\/a{64}"/)
     expect(html).not.toContain('data-loaded')
     expect(html).toContain('alt=""')

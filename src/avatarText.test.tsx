@@ -30,10 +30,22 @@ describe('avatar initials (#697)', () => {
     ])
   })
 
-  it('show two letters from 30 px, where 0.4 of the circle reaches 12, and one below', () => {
-    expect([16, 24, 29, 30, 34, 64].map(s => [s, avatarText(s).letters])).toEqual([[16, 1], [24, 1], [29, 1], [30, 2], [34, 2], [64, 2]])
-    expect(renderToStaticMarkup(<Avatar id="rose@example.com" size={24} />)).toContain('>R</span>')
-    expect(renderToStaticMarkup(<Avatar id="rose@example.com" size={34} />)).toContain('>RM</span>')
+  it('carry both initials and the first alone, for mail.css to pick between (#705); one initial once', () => {
+    const html = (size: number) => renderToStaticMarkup(<Avatar id="rose@example.com" size={size} />)
+    for (const size of [16, 24, 34, 64]) {
+      expect(html(size)).toContain('<span class="avatar-initials" data-letters="2">RM</span><span class="avatar-initials" data-letters="1">R</span>')
+      expect(html(size)).toContain(`--avatar-text:var(${avatarText(size).token})`)
+    }
+    addPeople([{ id: 'wang@example.com', name: '王芳', email: 'wang@example.com', hue: 10 }])
+    expect(renderToStaticMarkup(<Avatar id="wang@example.com" size={34} />)).toContain('<span class="avatar-initials">王</span></span>')
+  })
+
+  it('show the first alone where two at the smallest text would take more than 0.4 of the circle (#705)', () => {
+    // A query in em against the circle's own font size, the smallest text's: 30 px at 100%, 45 at 150%.
+    expect(mailCss).toMatch(/\.avatar \{[^}]*container: avatar \/ inline-size;[^}]*font-size: var\(--desk-text-caption\);/)
+    expect(mailCss).toMatch(/@container avatar \(width < 2\.5em\) \{\s*\.avatar-initials\[data-letters="2"\] \{ display: none; \}/)
+    expect(mailCss).toContain('font-size: min(var(--avatar-text), 40cqi);')
+    expect(mailCss).toContain('font-size: min(var(--avatar-text), 75cqi);')
   })
 
   it('are sized by Desk’s own tokens, whose sizes are the ones assumed', () => {
@@ -45,7 +57,7 @@ describe('avatar initials (#697)', () => {
     expect(sizes).toEqual(expect.arrayContaining([24, 34, 36]))
     for (const size of sizes) {
       const html = renderToStaticMarkup(<Avatar id="rose@example.com" size={size} />)
-      const token = /font-size:var\((--desk-text-[a-z]+)\)/.exec(html)?.[1]
+      const token = /--avatar-text:var\((--desk-text-[a-z]+)\)/.exec(html)?.[1]
       expect(token, `size ${size}: ${html}`).toBeDefined()
       expect(tokenPx(token!), `size ${size}`).toBeGreaterThanOrEqual(SMALLEST_TEXT)
       expect(html).toContain('aria-hidden="true"')
