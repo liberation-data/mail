@@ -727,6 +727,11 @@ textarea {
   overflow: hidden;
 }
 
+/* Forced colours drop the gradient: an edge keeps the circle. */
+@media (forced-colors: active) {
+  .avatar { outline: 1px solid CanvasText; outline-offset: -1px; }
+}
+
 /* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
    drawn for a circle, on a background of their own; white behind any that leave it out. */
 .avatar-picture {

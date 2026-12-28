@@ -60,4 +60,8 @@ describe('avatar initials (#697)', () => {
     for (let hue = 0; hue < 360; hue++) for (const [L, C] of stops) worst = Math.min(worst, contrast([255, 255, 255], atLightnessChroma(hsl(hue, s!, l!), L, C)))
     expect(worst).toBeGreaterThanOrEqual(4.5)
   })
+
+  it('keep their circle in forced colours, which drops the gradient', () => {
+    expect(mailCss).toMatch(/@media \(forced-colors: active\) \{\s*\.avatar \{ outline: 1px solid CanvasText; outline-offset: -1px; \}/)
+  })
 })
