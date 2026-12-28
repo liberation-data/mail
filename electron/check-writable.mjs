@@ -4,7 +4,7 @@
 // read-only) fails it with EACCES: the update is given up and the old version opens again. release.yml runs this on the
 // staged service before anything signs it, and on each leg's packaged app before its files are uploaded.
 //   node electron/check-writable.mjs <folder>...
-import { lstatSync, readdirSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 /** The paths under `folder`, relative to it, that its owner can't write; none when all can be. Links aren't followed. */
@@ -22,7 +22,8 @@ export function readOnly(folder) {
   return found.sort()
 }
 
-if (process.argv[1] === import.meta.filename) {
+// Through a link to the checkout too (as staged-from.mjs): a check that quietly did nothing would pass the build.
+if (process.argv[1] && import.meta.filename === realpathSync(process.argv[1])) {
   const folders = process.argv.slice(2)
   if (!folders.length) {
     console.error('Usage: node electron/check-writable.mjs <folder>...')

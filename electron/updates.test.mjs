@@ -504,15 +504,23 @@ describe('following new versions', () => {
 
       it('put away, puts that version away, and announces a later one', async () => {
         following().updates.installing('0.2.0')
-        const at = following({ installed: mac, installer: made() })
-        await at.updates.check()
+        const installer = made()
+        const at = following({ installed: mac, installer })
+        // As the notice is first seen: before the first look, a minute after the start.
         at.updates.putAway()
-        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.2.0' } })
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: null })
         expect(kept().putAway).toBe('0.2.0')
+        await at.updates.check()
+        expect(at.updates.state()).toMatchObject({ announce: false, update: { version: '0.2.0' } })
         // Still linked to, not downloaded for a restart, for the rest of this run.
         await at.updates.check({ byHand: true })
         expect(at.updates.state().update).toMatchObject({ version: '0.2.0', how: 'download' })
         expect(at.updates.ready).toBe(false)
+        at.answer = release('0.2.1')
+        await at.updates.check()
+        installer.done()
+        await tick()
+        expect(at.updates.state()).toMatchObject({ announce: true, update: { version: '0.2.1', stage: 'ready' } })
       })
 
       it('is the same on Linux, which never quits to install', () => {

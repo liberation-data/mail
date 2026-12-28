@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { readOnly } from './check-writable.mjs'
 
 /* #715: a file its owner can't write, in a Mac app, fails Squirrel.Mac's update. */
@@ -31,7 +31,10 @@ describe.skipIf(process.platform === 'win32')('the check that every file can be 
   })
 
   it('passes a folder whose files can all be written, links not followed', () => {
-    symlinkSync('/etc/hostname', join(dir, 'jre', 'elsewhere'))
+    const outside = mkdtempSync(join(tmpdir(), 'mail-outside-'))
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }))
+    writeFileSync(join(outside, 'read-only'), 'x', { mode: 0o444 })
+    symlinkSync(join(outside, 'read-only'), join(dir, 'jre', 'elsewhere'))
     expect(readOnly(dir)).toEqual([])
     expect(run(dir)).toMatchObject({ code: 0 })
   })
@@ -45,6 +48,13 @@ describe.skipIf(process.platform === 'win32')('the check that every file can be 
     expect(out).toContain(join('jre', 'legal', 'java.xml', 'bcel.md'))
     chmodSync(join(dir, 'jre', 'legal'), 0o555)
     expect(readOnly(dir)).toEqual([join('jre', 'legal'), join('jre', 'legal', 'java.xml', 'bcel.md')])
+  })
+
+  it('still checks when run through a link to it', () => {
+    chmodSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 0o444)
+    const linked = join(dir, 'linked.mjs')
+    symlinkSync(script, linked)
+    expect(() => execFileSync(process.execPath, [linked, dir], { stdio: 'pipe' })).toThrow()
   })
 
   it('fails with no folder to check', () => {
