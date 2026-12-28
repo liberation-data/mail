@@ -725,6 +725,35 @@ textarea {
   background: linear-gradient(160deg, oklch(from var(--avatar-hue) 0.54 0.09 h), oklch(from var(--avatar-hue) 0.44 0.09 h));
   position: relative;
   overflow: hidden;
+  /* Initials follow the text size, but the circle doesn't (it sets a row's height), so they're held inside it (#705).
+     It is a container so they can be sized against it (cqi: % of the circle), and its own font size is the smallest
+     text's at this text size, so a query in em asks whether that fits. */
+  container: avatar / inline-size;
+  font-size: var(--desk-text-caption);
+}
+
+/* Two initials at their size from avatarText (`--avatar-text`, 0.4 of the circle or less at 100%), never more than 0.4
+   of the circle at a larger text size, so the widest pair (WM) stays inside it. */
+.avatar-initials {
+  font-size: min(var(--avatar-text), 40cqi);
+}
+
+/* One initial alone may take up to 0.75 of the circle, which still holds a W or a 王. */
+.avatar-initials:not([data-letters="2"]) {
+  font-size: min(var(--avatar-text), 75cqi);
+}
+
+/* Where two at the smallest text (12 px × the text size) would take more than 0.4 of the circle (under 30 px at
+   100%, 37.5 at 125%, 45 at 150%), the first initial shows alone, so neither is drawn under the smallest text. One goes
+   under it only where 0.75 of the circle is less: the 16 px circle over 100%, whose initial stays at 12 px, the largest
+   that fits it (18 at 150% was clipped). */
+.avatar-initials[data-letters="1"] {
+  display: none;
+}
+
+@container avatar (width < 2.5em) {
+  .avatar-initials[data-letters="2"] { display: none; }
+  .avatar-initials[data-letters="1"] { display: inline; }
 }
 
 /* Forced colours drop the gradient: an edge keeps the circle, in the initials' colour. A selection that keeps its own
