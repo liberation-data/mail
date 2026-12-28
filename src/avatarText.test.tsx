@@ -1,0 +1,69 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { addPeople } from './data'
+import { Avatar, avatarText, SMALLEST_TEXT } from './ui'
+import { atLightnessChroma, contrast, deskCss, hsl, mailCss } from './contrastTesting'
+
+addPeople([{ id: 'rose@example.com', name: 'Rose Mary', email: 'rose@example.com', hue: 60 }])
+
+/** Every size an Avatar is drawn at in the app: each `<Avatar … size={n}>` in src, and the default for one without. */
+const sizesInUse = () => {
+  const dir = new URL('.', import.meta.url)
+  const sources = readdirSync(dir).filter(f => /\.tsx$/.test(f) && !/\.test\.tsx$/.test(f))
+  const uses = sources.flatMap(f => [...readFileSync(new URL(f, dir), 'utf8').matchAll(/<Avatar\b[\s\S]*?\/>/g)].map(m => m[0]))
+  const sizes = uses.map(use => {
+    const size = /\bsize=\{(\d+)\}/.exec(use)
+    expect(size || !/\bsize=/.test(use), `an Avatar's size is a number written out: ${use}`).toBeTruthy()
+    return size ? Number(size[1]) : 32
+  })
+  return [...new Set(sizes)].sort((a, b) => a - b)
+}
+
+/** The px of one of Desk's type tokens at the default text size, as Desk defines it. */
+const tokenPx = (token: string) => Number(new RegExp(`${token}: calc\\((\\d+)px \\* var\\(--desk-text-scale\\)\\)`).exec(deskCss)![1])
+
+describe('avatar initials (#697)', () => {
+  it('take the largest size on the type scale at most 0.4 of the circle, never under 12', () => {
+    expect([16, 24, 29, 30, 32, 34, 36, 40, 45, 64, 80].map(s => [s, avatarText(s).px])).toEqual([
+      [16, 12], [24, 12], [29, 12], [30, 12], [32, 12], [34, 13], [36, 14], [40, 16], [45, 18], [64, 24], [80, 30],
+    ])
+  })
+
+  it('show two letters from 30 px, where 0.4 of the circle reaches 12, and one below', () => {
+    expect([16, 24, 29, 30, 34, 64].map(s => [s, avatarText(s).letters])).toEqual([[16, 1], [24, 1], [29, 1], [30, 2], [34, 2], [64, 2]])
+    expect(renderToStaticMarkup(<Avatar id="rose@example.com" size={24} />)).toContain('>R</span>')
+    expect(renderToStaticMarkup(<Avatar id="rose@example.com" size={34} />)).toContain('>RM</span>')
+  })
+
+  it('are sized by Desk’s own tokens, whose sizes are the ones assumed', () => {
+    for (const s of [16, 24, 34, 36, 40, 64]) expect(tokenPx(avatarText(s).token)).toBe(avatarText(s).px)
+  })
+
+  it('are 12 px or more at every size the app draws an Avatar at', () => {
+    const sizes = sizesInUse()
+    expect(sizes).toEqual(expect.arrayContaining([24, 34, 36]))
+    for (const size of sizes) {
+      const html = renderToStaticMarkup(<Avatar id="rose@example.com" size={size} />)
+      const token = /font-size:var\((--desk-text-[a-z]+)\)/.exec(html)?.[1]
+      expect(token, `size ${size}: ${html}`).toBeDefined()
+      expect(tokenPx(token!), `size ${size}`).toBeGreaterThanOrEqual(SMALLEST_TEXT)
+      expect(html).toContain('aria-hidden="true"')
+    }
+  })
+
+  it('are white on a circle of 4.5:1 or more for every hue, at both ends of its gradient (light and dark alike)', () => {
+    const [, s, l] = /--avatar-hue: hsl\(var\(--hue\) (\d+)% (\d+)%\)/.exec(mailCss)!.map(Number)
+    const stops = [...mailCss.matchAll(/oklch\(from var\(--avatar-hue\) ([\d.]+) ([\d.]+) h\)/g)].map(m => [Number(m[1]), Number(m[2])] as const)
+    expect(stops).toHaveLength(2)
+    let worst = Infinity
+    for (let hue = 0; hue < 360; hue++) for (const [L, C] of stops) worst = Math.min(worst, contrast([255, 255, 255], atLightnessChroma(hsl(hue, s!, l!), L, C)))
+    expect(worst).toBeGreaterThanOrEqual(4.5)
+  })
+
+  it('keep their circle in forced colours, in the colour of the text around them, a selection\'s too', () => {
+    // A selected row or suggestion opts out of the palette (forced-color-adjust: none), which would keep the gradient
+    // under HighlightText (black on its dark end: under 3:1); the palette's own text colour, inherited, reads on either ground.
+    expect(mailCss).toMatch(/@media \(forced-colors: active\) \{\s*\.avatar \{ background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; \}/)
+  })
+})

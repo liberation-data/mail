@@ -104,10 +104,11 @@ describe('To, Cc and Bcc as tokens (#671)', () => {
     await type('ad')
     await waitFor(() => expect(options()).toHaveLength(3))
     const [ada, adam, bare] = options()
-    // Their circle: initials here, hidden from a screen reader, so a row's name is its words.
+    // Their circle: an initial here, one at 24 px, at the smallest text (#697), hidden from a screen reader, so a row's name is its words.
     const circle = ada!.querySelector<HTMLElement>('.desk-token-suggestion-icon .avatar')!
-    expect(circle.textContent).toBe('AL')
+    expect(circle.textContent).toBe('A')
     expect(circle.style.width).toBe('24px')
+    expect(circle.style.fontSize).toBe('var(--desk-text-caption)')
     expect(circle.closest('[aria-hidden=true]')).toBeTruthy()
     // The name once, the address under it; an address alone has no second line saying it again.
     expect(rowOf(ada!)).toEqual({ label: 'Ada Lindqvist', detail: 'ada@example.org' })

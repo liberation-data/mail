@@ -719,9 +719,18 @@ textarea {
   border-radius: 50%;
   font-weight: 600;
   color: white;
-  background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  /* The person's hue at one lightness in OKLCH, so white initials read at 4.5:1 or more on every hue, yellow too (#697):
+     at least 4.8:1 at the lighter end, 7:1 at the darker. In HSL a yellow came out at 1.6:1. */
+  --avatar-hue: hsl(var(--hue) 55% 50%);
+  background: linear-gradient(160deg, oklch(from var(--avatar-hue) 0.54 0.09 h), oklch(from var(--avatar-hue) 0.44 0.09 h));
   position: relative;
   overflow: hidden;
+}
+
+/* Forced colours drop the gradient: an edge keeps the circle, in the initials' colour. A selection that keeps its own
+   colours (a list's row, a suggestion) would keep the gradient too, under HighlightText: none there either. */
+@media (forced-colors: active) {
+  .avatar { background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; }
 }
 
 /* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
