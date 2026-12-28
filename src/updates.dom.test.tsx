@@ -12,7 +12,7 @@ const restart: Update = { ...command, how: 'restart', command: null, stage: 'rea
 const calls = { check: vi.fn(), setAutomatic: vi.fn(), putAway: vi.fn(), restart: vi.fn() }
 
 function app(platform: string, state: Partial<UpdatesState>) {
-  let now: UpdatesState = { version: '0.1.1', automatic: true, checking: false, checkedAt: null, error: null, update: null, announce: false, ...state }
+  let now: UpdatesState = { version: '0.1.1', automatic: true, checking: false, checkedAt: null, error: null, update: null, notUpdated: null, announce: false, ...state }
   const listeners = new Set<(s: UpdatesState) => void>()
   // As from the app: each state() is a new object (contextBridge).
   native.mailNative = { platform, updates: { state: () => structuredClone(now), onState: (l: (s: UpdatesState) => void) => (listeners.add(l), () => void listeners.delete(l)), ...calls } }
@@ -64,6 +64,23 @@ describe('the notice of a new version', () => {
     expect(screen.getByRole('link', { name: 'Download it instead' })).toBeTruthy()
   })
 
+  it('says once that a restart didn’t update Mail, with the release page, and puts it away (#715)', () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const page = 'https://github.com/liberation-data/mail/releases/tag/v0.2.0'
+    // The same version found again is linked to, not restarted into.
+    const tell = app('darwin', { notUpdated: { version: '0.2.0', page }, update: { ...restart, how: 'download' }, announce: true })
+    const { container } = render(<UpdateNotice />)
+    expect(screen.getByRole('status').textContent).toBe('Mail couldn’t update to 0.2.0. Download it from the release page.')
+    expect(screen.queryByRole('button', { name: 'Restart to update' })).toBeNull()
+    fireEvent.click(button('Download'))
+    expect(open).toHaveBeenCalledWith(page, '_blank', 'noopener,noreferrer')
+    fireEvent.click(button('Put away'))
+    expect(calls.putAway).toHaveBeenCalledOnce()
+    tell({ notUpdated: null, announce: false })
+    expect(container.textContent).toBe('')
+    open.mockRestore()
+  })
+
   it('is nowhere in a browser tab or an app from source', () => {
     const { container } = render(<><UpdateNotice /><UpdatesSettings /></>)
     expect(container.textContent).toBe('')
@@ -89,6 +106,18 @@ describe('Settings › Updates', () => {
     render(<UpdatesSettings />)
     expect(screen.getByRole('alert').textContent).toContain('couldn’t reach GitHub')
     expect(button('Restart to update')).toBeTruthy()
+  })
+
+  it('says a restart didn’t update Mail, beside what it has found', () => {
+    const page = 'https://github.com/liberation-data/mail/releases/tag/v0.2.0'
+    const tell = app('darwin', { notUpdated: { version: '0.2.0', page } })
+    render(<UpdatesSettings />)
+    expect(screen.getByRole('alert').textContent).toBe('Mail couldn’t update to 0.2.0. Download it from the release page.')
+    expect(screen.getByRole('link', { name: 'Download it from the release page.' }).getAttribute('href')).toBe(page)
+    expect(screen.getByRole('status').textContent).toBe('This is version 0.1.1.')
+    tell({ update: { ...restart, how: 'download' } })
+    expect(screen.getByRole('alert').textContent).toContain('couldn’t update to 0.2.0')
+    expect(screen.getAllByRole('status')[0]!.textContent).toBe('Version 0.2.0 is available. You have 0.1.1.')
   })
 
   it('turns the daily check off', () => {

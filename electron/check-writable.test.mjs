@@ -1,0 +1,53 @@
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { readOnly } from './check-writable.mjs'
+
+/* #715: a file its owner can't write, in a Mac app, fails Squirrel.Mac's update. */
+
+const script = join(import.meta.dirname, 'check-writable.mjs')
+const run = (...args) => {
+  try {
+    return { code: 0, out: execFileSync(process.execPath, [script, ...args], { encoding: 'utf8', stdio: 'pipe' }) }
+  } catch (failed) {
+    return { code: failed.status, out: `${failed.stdout}${failed.stderr}` }
+  }
+}
+
+describe.skipIf(process.platform === 'win32')('the check that every file can be written', () => {
+  let dir
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mail-writable-'))
+    mkdirSync(join(dir, 'jre', 'legal', 'java.xml'), { recursive: true })
+    writeFileSync(join(dir, 'jre', 'release'), 'x')
+    writeFileSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 'x')
+  })
+  afterEach(() => {
+    chmodSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 0o644)
+    chmodSync(join(dir, 'jre', 'legal'), 0o755)
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('passes a folder whose files can all be written, links not followed', () => {
+    symlinkSync('/etc/hostname', join(dir, 'jre', 'elsewhere'))
+    expect(readOnly(dir)).toEqual([])
+    expect(run(dir)).toMatchObject({ code: 0 })
+  })
+
+  it('names each file and folder that can’t be written, and fails', () => {
+    chmodSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 0o444)
+    expect(readOnly(dir)).toEqual([join('jre', 'legal', 'java.xml', 'bcel.md')])
+    const { code, out } = run(dir)
+    expect(code).toBe(1)
+    expect(out).toContain("can't write this file")
+    expect(out).toContain(join('jre', 'legal', 'java.xml', 'bcel.md'))
+    chmodSync(join(dir, 'jre', 'legal'), 0o555)
+    expect(readOnly(dir)).toEqual([join('jre', 'legal'), join('jre', 'legal', 'java.xml', 'bcel.md')])
+  })
+
+  it('fails with no folder to check', () => {
+    expect(run().code).toBe(2)
+  })
+})

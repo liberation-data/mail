@@ -275,6 +275,11 @@ jobs:
       - name: Build the service and its Java runtime
         run: npm run service:build
 
+      # #715: every file its owner can write, before anything signs the runtime or electron-builder packs it. jlink
+      # writes its legal/ files read-only (build-service.sh makes them writable), and Squirrel.Mac fails an update on one.
+      - name: Check the service's files can be written
+        run: node electron/check-writable.mjs electron/service
+
       # #40: Mail's Google desktop OAuth client, written into the staged service (packed as resources/service/
       # oauth-client.json; electron/service.cjs passes it to the service), so an installer signs in to Gmail without a
       # client of the person's own. From the repository secret MAIL_OAUTH_CLIENT_JSON, read on a tag or main only: a
@@ -461,6 +466,15 @@ jobs:
           # shellcheck disable=SC2086 # BUILDER_ARGS is two words on purpose
           npx electron-builder $BUILDER_ARGS --publish never "${mac[@]}"
           ls -l release
+
+      # #715: the packaged app as installed, every file its owner can write: Squirrel.Mac takes the quarantine attribute
+      # off each one as it installs an update, and gives the update up at one it can't write. Before the dmg is notarized
+      # and anything is uploaded; the app's own notarization, inside Package, follows the check of the service above.
+      - name: Check the packaged app's files can be written
+        env:
+          APP: ${{ matrix.app }}
+          BUNDLE: ${{ matrix.bundle }}
+        run: node electron/check-writable.mjs "${BUNDLE:-$(dirname "$APP")}"
 
       # Liberation Data's package repository (packages.liberation-data.com; .github/workflows/packages.yml hands it each
       # release) refuses a package that doesn't keep to its policy, so each leg checks its two here, before the release:

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -224,13 +224,13 @@ describe('following new versions', () => {
   beforeEach(() => ((dir = mkdtempSync(join(tmpdir(), 'mail-updates-'))), (file = join(dir, 'updates.json'))))
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false } = {}) {
+  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false, version = '0.1.1' } = {}) {
     const clock = { now: 1_000_000_000_000, timers: [] }
     const at = { clock, asked: [], answer, told: [], log: [] }
     const add = (fn, ms, every) => (clock.timers.push({ fn, at: clock.now + ms, every }), { unref() {} })
     at.choices = createChoices(file)
     at.updates = createUpdates({
-      version: '0.1.1', installed, installer, setUp, choices: at.choices, now: () => clock.now, changed: s => at.told.push(s), log: (...a) => at.log.push(a.join(' ')),
+      version, installed, installer, setUp, choices: at.choices, now: () => clock.now, changed: s => at.told.push(s), log: (...a) => at.log.push(a.join(' ')),
       get: async url => {
         at.asked.push(url)
         if (at.answer instanceof Error) throw at.answer
@@ -457,11 +457,71 @@ describe('following new versions', () => {
       at.updates.restarting('ready')
       expect(at.updates.state().update.stage).toBe('stuck')
     })
+
+    describe('a restart that didn’t update Mail (#715)', () => {
+      const mac = { kind: 'mac', arch: 'arm64', tool: null }
+      const kept = () => JSON.parse(readFileSync(file, 'utf8'))
+      const page = 'https://github.com/liberation-data/mail/releases/tag/v0.2.0'
+
+      it('keeps the version it quits to install, and no other', () => {
+        const at = following({ installed: mac, installer: made() })
+        at.updates.installing('0.2.0')
+        expect(kept().installing).toBe('0.2.0')
+        at.updates.installing('0.2.0; x')
+        expect(kept().installing).toBe('0.2.0')
+      })
+
+      it('started on that version or a later one, says nothing, and forgets it', () => {
+        for (const [installing, version] of [['0.2.0', '0.2.0'], ['0.2.0', '0.2.1']]) {
+          following().updates.installing(installing)
+          const at = following({ installed: mac, installer: made(), version })
+          expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false })
+          expect(kept().installing).toBeNull()
+        }
+      })
+
+      it('started still older, says so once, with its release page, and links to it rather than restarting', async () => {
+        for (const installed of [mac, win]) {
+          following().updates.installing('0.2.0')
+          const installer = made()
+          let at = following({ installed, installer })
+          expect(at.updates.state()).toMatchObject({ notUpdated: { version: '0.2.0', page }, announce: true, update: null })
+          expect(at.log.join('\n')).toContain('Mail quit to install version 0.2.0, but this is still 0.1.1')
+          // Forgotten as it is read: the next start says nothing.
+          expect(kept().installing).toBeNull()
+          await at.updates.check()
+          expect(installer.got).toEqual([])
+          expect(at.updates.state().update).toMatchObject({ version: '0.2.0', how: 'download', download: page })
+          expect(at.updates.ready).toBe(false)
+          // A later version is still offered by a restart.
+          at.answer = release('0.2.1')
+          await at.updates.check()
+          expect(at.updates.state().update).toMatchObject({ version: '0.2.1', how: 'restart', stage: 'downloading' })
+          at = following({ installed, installer: made() })
+          expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false })
+        }
+      })
+
+      it('put away, puts that version away, and announces a later one', async () => {
+        following().updates.installing('0.2.0')
+        const at = following({ installed: mac, installer: made() })
+        await at.updates.check()
+        at.updates.putAway()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.2.0' } })
+        expect(kept().putAway).toBe('0.2.0')
+      })
+
+      it('is the same on Linux, which never quits to install', () => {
+        const at = following()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false })
+        expect(existsSync(file)).toBe(false)
+      })
+    })
   })
 
-  it('reads only its two choices from its file, and starts as usual from a broken one', () => {
-    writeFileSync(file, JSON.stringify({ automatic: false, putAway: '0.2.0; x', other: 1 }))
-    expect([createChoices(file).automatic, createChoices(file).putAway]).toEqual([false, null])
+  it('reads only its two choices and the version being installed from its file, and starts as usual from a broken one', () => {
+    writeFileSync(file, JSON.stringify({ automatic: false, putAway: '0.2.0; x', installing: '$(x)', other: 1 }))
+    expect([createChoices(file).automatic, createChoices(file).putAway, createChoices(file).installing]).toEqual([false, null, null])
     writeFileSync(file, '{')
     expect(createChoices(file).automatic).toBe(true)
     writeFileSync(file, 'null')
