@@ -26,6 +26,11 @@ export interface UpdatesState {
   readonly checkedAt: number | null
   readonly error: 'unreachable' | null
   readonly update: Update | null
+  /**
+   * Mail quit to install this version, and started again still older (#715): the update failed. Said once, with its
+   * release page, from where it can be downloaded.
+   */
+  readonly notUpdated: { readonly version: string; readonly page: string } | null
   /** Whether to say so in Mail's window: not once it is put away. */
   readonly announce: boolean
 }
