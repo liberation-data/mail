@@ -54,7 +54,8 @@ describe('avatar initials (#697)', () => {
 
   it('are 12 px or more at every size the app draws an Avatar at', () => {
     const sizes = sizesInUse()
-    expect(sizes).toEqual(expect.arrayContaining([24, 34, 36]))
+    // The sizes electron/avatar-fit.test.mjs measures (#705): a new one goes there too.
+    expect(sizes).toEqual([16, 24, 34, 36, 40, 64])
     for (const size of sizes) {
       const html = renderToStaticMarkup(<Avatar id="rose@example.com" size={size} />)
       const token = /--avatar-text:var\((--desk-text-[a-z]+)\)/.exec(html)?.[1]

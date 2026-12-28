@@ -54,7 +54,7 @@ app.whenReady().then(async () => {
 });
 `
 
-/** For each text size, each circle: the initials shown, their font size, the text's width and height. */
+/** For each text size, each circle: the initials shown, their font size and the text's width. */
 const MEASURE = `
 function measure(scales) {
   const out = [];
