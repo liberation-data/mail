@@ -45,6 +45,8 @@ describe('the sidebar’s headings (mail.css)', () => {
     const body = rules[0]![2]!
     expect(body).toMatch(/text-transform:\s*none;/)
     expect(body).toMatch(/letter-spacing:\s*normal;/)
+    // Desk's title weight: its own 700 is for figures.
+    expect(body).toMatch(/font-weight:\s*600;/)
     const desk = readFileSync('node_modules/@liberation-data/desk/dist/css/controls.css', 'utf8')
     // What it undoes is still Desk's: were Desk's to change, this would be looked at again.
     expect(/\n\.desk-sidebar-heading \{([^}]*)\}/.exec(desk)![1]).toMatch(/text-transform:\s*uppercase;/)
