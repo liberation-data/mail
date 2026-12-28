@@ -53,6 +53,17 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, width: 1280, height: 800 });
   setTimeout(() => done({ error: 'timed out' }), 300000);
   const js = s => win.webContents.executeJavaScript(s);
+  // The font a heading's words are drawn in, as Chromium found it here: its CSS names only the fonts it asks for.
+  const cdp = win.webContents.debugger;
+  cdp.attach('1.3');
+  const drawnFont = async () => {
+    const { root } = await cdp.sendCommand('DOM.getDocument');
+    const { nodeId } = await cdp.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '.mail-side .desk-sidebar-heading' });
+    await cdp.sendCommand('DOM.enable');
+    await cdp.sendCommand('CSS.enable');
+    const { fonts } = await cdp.sendCommand('CSS.getPlatformFontsForNode', { nodeId });
+    return fonts.map(f => f.familyName + (f.postScriptName ? ' (' + f.postScriptName + ')' : '')).join(', ');
+  };
   // A text size, look and sidebar width as Mail opens with them, as the person left them: Desk reads them as it mounts.
   const open = async (scale, width, scheme, accounts) => {
     await js("localStorage.setItem('desk.mail.split.mail.sidebar', '" + width + "');"
@@ -76,7 +87,7 @@ app.whenReady().then(async () => {
       for (const [name, width] of Object.entries(widths))
         for (const scale of JSON.parse(process.env.FIT_SCALES)) {
           await open(scale, width, 'light', accounts);
-          out.push({ name, scale, accounts, ...(await js('measure()')) });
+          out.push({ name, scale, accounts, ...(await js('measure()')), drawn: await drawnFont() });
         }
     // And as the person changes it with the window open, a step at a time (Ctrl+= and Ctrl+-), up and back down.
     await open(1, widths.first, 'light', true);
@@ -88,6 +99,11 @@ app.whenReady().then(async () => {
         const m = await js('measure()');
         out.push({ name: 'stepped', scale: m.textScale, accounts: true, ...m });
       }
+    // A check on the check: headings made to break their words wherever a line ends (word-break: break-all), words that
+    // would fit a line by themselves among them, as CSS that broke them would.
+    await open(Math.max(...scales), widths.narrowest, 'light', true);
+    await js("document.head.insertAdjacentHTML('beforeend', '<style>.mail-side .desk-sidebar-heading { word-break: break-all }</style>')");
+    out.push({ name: 'break-all', scale: Math.max(...scales), accounts: true, ...(await js('measure()')) });
     if (process.env.SIDEBAR_SHOTS) for (const scheme of ['light', 'dark']) for (const name of ['first', 'narrowest']) for (const scale of [1, 1.25, 1.5]) {
       await open(scale, widths[name], scheme, true);
       fs.writeFileSync(path.join(process.env.SIDEBAR_SHOTS, 'sidebar-' + name + '-' + Math.round(scale * 100) + '-' + scheme + '.png'), (await win.webContents.capturePage()).toPNG());
@@ -99,8 +115,9 @@ app.whenReady().then(async () => {
 
 /**
  * In the page: every box in the sidebar drawn with words in it, how wide its words are and how wide it is, and
- * whether its words stay inside the sidebar, off its scroll bar; the words of its headings broken across lines; with
- * the text size, the sidebar's width, its scroll bar's and whether it scrolls, as drawn.
+ * whether its words stay inside the sidebar, off its scroll bar; each word of its headings, how wide it is by itself
+ * and whether it is broken across lines, and how wide their line is; with the text size, the sidebar's width, its
+ * scroll bar's and whether it scrolls, as drawn.
  */
 const MEASURE = `
 window.measure = () => {
@@ -121,13 +138,23 @@ window.measure = () => {
     scrolls: nav.scrollHeight > nav.clientHeight,
     headings: [...nav.querySelectorAll('.desk-sidebar-heading')].map(h => {
       const text = h.firstChild;
-      const broken = [...text.textContent.matchAll(/\\S+/g)].filter(w => {
+      const style = getComputedStyle(h);
+      // The line's own width: the heading's, inside its padding, unrounded as the words' are.
+      const line = h.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // Each word drawn whole, on one line, in the heading's own type: as wide as it is by itself.
+      const whole = document.createElement('span');
+      whole.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+      h.append(whole);
+      const words = [...text.textContent.matchAll(/\\S+/g)].map(w => {
         const r = document.createRange();
         r.setStart(text, w.index);
         r.setEnd(text, w.index + w[0].length);
-        return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size > 1;
-      }).map(w => w[0]);
-      return { text: text.textContent, transform: getComputedStyle(h).textTransform, broken };
+        whole.textContent = w[0];
+        return { word: w[0], width: whole.getBoundingClientRect().width,
+          broken: new Set([...r.getClientRects()].map(x => Math.round(x.top))).size > 1 };
+      });
+      whole.remove();
+      return { text: text.textContent, transform: style.textTransform, font: style.fontFamily, line, words };
     }),
     boxes: boxes.map(e => {
       const words = document.createRange();
@@ -219,6 +246,16 @@ async function run() {
   })
 }
 
+/**
+ * A heading's words broken across lines that it had room for: a word may break only when it is wider than the whole
+ * line by itself (an address in a narrow sidebar at a large text size, overflow-wrap: anywhere); one that fits a line
+ * goes onto the next whole. Each with its width and the line's, and the font it was drawn in.
+ */
+function wronglyBroken(m) {
+  return m.headings.flatMap(h => h.words.filter(w => w.broken && w.width <= h.line)
+    .map(w => `“${h.text}” at ${m.width} px, ${m.scale * 100}%: ${w.word} (${w.width.toFixed(1)} px) in a ${h.line.toFixed(1)} px line, ${m.drawn ?? h.font}`))
+}
+
 describe.skipIf(!canRun)('the sidebar’s words at every text size (#709), under scroll bars that take room (#710)', () => {
   let measured
   beforeAll(async () => (measured = await run()), 350000)
@@ -226,7 +263,7 @@ describe.skipIf(!canRun)('the sidebar’s words at every text size (#709), under
   it('measured the sidebar at its narrowest, first and widest, at every text size from 90% to 150%, opened at it and stepped to it', () => {
     expect(measured.error).toBeUndefined()
     expect(TEXT_SCALES).toEqual(expect.arrayContaining([0.9, 1, 1.25, 1.5]))
-    const opened = measured.filter(m => m.name !== 'stepped')
+    const opened = measured.filter(m => !['stepped', 'break-all'].includes(m.name))
     expect(opened).toHaveLength(2 * TEXT_SCALES.length * Object.keys(WIDTHS).length)
     // Stepped from 100% to the largest and back to the smallest, each size on the way.
     const up = TEXT_SCALES.slice(TEXT_SCALES.indexOf(1) + 1)
@@ -261,10 +298,15 @@ describe.skipIf(!canRun)('the sidebar’s words at every text size (#709), under
     }
   })
 
-  it('breaks no heading’s word across lines', () => {
-    const broken = measured.flatMap(m => m.headings.filter(h => h.broken.length > 0)
-      .map(h => `“${h.text}” at ${m.width} px, ${m.scale * 100}%: ${h.broken.join(', ')}`))
+  it('breaks a heading’s word across lines only where it is wider than the line by itself', () => {
+    const broken = measured.filter(m => m.name !== 'break-all').flatMap(wronglyBroken)
     expect(broken).toEqual([])
+  })
+
+  it('would see a word broken that fits a line by itself (headings made to break anywhere)', () => {
+    const control = measured.find(m => m.name === 'break-all')
+    expect(control.headings.flatMap(h => h.words).filter(w => w.broken)).not.toEqual([])
+    expect(wronglyBroken(control)).not.toEqual([])
   })
 
   it('crops no words: each box is as wide as its words, and they stay in the sidebar', () => {
