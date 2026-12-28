@@ -25,6 +25,7 @@ import org.liberationdata.mail.accounts.AccountList
 import org.liberationdata.mail.accounts.Preferences
 import org.liberationdata.mail.accounts.GoogleRevoke
 
+import org.liberationdata.mail.ai.Ai
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
@@ -39,6 +40,7 @@ import org.liberationdata.mail.models.RoleModels
 import org.liberationdata.mail.models.ServerDiscovery
 import org.liberationdata.mail.models.smokeTest
 import org.liberationdata.mail.gmail.GmailClient
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.OAuthToken
@@ -212,6 +214,13 @@ fun main(args: Array<String>) {
             // While the app opens its window: the Inbox's first page read once, so the window's own isn't the first.
             Thread.ofPlatform().daemon().name("warm").start { api.warm() }
             accounts.startAll()
+            // Mail's AI (#714): Embabel and Dice, loaded at the lowest priority once the window's first pages are out, as
+            // the start's other background work. Nothing waits for it; no feature uses it yet beyond Ai.propositions (#713).
+            val ai = Ai(models, messagesOf = { id ->
+                val shown = accounts.ids().toSet()
+                val mine = (shown.map(Ids::emailOf) + shown.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() }
+                store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine) }
+            }, log = ::say).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
@@ -299,6 +308,7 @@ fun main(args: Array<String>) {
                 runCatching { accounts.flushDrafts(3_000) }
                 watch.close()
                 modelWork.close()
+                ai.close()
             })
         }
         "models" -> {
