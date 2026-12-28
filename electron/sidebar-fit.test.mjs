@@ -257,13 +257,19 @@ function wronglyBroken(m) {
 }
 
 describe.skipIf(!canRun)('the sidebar’s words at every text size (#709), under scroll bars that take room (#710)', () => {
-  let measured
-  beforeAll(async () => (measured = await run()), 350000)
+  // The check's own control (headings made to break anywhere) is kept apart from what Mail draws.
+  let measured, control
+  beforeAll(async () => {
+    measured = await run()
+    if (measured.error) return
+    control = measured.find(m => m.name === 'break-all')
+    measured = measured.filter(m => m !== control)
+  }, 350000)
 
   it('measured the sidebar at its narrowest, first and widest, at every text size from 90% to 150%, opened at it and stepped to it', () => {
     expect(measured.error).toBeUndefined()
     expect(TEXT_SCALES).toEqual(expect.arrayContaining([0.9, 1, 1.25, 1.5]))
-    const opened = measured.filter(m => !['stepped', 'break-all'].includes(m.name))
+    const opened = measured.filter(m => m.name !== 'stepped')
     expect(opened).toHaveLength(2 * TEXT_SCALES.length * Object.keys(WIDTHS).length)
     // Stepped from 100% to the largest and back to the smallest, each size on the way.
     const up = TEXT_SCALES.slice(TEXT_SCALES.indexOf(1) + 1)
@@ -299,12 +305,11 @@ describe.skipIf(!canRun)('the sidebar’s words at every text size (#709), under
   })
 
   it('breaks a heading’s word across lines only where it is wider than the line by itself', () => {
-    const broken = measured.filter(m => m.name !== 'break-all').flatMap(wronglyBroken)
+    const broken = measured.flatMap(wronglyBroken)
     expect(broken).toEqual([])
   })
 
   it('would see a word broken that fits a line by itself (headings made to break anywhere)', () => {
-    const control = measured.find(m => m.name === 'break-all')
     expect(control.headings.flatMap(h => h.words).filter(w => w.broken)).not.toEqual([])
     expect(wronglyBroken(control)).not.toEqual([])
   })
