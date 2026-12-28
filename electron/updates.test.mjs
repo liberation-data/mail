@@ -509,6 +509,10 @@ describe('following new versions', () => {
         at.updates.putAway()
         expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.2.0' } })
         expect(kept().putAway).toBe('0.2.0')
+        // Still linked to, not downloaded for a restart, for the rest of this run.
+        await at.updates.check({ byHand: true })
+        expect(at.updates.state().update).toMatchObject({ version: '0.2.0', how: 'download' })
+        expect(at.updates.ready).toBe(false)
       })
 
       it('is the same on Linux, which never quits to install', () => {

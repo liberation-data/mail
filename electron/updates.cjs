@@ -242,10 +242,13 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   // up and the old version opens again). Said once, so the same restart isn't offered as though nothing happened. Kept
   // until this start alone: the next one says nothing of it.
   let notUpdated = null; // { version, page }
+  // That version, linked to rather than restarted into for the rest of this run, the notice put away or not.
+  let didntInstall = null;
   if (choices.installing) {
     if (newer(choices.installing, version)) {
       log(`Mail quit to install version ${choices.installing}, but this is still ${version}: the update failed`);
       notUpdated = { version: choices.installing, page: releasePage(choices.installing) };
+      didntInstall = choices.installing;
     }
     choices.set({ installing: null });
   }
@@ -303,7 +306,7 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     const inRepository = installed.arch === 'x64' && Boolean(installed.packaged && installed.tool) && setUp(installed.tool);
     const way = howToGet(release.version, installed, { files: release.files, inRepository });
     // The version that just failed to install is linked to, not offered by a restart that would fail the same way.
-    if (way.how === 'restart' && (!installer || notUpdated?.version === release.version)) way.how = 'download';
+    if (way.how === 'restart' && (!installer || didntInstall === release.version)) way.how = 'download';
     if (!same) log(`Version ${release.version} is available (${way.how})`);
     const it = { version: release.version, ...way, stage: null, percent: null };
     found = it;
