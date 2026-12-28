@@ -61,7 +61,9 @@ describe('avatar initials (#697)', () => {
     expect(worst).toBeGreaterThanOrEqual(4.5)
   })
 
-  it('keep their circle in forced colours, which drops the gradient', () => {
-    expect(mailCss).toMatch(/@media \(forced-colors: active\) \{\s*\.avatar \{ outline: 1px solid CanvasText; outline-offset: -1px; \}/)
+  it('keep their circle in forced colours, in the colour of the text around them, a selection\'s too', () => {
+    // A selected row or suggestion opts out of the palette (forced-color-adjust: none), which would keep the gradient
+    // under HighlightText (black on its dark end: under 3:1); the palette's own text colour, inherited, reads on either ground.
+    expect(mailCss).toMatch(/@media \(forced-colors: active\) \{\s*\.avatar \{ background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; \}/)
   })
 })

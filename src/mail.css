@@ -727,9 +727,10 @@ textarea {
   overflow: hidden;
 }
 
-/* Forced colours drop the gradient: an edge keeps the circle. */
+/* Forced colours drop the gradient: an edge keeps the circle, in the initials' colour. A selection that keeps its own
+   colours (a list's row, a suggestion) would keep the gradient too, under HighlightText: none there either. */
 @media (forced-colors: active) {
-  .avatar { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .avatar { background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; }
 }
 
 /* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
