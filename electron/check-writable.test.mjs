@@ -36,7 +36,17 @@ describe.skipIf(process.platform === 'win32')('the check that every file can be 
     writeFileSync(join(outside, 'read-only'), 'x', { mode: 0o444 })
     symlinkSync(join(outside, 'read-only'), join(dir, 'jre', 'elsewhere'))
     expect(readOnly(dir)).toEqual([])
-    expect(run(dir)).toMatchObject({ code: 0 })
+    expect(run(dir)).toEqual({ code: 0, out: `Every one of the 5 files and folders in ${dir} can be written by its owner.\n` })
+  })
+
+  it('fails a folder that is missing, empty or not a folder: a wrong path checks nothing', () => {
+    const empty = join(dir, 'empty')
+    mkdirSync(empty)
+    for (const [folder, why] of [[join(dir, 'release', 'win-unpacked'), "isn't there"], [empty, 'is empty'], [join(dir, 'jre', 'release'), "isn't a folder"]]) {
+      const { code, out } = run(dir, folder)
+      expect(code).toBe(1)
+      expect(out).toContain(`::error::${folder} ${why}`)
+    }
   })
 
   it('names each file and folder that can’t be written, and fails', () => {
