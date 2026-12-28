@@ -41,10 +41,10 @@ export function lacking(row: HTMLElement): number {
 /**
  * How many of a row's `steps` are folded. One more folds while the row lacks room, and the last unfolds once the row is
  * as wide as it needed before that fold: measured, so nothing flickers at the edge, nothing is cut that a step could
- * spare, and nothing stays folded in a row with room for it. Both happen before the browser paints, or, when the row
- * is resized, by the next frame. A new font, text size, look or padding (what the row's width is measured with), or a
- * button come or gone (Invite, with a calendar account), needs a new measure, so each starts it again from nothing
- * folded.
+ * spare, and nothing stays folded in a row with room for it. Both happen before the browser paints, as the page draws
+ * and as a new text size or look is put on it, or, when the row is resized, by the next frame. A new font, text size,
+ * look or padding (what the row's width is measured with), or a button come or gone (Invite, with a calendar account),
+ * needs a new measure, so each starts it again from nothing folded.
  */
 export function useFold(steps: number): [folded: number, row: (element: HTMLElement | null) => void] {
   // The row, as a callback ref: one that mounts later, or anew (a sidebar shown again), is watched from then.
@@ -80,7 +80,9 @@ export function useFold(steps: number): [folded: number, row: (element: HTMLElem
   latest.current = check
 
   // A resize is checked at the next frame, not in the observer's report, which a change to the row would trouble. A
-  // font that arrives late changes what the words need with the row no wider, so it measures again from nothing.
+  // font that arrives late changes what the words need with the row no wider, so it measures again from nothing. A new
+  // text size or look is checked as Desk says so, before the frame that draws it: a frame later, that frame showed the
+  // words at the new size in the old fold's room, cut (#709).
   useLayoutEffect(() => {
     if (!element || typeof ResizeObserver === 'undefined') return
     let frame = 0
@@ -88,17 +90,21 @@ export function useFold(steps: number): [folded: number, row: (element: HTMLElem
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => latest.current())
     }
+    const now = () => {
+      cancelAnimationFrame(frame)
+      latest.current()
+    }
     const fonts = () => {
       at.current = ''
       later()
     }
     const observer = new ResizeObserver(later)
     observer.observe(element)
-    document.addEventListener(THEME_CHANGE, later)
+    document.addEventListener(THEME_CHANGE, now)
     document.fonts?.addEventListener?.('loadingdone', fonts)
     return () => {
       observer.disconnect()
-      document.removeEventListener(THEME_CHANGE, later)
+      document.removeEventListener(THEME_CHANGE, now)
       document.fonts?.removeEventListener?.('loadingdone', fonts)
       cancelAnimationFrame(frame)
     }

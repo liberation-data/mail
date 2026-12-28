@@ -157,6 +157,24 @@ describe('a row that folds as it is drawn', () => {
     delete document.documentElement.dataset.look
   })
 
+  it('folds for a new text size as Desk says so, not a frame later, which drew the words cut (#709)', () => {
+    const waiting = new Map<number, FrameRequestCallback>()
+    vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => (waiting.set(waiting.size + 1, run), waiting.size))
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => void waiting.delete(id))
+    width = 180
+    needs = [150, 120, 90]
+    const { row, folded } = mount(2)
+    expect(folded()).toBe(0)
+    // Larger text: the words need more than the row has, and no frame comes before the check.
+    needs = [200, 190, 100]
+    act(() => {
+      row.style.fontSize = '17.5px'
+      document.dispatchEvent(new Event(THEME_CHANGE))
+    })
+    expect(folded()).toBe(2)
+    expect(waiting.size).toBe(0)
+  })
+
   it('measures again from nothing folded when a button comes or goes (Invite, with a calendar account)', () => {
     function Pair({ pair }: { readonly pair: boolean }) {
       const [folded, row] = useFold(2)

@@ -2356,12 +2356,11 @@ button.attached-open:focus-visible {
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
 .settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
 
-/* A section heading that is still too long (an account's name) ends in an ellipsis rather than scrolling the
-   sidebar sideways. */
+/* A section heading too long for the sidebar's line (an account's name; Sorted for you at a large text size in a
+   narrow sidebar) wraps onto the next, between words or within an address, rather than being cut or scrolling the
+   sidebar sideways (#709): the sidebar is as wide as the person left it, whatever the text size. */
 .mail-side .desk-sidebar-heading {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 /* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */
