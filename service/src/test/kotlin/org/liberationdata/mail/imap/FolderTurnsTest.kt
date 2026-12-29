@@ -206,6 +206,44 @@ class FolderTurnsTest {
     }
 
     @Test
+    fun `a download interrupted after it gave way gives up its place, and leaves the turn with who has it`() {
+        val reached = CountDownLatch(1)
+        val stop = CountDownLatch(1)
+        val download = thread {
+            runCatching {
+                turns.run("file", notUrgent) {
+                    reached.countDown()
+                    stop.await()
+                    turns.giveWay()
+                    order += "went on"
+                }
+            }
+        }
+        reached.await()
+        val has = CountDownLatch(1)
+        val let = CountDownLatch(1)
+        val u = thread {
+            turns.run("u", urgent) {
+                has.countDown()
+                let.await()
+                order += "urgent"
+            }
+        }
+        until("u waits") { turns.waitingCount == 1 }
+        stop.countDown()
+        has.await()
+        val background = comes("background", notUrgent)
+        download.interrupt()
+        download.join(10_000)
+        assertEquals(1, turns.waitingCount)
+        // Time for the background to look a few times: it must not have been let in.
+        Thread.sleep(60)
+        let.countDown()
+        listOf(u, background).forEach { it.join(10_000) }
+        assertEquals(listOf("urgent", "background"), order)
+    }
+
+    @Test
     fun `an urgent read never gives way, nor one inside another`() {
         var other: Thread? = null
         turns.run("file", urgent) {
