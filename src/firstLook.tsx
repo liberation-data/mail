@@ -69,7 +69,7 @@ export function sizeWindow(): void {
 
 export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
   const go = useRef<HTMLButtonElement>(null)
-  const summaries = useSummariesOffer()
+  const summaries = useSummariesOffer(state() !== null)
   const [taking, setTaking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const quiet = useAccounts()?.accounts.some(a => hasSignIn(a) && a.provider !== 'imap' && a.provider !== 'microsoft') ?? false
@@ -78,7 +78,8 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
   useEffect(() => {
     const at = document.activeElement
     if (!at || at === document.body || at.contains(go.current)) go.current?.focus({ preventScroll: true })
-  }, [])
+    // Again once Continue couldn't keep something: the button lost the keyboard while it was disabled.
+  }, [taking])
   return (
     <section className="first-look" aria-labelledby="first-look-title">
       <div className="first-look-scroll">

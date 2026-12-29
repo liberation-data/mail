@@ -140,6 +140,7 @@ class ApiSummariesTest {
     fun `off until turned on in Settings (#663)`() {
         accounts.preferences.update { it.copy(summaries = null) }
         assertEquals(false, call("GET", "/api/preferences").second.path("summaries").asBoolean(true))
+        assertEquals(false, call("GET", "/api/preferences").second.path("summariesSet").asBoolean(true))
         assertFalse(call("POST", path(ada), "{}").second.path("writing").asBoolean())
         assertTrue(models.asked.isEmpty())
     }
@@ -148,6 +149,8 @@ class ApiSummariesTest {
     fun `turned off in Settings, there are none`() {
         for (bad in listOf("""{"summaries":"no"}""", """{"summaries":null}""")) assertEquals(400, call("PUT", "/api/preferences", bad).first)
         assertEquals(false, call("PUT", "/api/preferences", """{"summaries":false}""").second.path("summaries").asBoolean(true))
+        // First run then leaves it so (#706).
+        assertEquals(true, call("GET", "/api/preferences").second.path("summariesSet").asBoolean())
         assertEquals(false, accounts.preferences.get().wantsSummaries())
         assertFalse(call("POST", path(ada), "{}").second.path("writing").asBoolean())
         assertEquals(true, call("PUT", "/api/preferences", """{"summaries":true}""").second.path("summaries").asBoolean())

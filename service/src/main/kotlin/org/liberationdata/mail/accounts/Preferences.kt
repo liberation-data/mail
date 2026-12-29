@@ -64,7 +64,7 @@ data class PreferenceValues(
     fun wantsSummaries(): Boolean = summaries ?: SUMMARIES
 
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true), "summaries" to wantsSummaries())
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true), "summaries" to wantsSummaries(), "summariesSet" to (summaries != null))
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT

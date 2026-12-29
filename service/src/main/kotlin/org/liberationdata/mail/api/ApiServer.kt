@@ -198,7 +198,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
  *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups, pictureServices: false until it is turned on, summaries}); PUT changes them
+ *                                       pictureLookups, pictureServices: false until it is turned on, summaries, summariesSet: whether anyone has set that}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePreferences } from './accounts'
 import { size } from './source'
 import { summariesChanged } from './summaryEvents'
@@ -18,12 +18,17 @@ interface CanRun {
   readonly download: number | null
 }
 
+/** Not answered this time: the service or Fornax4j is away for the moment. */
+const UNKNOWN: CanRun = { answer: 'unknown', why: null, model: '', title: null, download: null }
+
+/** Null: a service from before it could be asked. */
 async function askCanRun(): Promise<CanRun | null> {
   try {
     const res = await fetch('/api/models/can-run/summary')
-    return res.ok ? ((await res.json()) as CanRun) : null
+    if (res.status === 404) return null
+    return res.ok ? ((await res.json()) as CanRun) : UNKNOWN
   } catch {
-    return null
+    return UNKNOWN
   }
 }
 
@@ -61,19 +66,28 @@ export interface SummariesOffer {
 /**
  * First run's offer, and what Continue does with it: keeps the setting and has the model downloaded, then null, or why
  * it couldn't be kept. Null at once when there is nothing to keep: the screen then goes as Continue is pressed.
+ * [before]: someone who saw an earlier version of the screen. They, and anyone who has set the switch, keep it as it is.
  */
-export function useSummariesOffer(): { readonly offer: SummariesOffer; readonly take: () => Promise<string | null> | null } {
+export function useSummariesOffer(before: boolean): { readonly offer: SummariesOffer; readonly take: () => Promise<string | null> | null } {
   const [prefs, save] = usePreferences()
   const kept = prefs?.summaries
   const can = useCanRun(kept !== undefined)
-  const [touched, setTouched] = useState(false)
+  const [pressed, setTouched] = useState(false)
+  // Turned on in Settings, open over this, it was touched too: off again there, it stays off here.
+  useEffect(() => {
+    if (kept) setTouched(true)
+  }, [kept])
+  const touched = pressed || before || prefs?.summariesSet === true
   const on = kept === false && !touched && can?.answer === 'yes'
   // "Gemma 4 E4B (Q4_0, text only)" by its name alone: the rest is for Settings.
   const model = can ? (can.title?.replace(/\s*\([^()]*\)$/, '') || can.model) : ''
   const toDownload = (kept || on) && can?.answer === 'yes' && !!can.download
+  // As it is when the setting has been kept: turned off meanwhile, nothing is downloaded.
+  const wanted = useRef(toDownload)
+  wanted.current = toDownload
   // It goes on in Fornax4j by itself; Settings › On-device AI shows how far it is, and why if it fails.
   const download = () => {
-    if (toDownload) void fetch('/api/models/download/summary', { method: 'POST' }).catch(() => undefined)
+    if (wanted.current) void fetch('/api/models/download/summary', { method: 'POST' }).catch(() => undefined)
     return null
   }
   const take = () =>

@@ -513,6 +513,8 @@ export interface Preferences {
   readonly pictureServices?: boolean
   /** Settings › On-device AI › Summarise long conversations, by a local model. A service from before gives none. */
   readonly summaries?: boolean
+  /** Whether anyone has set [summaries], on or off: first run doesn't offer them then (summariesOffer.ts). */
+  readonly summariesSet?: boolean
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */

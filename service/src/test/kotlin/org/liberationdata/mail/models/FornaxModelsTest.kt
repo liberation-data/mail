@@ -371,6 +371,14 @@ class FornaxModelsTest {
     }
 
     @Test
+    fun `asked whether it can run a model, a server that stops attesting between the two requests isn't sent the key again (#706)`() {
+        writeServerJson()
+        answer = { _, a -> if (a.path == "/health") { attesting = false; 200 to """{"devices": [{"type": "gpu"}]}""" } else null }
+        assertEquals("unknown", models().canRun(Role.SUMMARY).answer)
+        assertEquals("/health", asked.last { it.auth != null }.path)
+    }
+
+    @Test
     fun `a model not listed is not available, with no server nothing is known, and status is kept until checked`() {
         writeServerJson()
         val m = models(RoleModels.withOverrides(mapOf("summary" to "GEMMA4-E4B-Q4", "draft" to "someone/else:Q4")))

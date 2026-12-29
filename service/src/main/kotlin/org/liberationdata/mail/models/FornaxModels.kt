@@ -209,8 +209,8 @@ class FornaxModels(
         val model = roles()[role]
         val unknown = CanRun(CanRun.UNKNOWN, model = model, title = nameOf(model).title)
         return try {
-            val server = server()
-            fun get(path: String) = send(server, HttpRequest.newBuilder(server.url.resolve(path)).GET(), model, Priority.INTERACTIVE, Duration.ofSeconds(10))
+            // Each attested first, as every request with the key is.
+            fun get(path: String) = server().let { send(it, HttpRequest.newBuilder(it.url.resolve(path)).GET(), model, Priority.INTERACTIVE, Duration.ofSeconds(10)) }
             val devices = get("/health").path("devices").map { it.path("type").asText() }
             val at = get("${URI(null, null, "/v1/models/$model/estimate", null).rawPath}?context_length=$CAN_RUN_CONTEXT").path(0)
             val memory = at.path("memory_bytes").bytes()

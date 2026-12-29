@@ -19,6 +19,14 @@ describe('the first look at what Mail does by default', () => {
   let summaries: boolean | undefined
   /** What Fornax4j says of the model for summaries on this computer; undefined: a service from before it was asked. */
   let canRun: object | undefined
+  /** Its answers before that one, in turn. */
+  let canRunFirst: (Response | Promise<Response>)[]
+  /** What it found of Fornax4j, for Settings; undefined: nothing. */
+  let models: object | undefined
+  /** How often it was asked whether this computer can run the model. */
+  let asked: number
+  /** Whether anyone has set the switch for summaries. */
+  let summariesSet: boolean
   /** The models it was asked to download. */
   let downloads: string[]
   /** Whether this computer's contacts are read, as the service has it. */
@@ -36,21 +44,33 @@ describe('the first look at what Mail does by default', () => {
     pictureServices = undefined
     summaries = undefined
     canRun = undefined
+    canRunFirst = []
+    models = undefined
+    asked = 0
+    summariesSet = false
     downloads = []
     contactsOn = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
-        puts.push({ url, body: JSON.parse(init.body as string) })
+        const body = JSON.parse(init.body as string) as { summaries?: boolean }
+        puts.push({ url, body })
         const change = changes.shift()
         if (change) return change
-        return Response.json({ ownRepliesRead: true, name: null, pictureLookups: false })
+        if (body.summaries !== undefined) [summaries, summariesSet] = [body.summaries, true]
+        return Response.json({ ownRepliesRead: true, name: null, pictureLookups: false, ...(summaries === undefined ? {} : { summaries, summariesSet }) })
+      }
+      if (url === '/api/models/can-run/summary') {
+        asked++
+        const first = canRunFirst.shift()
+        if (first) return first
       }
       if (url === '/api/models/can-run/summary' && canRun) return Response.json(canRun)
       if (url.startsWith('/api/models/download/') && init?.method === 'POST') { downloads.push(url); return Response.json({}) }
+      if (url === '/api/models' && models) return Response.json(models)
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
-      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries }) })
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries, summariesSet }) })
       if (url === '/api/contacts/computer') return Response.json({ available: true, on: contactsOn, failing: false })
       if (url.startsWith('/api/threads')) return Response.json({ me: gmail.email, mine: [gmail.email], threads: [], total: 0, totals: {} })
       return Response.json({ error: 'none' }, { status: 404 })
@@ -162,6 +182,128 @@ describe('the first look at what Mail does by default', () => {
       go()
       await mail()
       expect(downloads).toEqual([])
+    })
+
+    it('asks again while it isn’t known, or can’t be asked, and no more once it is', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      canRunFirst = [Response.json({ error: 'away' }, { status: 502 }), Response.json({ ...MODEL, answer: 'unknown', download: null })]
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        expect(on(await summarise())).toBe('false')
+        await act(() => vi.advanceTimersByTimeAsync(5_000))
+        expect([asked, on(await summarise())]).toEqual([2, 'false'])
+        await act(() => vi.advanceTimersByTimeAsync(5_000))
+        expect([asked, on(await summarise())]).toEqual([3, 'true'])
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect(asked).toBe(3)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('stops asking once the screen has gone', async () => {
+      canRun = { ...MODEL, answer: 'unknown', download: null }
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        await summarise()
+        await act(() => vi.advanceTimersByTimeAsync(0))
+        go()
+        await mail()
+        const before = asked
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect([before, asked]).toEqual([1, 1])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('an answer that comes after the switch was pressed changes nothing', async () => {
+      let answer = (_: Response) => {}
+      canRunFirst = [new Promise<Response>(done => (answer = done))]
+      await start()
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts).toHaveLength(1))
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts).toHaveLength(2))
+      await act(async () => answer(Response.json({ ...MODEL, answer: 'yes' })))
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect(puts.map(p => p.body)).toEqual([{ summaries: true }, { summaries: false }])
+      expect(downloads).toEqual([])
+    })
+
+    it('on already, stays on, and Continue has only the model downloaded', async () => {
+      summaries = true
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], ['/api/models/download/summary']])
+    })
+
+    it.each([
+      ['set the switch', () => (summariesSet = true)],
+      ['saw the screen as it was before', () => localStorage.setItem(KEY, 'seen')],
+    ])('leaves them off for someone who %s', async (_, had) => {
+      had()
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await waitFor(() => expect(asked).toBe(1))
+      await act(async () => {})
+      expect(on(await summarise())).toBe('false')
+      expect(document.body.textContent).not.toContain('Continue downloads')
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('Continue pressed twice keeps them once; refused, it has the keyboard again', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      const answer = later()
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      go()
+      expect(puts).toHaveLength(1)
+      // Nothing has the keyboard then, as in a browser once the button with it is disabled.
+      const other = document.body.appendChild(document.createElement('input'))
+      other.focus()
+      other.remove()
+      expect(document.activeElement).toBe(document.body)
+      await answer(refused())
+      await screen.findByText('It couldn’t be saved.')
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Continue' }))
+      expect(downloads).toEqual([])
+    })
+
+    it('turned off while Continue keeps them, downloads nothing', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      const answer = later()
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      fireEvent.click(await summarise())
+      await answer(Response.json({ ownRepliesRead: true, name: null, summaries: true, summariesSet: true }))
+      await mail()
+      expect(puts.map(p => p.body)).toEqual([{ summaries: true }, { summaries: false }])
+      expect(downloads).toEqual([])
+    })
+
+    it('turned on and off again in Settings, open over it, they stay off here', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      models = { state: 'running', version: '0.4.11', roles: [] }
+      // Neither kept yet: only the presses say it was touched.
+      later()
+      const { here, there } = await inBoth('models', /Summarise long conversations/)
+      await screen.findByText(/Continue downloads/)
+      expect([here, there].map(on)).toEqual(['true', 'false'])
+      fireEvent.click(there)
+      fireEvent.click(there)
+      expect([here, there].map(on)).toEqual(['false', 'false'])
     })
   })
 
