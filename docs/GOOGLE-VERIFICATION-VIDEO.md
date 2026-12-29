@@ -74,7 +74,7 @@ check every use of the data, so the video shows it.
 | 15 | Move one message to a new conversation; mark the new conversation unread; in Gmail only those messages changed | "Splitting a conversation changes only the messages it holds." |
 | 16 | **Message › New invitation**: a made-up meeting, test account B as the guest; Send; Gmail's Sent holds it | "Meeting invitations are sent with Gmail too. Mail uses no Calendar permission: Gmail puts invitations in Google Calendar itself." |
 | 17 | In Gmail on the web as test account B: the invitation with Gmail's own buttons; Accept. Back in Mail as A, the answer arrives and the invitation counts it | "Mail reads the calendar part of the reply to count who is coming." |
-| 18 | Add test account B to Mail (sign-in as in steps 1–3, quickly); reply from B into a conversation A is in; it arrives read in A. Settings › Accounts › **Mark my own replies from my other accounts as read** | "The one change Mail makes without a click: your own reply arrives read in your other account. Here is the switch to turn it off." |
+| 18 | Add test account B to Mail (sign-in as in steps 1–3, quickly); reply from B into a conversation A is in, copying a plus address of B (someone else must be on the reply); it arrives read in A. Settings › Accounts › **Mark my own replies from my other accounts as read** | "The one change Mail makes without a click: your own reply arrives read in your other account. Here is the switch to turn it off." |
 
 ### Part 3: contacts (contacts.readonly)
 

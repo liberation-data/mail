@@ -166,7 +166,8 @@ Paste into the justification box for `gmail.modify`:
 >   draft); `users.drafts.delete` when they discard or delete it. Mail only ever updates or deletes a draft it keeps for
 >   the user (one it made, or one made elsewhere that the user opened and changed in Mail), and only while that draft still
 >   holds Mail's last version; one changed elsewhere since is left alone. To find its drafts again it reads
->   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID); to tell whether a draft it keeps was
+>   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID, else page by page), and reads the Bcc of a
+>   draft it opens with `users.messages.get` (`format=metadata`); to tell whether a draft it keeps was
 >   sent from another app, it searches Sent for its Message-ID (`users.messages.list` with `q=rfc822msgid:` and
 >   `labelIds=SENT`). Drafts made on other devices arrive with the sync, as messages labelled `DRAFT`.
 > - **Mark as read / Mark as unread**: `users.threads.modify` removing `UNREAD`; Mark as unread adds `UNREAD` to the
@@ -269,8 +270,8 @@ Paste where the verification form asks how the app stores, transmits and protect
 > - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
 >   On-device AI; off until the user turns it on, with the description "Runs a model on this computer while a long
 >   conversation is open, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the
->   summaries."). The model (by default `qwen3-4b`) runs in Fornax4j, an open-source model runtime the user
->   installs themselves on the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
+>   summaries."). The model (by default `qwen3-4b`) runs in Fornax4j, an open-source model runtime on
+>   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
 >   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
 >   When the user opens a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or
 >   Trash), Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
@@ -354,8 +355,8 @@ The privacy policy carries Google's Limited Use statement.
 
 Reviewers install the latest release of Liberation Mail from https://github.com/liberation-data/mail/releases and sign in
 with a Google account of their own: the installers carry the submitted client (0.1.6 or later; GitHub's "Latest" is
-never a pre-release). Contacts: Settings › Accounts › Suggest people from this account's contacts. Summaries: install
-Fornax4j (https://fornax4j.org/), then Settings › On-device AI › download the model and turn on Summarise long
+never a pre-release). Contacts: Settings › Accounts › Suggest people from this account's contacts. Summaries: with
+Fornax4j (https://fornax4j.org/) running on the computer, Settings › On-device AI › download the model and turn on Summarise long
 conversations, and open a conversation of three or more messages.
 
 ## 6. Demo video
