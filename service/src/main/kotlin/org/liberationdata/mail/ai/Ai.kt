@@ -111,6 +111,7 @@ class Ai(
     /**
      * Keeps conversation [threadId]'s messages as its passages ([Passages.keep]), in place of what was kept of it; forgets
      * them when it isn't one Mail would show ([messagesOf] null). One write, no model yet. Throws [NotReady] until ready.
+     * Not called yet but by tests: nothing takes an account's passages away as it is signed out of, which its first caller adds.
      */
     fun keepPassages(threadId: String) {
         val passages = passages()

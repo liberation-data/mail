@@ -20,10 +20,12 @@ import org.drivine.manager.StatelessGraphObjectManager
 import org.drivine.mapper.Neo4jObjectMapper
 import org.drivine.schema.RangeIndexSpec
 import org.drivine.query.QuerySpecification
+import org.liberationdata.mail.search.queryWords
 import org.liberationdata.mail.summaries.OwnMessage
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
+import java.util.Locale
 
 /** One passage a search found: of conversation [thread], from its message [message] ([OwnMessage.key]), its [text], and how well it matched ([score], 0 to 1). */
 data class Passage(val thread: String, val message: String, val text: String, val score: Double)
@@ -91,10 +93,14 @@ class Passages internal constructor(
     /** Forgets conversation [thread]'s passages. */
     fun forget(thread: String) = keep(thread, emptyList())
 
-    /** Passages holding [words] (as words, not a query language), the best [most] first. */
+    /**
+     * Passages holding [words], the best [most] first. As words, not a query language: Drivine reads a full-text query as
+     * Lucene's (NOT, OR, a field and a colon; one of only those fails), so only their letters and digits go ([queryWords]),
+     * in lower case, which its operators never are.
+     */
     fun search(words: String, most: Int = 10): List<Passage> {
-        if (words.isBlank()) return emptyList()
-        return store.textSearch(TextSimilaritySearchRequest.create(words, 0.0, most), Chunk::class.java).mapNotNull { found ->
+        val asked = queryWords(words).joinToString(" ") { it.lowercase(Locale.ROOT) }.ifEmpty { return emptyList() }
+        return store.textSearch(TextSimilaritySearchRequest.create(asked, 0.0, most), Chunk::class.java).mapNotNull { found ->
             val chunk = found.match
             val thread = chunk.metadata[THREAD] as? String ?: return@mapNotNull null
             val message = chunk.metadata[MESSAGE] as? String ?: return@mapNotNull null

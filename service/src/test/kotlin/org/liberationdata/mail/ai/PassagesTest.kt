@@ -49,6 +49,19 @@ class PassagesTest {
         }
     }
 
+    /** What is typed is words: Drivine's full-text query language (NOT, OR, a field's name and colon) never reads it. */
+    @Test
+    fun `words that are a query language's are looked for as words`() {
+        Passages(file).use { p ->
+            p.keep("t1", plumbing)
+            assertEquals(listOf("t1" to "m1"), p.search("NOT boiler").map { it.thread to it.message }, "NOT, not its operator")
+            assertEquals(listOf("t1" to "m2"), p.search("Valve:").map { it.thread to it.message }, "a colon, not a field")
+            assertEquals(listOf("t1" to "m1"), p.search("NEAR(boiler)").map { it.thread to it.message })
+            assertEquals(emptyList(), p.search("OR"))
+            assertEquals(emptyList(), p.search(":-*"))
+        }
+    }
+
     @Test
     fun `keeping a conversation again replaces what was kept of it, and forgetting it leaves the others`() {
         Passages(file).use { p ->
