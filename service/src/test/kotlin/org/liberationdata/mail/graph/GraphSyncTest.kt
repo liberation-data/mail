@@ -478,14 +478,16 @@ class GraphSyncTest {
         // Another test's Microsoft, and this test's client asking it, as one left running would once its own was gone.
         FakeMicrosoft().use { other ->
             other.deliver(msg("m1"))
-            val read = java.util.concurrent.atomic.AtomicInteger()
+            val read = AtomicInteger()
             other.afterRead = { read.incrementAndGet() }
+            fun atOther(refresh: String) = OAuthToken(Kept(json.createObjectNode().put("refresh_token", refresh).put("token_uri", "${other.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)), keepAccess = false)
+            // Nor does it take a refresh token this one gave.
+            assertFailsWith<SignInEndedException> { atOther(ms.firstRefreshToken).accessToken() }
+            // It has handed out an access token of its own, as many as this one has: tokens merely numbered would match.
+            atOther(other.firstRefreshToken).accessToken()
             val stray = GraphClient(token, base = other.base, log = {}, maxAttempts = 1)
             assertEquals(401, assertFailsWith<GraphException> { stray.message("m1") }.status)
             assertEquals(0, read.get())
-            // Nor does this one take a refresh token the other gave.
-            val theirs = OAuthToken(Kept(json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${other.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)), keepAccess = false)
-            assertFailsWith<SignInEndedException> { theirs.accessToken() }
         }
         assertEquals(setOf("m1"), held())
     }
