@@ -109,7 +109,7 @@ export function ServiceSummaries({ firstLook = false }: { readonly firstLook?: b
           </Button>
         </div>
       )}
-      {again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
+      {kept && again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>
   )

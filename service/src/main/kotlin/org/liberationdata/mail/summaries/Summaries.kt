@@ -132,8 +132,8 @@ class Summaries(
         if (preferences.get().summaries == null && store.hasSummaries()) preferences.update { it.copy(summaries = it.summaries ?: true) }
     }
 
-    /** As Mail starts, after [keepOn]: those another model wrote, or this one when it was told something else, are gone, to be written again as any are (#739). How many. */
-    fun dropOld(): Int = store.removeSummaries(writtenWith())
+    /** As Mail starts, after [keepOn]: those another model wrote, or this one when it was told something else, are gone, to be written again as any are (#739). How many. None where [keepOn] couldn't save that they are on: the next start goes by there being some. */
+    fun dropOld(): Int = if (preferences.get().summaries == null) 0 else store.removeSummaries(writtenWith())
 
     /** The model that is to write them, and the version of what it is told ([SummaryNode.writtenWith]). */
     private fun writtenWith() = "${RoleModels.withOverrides(preferences.get().models)[Role.SUMMARY]} ${Summariser.VERSION}"

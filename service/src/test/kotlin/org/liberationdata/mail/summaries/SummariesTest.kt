@@ -105,6 +105,19 @@ class SummariesTest {
     }
 
     @Test
+    fun `an older Mail's summaries stay while that they were on couldn't be saved, or they would be off for good (#739)`() {
+        for (n in 1..3) put(n)
+        written()
+        store.saveSummary(store.summary(node().conversationOf)!!.copy(writtenWith = null))
+        // Not a file that can be written: a folder with something in it.
+        val file = Files.createDirectories(dir.resolve("unsaved.json/x")).parent
+        val summaries = Summaries(store, files, models, work, Preferences(file))
+        assertTrue(runCatching { summaries.keepOn() }.isFailure)
+        assertEquals(0, summaries.dropOld())
+        assertTrue(store.hasSummaries(), "the next start goes by them")
+    }
+
+    @Test
     fun `all written again when asked, unless none could be (#739)`() {
         for (n in 1..3) put(n)
         written()
