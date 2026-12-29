@@ -232,15 +232,18 @@ class FolderTurnsTest {
         until("u waits") { turns.waitingCount == 1 }
         stop.countDown()
         has.await()
-        val background = comes("background", notUrgent)
+        val backgroundAsked = AtomicInteger()
+        val background = comes("background") { backgroundAsked.incrementAndGet(); false }
         download.interrupt()
         download.join(10_000)
-        assertEquals(1, turns.waitingCount)
-        // Time for the background to look a few times: it must not have been let in.
-        Thread.sleep(60)
+        val waiting = turns.waitingCount
+        // As above: asked twice more, the background has seen the turn since, and was let in if it was free.
+        val since = backgroundAsked.get()
+        until("the background looks again") { backgroundAsked.get() >= since + 2 || "background" in order }
         let.countDown()
         listOf(u, background).forEach { it.join(10_000) }
         assertEquals(listOf("urgent", "background"), order)
+        assertEquals(1, waiting)
     }
 
     @Test
