@@ -277,11 +277,12 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     }
   }
 
-  /** Whether what was found can be had now, and wasn't put away: a download under way shows in Settings only. */
-  const offered = () => found !== null && choices.putAway !== found.version && found.version !== waitingFor && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage));
-  /** A failed update's notice gives way to a newer version, once that can be had. */
+  /** Whether what was found can be had now: a download under way shows in Settings only. */
+  const toBeHad = () => found !== null && found.version !== waitingFor && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage));
+  const offered = () => toBeHad() && choices.putAway !== found.version;
+  /** A failed update's notice gives way to a newer version, once that can be had; one put away too, or it would be announced again. */
   const settle = () => {
-    if (notUpdated && offered() && newer(found.version, notUpdated.version)) notUpdated = null;
+    if (notUpdated && toBeHad() && newer(found.version, notUpdated.version)) notUpdated = null;
   };
 
   const state = () => ({

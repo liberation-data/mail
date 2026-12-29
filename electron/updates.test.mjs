@@ -584,6 +584,32 @@ describe('following new versions', () => {
         expect(kept()).toMatchObject({ installing: null, installingAt: null })
       })
 
+      it('on Windows, a newer version put away in that time isn’t announced again', async () => {
+        following().updates.installing('0.2.0')
+        const installer = made()
+        const at = following({ installed: win, installer, answer: release('0.2.1'), at: 1_000_000_000_000 + 20_000 })
+        at.updates.start()
+        await at.pass(FIRST_MS)
+        installer.done()
+        await tick()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: true, update: { version: '0.2.1', stage: 'ready' } })
+        at.updates.putAway()
+        await at.pass(INSTALLER_MS)
+        // Nor is the older one that failed said in its place: put away, that would forget that the newer one was.
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.2.1' } })
+        expect(kept()).toMatchObject({ putAway: '0.2.1', installing: null })
+      })
+
+      it('on Windows, quitting in that time to install a newer version keeps that one for the next start', async () => {
+        following().updates.installing('0.2.0')
+        const at = following({ installed: win, installer: made(), at: 1_000_000_000_000 + 20_000 })
+        at.updates.start()
+        at.updates.installing('0.2.1')
+        await at.pass(INSTALLER_MS)
+        expect(at.updates.state().notUpdated).toBeNull()
+        expect(kept()).toMatchObject({ installing: '0.2.1', installingAt: 1_000_000_000_000 + 20_000 })
+      })
+
       it('on Windows, quit again in that time, leaves it to the next start', () => {
         following().updates.installing('0.2.0')
         following({ installed: win, installer: made(), at: 1_000_000_000_000 + 20_000 }).updates.stop()
