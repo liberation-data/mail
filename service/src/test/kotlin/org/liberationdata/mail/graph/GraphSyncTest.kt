@@ -488,6 +488,12 @@ class GraphSyncTest {
             val stray = GraphClient(token, base = other.base, log = {}, maxAttempts = 1)
             assertEquals(401, assertFailsWith<GraphException> { stray.message("m1") }.status)
             assertEquals(0, read.get())
+            // Nor is it counted as asked of it, nor its refresh token as one taken: each is with those refused (#731).
+            // (Asked twice: once more after renewing its own sign-in, at this test's Microsoft.)
+            assertEquals(listOf("GET /me/messages/m1"), other.refusedRequests.distinct())
+            assertTrue(other.requests.none { it.startsWith("GET /me/messages/") }, "${other.requests}")
+            assertEquals(listOf(ms.firstRefreshToken), other.refusedTokenRequests.map { it["refresh_token"] })
+            assertEquals(listOf(other.firstRefreshToken), other.tokenRequests.map { it["refresh_token"] })
         }
         assertEquals(setOf("m1"), held())
     }
@@ -506,8 +512,9 @@ class GraphSyncTest {
         val second = kept.node!!.path("refresh_token").asText()
         assertTrue(second != first)
         // A public client: no secret ever sent.
-        assertTrue(ms.tokenRequests.none { it.containsKey("client_secret") })
-        assertTrue(ms.tokenRequests.all { it["client_id"] == "00000000-0000-0000-0000-000000000001" })
+        val asked = ms.tokenRequests + ms.refusedTokenRequests
+        assertTrue(asked.none { it.containsKey("client_secret") })
+        assertTrue(asked.all { it["client_id"] == "00000000-0000-0000-0000-000000000001" })
     }
 
     @Test

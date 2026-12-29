@@ -72,6 +72,9 @@ class Keyring(
     @Volatile private var watched: () -> Boolean = { true }
     /** The start is over: its question is put, or there is none to put. */
     private val started = CountDownLatch(1)
+    /** The thread that looks ([startLooking]), and whether it is to stop ([close]). */
+    private var looker: Thread? = null
+    @Volatile private var closed = false
 
     /** Told of each new state, on the thread that found it. OPEN is told with no lock held but the caller's own ([ask]). */
     internal var changed: (KeyringState) -> Unit = {}
@@ -98,14 +101,15 @@ class Keyring(
         this.watched = watched ?: wanted
         startLooking {
             val since = System.nanoTime()
-            while (!runCatching { chosen() }.getOrDefault(false)) {
+            // Closed ([close]): its interrupt may have ended a call to the keyring here, which says only that none answered.
+            while (!closed && !runCatching { chosen() }.getOrDefault(false)) {
                 if (System.nanoTime() - since >= patience.toNanos()) {
                     to(KeyringState.MISSING)
                     started.countDown()
                 }
                 pause()
             }
-            if (look() == KeyringState.LOCKED && wanted()) question()
+            if (!closed && look() == KeyringState.LOCKED && wanted()) question()
             started.countDown()
         }
     }
@@ -117,17 +121,37 @@ class Keyring(
 
     /** The one thread that looks, from the first time there is need to. */
     private fun startLooking(first: () -> Unit = {}) {
-        if (looking) return
+        if (looking || closed) return
         looking = true
         // Whatever fails in one turn, the next comes: nothing else sees that it was unlocked.
-        Thread.ofPlatform().daemon().name("keyring").start {
+        looker = Thread.ofPlatform().daemon().name("keyring").start {
             runCatching(first)
             started.countDown()
-            while (true) {
-                lock.withLock { while (state == KeyringState.OPEN && again == null) moved.await() }
-                runCatching { if (state == KeyringState.OPEN) tryAgain() else { pause(); if (watched()) look() } }
+            try {
+                while (!closed) {
+                    lock.withLock { while (!closed && state == KeyringState.OPEN && again == null) moved.await() }
+                    runCatching { if (state == KeyringState.OPEN) tryAgain() else { pause(); if (watched()) look() } }
+                }
+            } catch (_: InterruptedException) {
+                // Closed.
             }
         }
+    }
+
+    /**
+     * Stops the thread that looks, and waits for it to end: for tests, whose keyrings would otherwise go on looking beside
+     * the next (#731). The service's one keyring looks until the service stops. Nothing is looked at after by that thread;
+     * a question already put ("keyring question") isn't stopped, and ends as it would ([Secrets.unlock]). Once is enough:
+     * called again it does nothing more; called before it ever looked, nothing will look.
+     */
+    internal fun close() {
+        val thread = lock.withLock {
+            closed = true
+            moved.signalAll()
+            looker
+        }?.takeIf { it !== Thread.currentThread() } ?: return
+        thread.interrupt()
+        thread.join(5_000)
     }
 
     /**
@@ -146,7 +170,7 @@ class Keyring(
         val work = lock.withLock {
             var left = every.toNanos() * minOf(1L shl minOf(tries, 10), LONGEST)
             while (state == KeyringState.OPEN && left > 0) left = moved.awaitNanos(left)
-            val work = again.takeIf { state == KeyringState.OPEN }
+            val work = again.takeIf { state == KeyringState.OPEN && !closed }
             again = null
             work
         }
@@ -170,9 +194,9 @@ class Keyring(
         return next
     }
 
-    /** Puts the question to the person, unless it is there already. */
+    /** Puts the question to the person, unless it is there already or this is [close]d (as a look it didn't end found it locked). */
     private fun question(): Unit = lock.withLock {
-        if (asking) return@withLock
+        if (asking || closed) return@withLock
         asking = true
         Thread.ofPlatform().daemon().name("keyring question").start {
             try {

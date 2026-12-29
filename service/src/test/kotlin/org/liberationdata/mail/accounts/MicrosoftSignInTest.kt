@@ -91,7 +91,7 @@ class MicrosoftSignInTest {
         val (_, asked, done) = signIn()
         assertEquals(400, back(asked, "state" to "forged", "code" to "evil").statusCode())
         assertEquals(400, back(asked, "code" to "evil").statusCode())
-        assertTrue(ms.tokenRequests.isEmpty())
+        assertTrue(ms.tokenRequests.isEmpty() && ms.refusedTokenRequests.isEmpty())
         assertFalse(done.isDone)
         assertEquals(200, back(asked, "state" to asked.getValue("state"), "code" to "code-1").statusCode())
         assertEquals("ada@example.org", done.get(5, TimeUnit.SECONDS).getOrThrow().email)
@@ -131,7 +131,7 @@ class MicrosoftSignInTest {
         signIn.cancel()
         assertEquals("The sign-in was cancelled.", done.get(5, TimeUnit.SECONDS).exceptionOrNull()!!.message)
         assertTrue(runCatching { back(asked, "state" to asked.getValue("state"), "code" to "code-1") }.map { it.statusCode() != 200 }.getOrDefault(true))
-        assertTrue(ms.tokenRequests.isEmpty())
+        assertTrue(ms.tokenRequests.isEmpty() && ms.refusedTokenRequests.isEmpty())
 
         val (_, _, slow) = signIn(timeout = Duration.ofMillis(200))
         assertTrue("too long" in slow.get(5, TimeUnit.SECONDS).exceptionOrNull()!!.message!!)

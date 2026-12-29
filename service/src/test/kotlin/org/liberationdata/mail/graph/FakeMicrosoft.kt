@@ -138,7 +138,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** How many next requests get a 429, with [retryAfter] seconds (null: none said). */
     val throttle = AtomicInteger()
     @Volatile var retryAfter: String? = "1"
+    /** Each Graph request taken (its method and path): one with no access token of this fake's is in [refusedRequests] instead (#731). */
     val requests = CopyOnWriteArrayList<String>()
+    /** Each Graph request turned away for its access token (401): an expired one, or another fake's, as a client left running has. */
+    val refusedRequests = CopyOnWriteArrayList<String>()
     /** Messages a delta listing leaves out, though asking for them by id finds them. */
     val unlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /**
@@ -158,7 +161,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     // ---- the identity platform -----------------------------------------------------------------------------------
 
+    /** Each token request answered with a token; one refused is in [refusedTokenRequests] instead (#731). */
     val tokenRequests = CopyOnWriteArrayList<Map<String, String>>()
+    /** Each token request refused (400): a secret sent, a code or refresh token not taken (another fake's, or used). */
+    val refusedTokenRequests = CopyOnWriteArrayList<Map<String, String>>()
     /**
      * This fake's own, in every token it hands out: one another fake gave is turned away here, as Microsoft would. A
      * client a test left running, its fake gone, that reaches this one on the same port is refused, and no read of it
@@ -203,13 +209,16 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     private fun token(ex: HttpExchange) {
         val q = BrowserSignIn.query(String(ex.requestBody.readAllBytes(), StandardCharsets.UTF_8))
-        tokenRequests += q
-        if (q.containsKey("client_secret")) return send(ex, 400, mapOf("error" to "invalid_client"))
+        if (q.containsKey("client_secret")) {
+            refusedTokenRequests += q
+            return send(ex, 400, mapOf("error" to "invalid_client"))
+        }
         val ok = when (q["grant_type"]) {
             "authorization_code" -> codeError == null && q["code"] != null && q["code_verifier"] != null
             "refresh_token" -> refreshError == null && refreshTokens.remove(q["refresh_token"])
             else -> false
         }
+        (if (ok) tokenRequests else refusedTokenRequests) += q
         if (!ok) return send(ex, 400, mapOf("error" to (if (q["grant_type"] == "refresh_token") refreshError ?: "invalid_grant" else codeError ?: "invalid_grant")))
         val n = issued.incrementAndGet()
         val access = "at-$own-$n"
@@ -230,9 +239,12 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun graph(ex: HttpExchange) {
         val path = ex.requestURI.rawPath.removePrefix("/v1.0")
         val q = query(ex.requestURI.rawQuery)
-        requests += "${ex.requestMethod} $path"
         val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
-        if (bearer !in accessTokens) return send(ex, 401, error("InvalidAuthenticationToken"))
+        if (bearer !in accessTokens) {
+            refusedRequests += "${ex.requestMethod} $path"
+            return send(ex, 401, error("InvalidAuthenticationToken"))
+        }
+        requests += "${ex.requestMethod} $path"
         if (path == "/me" && q["\$select"] == "proxyAddresses") return send(ex, 200, mapOf("proxyAddresses" to proxyAddresses))
         if (path == "/me") return send(ex, 200, mapOf("displayName" to name, "mail" to email, "userPrincipalName" to email))
         if (throttle.get() > 0 && throttle.getAndDecrement() > 0) {

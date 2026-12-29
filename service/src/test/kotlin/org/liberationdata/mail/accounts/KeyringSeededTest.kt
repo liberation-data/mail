@@ -100,6 +100,8 @@ class KeyringSeededTest {
             keyring.changed = {}
             server.stop()
             accounts.runs().forEach { it.stop() }
+            // Its looking stopped too, as the process's end would: else each start's goes on beside the next (#731).
+            keyring.close()
         }
 
         private fun call(method: String, path: String, body: Any? = null): Pair<Int, Map<String, Any?>> {

@@ -58,18 +58,21 @@ class ImapKeyringTest {
         }
     }
     private val secrets = Locking()
+    /** The keyring of each Accounts made, as it would make one itself ([Keyring.of]): stopped looking after each test (#731). */
+    private val keyrings = java.util.concurrent.CopyOnWriteArrayList<Keyring>()
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun stop() {
         runs.forEach { a -> a.runs().forEach { it.stop() } }
+        keyrings.forEach { it.close() }
         green.stop()
         store.close()
         dir.deleteRecursively()
     }
 
     private fun accounts(keyring: Secrets) = Accounts(
-        store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        store, Keyring.of(keyring).also { keyrings += it }, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, everyMillis = 600_000, log = {},
     ).also { runs += it; it.migrate(dir.resolve("no-token.json")) }
 
