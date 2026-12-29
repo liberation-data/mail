@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -17,6 +18,13 @@ class FolderTurnsTest {
     private val order: MutableList<String> = Collections.synchronizedList(ArrayList())
     private val notUrgent = { false }
     private val urgent = { true }
+    /** Latches opened after each test, so that one that fails part way leaves no thread waiting on them. */
+    private val gates = ArrayList<CountDownLatch>()
+
+    private fun gate() = CountDownLatch(1).also { gates += it }
+
+    @AfterTest
+    fun openGates() = gates.forEach { it.countDown() }
 
     private fun until(what: String, test: () -> Boolean) {
         val end = System.nanoTime() + 10_000_000_000
@@ -159,7 +167,7 @@ class FolderTurnsTest {
 
     @Test
     fun `a download that gave way is back in its place before it asks again, so the background can't slip in (#728)`() {
-        val stop = CountDownLatch(1)
+        val stop = gate()
         val reached = CountDownLatch(1)
         val file = object : InputStream() {
             var part = 0
@@ -179,8 +187,8 @@ class FolderTurnsTest {
         // back (3): there it is held until the urgent read has gone and the background has looked at the turn since.
         val downloadAsked = AtomicInteger()
         val backgroundAsked = AtomicInteger()
-        val urgentGone = CountDownLatch(1)
-        val looked = CountDownLatch(1)
+        val urgentGone = gate()
+        val looked = gate()
         val download = thread {
             turns.run("file", {
                 if (downloadAsked.incrementAndGet() == 3) {
@@ -208,7 +216,7 @@ class FolderTurnsTest {
     @Test
     fun `a download interrupted after it gave way gives up its place, and leaves the turn with who has it`() {
         val reached = CountDownLatch(1)
-        val stop = CountDownLatch(1)
+        val stop = gate()
         val download = thread {
             runCatching {
                 turns.run("file", notUrgent) {
@@ -221,7 +229,7 @@ class FolderTurnsTest {
         }
         reached.await()
         val has = CountDownLatch(1)
-        val let = CountDownLatch(1)
+        val let = gate()
         val u = thread {
             turns.run("u", urgent) {
                 has.countDown()
