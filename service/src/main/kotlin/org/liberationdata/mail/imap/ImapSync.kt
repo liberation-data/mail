@@ -9,9 +9,13 @@ import jakarta.mail.FolderClosedException
 import jakarta.mail.MessagingException
 import jakarta.mail.StoreClosedException
 import jakarta.mail.UIDFolder
+import jakarta.mail.search.HeaderTerm
+import jakarta.mail.search.OrTerm
+import jakarta.mail.search.SearchTerm
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPMessage
 import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
@@ -21,7 +25,9 @@ import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.sync.ForgetMessages
 import org.liberationdata.mail.sync.MailSync
-import org.liberationdata.mail.sync.deleteMessages
+import org.liberationdata.mail.sync.deleteShortly
+import org.liberationdata.mail.sync.saveFetchedShortly
+import org.liberationdata.mail.sync.setLabelsShortly
 import org.liberationdata.mail.sync.Progress
 import org.liberationdata.mail.sync.SyncStoppedException
 import java.util.Locale
@@ -92,7 +98,7 @@ class ImapSync(
             val held = store.held(account).mapNotNull { h -> ImapFolders.parse(h.providerId)?.let { h to it } }.groupBy({ it.second.first }, { it.first })
             // A folder Mail synced that is gone from the server (or no longer marked): its messages go too.
             for (role in FolderRole.entries) if (role !in chosen && (states[role.id] != null || held[role] != null)) {
-                write { store.deleteMessages(held[role].orEmpty().map { it.id }, forget) }
+                store.deleteShortly(held[role].orEmpty().map { it.id }, forget, ::write)
                 states[role.id]?.let { write { store.deleteFolder(it.id) } }
             }
             // Every folder the account has is known before any is read: a change made while the Inbox is still being
@@ -177,7 +183,7 @@ class ImapSync(
                 f.doCommand { p -> p.noop(); null }
                 if (state != null && (state!!.uidValidity != uidValidity || state!!.name != name)) {
                     log("${Presets.label(connection.settings)}: $name changed on the server (UIDVALIDITY), so its mail is read again")
-                    write { store.deleteMessages(held.map { it.id }, forget) }
+                    store.deleteShortly(held.map { it.id }, forget, ::write)
                     held = emptyList()
                     state = null
                 }
@@ -204,9 +210,9 @@ class ImapSync(
                     val (_, v, uid) = ImapFolders.parse(h.providerId) ?: continue
                     if (v != uidValidity || uid !in onServer) stale += h.id else heldByUid[uid] = h
                 }
-                if (stale.isNotEmpty()) write { store.deleteMessages(stale, forget) }
+                store.deleteShortly(stale, forget, ::write)
                 val relabel = heldByUid.mapNotNull { (uid, h) -> onServer[uid]!!.labels.takeIf { it != h.labelIds }?.let { h.id to it } }.toMap()
-                if (relabel.isNotEmpty()) write { store.setLabels(account, relabel) }
+                store.setLabelsShortly(account, relabel, ::write)
                 onServer to heldByUid
             }
 
@@ -226,8 +232,7 @@ class ImapSync(
             for (batch in missing.chunked(batchSize)) {
                 check()
                 val fetched = fetchHeaders(f, role, uidValidity, batch).map { Mapping.parse(account, it) }
-                write { store.saveFetched(account, fetched) }
-                arrived(fetched)
+                store.saveFetchedShortly(account, fetched, arrived, ::write)
                 progress.fetchedThisRun.addAndGet(fetched.size.toLong())
                 lastUid = maxOf(lastUid, batch.max())
                 state = state!!.copy(lastUid = lastUid, lastSyncAt = clock())
@@ -243,6 +248,9 @@ class ImapSync(
     companion object {
         /** The headers stored for every message: who, what, when, and the threading ones. */
         val HEADERS = listOf("From", "To", "Cc", "Reply-To", "Subject", "Date", "Message-ID", "In-Reply-To", "References", "Content-Type")
+
+        /** Those of [HEADERS] with Message-IDs, which no one reads: left a character for each byte, as mail stored before #595 has them, so replies and moves still find it. */
+        private val IDS = setOf("Message-ID", "In-Reply-To", "References")
 
         /**
          * The headers, flags, size and arrival time of [uids] in [f] (open), as a Gmail message would bring them: the
@@ -264,7 +272,7 @@ class ImapSync(
                 val flags = m.flags
                 if (flags.contains(Flags.Flag.DELETED)) return@mapNotNull null
                 val id = ImapFolders.providerId(role, uidValidity, uid)
-                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it) } }.toMap()
+                val headers = HEADERS.mapNotNull { h -> m.getHeader(h)?.firstOrNull()?.let { h.lowercase(Locale.ROOT) to unfold(it).let { v -> if (h in IDS) v else Headers.utf8(v) } } }.toMap()
                 GmailMessage(
                     id = id,
                     threadId = id,
@@ -276,6 +284,16 @@ class ImapSync(
                     headers = headers,
                 )
             }
+        }
+
+        /**
+         * A search for mail with [messageId], from the server or the store: as it is and, outside ASCII, also a character for
+         * each byte: Angus compares with that itself where the server turns down such a search.
+         */
+        fun byMessageId(messageId: String): SearchTerm {
+            val bare = Headers.utf8(messageId).trim().removePrefix("<").removeSuffix(">").trim()
+            val read = String(bare.toByteArray(), Charsets.ISO_8859_1)
+            return HeaderTerm("Message-ID", bare).let { if (read == bare) it else OrTerm(it, HeaderTerm("Message-ID", read)) }
         }
 
         /** A folded header on one line. */

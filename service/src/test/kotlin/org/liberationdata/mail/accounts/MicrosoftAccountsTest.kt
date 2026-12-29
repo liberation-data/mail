@@ -42,15 +42,19 @@ class MicrosoftAccountsTest {
     private val http = HttpClient.newHttpClient()
     private val client = MicrosoftClient("00000000-0000-0000-0000-000000000001", authority = ms.root)
 
+    /** Every Accounts a test makes: their runs are stopped before the fake goes, so none goes on asking for it (#722). */
+    private val made = mutableListOf<Accounts>()
+
     private fun accounts(microsoft: MicrosoftSignIn? = MicrosoftSignIn(client, graph = ms.base), sync: Boolean = true) = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = sync, everyMillis = 600_000, log = { logged += it },
         microsoft = microsoft, graphFor = { GraphClient(OAuthToken(it, keepAccess = false), base = ms.base) },
-    )
+    ).also { made += it }
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun close() {
+        for (accounts in made) accounts.runs().toList().forEach { it.stop() }
         ms.close()
         store.close()
         dir.deleteRecursively()
@@ -130,6 +134,25 @@ class MicrosoftAccountsTest {
         assertNotNull(run.drafts)
         // Nothing without a recipient goes: refused in words before Graph is asked.
         assertFailsWith<SendRefusedException> { run.outbox.send(id, SendRequest(to = "", subject = "Hi", text = "Hi", html = "<p>Hi</p>", sendId = "send-id-microsoft-02")) }
+    }
+
+    @Test
+    fun `a message with large pictures in its words has each once, its HTML fetched again (#240)`() {
+        val pictures = (0..3).joinToString("") { "--b\r\nContent-Type: image/png; name=\"p$it.png\"\r\nContent-ID: <p$it@x>\r\nContent-Transfer-Encoding: base64\r\n\r\n${java.util.Base64.getMimeEncoder().encodeToString(ByteArray(80_000))}\r\n" }
+        val html = (0..3).joinToString("") { "<img src=\"cid:p$it@x\">" }
+        val mime = "Subject: Plans\r\nMIME-Version: 1.0\r\nContent-Type: multipart/related; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/html\r\n\r\n$html\r\n$pictures--b--\r\n"
+        ms.deliver(FakeMicrosoft.Msg("m1", "F-INBOX", "Plans", Instant.parse("2026-12-01T00:00:00Z"), mime = mime.toByteArray(), hasAttachments = true))
+        val accounts = accounts()
+        signIn(accounts)
+        val id = Ids.account(ms.email, "microsoft")
+        val m1 = Ids.message(id, "m1")
+        fun parts() = store.attachmentsOf(listOf(m1))[m1].orEmpty().map { it.partId }
+        eventually("its body") { store.messages(listOf(m1)).singleOrNull()?.bodyFetched == true }
+        assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), parts())
+        store.forgetHtml(listOf(m1))
+        accounts.run(id)!!.content.bodiesNow(listOf(m1))
+        assertEquals(true, store.messages(listOf(m1)).single().bodyFetched)
+        assertEquals(listOf("f.0", "f.1", "f.2", "f.3"), parts())
     }
 
     @Test

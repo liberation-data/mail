@@ -6,6 +6,8 @@ name: Release
 #
 # - On a tag vX.Y.Z (on main): plan, build every platform, check, then the draft release.
 # - By hand (workflow_dispatch), on any branch: the same builds and checks, kept as the run's artifacts, and no release.
+# - On a pull request that changes this file, or a check it runs on Linux: the Linux x64 leg alone, less the service's
+#   tests, which test.yml runs; nothing is uploaded (#724). A change to the Mac or Windows legs still wants a run by hand.
 #
 # Each build stamps the tag's version into package.json first, so the app, its About and the file metadata all say it.
 # The service and its jlinked Java runtime are built on each platform (electron/build-service.sh, under bash, Git Bash
@@ -33,15 +35,20 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - electron/check-writable.mjs
+      - electron/build/linux/check-*.sh
 
 # Read-only by default. Only the release job, which runs no build code and installs nothing, may write to the repo.
 permissions:
   contents: read
 
-# One run per tag or branch at a time; a release run is never cancelled part way.
+# One run per tag or branch at a time; a release run is never cancelled part way, but a pull request's is by a newer push.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -65,8 +72,8 @@ jobs:
       # service/gradle/wrapper/gradle-wrapper.properties.
       - name: Validate the Gradle wrapper
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand
-      # builds package.json's version and releases nothing.
+      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand,
+      # or a pull request's, builds package.json's version and releases nothing.
       - name: Plan
         id: plan
         run: |
@@ -94,6 +101,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: plan
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     # Notarization waits on Apple, twice (the app, then the dmg): usually minutes, at times much longer.
     timeout-minutes: 90
@@ -105,7 +113,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
+          - &linux-x64
+            name: linux-x64
             runner: ubuntu-24.04
             builder: --linux --x64
             app: release/linux-unpacked/liberation-mail
@@ -147,7 +156,7 @@ jobs:
             tests: false
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-    steps:
+    steps: &build-steps
       # No token left in .git/config for the build's own code, or its dependencies', to read.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +203,7 @@ jobs:
           echo "::notice title=Unsigned Mac build (${{ matrix.name }})::Not signed or notarized: $why. A dry run only; ad-hoc signed, so Gatekeeper asks before the first open."
 
       # A tag build restores no cache (and so saves none), so nothing a dry run's dependencies or build wrote to a cache
-      # can reach a release; a dry run by hand caches as usual.
+      # can reach a release; a dry run caches as usual.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No .nvmrc or engines field: the current LTS, as Desk's release does.
@@ -202,11 +211,21 @@ jobs:
           cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
           package-manager-cache: false
 
-      # The service's JDK, and the one its runtime is jlinked from: 25, the version the app's runtime is measured on.
+      # The service's JDK, and the one its runtime is jlinked from: Temurin 25, the version the app's runtime is measured
+      # on, from its GitHub release and by the SHA-256 in electron/pinned-java.json (#558). Another file stops the build.
+      - name: Download the pinned JDK
+        id: jdk
+        run: |
+          file="$(node electron/pinned-java.mjs "$RUNNER_TEMP")"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      # That very file: never one the runner has already, nor one from a cache.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          distribution: temurin
+          distribution: jdkfile
+          jdk-file: ${{ steps.jdk.outputs.file }}
           java-version: 25
+          force-download: true
+          cache-jdk: false
           cache: ${{ github.ref_type != 'tag' && 'gradle' || '' }}
           cache-dependency-path: |
             service/*.gradle.kts
@@ -243,16 +262,32 @@ jobs:
         run: npm version --no-git-tag-version --allow-same-version "$VERSION"
 
       - name: Test the service
-        if: matrix.tests
+        if: matrix.tests && github.event_name != 'pull_request'
         working-directory: service
-        run: ./gradlew --no-daemon -Dkotlin.compiler.daemon=false test
+        run: ./gradlew --no-daemon test
+
+      # Credential Manager itself, which nothing else tries (#237): a made-up entry under a name of the test's own, short
+      # and longer than one entry holds, written, read back and removed. The runner's, gone with it.
+      - name: Test the sign-ins' keeping in Windows Credential Manager
+        if: runner.os == 'Windows'
+        working-directory: service
+        env:
+          MAIL_KEYRING_TEST: '1'
+        run: |
+          ./gradlew --no-daemon test --tests '*KeyringSecretsTest'
+          grep -q 'The system keyring was tried' build/test-results/test/TEST-*KeyringSecretsTest.xml || { echo '::error::The test passed without trying Credential Manager'; exit 1; }
 
       - name: Build the UI
         run: npm run build:electron
 
-      # installDist, the jars staged, MailParentWatch, and a Java runtime jlinked from this runner's JDK.
+      # installDist, the jars staged, MailParentWatch, and a Java runtime jlinked from the pinned JDK.
       - name: Build the service and its Java runtime
         run: npm run service:build
+
+      # #715: every file its owner can write, before anything signs the runtime or electron-builder packs it. jlink
+      # writes its legal/ files read-only (build-service.sh makes them writable), and Squirrel.Mac fails an update on one.
+      - name: Check the service's files can be written
+        run: node electron/check-writable.mjs electron/service
 
       # #40: Mail's Google desktop OAuth client, written into the staged service (packed as resources/service/
       # oauth-client.json; electron/service.cjs passes it to the service), so an installer signs in to Gmail without a
@@ -441,6 +476,107 @@ jobs:
           npx electron-builder $BUILDER_ARGS --publish never "${mac[@]}"
           ls -l release
 
+      # #715: the packaged app as installed, every file its owner can write: Squirrel.Mac takes the quarantine attribute
+      # off each one as it installs an update, and gives the update up at one it can't write. Before the dmg is notarized
+      # and anything is uploaded; the app's own notarization, inside Package, follows the check of the service above.
+      - name: Check the packaged app's files can be written
+        env:
+          APP: ${{ matrix.app }}
+          BUNDLE: ${{ matrix.bundle }}
+        run: node electron/check-writable.mjs "${BUNDLE:-$(dirname "$APP")}"
+
+      # Liberation Data's package repository (packages.liberation-data.com; .github/workflows/packages.yml hands it each
+      # release) refuses a package that doesn't keep to its policy, so each leg checks its two here, before the release:
+      # - the installed-by-package marker (electron/build/linux/installed-by-package.*, put in by package.json's fpm
+      #   arguments): manager, package and setup lines, and a prefix where the package installs Mail's executable.
+      #   electron/updates.cjs reads it, so a packaged copy leaves updates to dnf or apt;
+      # - the package's name, the tag's version (epoch none), and this leg's arch;
+      # - no Obsoletes, Conflicts, Breaks or Replaces, each of which acts on packages a computer got elsewhere;
+      # - Provides only its own name (and the arch-qualified name rpm adds), at its own version;
+      # - rpm Requires naming no file but the shells rpm adds; deb relations of package names only, no [arch] or :arch.
+      - name: Check the Linux packages against the package repository's policy
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          rpm_file=(release/*.rpm) deb_file=(release/*.deb)
+          [ ${#rpm_file[@]} = 1 ] && [ ${#deb_file[@]} = 1 ] || { echo "::error::Not one .rpm and one .deb: ${rpm_file[*]} ${deb_file[*]}"; exit 1; }
+          rpm_file=${rpm_file[0]} deb_file=${deb_file[0]}
+          case "$RUNNER_ARCH" in X64) rpm_arch=x86_64 deb_arch=amd64 ;; ARM64) rpm_arch=aarch64 deb_arch=arm64 ;; *) echo "::error::No arch for $RUNNER_ARCH"; exit 1 ;; esac
+          fail() { echo "::error::$1"; exit 1; }
+
+          marker=usr/share/liberation-mail/installed-by-package
+          check_marker() { # <package> <manager> <the marker> <the package's files, without a leading slash>
+            for line in "manager=$2" package=liberation-mail setup=https://packages.liberation-data.com; do
+              grep -qxF "$line" <<< "$3" || fail "the $1's marker has no line $line"
+            done
+            prefix=$(sed -n 's/^prefix=//p' <<< "$3")
+            grep -qxF "${prefix#/}/liberation-mail" <<< "$4" \
+              || fail "the $1's marker says prefix=$prefix, but the package has no $prefix/liberation-mail"
+            grep -qxF "$marker" <<< "$4" || fail "the $1 doesn't own /$marker"
+            echo "The $1 carries the marker: $2, $prefix."
+          }
+          check_marker .deb apt "$(dpkg-deb --fsys-tarfile "$deb_file" | tar -xO "./$marker")" \
+            "$(dpkg-deb --fsys-tarfile "$deb_file" | tar -t | sed 's|^\./||')"
+          check_marker .rpm dnf "$(rpm2cpio "$rpm_file" | cpio -i --to-stdout --quiet "./$marker")" \
+            "$(rpm -qlp "$rpm_file" 2>/dev/null | sed 's|^/||')"
+
+          # The .rpm. Each list is read whole first, so a failing rpm fails the step rather than reading as empty.
+          header=$(rpm -qp --qf '%{NAME} %{EPOCH} %{VERSION} %{ARCH}' "$rpm_file" 2>/dev/null)
+          [ "$header" = "liberation-mail (none) $VERSION $rpm_arch" ] \
+            || fail "the .rpm is '$header', not 'liberation-mail (none) $VERSION $rpm_arch' (name, epoch, version, arch)"
+          release=$(rpm -qp --qf '%{RELEASE}' "$rpm_file" 2>/dev/null)
+          for kind in obsoletes conflicts; do
+            list=$(rpm -qp --"$kind" "$rpm_file" 2>/dev/null)
+            [ -z "$list" ] || fail "the .rpm $kind: $list"
+          done
+          provides=$(rpm -qp --provides "$rpm_file" 2>/dev/null)
+          while IFS= read -r p; do
+            [[ "$p" =~ ^liberation-mail(\([a-z0-9_-]+\))?\ =\ $VERSION(-$release)?$ ]] || fail "the .rpm provides $p: only its own name, at its own version"
+          done <<< "$provides"
+          requires=$(rpm -qp --requires "$rpm_file" 2>/dev/null)
+          while IFS= read -r r; do
+            case "$r" in
+              rpmlib\(*|/bin/sh|/bin/bash|/usr/bin/sh|/usr/bin/bash|/usr/bin/env) ;;
+              */*) fail "the .rpm requires a file, $r: the package repository takes only the shells rpm adds" ;;
+              *\ and\ *|*\ if\ *|*\ unless\ *|*\ with\ *) fail "the .rpm requires $r: only alternatives (or) are taken" ;;
+              *) [[ "$r" =~ ^[A-Za-z0-9._+~:()|,\<\>=\ -]+$ ]] || fail "the .rpm requires $r, outside the package repository's charset" ;;
+            esac
+          done <<< "$requires"
+          echo "The .rpm: $header (release $release); provides $(xargs <<< "$provides" | tr -s ' ')."
+
+          # The .deb.
+          header="$(dpkg-deb -f "$deb_file" Package) $(dpkg-deb -f "$deb_file" Version) $(dpkg-deb -f "$deb_file" Architecture)"
+          [[ "$header" =~ ^liberation-mail\ $VERSION(-[A-Za-z0-9.+~]+)?\ $deb_arch$ ]] \
+            || fail "the .deb is '$header', not 'liberation-mail $VERSION $deb_arch' (package, version, arch)"
+          for field in Provides Conflicts Breaks Replaces; do
+            value=$(dpkg-deb -f "$deb_file" "$field")
+            [ -z "$value" ] || fail "the .deb has $field: $value"
+          done
+          for field in Pre-Depends Depends Recommends; do
+            value=$(dpkg-deb -f "$deb_file" "$field")
+            [ -z "$value" ] || [[ "$value" =~ ^[a-z0-9][a-z0-9.+-]*(:any)?(\ \([\<\>=]+\ [A-Za-z0-9.+~:-]+\))?((\ \|\ |,\ )[a-z0-9][a-z0-9.+-]*(:any)?(\ \([\<\>=]+\ [A-Za-z0-9.+~:-]+\))?)*$ ]] \
+              || fail "the .deb's $field isn't package names alone: $value"
+          done
+          echo "The .deb: $header; no Provides, Conflicts, Breaks or Replaces."
+
+      # On clean systems, the oldest of each kind the README names and newer ones, with nothing but what the package names: a
+      # library it forgets is on every desktop and on this runner, so only this finds it (#635).
+      - name: Install the Linux packages on clean systems
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          for image in ubuntu:22.04 ubuntu:24.04 debian:12 almalinux:9 fedora:45 opensuse/leap:16.0; do
+            docker run --rm -v "$PWD/release:/packages:ro" -v "$PWD/electron/build/linux/check-libraries.sh:/check.sh:ro" "$image" bash /check.sh /packages \
+              || { echo "::error::The package doesn't install, or lacks a library, on $image"; exit 1; }
+          done
+
+      # Its launcher is ours (electron/build/linux/AppRun): Mail runs in Chromium's sandbox, or says why it can't start (#639).
+      - name: Start the AppImage, with and without what its sandbox needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends fuse3 > /dev/null
+          bash electron/build/linux/check-appimage.sh release
+
       # The dmg itself: signed, notarized and stapled, so Gatekeeper passes the download opened offline too. notarytool's
       # verdict is read from its JSON, not its exit code alone, and on anything but Accepted its log is printed (Drivine's
       # action). Tracing stays off: the command lines carry the key, issuer and team ids.
@@ -619,6 +755,7 @@ jobs:
         run: node electron/check-update-files.mjs release "$VERSION"
 
       - name: Upload the installers
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # installers-*, never liberation-mail-*: the checksums job gathers installers-*, and its own artifact is
@@ -630,6 +767,21 @@ jobs:
           overwrite: true
           # A release keeps its own copy as assets.
           retention-days: 14
+
+  # A pull request's dry run (#724): the very steps above, on Linux x64 alone. No environment, so no signing secrets.
+  dry-run:
+    name: Dry run (${{ matrix.name }})
+    needs: plan
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - *linux-x64
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps: *build-steps
 
   # Every installer in one place, each with its .sha256 and all in SHA256SUMS: for a dry run too, so the run's
   # artifacts are what a release would carry.

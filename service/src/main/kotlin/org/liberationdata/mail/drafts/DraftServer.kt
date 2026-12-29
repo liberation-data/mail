@@ -26,7 +26,7 @@ enum class CopyState {
     /** The copy as Mail last made it. */
     SAME,
 
-    /** Another version is in its place: Gmail's draft has another message; IMAP's UID is gone (same UIDVALIDITY), and a message with its Message-ID is at another. */
+    /** Another version is in its place: Gmail's draft has another message; IMAP's UID is gone (same UIDVALIDITY), and a message with its Message-ID is at a higher one. */
     CHANGED,
 
     /** Gone, and sent elsewhere: a message carrying its Message-ID is in Sent (Gmail: the draft is gone; IMAP: its UID, under the same UIDVALIDITY). */
@@ -104,6 +104,9 @@ interface DraftServer {
     /** The provider id the sync stores the copy [h] under, if it is known. */
     fun storedAs(h: CopyHandle): String?
 
+    /** Whether [h], found by its Message-ID, can have been made after the draft stored under provider id [than]. IMAP keeps an older version beside a newer one. */
+    fun after(h: CopyHandle, than: String): Boolean = true
+
     /** The provider id the sync stores the draft under that is in copy [h]'s place now, changed elsewhere, if it can be told. */
     fun changedTo(h: CopyHandle): String? = find(h.messageId)?.let(::storedAs)
 
@@ -122,5 +125,6 @@ interface DraftServer {
 object ServerDraftLocks {
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
 
-    fun of(account: String): ReentrantLock = locks.computeIfAbsent(account) { ReentrantLock() }
+    /** Fair, so that a send gets its turn between the copies of many drafts, looked at one after another. */
+    fun of(account: String): ReentrantLock = locks.computeIfAbsent(account) { ReentrantLock(true) }
 }

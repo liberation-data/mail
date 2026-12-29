@@ -38,6 +38,20 @@ class PutOffTest {
     }
 
     @Test
+    fun `one forgotten starts afresh, and still counts for the outage it failed in`() {
+        val ids = List(PutOff.DOWN) { "m$it" }
+        ids.forEach(putOff::failed)
+        putOff.forget(listOf("m0"))
+        assertEquals(ids.drop(1).toSet(), putOff.ids)
+        assertFalse(putOff.waits("m0"))
+        // The server is back: those it failed are tried at once.
+        putOff.worked("other")
+        assertTrue(ids.none(putOff::waits))
+        putOff.answered()
+        assertEquals(60_000, putOff.failed("m0"))
+    }
+
+    @Test
     fun `one that fails among others that work stays put off`() {
         putOff.failed("a")
         putOff.worked("b")

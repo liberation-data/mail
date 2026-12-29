@@ -22,6 +22,9 @@ class Component(val name: String, val props: List<Prop>, val children: List<Comp
     fun all(name: String): List<Prop> = props.filter { it.name == name }
     fun children(name: String): List<Component> = children.filter { it.name == name }
 
+    /** A VTIMEZONE's rules, read once however many times are read by them ([Invitation.offsetAt]); null for none Mail reads. */
+    internal val observances: List<Invitation.Companion.Observance>? by lazy { Invitation.observancesOf(this) }
+
     /** The lines of this block as they came, BEGIN and END included, the blocks inside it in their places. */
     fun lines(): List<String> = buildList {
         add("BEGIN:$name")

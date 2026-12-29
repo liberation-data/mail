@@ -9,14 +9,25 @@ import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
 import org.liberationdata.mail.gmail.Addresses
+import org.liberationdata.mail.gmail.GmailMessage
+import org.liberationdata.mail.gmail.Headers
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.Misread
 import org.liberationdata.mail.gmail.ParsedMessage
 import java.nio.file.Path
 import java.util.Collections
 import java.util.EnumMap
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+/**
+ * How many threads or messages one write of a pass over the whole store does: other writes, a change made in the window
+ * among them, go between two (#665).
+ */
+private const val PASS = 100
 
 /**
  * The mail graph on Drivine, in one SQLite file. Nodes are saved with the object manager (`saveAll`, batched);
@@ -26,29 +37,47 @@ import kotlin.concurrent.withLock
  * API reads alongside, outside any transaction, which on SQLite's write-ahead log never waits for a writer. Each
  * write's changed threads are published on [changes] once it commits.
  */
-class MailStore(private val file: Path) : AutoCloseable {
+class MailStore(
+    private val file: Path,
+    log: (String) -> Unit = {},
+    /** What its reads take: the slow ones are logged. */
+    internal val readTimes: ReadTimes = ReadTimes(log),
+    /** How long each write keeps the store to itself: the slow ones are logged. */
+    internal val writeTimes: WriteTimes = WriteTimes(log),
+    /** How long after a write SQLite's log is copied into the store. */
+    checkpointMillis: Long = Checkpoints.WAIT,
+) : AutoCloseable {
 
-    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
-    private val gom = drivine.graphObjectManager(DB)
-    private val pm = drivine.persistenceManager(DB)
+    private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
+    private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
+    private val pm = writeTimes.timing(readTimes.timing(drivine.persistenceManager(DB)))
 
     init {
         val catalog = SchemaCatalog.fromFragments(
             AccountNode::class, MessageNode::class, MessageIdNode::class, ThreadNode::class, PersonNode::class, LabelNode::class, AttachmentNode::class, BodyNode::class, FolderNode::class, PictureNode::class, SplitNode::class, DraftNode::class, DraftCopyNode::class, DraftVersionNode::class, DraftTombstoneNode::class, SendNode::class, OutgoingFileNode::class, InviteAnswerNode::class, OrganisedEventNode::class, EventTryNode::class,
             ListingNode::class, ListingSpanNode::class, ListingsKeptNode::class,
             ThreadPeopleNode::class, CorrespondentNode::class, PeopleKeptNode::class, TimeSpansKeptNode::class,
-            ThreadReadsNode::class, AccountReadsNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class,
+            ThreadReadsNode::class, AccountReadsNode::class, WebPictureNode::class, DmarcDomainNode::class, UnbodiedSpanNode::class, ReadsKeptNode::class, SummaryNode::class,
         ).forDatabase(DB)
         SchemaManager(drivine.persistenceManagerFactory, drivine.databaseRegistry, listOf(catalog)).enforce()
+        RetiredIndexes.drop(pm, log)
     }
 
-    override fun close() = drivine.close()
+    override fun close() {
+        checkpoints.close()
+        drivine.close()
+    }
 
     val changes = Changes()
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
-    private val lock = ReentrantLock()
+    /**
+     * One write at a time, in the order they came. A lock that isn't fair goes back to the thread that has just let it go, so a
+     * sync's short writes, one after another, would keep a change made in the window waiting for many of them (#665).
+     */
+    private val lock = ReentrantLock(true)
+    private val checkpoints = Checkpoints(file, lock, waitMillis = checkpointMillis, log = log)
     private val pending = ThreadLocal<EnumMap<Changes.Kind, MutableSet<String>>>()
 
     /** Whether every thread has its listings ([ListingNode]), so list pages read them; until then, the threads themselves. */
@@ -77,21 +106,24 @@ class MailStore(private val file: Path) : AutoCloseable {
         // And for when each message and file is from ([keepTimeSpans]).
         timeSpansKept = count("MATCH (k:TimeSpansKept {id: \$id}) RETURN count(k)", mapOf("id" to TimeSpans.KEPT)) > 0 ||
             (fresh && transaction { gom.save(TimeSpansKeptNode(TimeSpans.KEPT)); true })
+        // What the last run left in the log, and what the schema's making wrote, in no [transaction].
+        checkpoints.wrote()
     }
 
     /**
      * One write at a time, in one transaction; the threads it changed are published once it commits. A transaction
      * inside another is part of it.
      */
-    fun <T> transaction(block: () -> T): T = lock.withLock {
-        if (pending.get() != null) return block()
+    fun <T> transaction(block: () -> T): T = writeTimes.hold(lock) {
+        if (pending.get() != null) return@hold block()
         val changed = EnumMap<Changes.Kind, MutableSet<String>>(Changes.Kind::class.java)
         pending.set(changed)
         val result = try {
-            drivine.transaction { block() }
+            writeTimes.committing { within -> drivine.transaction { within(block) } }
         } finally {
             pending.remove()
         }
+        checkpoints.wrote()
         for ((kind, ids) in changed) changes.publish(kind, ids)
         result
     }
@@ -105,7 +137,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun <T> alone(block: () -> T): T {
         if (!lock.isHeldByCurrentThread) arriving?.invoke()
-        return lock.withLock(block)
+        return writeTimes.hold(lock, block)
     }
 
     /** For tests: run by a thread come to [alone] and not in it yet, so one can be kept there while something else happens. */
@@ -130,6 +162,51 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** The whole account node as given: a null field clears what was there (the sync state is one value). */
     fun saveAccount(a: AccountNode) {
         transaction { gom.save(a, nullPolicy = NullPolicy.CLEAR) }
+    }
+
+    /**
+     * Before [removeAccount], which is one write: the account's messages, [batch] or so at a time, each time in a write of
+     * its own, so that others' go between (#678); a conversation is never parted, so a longer one goes in one write.
+     * [named] is told of the kept files of each, in the write that forgets them; [gone] of the messages and those files once it is written, with the lock let go.
+     *
+     * Each conversation goes with what is kept of it alone. The account's sums (how many threads a place lists, how much
+     * mail an address has) aren't counted down, which took about as long again as all the rest: they go with the account, and
+     * the next start puts them right should it stop partway ([keepListings], [keepPeople], [keepReads]).
+     *
+     * How far its sync has got goes first. Stopped partway, the account is still there: signed in to again, everything is
+     * listed again, where it would else take the messages gone from here for ones it has.
+     */
+    fun removeMessages(id: String, batch: Int = 50, named: (paths: List<String>) -> Unit, gone: (ids: List<String>, paths: List<String>) -> Unit) {
+        transaction {
+            account(id)?.let {
+                gom.save(it.copy(phase = null, listPageToken = null, listed = null, startHistoryId = null, historyId = null, relabel = null, notYet = null, firstSyncStartedAt = null, firstSyncFinishedAt = null, lastSyncAt = null), nullPolicy = NullPolicy.CLEAR)
+            }
+            // A reply written here goes later than what it answers: it keeps what it says of it, should the account stay ([noteDeparted]).
+            noteDeparted(draftsAndGone().filter { it.account == id }.mapNotNull { it.inReplyTo }.filter { Ids.accountOf(it) == id })
+            // Not the folders themselves: by its UIDVALIDITY a sync knows whether what is still here is the server's.
+            for (f in folders(id)) saveFolder(f.copy(lastUid = null, messages = null, complete = null, lastSyncAt = null, delta = null, relisting = null))
+        }
+        val threads = pairs("MATCH (m:Message) WHERE m.account = \$a RETURN {a: m.threadId, b: m.id}", mapOf("a" to id)).groupBy({ it.first }, { it.second })
+        val some = LinkedHashMap<String, List<String>>()
+        fun go() {
+            if (some.isEmpty()) return
+            val ids = some.values.flatten()
+            val paths = alone {
+                transaction {
+                    delete(ids).also {
+                        for (own in listOf("Thread {id: id}", "Listing {thread: id}", "ThreadPeople {id: id}", "ThreadReads {id: id}")) exec("UNWIND \$ids AS id MATCH (n:$own) DETACH DELETE n", mapOf("ids" to some.keys.toList()))
+                        named(it)
+                    }
+                }
+            }
+            gone(ids, paths)
+            some.clear()
+        }
+        for ((thread, messages) in threads) {
+            if (some.values.sumOf { it.size } + messages.size > batch) go()
+            some[thread] = messages
+        }
+        go()
     }
 
     /**
@@ -160,14 +237,15 @@ class MailStore(private val file: Path) : AutoCloseable {
                     .bind(mapOf("a" to id)).transform(String::class.java),
             )
         }
-        val pictureFiles = pictures(id).mapNotNull { it.file }
+        val pictureFiles = pictures(id).mapNotNull { it.file } + webPictures(id).mapNotNull { it.file }
         val linked = messageIdsOf(messages)
         val toSend = draftsAndGone().filter { it.account == id }.flatMap { it.attachments } + sendsOf(id).flatMap { it.files.orEmpty() }
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        removeSummaries(summaries().filter { id == it.account || id in it.accounts })
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
         val free = if (toSend.isEmpty()) emptyList() else outgoing(toSend).map { it.id } - namedOutgoing()
@@ -175,10 +253,53 @@ class MailStore(private val file: Path) : AutoCloseable {
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
 
+    // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
+
+    fun summary(id: String): SummaryNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (s:Summary {id: \$id}) RETURN properties(s)").bind(mapOf("id" to id)).transform(SummaryNode::class.java),
+    ).firstOrNull()
+
+    private fun summaries(): List<SummaryNode> = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN properties(s)").transform(SummaryNode::class.java))
+
+    /** Keeps [s] in place of the one before, unless [wanted] says no by now, or an account it has words of has been signed out of: then false. */
+    fun saveSummary(s: SummaryNode, wanted: () -> Boolean = { true }): Boolean = transaction {
+        val keep = wanted() && (s.accounts + s.account).distinct().all { account(it) != null }
+        if (keep) gom.save(s, nullPolicy = NullPolicy.CLEAR)
+        keep
+    }
+
+    /** Whether any is kept. */
+    fun hasSummaries(): Boolean = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN s.id LIMIT 1").transform(String::class.java)).isNotEmpty()
+
+    /** All of them gone: how many there were. */
+    fun removeSummaries(): Int = transaction { summaries().also(::removeSummaries).size }
+
+    private fun removeSummaries(gone: List<SummaryNode>) {
+        for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (s:Summary {id: id}) DETACH DELETE s", mapOf("ids" to batch.map { it.id }))
+    }
+
+    /**
+     * Summaries nothing shows any more, gone: their conversation is, or has another id since; or it no longer has a message
+     * they cover, whose words they would keep; or they are of one account's part of what is now all its own. How many.
+     * Each is looked at outside the lock, as this is background work.
+     */
+    fun sweepSummaries(): Int {
+        val gone = summaries().filter(::unshown)
+        if (gone.isEmpty()) return 0
+        return transaction { gone.filter { summary(it.id) == it }.also(::removeSummaries).size }
+    }
+
+    private fun unshown(s: SummaryNode): Boolean {
+        if (thread(s.threadId)?.conversationOf != s.conversation) return true
+        val threads = threadsById(conversationThreads(s.threadId))
+        if (s.id != s.conversation && threads.all { it.account in s.accounts }) return true
+        return !messagesOf(threads.map { it.id }).mapTo(HashSet()) { it.messageId ?: it.id }.containsAll(s.covers)
+    }
+
     /** Every file the store knows of beside it, received mail's and senders' pictures (not the files to send): as paths [ContentFiles] gives. */
     fun contentPaths(): Set<String> {
         val all = HashSet<String>()
-        for ((label, path) in listOf("Body" to "htmlFile", "Attachment" to "localPath", "Attachment" to "thumbPath", "Picture" to "file")) {
+        for ((label, path) in listOf("Body" to "htmlFile", "Attachment" to "localPath", "Attachment" to "thumbPath", "Picture" to "file", "WebPicture" to "file")) {
             all += pm.query(QuerySpecification.withStatement("MATCH (n:$label) WHERE n.$path IS NOT NULL RETURN n.$path").transform(String::class.java))
         }
         return all
@@ -405,6 +526,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      */
     fun flushToDisk() {
         val log = file.resolveSibling("${file.fileName}-wal")
+        WriteOut.of(log)
         runCatching { java.nio.channels.FileChannel.open(log, java.nio.file.StandardOpenOption.WRITE).use { it.force(false) } }
     }
 
@@ -721,11 +843,13 @@ class MailStore(private val file: Path) : AutoCloseable {
             .bind(mapOf("h" to hash)).transform(PictureNode::class.java),
     ).firstOrNull { it.account in accounts && it.file != null }
 
-    /** The threads with mail of [account] that passed DMARC for [domain]: those that show its logo. */
-    private fun threadsPassing(account: String, domain: String): List<String> = pm.query(
-        QuerySpecification.withStatement("MATCH (m:Message {dmarcDomain: \$d}) WHERE m.account = \$a RETURN DISTINCT m.threadId")
-            .bind(mapOf("d" to domain, "a" to account)).transform(String::class.java),
-    )
+    /** The threads with mail of [account] that passed DMARC for [domain]: all that show its logo are among them. */
+    private fun threadsPassing(account: String, domain: String): List<String> = threadsPassing(account, listOf(domain))
+
+    /** [threadsPassing] for any of [domains]. */
+    internal fun threadsPassing(account: String, domains: Collection<String>): List<String> = domains.toSet().chunked(500).flatMap { batch ->
+        rows(THREADS_PASSING, mapOf("ds" to batch)).filter { it["a"] == account }.map { it["t"] as String }
+    }.distinct()
 
     /**
      * Keeps [p], replacing what was kept for its account and domain; an open window is told of a new logo's threads.
@@ -748,6 +872,75 @@ class MailStore(private val file: Path) : AutoCloseable {
         )
         exec("MATCH (p:Picture) DETACH DELETE p", emptyMap())
         files
+    }
+
+    // ---- senders' pictures from the web ---------------------------------------------------------------------------
+
+    /** Someone mail is from, their address proven theirs by DMARC for its [domain]. */
+    data class Sender(val email: String, val domain: String)
+
+    /**
+     * Who [account]'s mail since [since] is from, newest first, each once: only mail proven for them ([MessageNode.provenDomain]) that isn't spam.
+     * None until the spans it is found by are kept ([TimeSpans]).
+     */
+    fun sendersProven(account: String, since: Long): List<Sender> {
+        if (!timeSpansKept) return emptyList()
+        val now = System.currentTimeMillis()
+        return TimeSpans.newestFirst(since, null, now).flatMap { spans ->
+            rows(SENDERS_PROVEN_IN_SPANS, mapOf("a" to account, "spans" to spans, "since" to since))
+                .sortedByDescending { (it["at"] as Number).toLong() }
+                .map { Sender(it["e"] as String, it["d"] as String) }
+        }.distinct().toList()
+    }
+
+    /** What each source of pictures on the web gave for [account]'s senders, or [source] alone. */
+    fun webPictures(account: String, source: String? = null): List<WebPictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {account: \$a}) RETURN properties(p)")
+            .bind(mapOf("a" to account)).transform(WebPictureNode::class.java),
+    ).filter { source == null || it.source == source }
+
+    /** Every account's, of [source] for [key]. */
+    fun webPicturesOf(source: String, key: String): List<WebPictureNode> = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {key: \$k}) RETURN properties(p)")
+            .bind(mapOf("k" to key)).transform(WebPictureNode::class.java),
+    ).filter { it.source == source }
+
+    /** The hashes of those of [ids] ([WebPictureNode.idOf]) that have a picture, by id. */
+    fun webPictureHashes(ids: Collection<String>): Map<String, String> = ids.toSet().chunked(500).flatMap { batch ->
+        rows("UNWIND \$ids AS id MATCH (p:WebPicture {id: id}) WHERE p.hash IS NOT NULL RETURN {id: p.id, h: p.hash}", mapOf("ids" to batch))
+    }.associate { it["id"] as String to it["h"] as String }
+
+    /** A picture from the web by its hash, if one of [accounts] has it. */
+    fun webPictureByHash(hash: String, accounts: Collection<String>): WebPictureNode? = pm.query(
+        QuerySpecification.withStatement("MATCH (p:WebPicture {hash: \$h}) RETURN properties(p)")
+            .bind(mapOf("h" to hash)).transform(WebPictureNode::class.java),
+    ).firstOrNull { it.account in accounts && it.file != null }
+
+    /** The threads with [account]'s mail from [email] that passed DMARC: those that show their picture. */
+    internal fun threadsProvenFrom(account: String, email: String): List<String> = pm.query(
+        QuerySpecification.withStatement("MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.senderRead = '${MessageNode.SENDER_STRICTLY}' RETURN DISTINCT m.threadId")
+            .bind(mapOf("a" to account, "e" to email)).transform(String::class.java),
+    )
+
+    /** Keeps [p] in place of what was kept for its sender, an open window told of the [threads] that show it when the picture is another; gives the file it replaced, if any, to delete. */
+    fun saveWebPicture(p: WebPictureNode, threads: (List<WebPictureNode>) -> Collection<String> = { emptyList() }): String? = transaction {
+        val before = pm.query(
+            QuerySpecification.withStatement("MATCH (p:WebPicture {id: \$id}) RETURN properties(p)").bind(mapOf("id" to p.id)).transform(WebPictureNode::class.java),
+        ).firstOrNull()
+        gom.save(p, nullPolicy = NullPolicy.CLEAR)
+        if (p.hash != before?.hash) changed(Changes.Kind.CONTENT, threads(listOf(p)))
+        before?.file?.takeIf { it != p.file }
+    }
+
+    /** Forgets every picture from [source], open windows told of the [threads] that showed each; gives their files, to delete. */
+    fun removeWebPictures(source: String, threads: (List<WebPictureNode>) -> Collection<String> = { emptyList() }): List<String> = transaction {
+        val kept = pm.query(
+            QuerySpecification.withStatement("MATCH (p:WebPicture {source: \$s}) RETURN properties(p)").bind(mapOf("s" to source)).transform(WebPictureNode::class.java),
+        )
+        exec("MATCH (p:WebPicture {source: \$s}) DETACH DELETE p", mapOf("s" to source))
+        val shown = kept.filter { it.hash != null }
+        if (shown.isNotEmpty()) changed(Changes.Kind.CONTENT, threads(shown))
+        shown.mapNotNull { it.file }
     }
 
     // ---- IMAP folders ---------------------------------------------------------------------------------------------
@@ -995,7 +1188,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * an IMAP account's mail stored before replies to a message not held were joined ([AccountNode.siblingsJoined]). Gives the count.
      * Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredConversations(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun joinStoredConversations(account: String, batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         var n = 0
         for (some in passIds(STORED_WITH_MESSAGE_ID, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return n
@@ -1009,7 +1202,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * The ids [cypher] gives (it returns one id a row), in order: what a pass over the whole store goes through, a batch
-     * at a time, each batch read by id. On SQLite, Drivine's SQL finds rows by an index for an equality only, never for a
+     * at a time, each batch read by id. On SQLite, Drivine's SQL found rows by an index for an equality only (up to drivine4j 12.1), never for a
      * range or an order (#298): a pass that asked for each batch as `id > $after ORDER BY id LIMIT n` read and sorted
      * every row it might take, every batch, and took time as the square of the mailbox (a minute and a half for an account
      * of 120,000 messages). The ids read once, and each batch by them, read each row once or twice.
@@ -1080,7 +1273,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * them ([joinBySubject]), [batch] at a time, each batch in its own transaction: once per account, for mail stored
      * before. Gives the count of replies looked at. Ends between batches once [stop] says so, the rest not done.
      */
-    fun joinStoredSubjects(account: String, batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun joinStoredSubjects(account: String, batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         for (some in passIds(STORED_WITH_SUBJECT, mapOf("a" to account)).chunked(batch)) {
             if (stop()) return 0
             val keys = messages(some).mapNotNull { m -> m.subject?.let(Subjects::key)?.let { mapOf("m" to m.id, "k" to it) } }
@@ -1304,15 +1497,82 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Stores what each of [named] calls those it went to: its To names, then its Cc names. Sets only those, on messages
-     * still held as they were: one moved meanwhile has another provider id, and is asked for again under it.
+     * still held as they were: one moved meanwhile has another provider id, and is asked for again under it; one
+     * whose addresses were read again meanwhile ([saveAddresses]) has its names.
      */
     fun saveNames(named: List<Triple<Unnamed, List<String>, List<String>>>) {
         if (named.isEmpty()) return
         transaction {
             exec(
-                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) WHERE m.providerId = r.p SET m.toNames = r.t, m.ccNames = r.c",
+                "UNWIND \$rows AS r MATCH (m:Message {id: r.m}) WHERE m.providerId = r.p AND m.toNames IS NULL SET m.toNames = r.t, m.ccNames = r.c",
                 mapOf("rows" to named.map { (m, to, cc) -> mapOf("m" to m.id, "p" to m.providerId, "t" to to, "c" to cc) }),
             )
+        }
+    }
+
+    // ---- senders read again (#551) --------------------------------------------------------------------------------
+
+    /** The newest [limit] messages of [account], from [since] on, that passed DMARC by the reading of From before #546. */
+    fun sendersToRead(account: String, since: Long, limit: Int): List<MessageNode> = pm.query(
+        QuerySpecification.withStatement(SENDERS_TO_READ).bind(mapOf("a" to account, "since" to since, "limit" to limit)).transform(MessageNode::class.java),
+    )
+
+    /** The From of each message of [domains] (node ids) was read again: it passed for that domain, or for none. */
+    fun saveSenders(domains: Map<String, String?>) = transaction {
+        setOnMessages(domains.mapValues { (_, d) -> mapOf("dmarcDomain" to d, "senderRead" to d?.let { MessageNode.SENDER_STRICTLY }) })
+        keepReadsOf(threadsOfMessages(domains.keys))
+        // The rest look as they did.
+        changed(Changes.Kind.CONTENT, threadsOfMessages(domains.filterValues { it != null }.keys))
+    }
+
+    // ---- addresses read again (#599) -----------------------------------------------------------------------------
+
+    /**
+     * Messages of [account], newest first, with an address, a name or a subject that looks misread, or no sender ([MessageNode.misread]):
+     * those from [since] on, and any from or to someone the suggestions offer ([correspondents]) by such an address.
+     */
+    fun misread(account: String, since: Long): List<MessageNode> {
+        val people = rows(CORRESPONDENT_ROWS, mapOf("a" to account)).map { it["e"] as String }.filter(Misread::looksSo)
+        val theirs = people.chunked(500).flatMap { some ->
+            ids("UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(m:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] RETURN DISTINCT m.id", some)
+        }
+        // Their texts alone as plain rows, which is several times quicker than as nodes.
+        val texts = if (timeSpansKept) TimeSpans.newestFirst(since, null, System.currentTimeMillis()).flatMap { rows(TEXTS_IN_SPANS, mapOf("a" to account, "since" to since, "spans" to it)) }
+        else rows(TEXTS_SINCE, mapOf("a" to account, "since" to since)).asSequence()
+        fun looksSo(k: Any?, text: String?) = if (k in ADDRESSES_OF_TEXTS) Misread.looksSo(text) else Misread.textLooksSo(text)
+        val recent = texts.filter { r -> r["f"] == null || r.any { (k, v) -> k != "id" && (if (v is Collection<*>) v.any { looksSo(k, it as String?) } else looksSo(k, v as String?)) } }.map { it["id"] as String }
+        return (recent + theirs).distinct().chunked(500).flatMap { messages(it) }.filter { it.account == account && it.misread() }.sortedByDescending { it.at }.toList()
+    }
+
+    /**
+     * The addresses, names and subject of each message of [read] (node ids) as its headers (by lowercased name) have them; all else of it stays. One they say nothing new of isn't stored, nor told of.
+     * Its body has its sender and subject too, for search: [searched] is given each body they changed in, for the index. Should that fail, nothing is stored, and the message is read again.
+     */
+    fun saveAddresses(account: String, read: Map<String, Map<String, String>>, searched: (List<BodyNode>) -> Unit = {}) {
+        val held = messages(read.keys).filter { it.account == account && it.fetched == true }
+        val again = held.map { m ->
+            val p = Mapping.parse(account, GmailMessage(m.providerId, "", m.labelIds.orEmpty(), null, m.at, null, null, read.getValue(m.id)))
+            ParsedMessage(
+                m.copy(
+                    fromEmail = p.node.fromEmail, fromName = p.node.fromName, toEmails = p.node.toEmails, ccEmails = p.node.ccEmails,
+                    toNames = p.node.toNames, ccNames = p.node.ccNames, replyToEmails = p.node.replyToEmails, subject = p.node.subject, subjectKey = p.node.subjectKey,
+                ),
+                p.from, p.to, p.cc,
+            )
+        }
+        val before = held.toHashSet()
+        val changed = again.filter { it.node !in before }
+        // What there is none of now is taken off first, as [saveFetched] leaves what was there for a null.
+        val none = changed.associate { (m) ->
+            m.id to mapOf("fromEmail" to m.fromEmail, "fromName" to m.fromName, "replyToEmails" to m.replyToEmails, "subject" to m.subject, "subjectKey" to m.subjectKey).filterValues { it == null }
+        }.filterValues { it.isNotEmpty() }
+        transaction {
+            setOnMessages(none)
+            saveFetched(account, changed)
+            val now = changed.associate { it.node.id to it.node }
+            val bodies = bodies(now.keys).values.mapNotNull { b -> b.copy(subject = now.getValue(b.id).subject, sender = now.getValue(b.id).sender()).takeIf { it != b } }
+            for (b in bodies) exec("MATCH (b:Body {id: \$id}) SET b.subject = \$subject, b.sender = \$sender", mapOf("id" to b.id, "subject" to b.subject, "sender" to b.sender))
+            if (bodies.isNotEmpty()) searched(bodies)
         }
     }
 
@@ -1444,7 +1704,7 @@ class MailStore(private val file: Path) : AutoCloseable {
         count("MATCH (t:Thread {providerId: ${'$'}p}) WHERE t.account = ${'$'}a RETURN count(t)", mapOf("p" to thread.providerId, "a" to thread.account)) > 1
 
     /** Every thread of the conversation [threadId] is in, itself included. */
-    private fun conversationThreads(threadId: String): Set<String> {
+    internal fun conversationThreads(threadId: String): Set<String> {
         val c = thread(threadId)?.conversationOf ?: return setOf(threadId)
         return (pairs(MEMBERS_BY_CONVERSATION, listOf(c)) + pairs(MEMBERS_BY_ID, listOf(c))).map { it.second }.toSet() + threadId
     }
@@ -1747,25 +2007,7 @@ class MailStore(private val file: Path) : AutoCloseable {
             val list = ids.toList()
             val threads = threadsOfMessages(ids)
             noteDeparted(list)
-            val linked = messageIdsOf(list)
-            val paths = list.chunked(500).flatMap { batch ->
-                pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN b.htmlFile")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                ) + pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                ) + pm.query(
-                    QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
-                        .bind(mapOf("ids" to batch)).transform(String::class.java),
-                )
-            }
-            for (batch in list.chunked(500)) {
-                exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
-                exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) DETACH DELETE b", mapOf("ids" to batch))
-                exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
-            }
-            dropUnheldMessageIds(linked)
+            val paths = delete(list)
             // A split whose message is gone goes too: the rest of its part goes back where threading puts it. Not an IMAP
             // account's yet: moved by another app, its message comes back under another id ([settleSplits]).
             val splits = list.chunked(500).flatMap { ids("UNWIND \$ids AS id MATCH (s:Split {id: id}) RETURN s.id", it) }.filter { Ids.providerOf(it) != "imap" }
@@ -1775,8 +2017,35 @@ class MailStore(private val file: Path) : AutoCloseable {
         }
     }
 
-    // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but compiles
-    // `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND. An OR of two
+    /**
+     * Messages [list] with their bodies, files' records, relationships and Message-IDs nothing else holds, for
+     * [deleteMessages] and [removeMessages]: the paths of their kept files. Their threads are left. Call in a transaction.
+     */
+    private fun delete(list: List<String>): List<String> {
+        val linked = messageIdsOf(list)
+        val paths = list.chunked(500).flatMap { batch ->
+            pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (b:Body {id: id}) WHERE b.htmlFile IS NOT NULL RETURN b.htmlFile")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            ) + pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.localPath IS NOT NULL RETURN f.localPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            ) + pm.query(
+                QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) WHERE f.thumbPath IS NOT NULL RETURN f.thumbPath")
+                    .bind(mapOf("ids" to batch)).transform(String::class.java),
+            )
+        }
+        for (batch in list.chunked(500)) {
+            exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
+            exec("UNWIND \$ids AS id MATCH (b:Body {id: id}) DETACH DELETE b", mapOf("ids" to batch))
+            exec("UNWIND \$ids AS id MATCH (m:Message {id: id}) DETACH DELETE m", mapOf("ids" to batch))
+        }
+        dropUnheldMessageIds(linked)
+        return paths
+    }
+
+    // A note on the reads here: on SQLite, Drivine finds `MATCH (n:L {key: x})` by the key's index, but up to drivine4j
+    // 12.1 compiled `WHERE n.key IN $list` to a scan of every node of the label. So a lookup by many keys is an UNWIND. An OR of two
     // keys (`WHERE n.a = x OR n.b = y`) is a scan too: two lookups, one by each key's index, instead ([joinConversations]).
 
     private fun threadsOfMessages(ids: Collection<String>): Set<String> = pm.query(
@@ -1907,7 +2176,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
      * Once they are kept, it checks them instead ([checkPeople]), and gives how many threads it kept again.
      */
-    fun keepPeople(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepPeople(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (peopleKept) return checkPeople(batch, stop)
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (p:ThreadPeople) RETURN p.id")).distinct().sorted()
         val (n, all) = inBatches(ids, batch, stop, ::keepPeopleStored)
@@ -1997,7 +2266,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     // Each sync round and each start asked of an account's mail: what the content fetch takes next (fetched, no body,
     // newest first), how many messages wait for their threading headers, the domains its mail passed DMARC for, and how
     // its threads from headers differ from Gmail's. Each read every message of the account by the account index and
-    // filtered or sorted the rows (Drivine's SQL on SQLite looks rows up by an index for an equality only): 0.3 to 1.4 s
+    // filtered or sorted the rows (Drivine's SQL on SQLite looked rows up by an index for an equality only, up to drivine4j 12.1): 0.3 to 1.4 s
     // each at 300,000 messages. So what they find is kept as the mail is stored ([Reads]): two flags on each message,
     // and each thread's part of the account's sums, changed by the difference, all in the transaction that changes the
     // mail. Each read is then an equality, and costs what it finds.
@@ -2109,7 +2378,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * batches once [stop] says so, the rest left for the next start (what is kept already is found unchanged then).
      * Once they are kept, it checks them instead ([checkReads]), and gives how many threads it kept again.
      */
-    fun keepReads(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepReads(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (readsKept) return checkReads(batch, stop)
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (r:ThreadReads) RETURN r.id")).distinct().sorted()
         val (n, all) = inBatches(ids, batch, stop) { some ->
@@ -2169,9 +2438,11 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     /**
      * Makes [account]'s sums the sum of its threads' reads as they are stored, drops its spans that hold none, and notes
-     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted. In a transaction.
+     * those of [waiting] (the spans its unbodied messages were in, as read before) not noted; nothing once it is signed
+     * out of. In a transaction.
      */
-    private fun resum(account: String, waiting: Set<Long>) = transaction {
+    private fun resum(account: String, waiting: Set<Long>): Unit = transaction {
+        if (account(account) == null) return@transaction
         val reads = rows(THREAD_READS_OF_ACCOUNT, mapOf("a" to account))
         val threads = reads.count { it["h"] == true }.toLong()
         val unlinked = reads.count { it["u"] == true }.toLong()
@@ -2200,7 +2471,7 @@ class MailStore(private val file: Path) : AutoCloseable {
 
     // ---- list pages (#359) ------------------------------------------------------------------------------------------
     //
-    // On SQLite, Drivine's SQL looks rows up by an index for an equality only: a range (`t.lastAt < $at`) and an ORDER BY
+    // On SQLite, Drivine's SQL looked rows up by an index for an equality only (up to drivine4j 12.1): a range (`t.lastAt < $at`) and an ORDER BY
     // use none, so a page read as one query of the Thread nodes read and sorted every thread of the place in the account
     // (about a second a page at 300,000 messages). Each place a thread is listed in has a Listing node instead, kept as
     // the summary is saved, with the span of time it is in; a page reads its place's listings by account, place and span
@@ -2244,7 +2515,7 @@ class MailStore(private val file: Path) : AutoCloseable {
      * [stop] says so, the rest left for the next start (what is listed already is found unchanged then, and not written).
      * Once they are kept, it checks them instead ([checkListings]), and gives how many threads it listed again.
      */
-    fun keepListings(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepListings(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         if (listingsKept) return checkListings(batch, stop)
         // Those listed already too: a thread gone that a store from other rules lists.
         val ids = (passIds("MATCH (t:Thread) RETURN t.id") + passIds("MATCH (l:Listing) RETURN DISTINCT l.thread")).distinct().sorted()
@@ -2413,15 +2684,25 @@ class MailStore(private val file: Path) : AutoCloseable {
         if (!timeSpansKept) sequence { yieldAll(newestMessageIds(accounts, emptyList(), since, until, limit)) }
         else TimeSpans.newestFirst(since, until, now).flatMap { pairs(MESSAGES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
 
-    /** [accounts]' newest listed files, as [messageIdsBySpan]: what names and kinds each, and no more. */
-    fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis()): Sequence<AttachmentNode> =
-        if (!timeSpansKept) sequence { yieldAll(files(NEWEST_FILES, within(accounts, since, until) + ("n" to limit))) }
-        else TimeSpans.newestFirst(since, until, now).flatMap { files(FILES_IN_SPANS, within(accounts, since, until) + ("spans" to it)) }.take(limit)
+    /**
+     * [accounts]' newest listed files, as [messageIdsBySpan]: what names, dates and kinds each, and no more. With [before],
+     * in place of [until], those that come after that one in the order: a page's last file, for the next page.
+     */
+    fun filesBySpan(accounts: Collection<String>, since: Long?, until: Long?, limit: Int, now: Long = System.currentTimeMillis(), before: PageCursor? = null): Sequence<AttachmentNode> {
+        val end = before?.at ?: until
+        val within = within(accounts, since, end) + ("before" to before?.id.orEmpty())
+        return if (!timeSpansKept) sequence { yieldAll(newestFiles(within, limit)) }
+        else TimeSpans.newestFirst(since, end, now).flatMap { filesInSpans(within, it) }.take(limit)
+    }
+
+    // Apart by name, so the log says which of the two a slow page of Media took ([ReadTimes]).
+    private fun newestFiles(within: Map<String, Any?>, limit: Int) = files(NEWEST_FILES, within + ("n" to limit))
+    private fun filesInSpans(within: Map<String, Any?>, spans: List<Long>) = files(FILES_IN_SPANS, within + ("spans" to spans))
 
     private fun files(cypher: String, params: Map<String, Any?>): List<AttachmentNode> =
         // Made here: thousands read as nodes by Drivine take several times as long.
         rows(cypher, params)
-            .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
+            .map { AttachmentNode(id = it["id"] as String, messageId = it["m"] as String, threadId = it["t"] as String?, at = (it["at"] as Number?)?.toLong(), name = it["name"] as String?, mimeType = it["type"] as String?, listed = true) }
 
     private fun within(accounts: Collection<String>, since: Long?, until: Long?): Map<String, Any?> =
         mapOf("accounts" to accounts.toList(), "since" to (since ?: Long.MIN_VALUE), "until" to (until ?: Long.MAX_VALUE))
@@ -2429,10 +2710,10 @@ class MailStore(private val file: Path) : AutoCloseable {
     /**
      * Gives every message and file the span its time is in ([TimeSpans]), where it has none or another: at each start, in
      * the background, [batch] at a time, each in its own transaction. The first time, for a store from before them; until
-     * it has finished, a search with no words reads all of an account's, as before. After that, for what a Mail from
+     * it has finished, a search with no words, and Media, read all of an account's, as before. After that, for what a Mail from
      * before them stored meanwhile. Gives how many it changed; ends between batches once [stop] says so, the rest left for the next start.
      */
-    fun keepTimeSpans(batch: Int = 500, stop: () -> Boolean = { false }): Int {
+    fun keepTimeSpans(batch: Int = PASS, stop: () -> Boolean = { false }): Int {
         var n = 0
         for (a in accounts().map { it.id }) for ((all, some, set) in listOf(MESSAGE_SPANS, FILE_SPANS)) {
             if (stop()) return n
@@ -2506,21 +2787,14 @@ class MailStore(private val file: Path) : AutoCloseable {
      * returns how many. Safe to run at every start: once done it finds none. Once the reads are kept, it has nothing to
      * do: their one-time pass summarised those threads again, and each start's check does ([keepReads]), in the background.
      */
-    fun resummarise(account: String, batch: Int = 500): Int = if (readsKept) 0 else resummariseScanned(account, batch)
+    fun resummarise(account: String, batch: Int = PASS): Int = if (readsKept) 0 else resummariseScanned(account, batch)
 
     /** [resummarise] from every thread of the account: before the reads are kept, and for tests. */
-    internal fun resummariseScanned(account: String, batch: Int = 500): Int {
-        var n = 0
-        while (true) {
-            val ids = pm.query(
-                QuerySpecification.withStatement(
-                    "MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id LIMIT \$n",
-                ).bind(mapOf("a" to account, "n" to batch)).transform(String::class.java),
-            )
-            if (ids.isEmpty()) return n
-            refreshThreads(ids.toSet())
-            n += ids.size
-        }
+    internal fun resummariseScanned(account: String, batch: Int = PASS): Int {
+        // Found once, not before each batch: that reads every thread of the account.
+        val ids = passIds("MATCH (t:Thread) WHERE t.account = \$a AND t.mailbox IS NOT NULL AND t.inSent IS NULL RETURN t.id", mapOf("a" to account))
+        for (some in ids.chunked(batch)) refreshThreads(some.toSet())
+        return ids.size
     }
 
     // ---- bodies and attachments ------------------------------------------------------------------------------------
@@ -2588,9 +2862,10 @@ class MailStore(private val file: Path) : AutoCloseable {
      * attachment saved again keeps the file already fetched for it. With [tell] false the caller publishes their threads
      * ([Changes.Kind.CONTENT]), a batch's together.
      */
-    fun saveContent(contents: List<Content>, tell: Boolean = true) {
-        if (contents.isEmpty()) return
-        transaction {
+    fun saveContent(read: List<Content>, tell: Boolean = true): List<Content> {
+        if (read.isEmpty()) return read
+        return transaction {
+            val contents = withKeptFiles(read)
             val bodies = contents.mapNotNull { it.body }
             if (bodies.isNotEmpty()) gom.saveAll(bodies)
             val files = contents.flatMap { it.attachments }
@@ -2614,7 +2889,51 @@ class MailStore(private val file: Path) : AutoCloseable {
             )
             val threads = contents.map { it.threadId }.toSet()
             if (tell) refreshThreads(threads, Changes.Kind.CONTENT) else refresh(threads)
+            contents
         }
+    }
+
+    /**
+     * [read], each file of a Microsoft message read again under the id it has: Outlook can remove or add one, the message's
+     * id staying, and those after it move to other parts (#600). A new one has an id no file had, since all that is kept of a
+     * file, here and in the window, is by its id: at the first reading too, as the message may have been here before, or had
+     * files that all went. One no longer in the message goes. No other provider's messages change.
+     */
+    private fun withKeptFiles(read: List<Content>): List<Content> {
+        val theirs = read.map { it.messageId }.filterTo(HashSet()) { Ids.accountOf(it)?.let(Ids::providerOf) == "microsoft" }
+        if (theirs.isEmpty()) return read
+        val held = attachmentsOf(theirs)
+        val again = mutableListOf<String>()
+        val kept = read.map { c ->
+            if (c.messageId !in theirs) return@map c
+            val had = held[c.messageId].orEmpty()
+            val were = had.groupBy(::known)
+            val now = c.attachments.groupBy(::known)
+            // Those just alike by their order, while there are as many: with one gone, which it was can't be told.
+            val ids = now.flatMap { (k, files) -> files.zip(were[k].orEmpty().takeIf { it.size == files.size }.orEmpty()) { f, was -> f.id to was } }.toMap()
+            c.copy(attachments = c.attachments.map { f ->
+                val was = ids[f.id]
+                // Not to be had where it was: tried again where it is.
+                if (was?.failed == true && was.partId != f.partId) again += was.id
+                // One new only as it is written differently each time isn't fetched ahead, found gone and read again for ever.
+                val failed = if (was == null && had.any { it.failed == true && it.name == f.name && it.mimeType == f.mimeType }) true else null
+                f.copy(id = was?.id ?: "${f.id}~${UUID.randomUUID()}", failed = failed)
+            })
+        }
+        if (again.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) SET a.failed = null", mapOf("ids" to again))
+        val here = kept.flatMap { it.attachments }.mapTo(HashSet()) { it.id }
+        val gone = held.values.flatten().map { it.id }.filter { it !in here }
+        if (gone.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (a:Attachment {id: id}) DETACH DELETE a", mapOf("ids" to gone))
+        return kept
+    }
+
+    /** What a file of a message is known by when the message is read again. */
+    private fun known(a: AttachmentNode): List<Any?> = listOf(a.name, a.mimeType, a.size, a.contentId)
+
+    /** This message has changed at its provider: read again, what is stored of it kept until then. */
+    fun readAgain(id: String): Unit = transaction {
+        exec("MATCH (m:Message {id: \$id}) WHERE m.bodyFetched = true SET m.bodyFetched = null", mapOf("id" to id))
+        keepReadsOf(threadsOfMessages(listOf(id)))
     }
 
     /** Messages Gmail gives no body for (deleted since, or refused): not asked for again in the background. */
@@ -2668,8 +2987,11 @@ class MailStore(private val file: Path) : AutoCloseable {
     /** Every body's id, in order: for building the search index again, a batch at a time by [bodies] ([passIds]). */
     fun bodyIds(): List<String> = passIds("MATCH (b:Body) RETURN b.id")
 
-    /** The ids of the messages whose snippet holds a `<`, in order: see [SnippetRepair]. */
-    fun snippetIdsWithBracket(): List<String> = passIds("MATCH (m:Message) WHERE m.snippet CONTAINS '<' RETURN m.id")
+    /** The id of each listed file's message, in order: beside [bodyIds], as a message that is only a file has no body. */
+    fun idsWithFiles(): List<String> = passIds("MATCH (a:Attachment) WHERE a.listed = true RETURN a.messageId")
+
+    /** The ids of the messages whose snippet holds a `<`, or a `&` and a `;` (an entity, #644), in order: see [SnippetRepair]. */
+    fun snippetIdsWithBracket(): List<String> = passIds("MATCH (m:Message) WHERE m.snippet CONTAINS '<' OR (m.snippet CONTAINS '&' AND m.snippet CONTAINS ';') RETURN m.id")
 
     /**
      * The ids of the bodies kept from a text/plain part with a `<` near its start (one that may be HTML, after spaces or
@@ -2699,18 +3021,6 @@ class MailStore(private val file: Path) : AutoCloseable {
             QuerySpecification.withStatement("UNWIND \$ids AS id MATCH (a:Attachment {messageId: id}) RETURN properties(a)")
                 .bind(mapOf("ids" to messageIds.toList())).transform(AttachmentNode::class.java),
         ).groupBy { it.messageId }.mapValues { (_, v) -> v.sortedWith(compareBy(PART_ORDER) { it.partId ?: "" }) }
-    }
-
-    /**
-     * [accounts]' listed files, newest first by their message's time and then by id, those after [after] (a time and
-     * an id, the last file of the batch before) when given: Media's files, a batch at a time ([org.liberationdata.mail.search.MediaSearch]).
-     */
-    fun listedFiles(accounts: Collection<String>, after: PageCursor?, limit: Int): List<AttachmentNode> {
-        if (accounts.isEmpty()) return emptyList()
-        return pm.query(
-            QuerySpecification.withStatement(LISTED_FILES).bind(mapOf("accounts" to accounts.toList(), "at" to (after?.at ?: Long.MAX_VALUE), "id" to (after?.id ?: ""), "n" to limit))
-                .transform(AttachmentNode::class.java),
-        )
     }
 
     fun attachment(id: String): AttachmentNode? = pm.query(
@@ -2768,10 +3078,6 @@ class MailStore(private val file: Path) : AutoCloseable {
             """.trimIndent(),
         ).bind(mapOf("a" to account, "since" to since, "n" to limit)).transform(AttachmentNode::class.java),
     )
-
-    /** Bodies matching [query] by Drivine's full-text index (BM25), best first, scores in [0, 1]. */
-    fun matching(query: String, topK: Int): List<Pair<BodyNode, Double>> =
-        gom.loadMatching(BodyNode::class.java, query, topK).map { it.value to it.score }
 
     data class Counts(val messages: Long, val fetched: Long, val unfetchable: Long, val threads: Long, val people: Long, val labels: Long)
     data class ContentCounts(val bodies: Long, val bodyless: Long, val waiting: Long, val attachments: Long, val listed: Long, val files: Long)
@@ -2874,7 +3180,7 @@ class MailStore(private val file: Path) : AutoCloseable {
     private fun setOnMessages(sets: Map<String, Map<String, Any?>>) = messageSets(sets).forEach { (cypher, params) -> exec(cypher, params) }
 
     private fun exec(cypher: String, params: Map<String, Any?>) =
-        pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params))
+        writeTimes.write(params.values.maxOfOrNull { (it as? Collection<*>)?.size ?: 1 } ?: 1) { pm.execute(QuerySpecification.withStatement(cypher.trimIndent()).bind(params)) }
 
     companion object {
         const val DB = "mail"
@@ -2911,6 +3217,12 @@ class MailStore(private val file: Path) : AutoCloseable {
             "MATCH (m:Message) WHERE m.account = \$a AND m.fetched = true AND m.toNames IS NULL " +
                 "RETURN {id: m.id, p: m.providerId, t: m.toEmails, c: m.ccEmails} ORDER BY m.at DESC LIMIT \$limit"
 
+        /** [threadsPassing], every account's: with the account in it, all its mail would be gone through. */
+        internal const val THREADS_PASSING = "UNWIND \$ds AS d MATCH (m:Message {dmarcDomain: d}) RETURN {t: m.threadId, a: m.account}"
+
+        /** [sendersToRead]. */
+        internal const val SENDERS_TO_READ = "MATCH (m:Message) WHERE m.account = \$a AND m.dmarcDomain IS NOT NULL AND m.senderRead IS NULL AND m.at >= \$since RETURN properties(m) ORDER BY m.at DESC LIMIT \$limit"
+
         /** The threads of each conversation in `$ids` that another thread names: `{a: conversation, b: thread}`. */
         internal const val MEMBERS_BY_CONVERSATION = "UNWIND \$ids AS id MATCH (t:Thread {conversation: id}) RETURN {a: id, b: t.id}"
         /** Messages by subject key, each `$rows` row's key within its times: `{k, lo, hi}` ([joinBySubject]). */
@@ -2937,15 +3249,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         private const val THREADING_UNREAD = "(m.idsRead IS NULL OR (m.answersId IS NULL AND m.inReplyTo IS NOT NULL AND 'DRAFT' IN m.labelIds))"
 
         /**
-         * [listedFiles]. Each account is its own row (here and in the reads below): an equality goes by the index on account,
-         * which `IN` a list doesn't.
-         */
-        internal const val LISTED_FILES =
-            "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) WHERE a.listed = true " +
-                "AND (a.at < \$at OR (a.at = \$at AND a.id < \$id)) RETURN properties(a) ORDER BY a.at DESC, a.id DESC LIMIT \$n"
-
-        /**
-         * [newestMessageIds], [bySender] or anyone's. By sender, each account and sender is its own row, found by the index
+         * [newestMessageIds], [bySender] or anyone's. Each account is its own row (here and in the reads below): an equality
+         * goes by the index on account, which `IN` a list doesn't. By sender, each account and sender is its own row, found by the index
          * on both: an `IN` a list goes by none, and read every message of the account (#298).
          */
         internal fun newestMessageIdsCypher(bySender: Boolean) =
@@ -2962,8 +3267,25 @@ class MailStore(private val file: Path) : AutoCloseable {
             "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) " +
                 "WHERE m.at >= \$since AND m.at < \$until RETURN {a: m.id, b: m.threadId} ORDER BY m.at DESC, m.id DESC"
 
+        /** [sendersProven]. */
+        internal const val SENDERS_PROVEN_IN_SPANS =
+            "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) " +
+                "WHERE m.at >= \$since AND m.senderRead = '${MessageNode.SENDER_STRICTLY}' AND m.dmarcDomain IS NOT NULL AND m.fromEmail IS NOT NULL AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {e: m.fromEmail, d: m.dmarcDomain, at: m.at}"
+
         private const val WHICH_SENT = "WHERE m.at >= \$since AND m.at < \$until AND 'SENT' IN m.labelIds " +
             "RETURN {id: m.id, subject: m.subject, to: m.toEmails, cc: m.ccEmails, labels: m.labelIds} ORDER BY m.at DESC, m.id DESC"
+
+        private const val TEXTS = "WHERE m.at >= \$since AND m.fetched = true " +
+            "RETURN {id: m.id, s: m.subject, f: m.fromEmail, fn: m.fromName, t: m.toEmails, tn: m.toNames, c: m.ccEmails, cn: m.ccNames, r: m.replyToEmails}"
+
+        /** Those of [TEXTS] that are addresses, not names or a subject. */
+        private val ADDRESSES_OF_TEXTS = setOf("f", "t", "c", "r")
+
+        /** [misread]'s, of recent mail. */
+        internal const val TEXTS_IN_SPANS = "UNWIND \$spans AS span MATCH (m:Message {account: \$a, timeSpan: span}) $TEXTS"
+
+        /** [misread]'s, in a store whose spans aren't kept yet. */
+        internal const val TEXTS_SINCE = "MATCH (m:Message {account: \$a}) $TEXTS"
 
         /** [sentBetween]. */
         internal const val SENT_IN_SPANS = "UNWIND \$accounts AS account UNWIND \$spans AS span MATCH (m:Message {account: account, timeSpan: span}) $WHICH_SENT"
@@ -2971,8 +3293,8 @@ class MailStore(private val file: Path) : AutoCloseable {
         /** [sentBetween], in a store whose spans aren't kept yet. */
         internal const val SENT_WITHIN = "UNWIND \$accounts AS account MATCH (m:Message {account: account}) $WHICH_SENT"
 
-        private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND a.at < \$until " +
-            "RETURN {id: a.id, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"
+        private const val WHICH_FILES = "WHERE a.listed = true AND a.at >= \$since AND (a.at < \$until OR (a.at = \$until AND a.id < \$before)) " +
+            "RETURN {id: a.id, at: a.at, m: a.messageId, t: a.threadId, name: a.name, type: a.mimeType} ORDER BY a.at DESC, a.id DESC"
 
         /** [filesBySpan], in a store whose spans aren't kept yet. */
         internal const val NEWEST_FILES = "UNWIND \$accounts AS account MATCH (a:Attachment {account: account}) $WHICH_FILES LIMIT \$n"
@@ -3149,5 +3471,5 @@ fun MessageNode.facts() = MessageFacts(
 /** How threads from headers differ from Gmail's threads in one account: see [MailStore.threadingComparison]. */
 data class ThreadingComparison(val threads: Int, val joined: Int, val unlinked: Int)
 
-/** A Message-ID as compared: without its angle brackets and spaces, in lower case. */
-fun bareMessageId(id: String): String = id.trim().removePrefix("<").removeSuffix(">").trim().lowercase()
+/** A Message-ID as compared, from the server or the store ([Headers.utf8]): without its angle brackets and spaces, in lower case. */
+fun bareMessageId(id: String): String = Headers.utf8(id).trim().removePrefix("<").removeSuffix(">").trim().lowercase()

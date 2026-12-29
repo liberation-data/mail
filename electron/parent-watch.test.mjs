@@ -35,7 +35,7 @@ describe.runIf(process.platform === 'linux').each(ways)('the Mail service under 
       const { spawn } = require('child_process');
       const svc = require(${JSON.stringify(join(root, 'electron', 'service.cjs'))});
       const { command, args, env } = svc.serviceCommand({ roots: ${JSON.stringify(roots)}, port: ${port}, parentPid: process.pid, sync: false,
-        env: { ...process.env, MAIL_DB: ${JSON.stringify(db)}, MAIL_TOKEN: ${JSON.stringify(join(dir, 'token.json'))} } });
+        env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: ${JSON.stringify(db)}, MAIL_TOKEN: ${JSON.stringify(join(dir, 'token.json'))}, MAIL_OAUTH_CLIENT: ${JSON.stringify(join(dir, 'client_secret.json'))}, MAIL_MICROSOFT_CLIENT: ${JSON.stringify(join(dir, 'microsoft-client.json'))} } });
       const child = spawn(command, args, { env, stdio: 'ignore', detached: true });
       child.unref();
       process.stdout.write(String(child.pid));
@@ -66,7 +66,7 @@ describe.runIf(process.platform === 'linux').each(ways)('the Mail service under 
     const url = `http://127.0.0.1:${port}`
     const secret = 's'.repeat(64)
     const { command, args, env } = svc.serviceCommand({ roots, port, parentPid: process.pid, sync: false, secret,
-      env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json') } })
+      env: { ...process.env, MAIL_SECRETS: 'file', MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json') } })
     const child = spawn(command, args, { env, stdio: 'ignore' })
     try {
       await svc.waitForService(url, { timeoutMs: 60000, stopped: () => (child.exitCode === null && child.signalCode === null ? null : 'the service exited') })

@@ -1,0 +1,107 @@
+/*
+ * The settings that show in two places: their page in Settings, which is their home, and the one look at them on first
+ * run (firstLook.tsx). One component each, so both say and do the same.
+ */
+import { useState } from 'react'
+import { SoundsToggle, Toggle } from '@liberation-data/desk/react'
+import { usePreferences, watchPreferences } from './accounts'
+import { setLoadImages, useLoadImages } from './readingPrefs'
+import { sounds } from './sounds'
+import { summariesChanged } from './summaryEvents'
+import { setPictureLookups } from './ui'
+
+/** Settings › Privacy › Load pictures from the web. */
+export function LoadPictures() {
+  const loadImages = useLoadImages()
+  return (
+    <Toggle
+      checked={loadImages}
+      onChange={setLoadImages}
+      label="Load pictures from the web"
+      description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
+    />
+  )
+}
+
+/** What Look up sender pictures does, said under the switch. */
+export const PICTURE_LOOKUPS_HELP =
+  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved pictures.'
+
+/** What Ask Gravatar and DuckDuckGo for pictures does, and what each learns: turning it on is the person's consent to that. */
+export const PICTURE_SERVICES_HELP =
+  'Shows more senders’ pictures. Gravatar learns who has written to you; DuckDuckGo learns only the domains they write from. Turning it off deletes the pictures they gave.'
+
+// The avatars follow the switch at once: turned off, none is asked for, even of the service, from then on; refused, they
+// are back, the switch still shown or not.
+watchPreferences(({ pictureLookups }) => {
+  if (pictureLookups !== undefined) setPictureLookups(pictureLookups)
+})
+
+/** The switch for asking them: with no sender pictures looked up at all, there is nothing for it to change. */
+export function PictureServices({ checked, onChange, lookups }: { readonly checked: boolean; readonly onChange: (on: boolean) => void; readonly lookups: boolean }) {
+  return <Toggle checked={lookups && checked} onChange={onChange} disabled={!lookups} label="Ask Gravatar and DuckDuckGo for pictures" description={PICTURE_SERVICES_HELP} />
+}
+
+/** The real switches, kept by the Mail service, which does the lookups. */
+export function ServicePictureLookups() {
+  const [prefs, save] = usePreferences()
+  const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.pictureLookups
+  // A service from before the setting has none to change.
+  if (!prefs || kept === undefined) return null
+  return (
+    <>
+      <Toggle
+        checked={kept}
+        onChange={(on: boolean) => void save({ pictureLookups: on }).then(setError)}
+        label="Look up sender pictures"
+        description={PICTURE_LOOKUPS_HELP}
+      />
+      {prefs.pictureServices !== undefined && (
+        <PictureServices
+          checked={prefs.pictureServices}
+          onChange={on => void save({ pictureServices: on }).then(setError)}
+          lookups={kept}
+        />
+      )}
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </>
+  )
+}
+
+/** Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
+export function ServiceSummaries() {
+  const [prefs, save] = usePreferences()
+  const [error, setError] = useState<string | null>(null)
+  const kept = prefs?.summaries
+  // A service from before the setting has none to change.
+  if (!prefs || kept === undefined) return null
+  return (
+    <>
+      <Toggle
+        checked={kept}
+        onChange={(on: boolean) =>
+          void save({ summaries: on }).then(said => {
+            setError(said)
+            // The conversation open shows its summary, or none, from now.
+            summariesChanged(null)
+          })
+        }
+        label="Summarise long conversations"
+        description="Runs a model on this computer while a long conversation is open, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
+      />
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
+    </>
+  )
+}
+
+/** Settings › Sounds. */
+export function MailSounds() {
+  return (
+    <SoundsToggle
+      fx={sounds}
+      label="Play sounds for new and sent mail"
+      description="One when new mail reaches the Inbox, another when a message you sent has gone. Mail in Quiet makes no sound."
+    />
+  )
+}

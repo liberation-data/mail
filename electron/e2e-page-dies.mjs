@@ -9,7 +9,11 @@
 //   2. a message that wasn't sent: the page dies, and it is open again;
 //   3. the third death in five minutes asks instead; Mail opened again takes the question back and loads the page; the
 //      next asks at once: Show log asks again, Try again loads it, and closing the window then quits at once;
-//   4. started again, Mail has them all, as after any restart; Quit in the question quits at once.
+//   4. started again, Mail has them all, as after any restart; Quit in the question quits at once;
+//   5. stopped from outside with a message waiting (#494): it asks nothing, and the next start says that it is open again;
+//      and so when the page is stopped first;
+//   6. an invitation waiting (#512), which is no draft: the page dies, then Mail is stopped; each time it is back in the
+//      Outbox, not sent, and it goes once, when asked.
 //
 //   node electron/e2e-page-dies.mjs        (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 //   MAIL_E2E_SHOTS=<dir>                   keeps pictures there
@@ -21,6 +25,7 @@ import assert from 'node:assert/strict'
 import '../test/thisComputerOnly.cjs'
 import { e2eFolder } from './test-temp.mjs'
 import { XVFB_RUN } from './xvfb-run.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -66,7 +71,7 @@ async function inspector(url) {
 
 export async function launch(dir, more = {}) {
   const env = {
-    ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_SECRETS: 'file',
+    ...process.env, MAIL_DB: join(dir, 'mail.db'), MAIL_TOKEN: join(dir, 'token.json'), MAIL_OAUTH_CLIENT: join(dir, 'client_secret.json'), MAIL_MICROSOFT_CLIENT: join(dir, 'microsoft-client.json'), MAIL_SECRETS: 'file',
     XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: dir, GDK_BACKEND: 'x11', ...more,
   }
   for (const key of ['MAIL_E2E', 'ELECTRON_DEV', 'WAYLAND_DISPLAY']) delete env[key]
@@ -121,6 +126,19 @@ export async function launch(dir, more = {}) {
   }
   /** In the page; null while there is none. */
   it.page = code => it.main(`win.webContents.isCrashed() ? null : Promise.race([win.webContents.executeJavaScript(${JSON.stringify(code)}, true), new Promise(r => setTimeout(r, 2000, null))])`)
+  // The first look at what Mail does by default (src/firstLook.tsx), once in each profile: Continue goes on to the mail.
+  // The window is small for it (#507), and fills the screen then.
+  const go = `[...document.querySelectorAll('.first-look button')].find(b => b.textContent === 'Continue')`
+  try {
+    if ((await until(() => it.page(`${go} ? 'look' : document.querySelector('.mail-side') && 'mail'`), 'the first look, or the mail')) === 'look') {
+      assert.equal(await it.main(`win.getBounds().width`), 760, 'a small window for the first look')
+      await it.page(`${go}.click()`)
+      await until(() => it.main(`win.getBounds().width > 1000`), 'the window filling the screen')
+    }
+  } catch (error) {
+    it.kill()
+    throw new Error(`${error.message}\n${it.output}`, { cause: error })
+  }
   it.lists = () => until(() => it.page(`document.body.textContent.includes('The walk on Saturday')`), 'Mail’s list')
   /** The messages open in Compose, by subject. */
   it.composing = () => it.page(`[...document.querySelectorAll('form.compose')].map(f => [...f.querySelectorAll('input')].find(i => i.labels?.[0]?.textContent.includes('Subject'))?.value).sort()`)
@@ -277,6 +295,122 @@ export async function pageDies() {
     await mail.quits()
     console.log('ok - page dies: the messages are there at the next start, and Quit in the question quits')
     assert.equal((await sent()).length, 5, 'and nothing more was sent')
+
+    // 5. Stopped from outside with a message waiting (#494): nothing asked, and the next start says that it is open again.
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Turned down')
+    await mail.write('kai@example.org', 'Stopped before it went', 'Kept.')
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    assert.equal(mail.said('Quitting: 1 waiting message kept'), 1, 'the log says how many')
+    assert.equal((await sent()).length, 5, 'it wasn’t sent')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.text('Mail stopped and opened again. A message you had sent may not have gone, so it’s open again.')
+    // Again, its page stopped first, as when a whole session is.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(`{ win.webContents.once('render-process-gone', () => process.kill(process.pid, 'SIGTERM')); win.webContents.forcefullyCrashRenderer() }`)
+    await mail.quits()
+    assert.equal(mail.said('Quitting: 1 waiting message kept'), 1, 'the log says how many')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.text('Mail stopped and opened again. A message you had sent may not have gone, so it’s open again.')
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    assert.equal(mail.said('waiting message'), 0, 'none waits now')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await pause(1500)
+    assert.ok(!(await mail.page(`document.body.textContent.includes('Mail stopped and opened again')`)), 'and it is said once')
+    const quitAsking = `{ const { app, dialog } = require('electron'); const { showMessageBox } = dialog; globalThis.quitAsked = []; dialog.showMessageBox = (...args) => (quitAsked.push(args.at(-1).message), showMessageBox.apply(dialog, args)); void app.quit() }`
+    // With Quit's own question on the screen, and nobody there to answer (#541): Mail goes on under it, hears the SIGTERM,
+    // and closes it.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(quitAsking)
+    await until(() => mail.main('quitAsked.length === 1'), 'the question')
+    assert.equal(await mail.main('quitAsked[0]'), 'A message is still in the Outbox.')
+    await pause(1000)
+    assert.equal(await mail.page('1 + 1'), 2, 'the page goes on under it')
+    assert.equal(await mail.main('win.isEnabled()'), false, 'and nobody can write or send in it meanwhile')
+    assert.equal(mail.said('Mail quit'), 0, 'nobody answered')
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    assert.equal(mail.said('Quitting: 1 waiting message kept'), 1, 'the log says how many')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    // Its page dying under the question: nothing is left to ask, and Mail quits.
+    await mail.send('Stopped before it went')
+    await mail.composes('Still writing', 'Turned down')
+    await mail.main(quitAsking)
+    await until(() => mail.main('quitAsked.length === 1'), 'the question')
+    await pause(500)
+    await mail.die()
+    await mail.quits()
+    assert.equal(mail.said('Loading the page again'), 0, 'no page loaded for a window about to go')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.main(`require('electron').dialog.showMessageBox = async () => ({ response: 1 }); void require('electron').app.quit()`)
+    await mail.quits()
+    console.log('ok - page dies: stopped by a SIGTERM with a message waiting, it asked nothing, or closed the question already asked, and the message is open again at the next start')
+
+    // 6. An invitation, which is no draft.
+    const before = (await sent()).length
+    mail = await launch(dir)
+    await mail.lists()
+    // Those open again take the keyboard as they come: all there first, or what is typed below goes to one of them.
+    await mail.composes('Still writing', 'Stopped before it went', 'Turned down')
+    await mail.page(`[...document.querySelectorAll('button')].find(b => /invit/i.test(b.getAttribute('aria-label') ?? b.textContent)).click()`)
+    await until(() => mail.page(`Boolean(document.querySelector('form.new-invite'))`), 'the invitation’s window')
+    for (const [what, value] of [['What', 'Planning'], ['Guests', 'kai@example.org']]) {
+      await mail.page(`[...document.querySelectorAll('form.new-invite input')].find(i => i.labels?.[0]?.textContent.includes('${what}')).focus()`)
+      await mail.main(`win.webContents.insertText(${JSON.stringify(value)})`)
+    }
+    await mail.page(`document.querySelector('form.new-invite').requestSubmit()`)
+    await until(() => mail.page(`!document.querySelector('form.new-invite')`), 'in the Outbox')
+    await mail.die()
+    await until(() => mail.said('The page is back') === 1, 'the page back')
+    await mail.lists()
+    await mail.text('Not sent to kai@example.org. Mail stopped before it went. Send again to send it.')
+    assert.equal(mail.said('kept nowhere else'), 0, 'it was kept')
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    assert.equal(mail.said('Quitting: 1 waiting message kept'), 1, 'nothing asked')
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.text('Not sent to kai@example.org. Mail stopped before it went. Send again to send it.')
+    await pause(11000)
+    assert.equal((await sent()).length, before, 'not sent unasked')
+    await mail.page(`[...document.querySelectorAll('.mail-side button, .mail-side a')].find(b => b.textContent.includes('Outbox')).click()`)
+    await until(() => mail.page(`Boolean(document.querySelector('.outbox-row'))`), 'the Outbox’s list')
+    await mail.shot('6-invitation')
+    // Open to edit as Mail is stopped: in the Outbox again all the same.
+    await mail.page(`[...document.querySelectorAll('.outbox-row button')].find(b => b.textContent.includes('Edit')).click()`)
+    await until(() => mail.page(`Boolean(document.querySelector('form.new-invite'))`), 'its window')
+    await pause(1000)
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    mail = await launch(dir)
+    await mail.lists()
+    await mail.text('Not sent to kai@example.org. Mail stopped before it went. Send again to send it.')
+    await mail.page(`[...document.querySelectorAll('.mail-side button, .mail-side a')].find(b => b.textContent.includes('Outbox')).click()`)
+    await until(() => mail.page(`Boolean(document.querySelector('.outbox-row'))`), 'the Outbox’s list')
+    await mail.page(`[...document.querySelectorAll('.outbox-row button')].find(b => b.textContent.includes('Send again')).click()`)
+    await until(async () => (await sent()).length === before + 1, 'sent when asked', 15000)
+    await until(() => mail.page(`!document.querySelector('.outbox-row')`), 'the Outbox empty')
+    assert.equal(await mail.page(`Object.keys(localStorage).filter(k => k.startsWith('mail.outbox:')).length`), 0, 'and kept no more')
+    mail.app.kill('SIGTERM')
+    await mail.quits()
+    console.log('ok - page dies: an invitation waiting is back in the Outbox after the page died and after a SIGTERM, open to edit or not, and goes once, when asked')
   } catch (error) {
     throw new Error(`${error.message}\n${mail?.output ?? ''}`, { cause: error })
   } finally {
@@ -285,7 +419,7 @@ export async function pageDies() {
   }
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   if (!existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
   await pageDies()
 }

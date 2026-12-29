@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -169,6 +170,33 @@ describe('what a release carries', () => {
     expect(workflow.jobs.release.if).toBe("needs.plan.outputs.release == 'true'")
   })
 
+  it('is tried on a pull request by the very steps of the Linux x64 leg, uploading nothing (#724)', () => {
+    const { build, checksums, release, 'dry-run': dry } = workflow.jobs
+    expect(workflow.on.pull_request.paths).toEqual(['.github/workflows/release.yml', 'electron/check-writable.mjs', 'electron/build/linux/check-*.sh'])
+    // A newer push stops a pull request's run, and never a release's.
+    expect(workflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}")
+    expect([build.if, dry.if]).toEqual(["github.event_name != 'pull_request'", "github.event_name == 'pull_request'"])
+    expect(dry.strategy.matrix.include).toEqual([build.strategy.matrix.include.find(leg => leg.name === 'linux-x64')])
+    expect(dry.steps).toEqual(build.steps)
+    // Left to test.yml on a pull request; a release still runs them.
+    expect(build.steps.find(s => s.name === 'Test the service').if).toBe("matrix.tests && github.event_name != 'pull_request'")
+    expect(dry.env).toEqual(build.env)
+    expect(dry.environment).toBeUndefined()
+    for (const step of dry.steps.filter(s => s.uses?.startsWith('actions/upload-artifact@'))) expect(step.if).toBe("github.event_name != 'pull_request'")
+    // The two that upload besides wait for the build, which a pull request skips.
+    expect(checksums.needs).toContain('build')
+    expect(release.needs).toContain('checksums')
+  })
+
+  it('has a pull request that changes updates run them end to end, and no other (#724)', () => {
+    const { steps } = load(readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8')).jobs.app
+    const look = steps.find(s => s.id === 'changed')
+    const pattern = new RegExp(look.run.match(/grep -E '([^']+)'/)[1])
+    expect(steps.find(s => s.run === 'node electron/e2e-updates.mjs').if).toBe("steps.changed.outputs.updates == 'true'")
+    for (const file of ['electron/updates.cjs', 'electron/updates-app.cjs', 'electron/updater.cjs', 'electron/quit.cjs', 'electron/e2e-updates.mjs', 'electron/check-writable.mjs', 'src/updates.ts', 'src/updatesView.tsx', '.github/workflows/release.yml']) expect(file).toMatch(pattern)
+    for (const file of ['electron/main.cjs', 'electron/quit.test.mjs', 'src/app.tsx', 'docs/updates.md', 'service/electron/updates.cjs', '.github/workflows/test.yml']) expect(file).not.toMatch(pattern)
+  })
+
   it('names the zip alone in the Mac’s list, and carries the updater on a Mac and Windows only', () => {
     expect(pkg.build.dmg.writeUpdateInfo).toBe(false)
     // One that only leaves things out makes electron-builder pack the whole checkout.
@@ -177,6 +205,60 @@ describe('what a release carries', () => {
     expect(pkg.build.publish).toEqual({ provider: 'github', owner: 'liberation-data', repo: 'mail' })
     expect(pkg.dependencies['electron-updater']).toMatch(/^\d+\.\d+\.\d+$/)
     expect(pkg.scripts['build:electron']).toContain('node electron/bundle-updater.mjs')
+  })
+
+  it('checks the Linux packages against the package repository before anything is uploaded, on both Linux legs', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Check the Linux packages against the package repository\'s policy')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    for (const part of ['usr/share/liberation-mail/installed-by-package', 'dpkg-deb', 'rpm -qlp', 'obsoletes conflicts', 'Provides Conflicts Breaks Replaces', '--provides', '--requires']) expect(check.run).toContain(part)
+  })
+
+  it('installs the Linux packages on clean systems before anything is uploaded, and names the libraries electron-builder leaves out (#635)', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Install the Linux packages on clean systems')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    expect(check.run).toContain('electron/build/linux/check-libraries.sh')
+    expect(existsSync(new URL('./build/linux/check-libraries.sh', import.meta.url))).toBe(true)
+    // Added to electron-builder's own list, which `depends` would replace. Each under its names: Debian 13 and Ubuntu 24.04's, and openSUSE's.
+    const named = fpm => fpm.flatMap((a, i) => (a === '--depends' ? [fpm[i + 1]] : []))
+    expect(named(pkg.build.deb.fpm)).toEqual(['libasound2t64 | libasound2', 'libgbm1'])
+    expect(named(pkg.build.rpm.fpm)).toEqual(['(alsa-lib or libasound2)', '(mesa-libgbm or libgbm1)'])
+    expect(pkg.build.deb.depends ?? pkg.build.rpm.depends).toBeUndefined()
+  })
+
+  it('makes an AppImage that needs no FUSE 2, with our own launcher, and tries it before anything is uploaded (#639)', () => {
+    const check = workflow.jobs.build.steps.find(s => s.name === 'Start the AppImage, with and without what its sandbox needs')
+    expect(check.if).toBe("runner.os == 'Linux'")
+    expect(steps.indexOf(check.name)).toBeGreaterThan(steps.indexOf('Package'))
+    expect(steps.indexOf(check.name)).toBeLessThan(steps.indexOf('Upload the installers'))
+    expect(check.run).toContain('electron/build/linux/check-appimage.sh')
+    expect(pkg.build.toolsets.appimage).toBe('1.0.3')
+    expect(pkg.build.linux.extraFiles).toEqual([{ from: 'electron/build/linux/AppRun', to: 'AppRun' }])
+    // The packages' own launchers are electron-builder's.
+    for (const fpm of [pkg.build.deb.fpm, pkg.build.rpm.fpm]) expect(fpm[fpm.indexOf('--exclude') + 1]).toBe('opt/Liberation Mail/AppRun')
+  })
+
+  it('hands a full release’s x86_64 packages to the package repository, when turned on', () => {
+    const handing = load(readFileSync(new URL('../.github/workflows/packages.yml', import.meta.url), 'utf8'))
+    // js-yaml reads the key `on` as true.
+    expect(handing.on ?? handing.true).toEqual({ release: { types: ['released'] }, workflow_dispatch: { inputs: { tag: expect.objectContaining({ required: true }) } } })
+    expect(handing.permissions).toEqual({ contents: 'read' })
+    const job = handing.jobs.dispatch
+    expect(job.if).toBe("vars.PACKAGES_PUBLISH == 'true'")
+    expect(job.environment).toBe('release')
+    const [release, dispatch] = job.steps.map(s => s.run)
+    // The names package.json gives electron-builder, and the package repository's products.toml reads.
+    const name = (ext, arch) => pkg.build.linux.artifactName.replace('${arch}', arch).replace('${ext}', ext)
+    expect(release).toContain(`for name in ${name('deb', 'amd64')} ${name('rpm', 'x86_64')}; do`)
+    expect(release).toContain('.draft == false and .prerelease == false')
+    expect(job.steps[1].env.GH_TOKEN).toBe('${{ secrets.PACKAGES_DISPATCH_TOKEN }}')
+    expect(dispatch).toContain('{event_type: "publish-packages", client_payload: {repo: $repo, tag: $tag, package: "liberation-mail"}}')
+    expect(dispatch).toContain('gh api repos/liberation-data/packages/dispatches --input -')
+    expect(pkg.build.rpm.packageName).toBe('liberation-mail')
+    expect(pkg.build.deb.packageName).toBe('liberation-mail')
   })
 
   it('is refused when a list doesn’t fit its files', () => {
@@ -194,6 +276,25 @@ describe('what a release carries', () => {
       expect(problems(dir, '0.2.0')).toEqual(['latest-mac.yml: liberation-mail-mac-arm64.zip has another SHA-512'])
       writeFileSync(join(dir, 'latest-mac.yml'), list('liberation-mail-mac-arm64.dmg'))
       expect(problems(dir, '0.2.0')[0]).toContain('.dmg')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails when it checked nothing: no folder, no list, no version (#717)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mail-lists-'))
+    const script = join(import.meta.dirname, 'check-update-files.mjs')
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    try {
+      writeFileSync(join(dir, 'latest-mac.yml'), 'files: []\n')
+      expect(problems(join(dir, 'release'), '0.2.0')).toEqual([`${join(dir, 'release')} isn't there, so nothing was checked`])
+      expect(problems(join(dir, 'latest-mac.yml'), '0.2.0')).toEqual([`${join(dir, 'latest-mac.yml')} isn't a folder, so nothing was checked`])
+      expect(problems(dir, undefined)).toEqual(['no version was given to check the lists against'])
+      expect(problems(dir, '0.2.0')).toContain('latest-mac.yml: names 0 files, not one')
+      for (const args of [[], [dir], [dir, ''], ['', '0.2.0']]) expect(run(...args).status).toBe(2)
+      const missing = run(join(dir, 'release'), '0.2.0')
+      expect(missing.status).toBe(1)
+      expect(missing.stderr).toContain("isn't there, so nothing was checked")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

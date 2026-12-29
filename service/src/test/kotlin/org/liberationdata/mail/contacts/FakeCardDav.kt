@@ -10,8 +10,8 @@ import java.util.concurrent.Executors
 
 /**
  * A small CardDAV server on this computer, standing in for iCloud's hosts or Zoho's: [http] sends what is meant for
- * `https://<host>/<path>` here, as `/<host>/<path>`. It knows PROPFIND and REPORT and fails the test's [other] for
- * anything else. [answer] says what is asked first, for a test's own nonsense.
+ * `https://<host>/<path>` here, as `/<host>/<path>`. It knows PROPFIND and REPORT, and GET for the [photos] its cards
+ * name, and fails the test's [other] for anything else. [answer] says what is asked first, for a test's own nonsense.
  */
 class FakeCardDav(private val icloud: Boolean) : AutoCloseable {
     class Asked(val method: String, val host: String, val path: String, val depth: String?, val authorization: String?, val body: String)
@@ -32,6 +32,8 @@ class FakeCardDav(private val icloud: Boolean) : AutoCloseable {
     /** Sync's answers hold this many at most, then say there is more. */
     @Volatile var page = Int.MAX_VALUE
     @Volatile var answer: ((Asked) -> Reply?)? = null
+    /** Photos at the account's own host, by path: what a card's `PHOTO;VALUE=uri` may name. */
+    val photos = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
     class Reply(val status: Int, val body: String = "", val headers: Map<String, String> = emptyMap(), val delay: Long = 0)
 
@@ -78,7 +80,15 @@ class FakeCardDav(private val icloud: Boolean) : AutoCloseable {
         val (host, path) = ex.requestURI.rawPath.drop(1).let { it.substringBefore('/') to "/" + it.substringAfter('/', "") }
         val a = Asked(ex.requestMethod, host, path, ex.requestHeaders.getFirst("Depth"), ex.requestHeaders.getFirst("Authorization"), ex.requestBody.readAllBytes().decodeToString())
         asked += a
-        val r = answer?.invoke(a) ?: reply(a)
+        val photo = photos[path]
+        if (a.method == "GET" && answer?.invoke(a) == null && photo != null && host == home && a.authorization == "Basic " + Base64.getEncoder().encodeToString("$user:$password".toByteArray())) {
+            runCatching {
+                ex.sendResponseHeaders(200, photo.size.toLong())
+                ex.responseBody.write(photo)
+            }
+            return
+        }
+        val r = answer?.invoke(a) ?: if (a.method == "GET") Reply(404) else reply(a)
         if (r.delay > 0) Thread.sleep(r.delay)
         r.headers.forEach { (k, v) -> ex.responseHeaders.add(k, v) }
         val bytes = r.body.toByteArray()

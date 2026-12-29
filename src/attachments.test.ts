@@ -28,14 +28,16 @@ describe('the picture a file shows as', () => {
     expect(pictureUrl(file({ kind: 'pdf', name: 'a.pdf', url: '/c', thumbUrl: '/t' }))).toBe('/t')
   })
 
-  it('falls back to the picture itself, as before thumbnails', () => {
-    expect(pictureUrl(photo)).toBe('/api/attachments/f/content')
-    expect(pictureUrl({ ...photo, local: false }, 'recent')).toBe('/api/attachments/f/content')
+  it('without one, is a thumbnail made as it is asked for, never the whole picture (#658)', () => {
+    expect(pictureUrl(photo)).toBe('/api/attachments/f/thumb?make=1')
+    expect(pictureUrl({ ...photo, local: false }, 'recent')).toBe('/api/attachments/f/thumb?make=1')
+    // One to send is here already.
+    expect(pictureUrl(file({ url: '/api/outgoing/f/content' }))).toBe('/api/outgoing/f/content')
   })
 
   it('never fetches a picture just to show it when files are fetched only when opened', () => {
     expect(pictureUrl({ ...photo, local: false }, 'opened')).toBeNull()
-    expect(pictureUrl(photo, 'opened')).toBe('/api/attachments/f/content')
+    expect(pictureUrl(photo, 'opened')).toBe('/api/attachments/f/thumb?make=1')
     setDownloadChoice('opened')
     expect(pictureUrl({ ...photo, local: false })).toBeNull()
   })

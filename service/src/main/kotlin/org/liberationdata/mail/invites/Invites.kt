@@ -4,6 +4,7 @@ import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.InviteAnswerNode
 import org.liberationdata.mail.store.MailStore
@@ -67,6 +68,18 @@ data class InviteJson(
     val planned: NewEvent? = null,
     /** A later version of it may have gone (#301): its guests may have that one, so even changed back to this it is sent. */
     val unsure: Boolean = false,
+    /** How an event sent from Mail repeats, on its copy in Sent and on a reply to it (#242). */
+    val repeat: Repeat? = null,
+    /** Of a repeating one: its dates, to change or cancel one alone, and those that were; and, on the copy of one date's own change, the day it is about (#567). */
+    val dates: List<SeriesDateJson>? = null,
+    val day: String? = null,
+    /** One sent from Mail that was changed from a date on (#618): that day, on the invitation that goes on from an earlier one, and on the one that ends before it. */
+    val goesOnFrom: String? = null,
+    val goesOnIn: String? = null,
+    /** The day it ends before, when the new invitation from then on hasn't gone ([Organised.goesOnUnsent]). */
+    val goesOnUnsent: String? = null,
+    /** On the copy of one date's own change: the guests of the whole event, which that date's may not be (#619). */
+    val seriesGuests: List<PartyJson>? = null,
 )
 
 /** A copy of an invitation's event with a higher SEQUENCE: its message, whether it is in the same conversation, and whether it cancels. */
@@ -167,9 +180,9 @@ class Invites(
         val account = Ids.accountOf(id) ?: return null
         val event = eventOf(account, invite)
         // Sent from Mail: who has answered what, as their replies say (counted as they come, those on disk not yet read first).
-        val sentHere = if (invite.recurrenceId == null && invite.organizerParty?.let { normal(it.email) in own(account) } == true) {
-            store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid))
-        } else null
+        val organisedHere = if (invite.organizerParty?.let { normal(it.email) in own(account) } == true) store.organisedEvent(OrganisedEventNode.idOf(account, invite.uid)) else null
+        if (organisedHere != null && invite.recurrenceId != null) sentDate(organisedHere, invite, event)?.let { return it }
+        val sentHere = organisedHere.takeIf { invite.recurrenceId == null }
         if (sentHere != null) sentCopy(sentHere, invite, event)?.let { return it }
         val ours = sentHere?.let(organised::current)
         val answered = store.inviteAnswer(event)
@@ -186,6 +199,7 @@ class Invites(
             else -> null
         }
         return base(invite, event).copy(
+            repeat = ours?.let { repeatOf(invite) },
             me = me?.let { PartyJson(it.party.email, it.party.name) },
             answer = kept?.answer ?: me?.let { Answer.ofPartstat(it.partstat)?.json },
             answeredAt = kept?.at?.let { ISO.format(Instant.ofEpochMilli(it)) },
@@ -195,7 +209,11 @@ class Invites(
             sequence = ours?.sequence,
             planned = ours?.let(organised::event),
             unsure = ours?.let(organised::unsure) == true,
-            guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) } },
+            dates = ours?.let(organised::seriesDates)?.takeIf { it.isNotEmpty() },
+            guestAnswers = ours?.let { e -> organised.guests(e).map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }, g.dates.map { DateAnswerJson(it.date, it.answer) }) } },
+            goesOnFrom = ours?.let { organised.linkedDay(it.goesOnFrom) },
+            goesOnIn = ours?.let(organised::goesOnIn),
+            goesOnUnsent = ours?.let(organised::goesOnUnsent),
             handedOver = (if (invite.cancelled) answered else kept)?.let(::handsOver) == true,
         )
     }
@@ -205,12 +223,54 @@ class Invites(
      * cancellation of only those taken off it; or one changed since. Null for the newest, whose banner has everything.
      */
     private fun sentCopy(e: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
-        val copy = base(invite, event)
+        val copy = base(invite, event).copy(repeat = repeatOf(invite))
         return when {
             organised.cancelled(e) -> copy.copy(cancelled = true, organised = e.id)
-            invite.cancelled -> copy.copy(cancelled = false, why = "You took ${invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }.joinToString(", ") { it.name ?: it.email }} off this invitation.")
-            invite.sequence < e.sequence -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
+            invite.cancelled -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this invitation.")
+            invite.sequence < organised.wholeSequence(e) -> copy.copy(why = "You’ve changed this invitation since. The newest one is in Sent.")
             else -> null
+        }
+    }
+
+    /** Those [invite], the cancellation for only some of its guests, went to. */
+    private fun takenOff(invite: Invitation) = invite.attendees.map { it.party }.filter { normal(it.email) != normal(invite.organizerParty!!.email) }
+    private fun named(those: List<Party>) = those.joinToString(", ") { it.name ?: it.email }
+
+    /** The banner of a copy in Sent of one date's own change or cancellation (#567), [e]'s; null when it can't be told which date, or it isn't kept. */
+    private fun sentDate(kept: OrganisedEventNode, invite: Invitation, event: String): InviteJson? {
+        val e = organised.current(kept)
+        val (key, own) = organised.dateOf(e, invite) ?: return null
+        val copy = base(invite, event)
+        // Not where a new invitation went on from a date (#618): that one may have it still, and by later changes of either, which of the two took it off can't be told.
+        // A cancellation, which may be one guest's alone, goes by that one as it is now.
+        val gone = organised.cancelled(e) || organised.over(e, key)
+        val there = if (gone && invite.cancelled) organised.guestsElsewhere(e, invite) else null
+        val off = gone && there == null && (invite.cancelled || !organised.elsewhere(e, invite))
+        // For [own] null, a change of the whole undid it: that date's guests are the event's.
+        val guests = there ?: own?.let { organised.guestsFor(e, key, it) } ?: organised.guests(e)
+        val says = DateCopy.says(
+            cancel = invite.cancelled,
+            date = if (off || (own != null && own.event == null)) DateCopy.Date.OFF else if (own == null) DateCopy.Date.OF_SERIES else DateCopy.Date.OWN,
+            version = when {
+                invite.sequence > organised.highest(e) -> DateCopy.Version.UNKNOWN
+                own == null || invite.sequence > own.sequence -> DateCopy.Version.SINCE
+                invite.sequence == own.sequence -> DateCopy.Version.LAST
+                else -> DateCopy.Version.BEFORE
+            },
+            invited = takenOff(invite).any { p -> guests.any { normal(it.email) == normal(p.email) } },
+            same = own != null && organised.stillSays(e, invite, own),
+        )
+        return when (says) {
+            DateCopy.CANCELLED -> copy.copy(cancelled = true, organised = e.id)
+            DateCopy.AS_SENT -> null
+            DateCopy.TAKEN_OFF -> copy.copy(cancelled = false, why = "You took ${named(takenOff(invite))} off this date.")
+            DateCopy.DATE_CHANGED -> copy.copy(cancelled = false, why = "You’ve changed this date since. The newest one is in Sent.")
+            DateCopy.WHOLE_CHANGED -> copy.copy(cancelled = false, why = "You’ve changed the whole event since. The newest invitation is in Sent.")
+            DateCopy.CURRENT -> copy.copy(
+                organised = e.id, sequence = e.sequence, planned = organised.event(e), unsure = organised.unsure(e), dates = organised.seriesDates(e), day = own!!.day,
+                seriesGuests = organised.guests(e).map { PartyJson(it.email, it.name) },
+                guestAnswers = guests.map { g -> GuestJson(g.email, g.name, g.answer, g.delegate?.let { PartyJson(it.email, it.name) }) },
+            )
         }
     }
 
@@ -238,8 +298,11 @@ class Invites(
         val m = store.messages(listOf(id)).firstOrNull() ?: return null
         val (e, reply) = organised.reply(m, store.attachmentsOf(listOf(id))[id].orEmpty()) ?: return null
         val invite = Invitation.read(e.calendar.toByteArray(), here()) ?: return null
-        return base(invite, eventOf(m.account, invite)).copy(method = "reply", organised = e.id, reply = reply)
+        return base(invite, eventOf(m.account, invite)).copy(method = "reply", organised = e.id, reply = reply, repeat = repeatOf(invite))
     }
+
+    /** How [invite], one Mail wrote, repeats (#242); null when it doesn't. */
+    private fun repeatOf(invite: Invitation): Repeat? = Planned.of(invite)?.repeat
 
     /** What every banner says of [invite]'s event. */
     private fun base(invite: Invitation, event: String): InviteJson {
@@ -335,8 +398,11 @@ class Invites(
             return (type == "text/calendar" || type == "application/ics" || type == "application/x-ics" || named) && (a.size ?: 0) <= ICalendar.MOST_BYTES
         }
 
-        /** An address to compare: lower case; at Gmail, without dots or a +tag before the @, which Gmail ignores. */
-        internal fun normal(email: String): String {
+        /** An address to compare: lower case, its domain as DNS has it ([SmtpAddress.compared]); at Gmail, without dots or a +tag before the @, which Gmail ignores. */
+        internal fun normal(email: String): String = SmtpAddress.compared(typed(email))
+
+        /** [normal], its domain left as it is written: what a try says of its guests, compared with those older Mails kept ([Organised.plan]). */
+        internal fun typed(email: String): String {
             val e = email.trim().lowercase(Locale.ROOT)
             val local = e.substringBeforeLast('@')
             val domain = e.substringAfterLast('@')

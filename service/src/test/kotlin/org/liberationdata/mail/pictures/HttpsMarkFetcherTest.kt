@@ -40,27 +40,30 @@ class HttpsMarkFetcherTest {
     @Volatile private var keepsOpen = false
     private val public = InetAddress.getByName("203.0.113.7")
 
-    init {
-        thread(isDaemon = true) {
-            while (!server.isClosed) {
-                val s = runCatching { server.accept() }.getOrNull() ?: break
-                runCatching {
-                    s.use {
-                        val head = StringBuilder()
-                        val input = it.getInputStream()
-                        while (!head.endsWith("\r\n\r\n")) head.append(input.read().takeIf { b -> b >= 0 }?.toChar() ?: return@runCatching)
-                        requests += head.toString()
-                        namesAsked += ((it as SSLSocket).session as ExtendedSSLSession).requestedServerNames.map { n -> (n as SNIHostName).asciiName }
-                        it.getOutputStream().write(replies.take())
-                        if (keepsOpen) input.read()
-                    }
+    /** The made-up server's one thread: it may wait for a reply no test gave ([replies]), so it is stopped after each (#731). */
+    private val serving = thread(isDaemon = true) {
+        while (!server.isClosed) {
+            val s = runCatching { server.accept() }.getOrNull() ?: break
+            runCatching {
+                s.use {
+                    val head = StringBuilder()
+                    val input = it.getInputStream()
+                    while (!head.endsWith("\r\n\r\n")) head.append(input.read().takeIf { b -> b >= 0 }?.toChar() ?: return@runCatching)
+                    requests += head.toString()
+                    namesAsked += ((it as SSLSocket).session as ExtendedSSLSession).requestedServerNames.map { n -> (n as SNIHostName).asciiName }
+                    it.getOutputStream().write(replies.take())
+                    if (keepsOpen) input.read()
                 }
             }
         }
     }
 
     @AfterTest
-    fun close() = server.close()
+    fun close() {
+        server.close()
+        serving.interrupt()
+        serving.join(5_000)
+    }
 
     private fun toServer(ms: Int) = Socket().also { it.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort), ms) }
 
@@ -158,6 +161,16 @@ class HttpsMarkFetcherTest {
         reply("200 OK", "X: ${"x".repeat(20_000)}\r\n")
         assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
         reply("200 OK", "X: y\r\n".repeat(5_000))
+        assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
+    }
+
+    @Test
+    fun `asked too often is failed, so tried again sooner, and not taken for having none`() {
+        for (status in listOf("429 Too Many Requests", "408 Request Timeout", "503 Service Unavailable")) {
+            reply(status)
+            assertEquals(Fetched.Failed, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")), status)
+        }
+        reply("404 Not Found")
         assertEquals(Fetched.Refused, fetcher().fetch(URI("https://bimi.example.org/vmc.pem")))
     }
 

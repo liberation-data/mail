@@ -215,6 +215,21 @@ class InviteRequestTest {
     }
 
     @Test
+    fun `a date moved years away has its time in the VTIMEZONE - where each change is listed, in the whole and alone (#567)`() {
+        // Morocco: an hour back for Ramadan, listed by year.
+        val casablanca = ZoneId.of("Africa/Casablanca")
+        val series = planned(casablanca).copy(repeat = Repeat(Repeat.WEEKLY, times = 2))
+        for (day in listOf("2031-12-20", "2024-03-20")) {
+            val date = series.on(LocalDate.of(2026, 12, 29), NewEvent("Planning", day, "08:00", "09:00"))
+            val at = LocalDate.parse(day).atTime(8, 0)
+            for (text in listOf(InviteRequest.request(series.copy(changed = listOf(date)), now), InviteRequest.request(date, now), InviteRequest.cancel(date, now))) {
+                val zone = ICalendar.parse(text.toByteArray())!!.children("VTIMEZONE").single()
+                for (t in listOf(at, LocalDateTime.of(2026, 12, 29, 8, 0))) assertEquals(casablanca.rules.getOffset(t), Invitation.offsetAt(zone, t), "$day, $t")
+            }
+        }
+    }
+
+    @Test
     fun `every zone's VTIMEZONE gives Java's own offsets, read back by Mail's reader, through the year of the event and the next`() {
         for (id in ZoneId.getAvailableZoneIds().sorted()) {
             val zone = ZoneId.of(id)

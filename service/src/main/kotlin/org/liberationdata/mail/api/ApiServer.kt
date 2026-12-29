@@ -1,11 +1,13 @@
 package org.liberationdata.mail.api
 
+import com.fasterxml.jackson.annotation.JsonInclude
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.AccountView
 import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.ComputerContactsView
 import org.liberationdata.mail.accounts.KeyringNotOpenException
 import org.liberationdata.mail.accounts.KeyringState
 import org.liberationdata.mail.contacts.ContactBook
@@ -24,6 +26,7 @@ import org.liberationdata.mail.imap.ImapSettingsException
 import org.liberationdata.mail.imap.ImapSignInException
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.NotSentException
+import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRefusedException
 import org.liberationdata.mail.invites.GuestReplies
@@ -32,10 +35,12 @@ import org.liberationdata.mail.invites.ProviderCalendar
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTooSlowException
 import org.liberationdata.mail.gmail.SendUncertainException
+import org.liberationdata.mail.gmail.ofThisMessage
 import org.liberationdata.mail.gmail.asDraft
 import org.liberationdata.mail.gmail.digest
 import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
+import org.liberationdata.mail.pictures.Domains
 import org.liberationdata.mail.pictures.SvgSafety
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
@@ -43,7 +48,12 @@ import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.install.FornaxInstall
+import org.liberationdata.mail.models.install.InstallView
+import org.liberationdata.mail.models.Role
+import org.liberationdata.mail.models.Start
 import org.liberationdata.mail.store.conversationOf
+import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.store.AttachmentNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -54,6 +64,7 @@ import org.liberationdata.mail.store.OutgoingFileNode
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.Place
 import org.liberationdata.mail.store.ThreadNode
+import org.liberationdata.mail.store.WebPictureNode
 import org.liberationdata.mail.store.Drawn
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
@@ -99,8 +110,15 @@ import java.util.concurrent.TimeUnit
  *                                       fetched yet are fetched now, ahead of the background; `pictures`: those in
  *                                       its text too small to be among its files, when it has any; `apart`: true for a
  *                                       draft that says more than these (its plain text cut short, or apart from its HTML)
+ *   GET /api/threads/<id>/summary       its conversation's summary by a local model ([Summaries]), whether one is being
+ *                                       written, and whether one would be if asked for (`due`); POST has one written, or brought up to date, when it should be
+ *                                       ({again: true}: from the whole conversation again), and gives the same at once: a
+ *                                       `summaries` event names its `id` once it is done, or couldn't be. ?account=<address>:
+ *                                       of that account's messages alone, as its own mailbox shows the conversation
  *   GET /api/attachments/<id>/content   a file: from disk, or fetched from Gmail now and kept
- *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet)
+ *   GET /api/attachments/<id>/thumb     its thumbnail (JPEG, 256 px), for a picture or a PDF; 404 when it has none (yet).
+ *                                       ?make=1: a picture's is made now, its file downloaded first if need be, and kept
+ *                                       only if Download attachments would (#658); with none to be had, the file if it is here
  *   GET /api/attachments/<id>/pages     a PDF's pages for Quick Look: {count, of} (the first 20 shown, of how many)
  *   GET /api/attachments/<id>/pages/<n> page n (from 0) of a PDF, drawn as a JPEG 1600 px on its longest side
  *   GET /api/search?q=<words>&limit=30  threads whose messages hold the words (bodies, subjects, senders), best first:
@@ -111,7 +129,7 @@ import java.util.concurrent.TimeUnit
  *                                       that hold the words; each hit names its files
  *   GET /api/search?q=…&from=<address>,…&since=<ISO time>&until=<ISO time>&unread=1&flagged=1&kind=photo|pdf|attachment
  *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
- *                                       of the senders (20 at most), from `since` and before `until`, with a file of the
+ *                                       of the senders (100 at most), from `since` and before `until`, with a file of the
  *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
@@ -120,9 +138,13 @@ import java.util.concurrent.TimeUnit
  *                                       among its thread's messages, however far back.
  *   GET /api/people?q=<typed>&not=<address>,…
  *                                       who to write to, as it is typed in Compose ([ContactBook]): {people: [{name, email,
- *                                       saved, foundBy}]}, the best six first; `not`: those in the field already; `saved`:
+ *                                       saved, foundBy, foundBySaved, photo}]}, the best six first; `not`: those in the field already; `saved`:
  *                                       the name is from the person's address book; `foundBy`: what was typed starts this
- *                                       other name, nickname or organisation of theirs, not the name shown
+ *                                       other name, nickname or organisation of theirs, not the name shown;
+ *                                       `foundBySaved`: that is from the address book too
+ *   GET /api/contacts                   {people: [{name, also, addresses, photo}]}: everyone in the address books, by the name they
+ *                                       have there; `also`: their other names, nickname and organisation (#499); `photo`: their
+ *                                       photo there, by hash, when they have one (#481)
  *   GET /api/events                     Server-Sent Events: `threads` {kind: mail|content|arrived, ids} as threads
  *                                       change; arrived: new mail just in the Inbox, beside its mail (Changes.Kind);
  *                                       `accounts` {ids} when an account's sign-in stopped working, or works again,
@@ -144,9 +166,21 @@ import java.util.concurrent.TimeUnit
  *                                       uncertain: true when it may have gone, looked: true when it was looked for too and not found, or
  *                                       not all of Sent could be looked through: the person decides; locked: true when it waits for
  *                                       the keyring, and wasn't tried
- *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version) and
- *                                       each role's model (id, title, available, loaded); check=1 looks again first.
- *                                       Never the server's token or URL.
+ *   GET /api/models[?check=1]           Mail's local models: whether Fornax4j runs on this computer (state, version,
+ *                                       startedByMail; not running, stuck, why as far as someone can do something, and
+ *                                       needs, the version that will do) and each role's model (id, title, available,
+ *                                       loaded); check=1 looks again first, never starting one. Never the server's token
+ *                                       or URL.
+ *   POST /api/models/check              Start Fornax4j, or Check again: as check=1, and Fornax4j started when none runs
+ *                                       and its install names a launcher. Needs the secret.
+ *   POST /api/models/download/<role>    has Fornax4j download that role's model ({summary}, say); DELETE stops it. Both
+ *                                       answer as GET /api/models: a role's download, how far it is, or problem, why it
+ *                                       failed. Need the secret.
+ *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
+ *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
+ *   POST /api/models/install            installs the {version} offered, and with {model: true} then the model
+ *                                       for summaries, answering at once with the same; 409: it isn't on offer
+ *   DELETE /api/models/install          ends an install under way: the offer stands again
  *   GET /api/messages/<id>/bcc          the Bcc of a draft made elsewhere (#254), read from its server now, as the sync
  *                                       stores none: {bcc: [PersonJson]}. 404: not a draft of an account shown, or gone
  *                                       from its server; 502: its server couldn't be asked
@@ -154,10 +188,15 @@ import java.util.concurrent.TimeUnit
  *   GET /api/drafts/<id>/opened?from=<message id>&messageId=<Message-ID>  before a draft opened from one made elsewhere is sent: whether that
  *                                       one is still as it was read (#347): {same, changed, latest: {id, thread} or null}.
  *                                       404: not of an account shown; 502: its server couldn't be asked
- *   GET /api/pictures/<hash>            a sender's picture (a BIMI logo, made safe: SvgSafety) as image/svg+xml, under a
- *                                       CSP that allows no script and no fetch; a message names its own by `picture`
+ *   GET /api/pictures/<hash>            a sender's picture: a BIMI logo, made safe (SvgSafety), as image/svg+xml; or one
+ *                                       from the web, drawn again by Mail, as image/jpeg; both under a CSP that allows no
+ *                                       script and no fetch; or a photo from the address books (#481, made safe:
+ *                                       Thumbnailer.photo) as image/jpeg. A message names its own by `picture` and `photo`;
+ *                                       a person suggested or in the address books by `photo`
+ *   GET /api/contacts/computer          {available, on, failing}: whether people from this computer's own address books are
+ *                                       suggested; PUT {on} sets it. Apart from the settings, as the desktop is asked
  *   GET /api/preferences                the settings the service acts on ({ownRepliesRead, name, downloadAttachments,
- *                                       pictureLookups}); PUT changes them
+ *                                       pictureLookups, pictureServices: false until it is turned on, summaries}); PUT changes them
  *   POST /api/threads/change            JSON {threads: [ids], unread?, flagged?, mailbox?, quiet?}: makes it so in
  *                                       each thread's Gmail, IMAP server or Outlook (see ThreadChange; mailbox: inbox,
  *                                       archive, trash or spam); gives {failed: [{id, error}]};
@@ -219,10 +258,20 @@ data class MessageJson(
     /** Its Message-ID header: copies of one message in two accounts share it, so a conversation shows it once. */
     val messageId: String? = null,
     /**
-     * Its sender's picture (a BIMI logo), by hash, for GET /api/pictures/<hash>: only on mail that passed DMARC for
-     * its From domain, when that domain has one kept. Null: initials.
+     * Its sender's picture (its domain's BIMI logo, or else theirs from the web), by hash, for GET /api/pictures/<hash>:
+     * only on mail that passed DMARC for its From domain, when one is kept. Null: initials.
      */
     val picture: String? = null,
+    /** It is only the icon of their domain's website, which says nothing of who they are: drawn apart from the rest. Given only when so. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val icon: Boolean? = null,
+    /**
+     * Its sender's photo from the address books (#481), by hash, for GET /api/pictures/<hash>: only on mail that passed
+     * DMARC for its From domain with From read strictly ([MessageNode.provenDomain]), as [picture], since anyone can
+     * write an address in From. Shown before [picture]. Null: none.
+     */
+    @get:com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    val photo: String? = null,
     /**
      * It starts its conversation in its account (MailStore.conversationStarts): Move to a new conversation isn't
      * offered for it, as the service would refuse. Only on threads fetched by id or alone (it costs a look at their
@@ -369,6 +418,10 @@ class ApiServer(
     private val changeWithin: Duration = Duration.ofSeconds(45),
     /** Mail's local models, for GET /api/models; null: this service has none. */
     private val models: Models? = null,
+    /** Installs Fornax4j, for /api/models/install; null: this service can't. */
+    private val install: FornaxInstall? = null,
+    /** Writes summaries of long conversations with [models]; null: this service has none. */
+    private val summaries: Summaries? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
     /** The files to send; null: this service keeps none. */
@@ -383,6 +436,8 @@ class ApiServer(
     /** The accounts whose mail is shown. */
     private fun shown(): Set<String> = accounts?.ids()?.toSet() ?: setOfNotNull(sync?.account ?: store.accounts().firstOrNull()?.id)
     private fun contentOf(account: String?): ContentFetcher? = if (accounts != null) account?.let { accounts.run(it)?.content } else content
+    /** Whose servers [account]'s mail is on, in words ([Accounts.serviceOf]). */
+    private fun serviceOf(account: String?): String = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
     private fun outboxOf(account: String): Outbox? = if (accounts != null) accounts.run(account)?.outbox else outbox
     private fun engineOf(account: String?): MailSync? = if (accounts != null) account?.let { accounts.run(it)?.engine } else sync
     /** The account with the address [email]: of those signed in, or (with no [accounts]) the one shown, whatever its provider; else a Gmail one. */
@@ -409,7 +464,7 @@ class ApiServer(
     private val media = MediaSearch(store)
     private val mailSearch = MailSearch(store, search)
     private val mailContacts = MailContacts(store)
-    private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, mailContacts))
+    private val contacts = ContactBook(listOfNotNull(accounts?.addressBooks, accounts?.computerContacts, mailContacts))
     private lateinit var server: HttpServer
     @Volatile private var stopping = false
     /** The start's own work ([start]), waited for by [stop]. */
@@ -425,7 +480,9 @@ class ApiServer(
                 ex.requestURI.rawQuery.orEmpty().split('&').any { it.startsWith("place=") }
             if (placePage) firstPages!!.begin()
             try {
-                handle(ex)
+                // An events stream is open for as long as the window is: nothing to time.
+                if (ex.requestMethod != "GET" || ex.requestURI.rawPath == "/api/events") handle(ex)
+                else store.readTimes.answer({ asked(ex.requestURI) }) { handle(ex) }
             } catch (_: IOException) {
                 // The window went away mid-answer.
             } catch (e: Exception) {
@@ -454,6 +511,26 @@ class ApiServer(
         guestReplies.close()
     }
 
+    /**
+     * What [uri] asks for, for the log ([ReadTimes]): the API's own words (`threads place=media`, `media kind=photo with words`),
+     * never an id, an address or the words searched for.
+     */
+    private fun asked(uri: URI): String = runCatching {
+        val path = uri.rawPath.split('/').filter { it.isNotEmpty() }.drop(1)
+        val q = params(uri)
+        listOfNotNull(
+            path.firstOrNull()?.takeIf { WORD.matches(it) } ?: "something",
+            // An id, then what of it.
+            path.getOrNull(1)?.let { "…" },
+            path.getOrNull(2)?.takeIf { WORD.matches(it) },
+            q["place"]?.let(Place::of)?.let { "place=${it.id}" },
+            q["kind"]?.let(MediaKind::of)?.let { "kind=${it.id}" },
+            "with words".takeIf { !q["q"].isNullOrBlank() },
+            "by id".takeIf { q["ids"] != null },
+            "a page further down".takeIf { q["before"] != null || q["after"] != null },
+        ).joinToString(" ")
+    }.getOrDefault("something")
+
     private fun handle(ex: HttpExchange) {
         val host = ex.requestHeaders.getFirst("Host")?.substringBefore(':')
         if (host !in setOf("127.0.0.1", "localhost", "[::1]")) return send(ex, 403, mapOf("error" to "not this machine"))
@@ -461,15 +538,20 @@ class ApiServer(
         if (ex.requestMethod == "GET" && ex.requestURI.rawPath == "/api/ready") return send(ex, 200, mapOf("service" to "mail", "ready" to true))
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/send") return sendMail(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/sync") return syncNow(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/models/check") return checkModels(ex)
+        if (ex.requestURI.rawPath.startsWith("/api/models/download/") && ex.requestMethod in setOf("POST", "DELETE")) return downloadModel(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/keyring/unlock") return unlock(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/stop") return stopAsked(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/threads/change") return changeThreads(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
+        if (ex.requestURI.rawPath == "/api/models/install" && ex.requestMethod in setOf("POST", "DELETE")) return installFornax(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
         val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
@@ -479,10 +561,13 @@ class ApiServer(
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
+        if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
         if (segments == listOf("api", "models")) {
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+            // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check may).
             return send(ex, 200, models.status(check = q["check"] == "1"))
         }
+        if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
         if (segments == listOf("api", "preferences")) {
             return accounts?.let { send(ex, 200, it.preferences.get().shown()) } ?: send(ex, 404, mapOf("error" to "This Mail service has no settings."))
         }
@@ -514,6 +599,11 @@ class ApiServer(
                 val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
                 send(ex, 200, mapOf("thread" to t.id, "messages" to bodies(t)))
             }
+            segments.size == 4 && segments[1] == "threads" && segments[3] == "summary" -> {
+                val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+                val t = shownThread(segments[2], shown) ?: return send(ex, 404, mapOf("error" to "no such thread"))
+                send(ex, 200, summaries.read(t, shown, ownAddresses(shown), q["account"]?.let(::accountByAddress)))
+            }
             segments.size == 3 && segments[1] == "pictures" -> picture(ex, segments[2], shown)
             // A draft made elsewhere's Bcc, read from its server as it opens in Compose (#254): the sync stores none.
             segments.size == 4 && segments[1] == "messages" && segments[3] == "bcc" -> {
@@ -544,7 +634,7 @@ class ApiServer(
                 publishCopy(ex, runCatching { invites.publishAnswered(event) }.getOrNull() ?: return send(ex, 404, mapOf("error" to "no such event")))
             }
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "content" -> file(ex, segments[2], shown)
-            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown)
+            segments.size == 4 && segments[1] == "attachments" && segments[3] == "thumb" -> thumb(ex, segments[2], shown, make = q["make"] == "1")
             segments.size == 4 && segments[1] == "attachments" && segments[3] == "pages" -> pageCount(ex, segments[2], shown)
             segments.size == 5 && segments[1] == "attachments" && segments[3] == "pages" -> page(ex, segments[2], segments[4], shown)
             segments == listOf("api", "search") -> {
@@ -579,6 +669,7 @@ class ApiServer(
                 val not = q["not"].orEmpty().split(',').mapNotNullTo(HashSet()) { a -> a.trim().lowercase().ifEmpty { null } }
                 send(ex, 200, mapOf("people" to contacts.suggest(q["q"].orEmpty(), shown, own = mine(shown).toSet(), not = not)))
             }
+            segments == listOf("api", "contacts") -> send(ex, 200, mapOf("people" to contacts.saved(shown)))
             segments == listOf("api", "sender") -> {
                 val address = q["address"]?.trim()?.lowercase()?.takeIf { '@' in it } ?: return send(ex, 400, mapOf("error" to "address needed"))
                 val before = q["before"]?.toLongOrNull() ?: Long.MAX_VALUE
@@ -670,6 +761,8 @@ class ApiServer(
      *                                   {notCopied, maybeSent}, how many aren't there as they are here (#66), and how many of
      *                                   those may have been sent from another device (#179); 502: its server didn't say of every copy.
      *                                   JSON {unsaved: [draft id]}: its drafts Compose couldn't save, too large to keep (#445), counted too
+     *   POST /api/accounts/<id>/copies  before signing out: makes the copies in its Sent still to be made, seconds at most, and
+     *                                   gives {notInSent, sending}, how many messages that went still have none there (#571), and how many are still being sent (#574)
      *   DELETE /api/accounts/<id>       signs out: its sign-in and its mail on this computer gone; `left` names the keyring
      *                                   entry that may still be there, which is removed once it can be
      */
@@ -738,6 +831,8 @@ class ApiServer(
                 } catch (e: IOException) {
                     notAsked(ex, rest.removeSuffix("/drafts"), e)
                 }
+            ex.requestMethod == "POST" && rest.endsWith("/copies") ->
+                accounts.copiesNotInSent(rest.removeSuffix("/copies"))?.let { send(ex, 200, it) } ?: send(ex, 404, mapOf("error" to "no such account"))
             ex.requestMethod == "DELETE" && '/' !in rest ->
                 accounts.signOut(rest)?.let { send(ex, 200, mapOf("removed" to rest, "revoked" to it.revoked) + (it.left?.let { left -> mapOf("left" to left) }.orEmpty())) } ?: send(ex, 404, mapOf("error" to "no such account"))
             else -> send(ex, 404, mapOf("error" to "not found"))
@@ -788,9 +883,24 @@ class ApiServer(
         }
     }
 
+    /** POST /api/threads/<id>/summary {again?}: the secret, as it sets a model to work and changes what is kept. */
+    private fun askSummary(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for a summary."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(1024)) }.getOrNull() ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        val segments = ex.requestURI.rawPath.split('/').filter { it.isNotEmpty() }.map { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
+        val shown = shown()
+        val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
+        send(ex, 200, summaries.ask(t, shown, ownAddresses(shown), only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
+    }
+
+    /** The reader's own addresses, as summaries know them. */
+    private fun ownAddresses(shown: Set<String>): Set<String> = mine(shown).mapTo(HashSet()) { it.lowercase() }
+
     /**
      * PUT /api/preferences: JSON with ownRepliesRead, name (text, or null for none) and/or downloadAttachments (all,
-     * recent or opened); gives them all. Needs the secret. A new download choice wakes each account's content fetch.
+     * recent or opened) and/or summaries; gives them all. Needs the secret. A new download choice wakes each account's content fetch.
      */
     private fun putPreferences(ex: HttpExchange) {
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
@@ -807,14 +917,53 @@ class ApiServer(
             ?: return send(ex, 400, mapOf("error" to "downloadAttachments is all, recent or opened."))
         val pictures = body.path("pictureLookups")
         if (!pictures.isMissingNode && !pictures.isBoolean) return send(ex, 400, mapOf("error" to "pictureLookups is true or false."))
+        val services = body.path("pictureServices")
+        if (!services.isMissingNode && !services.isBoolean) return send(ex, 400, mapOf("error" to "pictureServices is true or false."))
+        val summarise = body.path("summaries")
+        if (!summarise.isMissingNode && !summarise.isBoolean) return send(ex, 400, mapOf("error" to "summaries is true or false."))
+        if (summarise.isBoolean) summaries?.set(summarise.asBoolean()) ?: accounts.preferences.update { it.copy(summaries = summarise.asBoolean()) }
         if (own.isBoolean) accounts.preferences.update { it.copy(ownRepliesRead = own.asBoolean()) }
         if (pictures.isBoolean) accounts.setPictureLookups(pictures.asBoolean())
+        if (services.isBoolean) accounts.setPictureServices(services.asBoolean())
         if (!name.isMissingNode) accounts.setName(name.takeIf { it.isTextual }?.asText())
         if (choice != null) {
             accounts.preferences.update { it.copy(downloadAttachments = choice.json) }
             for (run in accounts.runs()) run.content.wake()
         }
         send(ex, 200, accounts.preferences.get().shown())
+    }
+
+    /**
+     * PUT /api/contacts/computer {on}: people from this computer's own address books suggested, or not: then those read
+     * are forgotten. Answers as GET does. Needs the secret.
+     */
+    private fun putComputerContacts(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change settings."))
+        val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service has no settings."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val on = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()?.path("on")?.takeIf { it.isBoolean }
+            ?: return send(ex, 400, mapOf("error" to "on is true or false."))
+        accounts.setComputerContacts(on.asBoolean())
+        send(ex, 200, accounts.computerContactsView())
+    }
+
+    /**
+     * POST /api/models/install {version, model}: Fornax4j is installed, as it was offered to the person, then with model true the model for summaries; DELETE: that ends. Both
+     * answer at once with what GET gives. Both need the secret.
+     */
+    private fun installFornax(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can install Fornax4j."))
+        val install = install ?: return send(ex, 404, mapOf("error" to "This Mail service installs nothing."))
+        if (ex.requestMethod == "DELETE") {
+            install.cancel()
+            return send(ex, 200, install.now())
+        }
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "Send JSON."))
+        val asked = runCatching { json.readTree(ex.requestBody.readNBytes(4096)) }.getOrNull()
+        val version = asked?.path("version")?.takeIf { it.isTextual }?.asText()
+            ?: return send(ex, 400, mapOf("error" to "Say which version."))
+        if (!install.start(version, model = asked.path("model").asBoolean(false))) return send(ex, 409, mapOf("error" to "That version isn't on offer any more."))
+        send(ex, 200, install.now())
     }
 
     /** POST /api/keyring/unlock: the person is asked to unlock it ([Accounts.unlock]); answers at once. Needs the secret; no body. */
@@ -840,6 +989,25 @@ class ApiServer(
         if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can ask for new mail."))
         val accounts = accounts ?: return send(ex, 503, mapOf("error" to "This Mail service doesn't manage accounts."))
         send(ex, 200, mapOf("failed" to accounts.checkNow().map { (email, problem) -> mapOf("account" to email, "problem" to problem.json) }))
+    }
+
+    /**
+     * POST /api/models/check: Settings' Start Fornax4j and Check again. Fornax4j looked for now, and started when none runs and its install
+     * names a launcher ([org.liberationdata.mail.models.Models.status] with start). Needs the secret, as a write does:
+     * starting a program is a change no web page may ask for. No body; answers as GET /api/models does.
+     */
+    private fun checkModels(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can start Fornax4j."))
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        send(ex, 200, models.status(check = true, start = Start.ALLOWED))
+    }
+
+    /** POST or DELETE /api/models/download/<role>: Settings' Download, and its Cancel. Gigabytes, so never at a web page's asking: needs the secret. */
+    private fun downloadModel(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can download a model."))
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        val role = Role.of(ex.requestURI.rawPath.removePrefix("/api/models/download/")) ?: return send(ex, 404, mapOf("error" to "No such model."))
+        send(ex, 200, models.download(role, cancel = ex.requestMethod == "DELETE"))
     }
 
     /** What the window's steps did, for Undo. */
@@ -1128,7 +1296,7 @@ class ApiServer(
             } else {
                 val a = shownAttachment(from, shown()) ?: return send(ex, 404, mapOf("error" to "That file isn't in Mail any more, so it can't be attached."))
                 val account = a.account ?: Ids.accountOf(from)
-                val service = account?.let { accounts?.serviceOf(it) } ?: "Gmail"
+                val service = serviceOf(account)
                 val named = a.name?.let { "“${OutgoingFiles.safeName(it)}”" } ?: "The file"
                 val path = a.localPath?.let { this.files?.file(it) } ?: try {
                     contentOf(account)?.fileNow(from)?.second
@@ -1179,53 +1347,151 @@ class ApiServer(
             (asked.cancel != null && (asked.event != null || asked.invite != null || asked.attachments.isNotEmpty() || asked.inReplyTo != null || asked.draft != null || !asked.cc.isNullOrBlank() || !asked.bcc.isNullOrBlank()))) {
             return send(ex, 400, mapOf("error" to "Not a message Mail can send."))
         }
+        // Its life in the log (#664): begun now, and ended with its answer, whichever way that comes.
+        val begunAt = System.nanoTime()
+        log(SendLog.begun(asked, logAccount(asked)))
+        val reply = { status: Int, body: Any? ->
+            log(SendLog.ended(asked, status, body, (System.nanoTime() - begunAt) / 1_000_000))
+            send(ex, status, body)
+        }
         // One change or cancellation of an event at a time (#241): two made from the same version would both go, with one SEQUENCE.
-        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> send(ex, status, body) }
+        val event = (asked.change ?: asked.cancel)?.event ?: return sendAsked(asked) { status, body -> reply(status, body) }
         // Another try of the same one may go beside it: the event is held until the last of them has ended (#398).
         val going = changing.compute(event) { _, held -> if (held == null) Changing(asked.sendId, 1) else if (held.sendId == asked.sendId) held.copy(tries = held.tries + 1) else held }
-        if (going?.sendId != asked.sendId) return send(ex, 400, mapOf("error" to "Another change of this invitation is being sent, so this one wasn't. Try again in a moment."))
+        if (going?.sendId != asked.sendId) return reply(400, notSent(asked, null, "Another change of this invitation is being sent. Try again in a moment."))
         // Answered once this try has let the event go: whoever has the answer may change it again at once (#393), unless another try is still going.
         lateinit var answer: Pair<Int, Map<String, Any?>>
         try {
-            sendAsked(asked) { status, body -> answer = status to body }
+            val say = { status: Int, body: Map<String, Any?> -> answer = status to body }
+            if (asked.change?.after == true) sendSplit(asked, say) else sendAsked(asked, send = say)
         } finally {
             changing.computeIfPresent(event) { _, held -> held.copy(tries = held.tries - 1).takeIf { it.tries > 0 } }
         }
-        send(ex, answer.first, answer.second)
+        reply(answer.first, answer.second)
+    }
+
+    /** The account [asked] goes from, as the log names it ([SendLog.account]): as [sendAsked] chooses it for a message. */
+    private fun logAccount(asked: SendRequest): String {
+        // A change or cancellation goes from the invitation's own account, whatever it asks: the store knows which.
+        if (asked.change != null || asked.cancel != null) return SendLog.INVITATION_ACCOUNT
+        val shown = shown().toList()
+        // An answer to an invitation, from the account the invitation is in.
+        val id = asked.invite?.let { Ids.accountOf(it.message) } ?: asked.account?.let(::accountByAddress) ?: asked.inReplyTo?.let(Ids::accountOf) ?: shown.firstOrNull()
+            ?: return SendLog.account(null, 0)
+        // Its kind from its id ("imap:…"): no read of the store, which a send mustn't wait on for a log line.
+        return SendLog.account(id.substringBefore(':'), shown.indexOf(id) + 1)
     }
 
     /** The change or cancellation [sendId] of an event being sent now, by so many [tries] of it at once. */
     data class Changing(val sendId: String, val tries: Int)
 
-    /** Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one. [send]: given the answer, once, last. */
-    private fun sendAsked(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
+    /** Whether an earlier try of [request] may have gone, or did ([OnceOutbox.Outcomes.mayHaveGone]). */
+    private fun mayHaveGone(account: String?, request: SendRequest): Boolean = accounts?.mayHaveGone(account, request) ?: (outbox as? OnceOutbox)?.mayHaveGone(account, request) ?: false
+
+    /** The answer to [asked] refused for [why], before anything was handed over: uncertain, and in those words, when an earlier try may have gone (#516), or the first of a split's two mails, which goes by a send id of its own (#618). [from]: null, as the page names it. */
+    private fun notSent(asked: SendRequest, from: String?, why: String?): Map<String, Any?> =
+        if (mayHaveGone(from ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull(), asked) || (asked.change?.after == true && invites.organised.endingMayHaveGone(asked))) mapOf("error" to why?.replace("nothing was sent", "nothing more was sent"), "uncertain" to true) else mapOf("error" to why)
+
+    /**
+     * Sends [asked], a change of a repeating event from one of its dates on (#618): the event ended before it, then the new invitation
+     * that goes on from there ([Organised.split]). When only the first went, the answer says so, and asked again sends the second alone.
+     */
+    private fun sendSplit(asked: SendRequest, send: (Int, Map<String, Any?>) -> Unit) {
+        val version = asked.change!!
+        val from = store.organisedEvent(version.event)?.account?.takeIf { it in shown() } ?: return send(400, notSent(asked, null, "This invitation is no longer in Mail, so nothing more was sent."))
+        val split = try {
+            invites.organised.split(asked, asked.event!!, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
+        } catch (e: SendRefusedException) {
+            return send(400, notSent(asked, from, e.message))
+        }
+        // With no date before it, all of it is changed.
+        if (split == null) return sendAsked(asked.copy(change = version.copy(date = null, after = false)), send = send)
+        var ended: Pair<Int, Map<String, Any?>>? = null
+        val missed = Missed()
+        sendAsked(split.endingAsked, split.ending, missed) { status, body -> ended = status to body }
+        val (first, why) = ended!!
+        // It may have gone all the same, only those an earlier change took off not told: the new invitation goes too, and that is said after.
+        if (first != 200 && store.organisedEvent(version.event)?.sendId != split.ending.event.sendId) return send(first, why)
+        // Those of the first half not told are named with the second's, or beside why that didn't go.
+        sendAsked(split.goesOnAsked, split.goesOn, missed) { status, said ->
+            val body = missed.beside(said)
+            // Kept, it has gone, by this try or an earlier one: what is wrong then is with its change, or with telling those that took off.
+            if (status == 200 || store.organisedEvent(split.goesOn.event.id) != null) {
+                runCatching { invites.organised.link(split) }.onFailure { log("An invitation's two halves couldn't be linked (${it.javaClass.simpleName})") }
+                return@sendAsked if (status == 200 && first != 200) send(first, why) else send(status, body)
+            }
+            // Never as waiting for the keyring, which would say that nothing has gone. One looked for and not found, Send again may send twice: its own words say so.
+            send(status, body - setOf("locked", "keyring") + mapOf("uncertain" to true,
+                "error" to "Guests have been told that the event ends before ${split.dayWords}, but the new invitation from then on hasn't gone, as far as Mail knows: ${(body["error"] as? String).orEmpty().replace("Nothing was sent", "Nothing more was sent").replace("nothing was sent", "nothing more was sent")}${if (body["looked"] == true) "" else " Send again sends only what is missing."}"))
+        }
+    }
+
+    /** What a change that went still owes: the [mails] to some of its guests that couldn't go after it (#241, #619); of both halves of a split. */
+    private class Missed {
+        val mails = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
+        /** One was looked for in Sent, and not found ([SendUncertainException.looked]). */
+        var looked = false
+        /** One wasn't tried, as nothing goes just now ([ofThisMessage]), or its answer was lost: it may have gone, and Send again must look for it first. */
+        var unsettled = false
+
+        /** Whom Mail couldn't tell, and of what. */
+        private fun what(): String {
+            fun names(those: List<org.liberationdata.mail.invites.Organised.Owed>) = those.flatMap { it.guests }.map { it.name ?: it.email }.distinct().joinToString(", ")
+            val (dates, off) = mails.partition { it.mail != null }
+            return listOfNotNull(
+                off.takeIf { it.isNotEmpty() }?.let { "tell those you took off the invitation (${names(it)})" },
+                dates.takeIf { it.isNotEmpty() }?.let { "write to ${names(it)} about their date" },
+            ).joinToString(" or ")
+        }
+
+        /** Names everyone not told. `looked` only when none is [unsettled]: Send again is the word to send all of them, also a second time. */
+        fun answer(): Map<String, Any?> =
+            mapOf("error" to "The change was sent, but Mail couldn't ${what()}. Send again ${if (mails.none { it.mail != null }) "tells them" else "does"}, and sends nothing twice to the others.", "uncertain" to true) +
+                if (looked && !unsettled) mapOf("looked" to true) else emptyMap()
+
+        /** [body], why a split's second mail didn't go, naming too those of its first half not told; `looked` only as in [answer], since Send again is for them as well. */
+        fun beside(body: Map<String, Any?>): Map<String, Any?> {
+            if (mails.isEmpty() || body == answer()) return body
+            val error = (body["error"] as? String).orEmpty().let { if (unsettled) it.removeSuffix(SENT_ANYWAY) else it }
+            return (if (unsettled) body - "looked" else body) + ("error" to "$error Mail also couldn't ${what()}.")
+        }
+    }
+
+    /** Who isn't a guest of an invitation from [account]: as the page has it, so not someone else they may send as, who is one (#275). */
+    private fun ownAddresses(account: String): Set<String> = accounts?.let { a -> (a.aliasesOf(account) + Ids.emailOf(account)).map(Invites::normal).toSet() } ?: invites.own(account)
+
+    /**
+     * Sends [asked], checked by [sendMail]: the message as it is, or the one the service writes for an invitation or an answer to one, [planned]
+     * when that is done already ([sendSplit]). [missed]: gets the mails of a change that couldn't go. [send]: given the answer, once, last.
+     */
+    private fun sendAsked(asked: SendRequest, planned: org.liberationdata.mail.invites.Organised.Plan? = null, missed: Missed = Missed(), send: (Int, Map<String, Any?>) -> Unit) {
+        // Nothing goes now; but an earlier try of it may have, or did, and then it isn't said not to have (#516).
+        fun refused(from: String?, why: String?, status: Int = 400) = notSent(asked, from, why).let { send(status, it) }
         // From the account that sent the invitation, whatever the page says.
-        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return send(400, mapOf("error" to "This invitation is no longer in Mail, so nothing more was sent.")) }
+        val changed = (asked.change ?: asked.cancel)?.let { v -> store.organisedEvent(v.event)?.account?.takeIf { it in shown() } ?: return refused(null, "This invitation is no longer in Mail, so nothing more was sent.") }
         val cancelling = asked.cancel?.let { version ->
-            try {
+            planned ?: try {
                 invites.organised.cancel(asked, version)
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(changed, e.message)
             }
         }
-        val inviting = cancelling ?: asked.event?.let { event ->
+        val inviting = cancelling ?: planned ?: asked.event?.let { event ->
             val from = changed ?: asked.account?.let(::accountByAddress) ?: shown().firstOrNull()
-                ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
-            if (from !in shown()) return send(400, mapOf("error" to "Mail isn't signed in to ${Ids.emailOf(from)}."))
+                ?: return refused(null, "Mail isn't signed in to any account.", 503)
+            if (from !in shown()) return refused(from, "Mail isn't signed in to ${Ids.emailOf(from)}.")
             try {
-                // Who isn't a guest: as the page has it, so not someone else they may send as, who is one (#275).
-                val own = accounts?.let { a -> (a.aliasesOf(from) + Ids.emailOf(from)).map(Invites::normal).toSet() } ?: invites.own(from)
-                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), own)
+                invites.organised.plan(asked, event, from, accounts?.nameOf(Ids.emailOf(from)), ownAddresses(from))
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(from, e.message)
             }
         }
         val answering = asked.invite?.let { choice ->
-            if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return send(400, mapOf("error" to "That invitation isn't in an account Mail is signed in to."))
+            if (Ids.accountOf(choice.message)?.takeIf { it in shown() } == null) return refused(Ids.accountOf(choice.message), "That invitation isn't in an account Mail is signed in to.")
             try {
                 invites.reply(asked, choice)
             } catch (e: SendRefusedException) {
-                return send(400, mapOf("error" to e.message))
+                return refused(Ids.accountOf(choice.message), e.message)
             }
         }
         val given = answering?.first ?: inviting?.send?.copy(fromAddress = null) ?: asked
@@ -1238,7 +1504,7 @@ class ApiServer(
             ?: return send(503, mapOf("error" to "Mail isn't signed in to any account."))
         val request = given.copy(fromAddress = otherFrom(account, given.fromAddress))
         // Nothing goes now; but an earlier try may have, and isn't said not to.
-        fun notNow(status: Int, why: String) = send(status, mapOf("error" to why) + if (inviting?.edited == true || accounts?.mayHaveGone(account, request) == true) mapOf("uncertain" to true) else emptyMap())
+        fun notNow(status: Int, why: String) = send(status, mapOf("error" to why) + if (inviting?.edited == true || mayHaveGone(account, request)) mapOf("uncertain" to true) else emptyMap())
         if (account !in shown) return notNow(400, "Mail isn't signed in to ${Ids.emailOf(account)}.")
         request.fromAddress?.takeIf { it !in accounts?.sendsFrom(account).orEmpty() }?.let {
             return notNow(400, "${Ids.emailOf(account)} doesn’t have $it as another address to send from now. Choose another in From.")
@@ -1282,18 +1548,32 @@ class ApiServer(
             inviting?.let { plan ->
                 val kept = runCatching { invites.organised.keep(plan) }
                     .onFailure { log("An invitation went and its event couldn't be kept (${it.javaClass.simpleName})") }.getOrDefault(plan.event)
-                // Those a change took off it: told once the others have it. Not told, they are kept, and Send again tells them.
-                invites.organised.owed(kept, asked)?.let { owed ->
+                // Those a change took off it, and guests of single dates (#619): told once the others have it. Not told, they are kept, and Send again tells them.
+                // One that can't go keeps none of the others from it (#628).
+                val waiting = mutableListOf<org.liberationdata.mail.invites.Organised.Owed>()
+                var nothingGoes = false
+                for (owed in invites.organised.owed(kept, asked)) {
+                    // One that follows another is never tried before that has gone, so it surely hasn't.
+                    val follows = waiting.any { invites.organised.follows(owed, it) }
+                    if (nothingGoes || follows) {
+                        waiting += owed
+                        if (!follows) missed.unsettled = true
+                        continue
+                    }
                     try {
-                        outbox.deliver(account, owed)
+                        outbox.deliver(account, owed.send)
                     } catch (e: Exception) {
                         // The keyring locked by now too: held as not sent yet, it would say the change hadn't gone.
-                        log("A change of an invitation went; those taken off it couldn't be told (${e.javaClass.simpleName})")
-                        return send(502, mapOf("error" to "The change was sent, but Mail couldn't tell those you took off the invitation. Send again tells them, and sends nothing twice to the others.", "uncertain" to true) +
-                            if (e is SendUncertainException && e.looked) mapOf("looked" to true) else emptyMap())
+                        log("A change of an invitation went; a mail to some of its guests couldn't (${e.javaClass.simpleName})")
+                        waiting += owed
+                        if (!ofThisMessage(e)) nothingGoes = true
+                        if (e is SendUncertainException) if (e.looked) missed.looked = true else missed.unsettled = true
+                        continue
                     }
-                    runCatching { invites.organised.told(kept) }
+                    runCatching { invites.organised.told(kept, owed) }
                 }
+                missed.mails += waiting
+                if (missed.mails.isNotEmpty()) return send(502, missed.answer())
                 return send(200, mapOf("id" to sent.id) + (if (cancelling == null) mapOf("event" to kept.id) else emptyMap()) + if (sent.already) mapOf("already" to true) else emptyMap())
             }
             // Changed since the try that went: those words are kept as a draft of their own, to send as a new message.
@@ -1328,7 +1608,7 @@ class ApiServer(
             // Looked for, its words can name who it goes to (an address the server turned down): not logged.
             log("A send from ${Ids.emailOf(account)} may have gone: ${if (e.looked) "looked for, and not found" else e.message}${e.cause?.let { " (${it.javaClass.simpleName})" }.orEmpty()}")
             // Not found: nothing more will tell, so the person decides. Send again is then that decision.
-            if (e.looked) return send(502, mapOf("error" to "${e.message}. Send again in the Outbox sends it now, a second time if it did.", "uncertain" to true, "looked" to true))
+            if (e.looked) return send(502, mapOf("error" to "${e.message}.$SENT_ANYWAY", "uncertain" to true, "looked" to true))
             send(502, mapOf("error" to "Mail can't tell yet whether it went (${e.message}). Look in Sent; Send again won't send it twice.", "uncertain" to true))
         } catch (_: SendTooSlowException) {
             send(503, mapOf("error" to "$service was too slow to take it just now. Nothing was sent; try again in a moment."))
@@ -1377,7 +1657,7 @@ class ApiServer(
             val newest = all.takeLast(perThread)
             t.id to if (keep.isEmpty() || all.size == newest.size) newest else newest.mapTo(HashSet()) { it.id }.let { n -> all.filter { it.id in n || it.id in keep } }
         }
-        val pictures = pictureHashes(threads.map { it.account }.toSet())
+        val pictures = picturesFor(shown.values.flatten())
         // Only messages that have files are looked up: most have none. Also while one's body is to be fetched again.
         val atts = store.attachmentsOf(shown.values.flatten().filter { it.hasAttachments == true }.map { it.id })
         val answered = store.answeredBy(shown.values.flatten().filter { Gmail.DRAFT in it.labelIds.orEmpty() })
@@ -1406,7 +1686,9 @@ class ApiServer(
                         attachments = atts[m.id].orEmpty().filter { it.listed == true }.map(::attachmentJson),
                         bodyFetched = m.bodyFetched == true,
                         messageId = m.messageId,
-                        picture = m.dmarcDomain?.let { pictures[m.account to it] },
+                        picture = pictures[m.id]?.picture,
+                        icon = pictures[m.id]?.icon?.takeIf { it },
+                        photo = pictures[m.id]?.photo,
                         first = firsts?.let { m.id in it },
                         draft = true.takeIf { Gmail.DRAFT in m.labelIds.orEmpty() },
                         answers = answered[m.id]?.let { AnsweredJson(it.id, it.threadId) },
@@ -1417,6 +1699,36 @@ class ApiServer(
         }
     }
 
+    /**
+     * The pictures of [messages]' senders, by message id: only of mail proven for them ([MessageNode.provenDomain]), in
+     * the one order they are shown in: the photo in the address books for the From address (only when its own domain is
+     * the one proven: a From anyone could have written gets none, as the photo would vouch for a message it never came
+     * with), then its domain's logo, then what the first of the sources on the web gave, as far as each is on. The
+     * photo is given apart ([MessagePictures.photo]), as it follows the contacts' switches rather than Look up sender
+     * pictures, so the app can drop either at once; the app draws the first it has ([picturesInOrder] in ui.tsx).
+     */
+    private fun picturesFor(messages: List<MessageNode>): Map<String, MessagePictures> {
+        val proven = messages.filter { it.provenDomain() != null }
+        if (proven.isEmpty()) return emptyMap()
+        val photos = contacts.photos(shown())
+        val logos = pictureHashes(proven.mapTo(HashSet()) { it.account })
+        val found = HashMap<String, MessagePictures>()
+        for (m in proven) {
+            val from = m.fromEmail?.lowercase()
+            val photo = from?.takeIf { Domains.of(it) == m.provenDomain() }?.let(photos::get)
+            val logo = logos[m.account to m.provenDomain()!!]
+            if (photo != null || logo != null) found[m.id] = MessagePictures(photo, logo)
+        }
+        val accounts = this.accounts?.takeIf { it.preferences.get().asksPictureServices() } ?: return found
+        for (source in accounts.pictureSources) {
+            val asked = proven.filter { found[it.id]?.picture == null && it.fromEmail != null }
+                .mapNotNull { m -> source.keyOf(MailStore.Sender(m.fromEmail!!, m.provenDomain()!!))?.let { m.id to WebPictureNode.idOf(m.account, source.name, it) } }
+            val given = store.webPictureHashes(asked.map { it.second })
+            for ((message, id) in asked) given[id]?.let { found[message] = MessagePictures(found[message]?.photo, it, source.icon) }
+        }
+        return found
+    }
+
     /** Each account's kept logos by domain, while picture lookups are on: `(account, domain)` to hash. */
     private fun pictureHashes(accounts: Set<String>): Map<Pair<String, String>, String> {
         if (this.accounts?.preferences?.get()?.pictureLookups == false) return emptyMap()
@@ -1424,16 +1736,25 @@ class ApiServer(
     }
 
     /**
-     * A sender's picture, served so it can do nothing but be drawn: made safe again as it is read ([SvgSafety]), as
+     * A sender's picture, served so it can do nothing but be drawn: a logo made safe again as it is read ([SvgSafety]), as
      * image/svg+xml, never sniffed, under a CSP with no scripts and no fetches, in a sandbox. The app draws it with
-     * `<img>`, which runs no script in an SVG anyway. Named by its hash, so it never changes: cached a week.
+     * `<img>`, which runs no script in an SVG anyway. One from the web ([WebPictureNode]) is the JPEG Mail drew of it. Or
+     * a photo from the address books ([ContactBook.photo]), a JPEG made by Mail, served as a thumbnail is. Named by its
+     * hash, so it never changes: cached a week. Logos while picture lookups are on, those from the web while their
+     * sources are asked too; photos while the contacts they are of are kept, whatever those switches say.
      */
     private fun picture(ex: HttpExchange, hash: String, shown: Set<String>) {
-        if (!Regex("^[0-9a-f]{64}$").matches(hash) || this.accounts?.preferences?.get()?.pictureLookups == false) return send(ex, 404, mapOf("error" to "no such picture"))
-        val p = store.pictureByHash(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
-        val bytes = p.file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }?.let(SvgSafety::sanitise)
-            ?: return send(ex, 404, mapOf("error" to "no such picture"))
-        ex.responseHeaders.set("Content-Type", "image/svg+xml")
+        if (!Regex("^[0-9a-f]{64}$").matches(hash)) return send(ex, 404, mapOf("error" to "no such picture"))
+        val prefs = this.accounts?.preferences?.get()
+        fun kept(file: String?) = file?.let { files?.file(it) }?.let { Files.readAllBytes(it) }
+        val logo = store.pictureByHash(hash, shown)?.takeIf { prefs?.pictureLookups != false }
+        val bytes = if (logo != null) kept(logo.file)?.let(SvgSafety::sanitise)
+        else store.webPictureByHash(hash, shown)?.takeIf { prefs?.asksPictureServices() == true }?.let { kept(it.file) }
+        if (bytes == null) {
+            val photo = contacts.photo(hash, shown) ?: return send(ex, 404, mapOf("error" to "no such picture"))
+            return sendJpeg(ex, photo, "private, max-age=604800, immutable")
+        }
+        ex.responseHeaders.set("Content-Type", if (logo != null) "image/svg+xml" else "image/jpeg")
         ex.responseHeaders.set("X-Content-Type-Options", "nosniff")
         ex.responseHeaders.set("Cache-Control", "private, max-age=604800, immutable")
         ex.responseHeaders.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
@@ -1453,6 +1774,8 @@ class ApiServer(
     private fun bodies(t: ThreadNode): List<BodyJson> {
         val ms = store.messagesOf(listOf(t.id)).filter { shownIn(it, t) }.takeLast(500)
         runCatching { contentOf(t.account)?.bodiesNow(ms.map { it.id }) }
+        // Any whose picture, or right addresses (#599), wait for this shows them a moment later, the window told.
+        accounts?.openedToRead(t.account, ms.filter { it.senderToRead() || it.misread() }.map { it.id })
         val bodies = store.bodies(ms.map { it.id })
         // One whose body can't be had (gone, or refused: false) has its snippet, all there is to read; a draft doesn't count as
         // fetched then, as Compose would open those first words as the whole of it.
@@ -1520,22 +1843,41 @@ class ApiServer(
     /** An attachment of an account shown and its file: from disk, or fetched now and kept. Null once it has answered [ex]. */
     private fun localFile(ex: HttpExchange, id: String, shown: Set<String>): Pair<AttachmentNode, java.nio.file.Path>? {
         val a = shownAttachment(id, shown) ?: return null.also { send(ex, 404, mapOf("error" to "no such file")) }
-        val content = contentOf(a.account ?: Ids.accountOf(id))
+        val account = a.account ?: Ids.accountOf(id)
+        val content = contentOf(account)
         val path = a.localPath?.let { files?.file(it) }
             ?: try {
                 content?.fileNow(id)?.second
-            } catch (e: IOException) {
-                return null.also { send(ex, 502, mapOf("error" to "Gmail did not answer")) }
+            } catch (e: Exception) {
+                // Not only an IOException: an IMAP connection has its own. Nor only no answer: a sign-in refused, or no room to keep it.
+                log("A file couldn't be fetched (${e.javaClass.simpleName})")
+                return null.also { send(ex, 502, mapOf("error" to "${serviceOf(account)} didn't give Mail the file just now. Try again in a moment.")) }
             }
-            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from Gmail")) }
+            ?: return null.also { send(ex, 404, mapOf("error" to if (content == null) "not fetched" else "gone from ${serviceOf(account)}")) }
         return a to path
     }
 
-    /** A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. */
-    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>) {
+    /**
+     * A file's thumbnail, served as [file] serves a picture: JPEG only, never sniffed, in a sandbox. 404 with none. [make]: a
+     * picture's is made now, its file downloaded first if need be, behind anything someone opens ([ContentFetcher.thumbNow]);
+     * a picture Mail can't make one of is given itself, as [file] gives it.
+     */
+    private fun thumb(ex: HttpExchange, id: String, shown: Set<String>, make: Boolean = false) {
         val a = shownAttachment(id, shown) ?: return send(ex, 404, mapOf("error" to "no such file"))
         val path = a.thumbPath?.let { files?.file(it) }
             ?: a.thumbPath?.let { runCatching { contentOf(a.account ?: Ids.accountOf(id))?.thumbAgain(a) }.getOrNull() }
+            ?: if (!make || FileKind.of(a.mimeType, a.name) != FileKind.PHOTO) null else {
+                val content = contentOf(a.account ?: Ids.accountOf(id))
+                val tile = try {
+                    // Its account isn't connected (signed out, or its password can't be read yet): the file itself, if it is here.
+                    if (content != null) content.thumbNow(id) else a.localPath?.let { files?.file(it) }?.let { ContentFetcher.ForTile(it, thumbnail = false) }
+                } catch (_: Exception) {
+                    // Not only an IOException: an IMAP connection has its own.
+                    return send(ex, 502, mapOf("error" to "the mail server did not answer"))
+                }
+                if (tile?.thumbnail == false) return serve(ex, tile.path, a.name ?: "attachment", a.mimeType, FileKind.PHOTO)
+                tile?.path
+            }
             ?: return send(ex, 404, mapOf("error" to "no thumbnail"))
         sendJpeg(ex, Files.readAllBytes(path), "private, max-age=86400")
     }
@@ -1611,7 +1953,7 @@ class ApiServer(
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
      * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, an `answers` event the events
-     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), and a comment every [heartbeatMillis] keeps the stream open.
+     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the summaries ([SummaryView.id]) that were written, or couldn't be (#12), and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
@@ -1639,6 +1981,7 @@ class ApiServer(
                 // By a name of its own: a page from before it takes any `threads` event for mail.
                 byKind.remove(Changes.Kind.ACCOUNTS)?.let { write("event: accounts\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 byKind.remove(Changes.Kind.ANSWERS)?.let { write("event: answers\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
+                byKind.remove(Changes.Kind.SUMMARIES)?.let { write("event: summaries\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 for ((kind, ids) in byKind) for (chunk in ids.chunked(200)) {
                     write("event: threads\ndata: ${json.writeValueAsString(mapOf("kind" to kind.name.lowercase(), "ids" to chunk))}\n\n")
                 }
@@ -1704,11 +2047,17 @@ class ApiServer(
     }
 
     private companion object {
+        /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
+        private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */
         private val OUTGOING_DRAWN = Regex("([^/]+)/(thumb|pages)(?:(?<=pages)/([^/]+))?")
         /** The place of a file's thumbnail in [PageCache], beside its pages from 0. */
         private const val THUMB = -1
         private const val BUSY_DRAWING = "Mail is busy drawing other files. Try again in a moment."
+
+        /** What Send again does about a message looked for and not found ([SendUncertainException.looked]). */
+        private const val SENT_ANYWAY = " Send again in the Outbox sends it now, a second time if it did."
+
         /** A message's text and HTML together; its files are kept before ([outgoing]), and only named. */
         const val MAX_SEND_BYTES = 10 * 1024 * 1024
         /** The most files on one message. */
@@ -1740,3 +2089,9 @@ class ApiServer(
         ex.responseBody.use { it.write(bytes) }
     }
 }
+
+/**
+ * A message's sender pictures ([ApiServer]'s picturesFor): the photo in the address books, then a logo or one from the
+ * web, by hash; an [icon] [picture] is their domain's, not of them nor verified.
+ */
+private data class MessagePictures(val photo: String?, val picture: String?, val icon: Boolean = false)

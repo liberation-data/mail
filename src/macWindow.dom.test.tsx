@@ -53,6 +53,12 @@ describe('the main window on a Mac', () => {
     expect((await app(undefined)).hasAttribute('data-host-frame')).toBe(false)
   })
 
+  it('has first run’s two screens start below its controls (#507)', () => {
+    const css = readFileSync('src/mail.css', 'utf8')
+    expect(/\n\.welcome \{([^}]*)\}/.exec(css)![1]).toContain('margin-block-start: var(--desk-host-bar-height)')
+    expect(/\n\.first-look \{([^}]*)\}/.exec(css)![1]).toContain('padding-block-start: var(--desk-host-bar-height)')
+  })
+
   it('is dragged by the reader’s row whatever is scrolled under it, but not by its buttons', async () => {
     const css = readFileSync('src/mail.css', 'utf8')
     const gives = /([^{}]*)\{\s*-webkit-app-region: initial;/.exec(css)![1]!.replace(/\/\*[^]*?\*\//g, '').trim()

@@ -52,9 +52,12 @@ data class Narrow(
     companion object {
         val NOTHING = Narrow()
 
+        /** The most senders one search names: each is found by the index, and a company in an address book may be many (the app's own, src/source.ts). */
+        const val MOST_SENDERS = 100
+
         /** As GET /api/search's parameters give it; an [IllegalArgumentException] names one it can't read, which would otherwise find too much. */
         fun of(q: Map<String, String>): Narrow {
-            val from = q["from"].orEmpty().split(',').map { it.trim().lowercase() }.filter { '@' in it }.take(20).toSet()
+            val from = q["from"].orEmpty().split(',').map { it.trim().lowercase() }.filter { '@' in it }.take(MOST_SENDERS).toSet()
             require(from.isNotEmpty() || q["from"].isNullOrBlank()) { "bad from" }
             return Narrow(
                 from = from,

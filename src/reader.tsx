@@ -1,18 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Button, menuAction, useContextMenu, useDesk } from '@liberation-data/desk/react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Button, menuAction, useContextMenu, useDesk, useTextScale } from '@liberation-data/desk/react'
 import type { MenuItem } from '@liberation-data/desk/react'
+import { ConversationSummary } from './conversationSummary'
 import { calledIn, person, ME } from './data'
 import type { Message, Thread } from './data'
+import { Drawn } from './drawn'
 import { Icon } from './icons'
 import { MessageInvite } from './inviteBanner'
-import { passKeys, SANDBOX, srcdoc, whenParsed } from './mailHtml'
+import { heedGestures, keepPlace, settlePlace } from './readingPlace'
+import { passKeys, SANDBOX, setMailTextScale, srcdoc, whenParsed } from './mailHtml'
 import { opensWith } from './quotes'
 import { letFilesFall } from './sendFiles'
 import { PlainBody } from './plainView'
 import { inReadingOrder, useLoadImages, useNewestFirst } from './readingPrefs'
 import { loadBodies, loadStarts, SOURCE } from './source'
 import { modelDoes } from './models'
-import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, pictureOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
+import { accountHolding, canMoveBack, canSplit, MOVE_BACK_LABEL, picturesOf, placeOf, SPLIT_LABEL, threadsShowing } from './store'
 import { Avatar, Commands, FileThumb, fullDate, MODELS, ModelNote, snippet, When } from './ui'
 import { openQuickLook } from './quickLook'
 import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
@@ -30,7 +33,7 @@ import { useCommand } from '@liberation-data/desk/react'
  * A message's HTML, in a frame that runs nothing and loads nothing from the web (see mailHtml.ts). Pictures from the
  * web wait for Load images, as Apple Mail's privacy default does. The frame grows to fit what it shows.
  */
-function MailHtml({ html, remote }: { readonly html: string; readonly remote: boolean }) {
+function MailHtml({ html, remote, leaving }: { readonly html: string; readonly remote: boolean; readonly leaving: boolean }) {
   const always = useLoadImages()
   const [asked, setImages] = useState(false)
   const images = always || asked
@@ -39,7 +42,36 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
   const doc = useMemo(() => srcdoc(html, { origin: location.origin, images }), [html, images])
   const observer = useRef<ResizeObserver | null>(null)
   useEffect(() => () => observer.current?.disconnect(), [])
+  // Another conversation chosen (#520): once the click is drawn the frame is hidden, so neither its page nor a picture
+  // still coming is laid out again while the next is drawn, and it goes with that one. Taken away with the click, or
+  // hidden in its frame, it held up the list showing the click.
+  const hidden = useRef(false)
+  useEffect(() => {
+    const f = frame.current
+    if (!leaving) {
+      // Back on show: fitted again, as what came while it was hidden (its pictures) was not.
+      if (hidden.current) {
+        hidden.current = false
+        if (f) f.style.display = ''
+        fit()
+      }
+      return
+    }
+    // After the next frame is drawn (a task queued in it runs after its paint).
+    let t = 0
+    const id = requestAnimationFrame(() => {
+      t = window.setTimeout(() => {
+        hidden.current = true
+        if (f) f.style.display = 'none'
+      })
+    })
+    return () => {
+      cancelAnimationFrame(id)
+      clearTimeout(t)
+    }
+  }, [leaving])
   const fit = () => {
+    if (hidden.current) return
     const d = frame.current?.contentDocument
     // The height of everything shown, including what overflows a body of fixed height, and the page's own margin
     // around the body (its padding).
@@ -48,13 +80,29 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
       setHeight(Math.max(40, Math.ceil(Math.max(d.body.getBoundingClientRect().height, d.body.scrollHeight) + Math.max(0, pad))))
     }
   }
+  // The window's size and the page's zoom change the width its text has.
+  useEffect(() => {
+    const resized = () => settlePlace(scrollerOf(frame.current))
+    window.addEventListener('resize', resized)
+    return () => window.removeEventListener('resize', resized)
+  }, [])
+  useLayoutEffect(() => keepPlace(scrollerOf(frame.current)), [height])
   const attached = useRef<Document | null>(null)
+  const scale = useTextScale()
+  const sized = useRef(scale)
   const loaded = () => {
-    fit()
     const d = frame.current?.contentDocument
+    if (d?.documentElement) {
+      // Its text is about to change size; not as the page first comes, or each time something in it has loaded.
+      if (d === attached.current && sized.current !== scale) settlePlace(scrollerOf(frame.current))
+      sized.current = scale
+      setMailTextScale(d, scale)
+    }
+    fit()
     if (!d?.body || d === attached.current) return
     attached.current = d
     if (frame.current) passKeys(d, frame.current)
+    heedGestures(d, () => scrollerOf(frame.current))
     // A frame keeps its drops to itself too.
     letFilesFall(d)
     // Pictures arrive after the frame loads; each one may make it taller.
@@ -68,7 +116,8 @@ function MailHtml({ html, remote }: { readonly html: string; readonly remote: bo
     }
   }
   // Fitted as soon as the page is parsed, not only at load, which waits for its pictures (whenParsed).
-  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc])
+  // And again at a new text size, which makes its text taller.
+  useEffect(() => (frame.current ? whenParsed(frame.current, loaded) : undefined), [doc, scale])
   return (
     <>
       {remote && !images && (
@@ -105,8 +154,8 @@ function scrollerOf(el: HTMLElement | null): HTMLElement | null {
   return null
 }
 
-function Body({ m }: { readonly m: Message }) {
-  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} />
+function Body({ m, leaving }: { readonly m: Message; readonly leaving: boolean }) {
+  if (m.html) return <MailHtml html={m.html} remote={Boolean(m.remoteImages)} leaving={leaving} />
   return (
     <div className={m.loaded === false ? 'message-text loading' : 'message-text'} aria-busy={m.loaded === false || undefined}>
       <PlainBody text={m.body} />
@@ -196,7 +245,7 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     ids.map((id, i) => (
       <span key={id}>
         {i > 0 && ', '}
-        <SenderName id={id} name={calledIn(m, id)} actions={here} />
+        <SenderName id={id} name={calledIn(m, id)} ofPerson actions={here} />
       </span>
     ))
   const to = m.to.filter(id => !cc.has(id))
@@ -204,10 +253,10 @@ function MessageHead({ m, isOpen, toggle, actions, brands, menu }: {
     <div className="message-head" data-open={isOpen || undefined}>
       {/* The whole head opens and folds the message; the names on it open their cards, above it. */}
       <button type="button" className="message-toggle" aria-expanded={isOpen} aria-label={`${fromName}, ${fullDate(m.at)}`} onClick={toggle} />
-      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} />
+      <Avatar id={m.from} size={36} {...(m.fromName ? { name: m.fromName } : {})} picture={m.picture} photo={m.photo} />
       <span className="message-who">
         <span className="message-from">
-          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
+          {isOpen ? <strong><SenderName id={m.from} name={fromName} picture={m.picture} photo={m.photo} actions={here} claim={claim} /></strong> : <strong>{fromName}</strong>}
           {claim && <SentFrom address={person(m.from).email} />}
         </span>
         {isOpen ? (
@@ -276,11 +325,17 @@ export function Reader({
   actions,
   back,
   waiting = false,
+  account = null,
+  leaving = false,
 }: {
   readonly thread: Thread | undefined
   /** Unread when it was chosen: choosing marks it read before it gets here. */
   readonly wasUnread?: boolean
-  readonly onReply: (mode: 'reply' | 'replyAll' | 'forward') => void
+  /**
+   * Reply, Reply all or Forward from the reader's buttons: the conversation shown, which while another is chosen
+   * (`leaving`, #520) is not yet the list's.
+   */
+  readonly onReply: (mode: 'reply' | 'replyAll' | 'forward', thread: Thread) => void
   /** It holds a draft made elsewhere (#43): opens it in Compose, saying so while its text is fetched. */
   readonly draft?: { readonly opening: boolean; readonly onOpen: () => void } | undefined
   /** Move to a new conversation, for a message: none, and the reader offers it nowhere. */
@@ -298,6 +353,14 @@ export function Reader({
    * selected", which would claim a state the window is about to leave (the list beside it says it is loading).
    */
   readonly waiting?: boolean
+  /** The one account whose own mailbox this is read in: its summary is then of that account's messages, as those shown are. */
+  readonly account?: string | null
+  /**
+   * Another conversation is chosen, and this one is still shown until the next is drawn (#520): its messages' frames are
+   * hidden once the click is drawn, so a newsletter still loading its pictures is laid out no more meanwhile, and the
+   * Message menu's moves act on none of it (its own Reply buttons still answer it).
+   */
+  readonly leaving?: boolean
 }) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const desk = useDesk()
@@ -370,7 +433,8 @@ export function Reader({
     touched.current = null
   }, [thread?.id])
   const splitTarget = (): string | null => {
-    const id = thread && onSplit ? messageTarget(thread, touched.current) : null
+    // Another chosen (`leaving`): not this one the list no longer shows chosen (#520).
+    const id = thread && onSplit && !leaving ? messageTarget(thread, touched.current) : null
     return id && canSplit(thread!, id) ? id : null
   }
   useCommand(Commands.splitOff, () => {
@@ -378,7 +442,7 @@ export function Reader({
     if (id) onSplit?.(id)
   }, { enabled: () => splitTarget() !== null })
   const backTarget = (): string | null => {
-    const id = thread && onMoveBack ? messageTarget(thread, touched.current) : null
+    const id = thread && onMoveBack && !leaving ? messageTarget(thread, touched.current) : null
     return id && canMoveBack(id) ? id : null
   }
   useCommand(Commands.moveBack, () => {
@@ -413,9 +477,9 @@ export function Reader({
             <span className="tools-rule" aria-hidden="true" />
           </>
         )}
-        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply')}>Reply</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll')}>Reply all</Button>
-        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward')}>Forward</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="reply" />} onClick={() => onReply('reply', thread)}>Reply</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll', thread)}>Reply all</Button>
+        <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward', thread)}>Forward</Button>
       </div>
       {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} />}
       <header className="reader-head">
@@ -424,18 +488,13 @@ export function Reader({
           {people.map((id, i) => (
             <span key={id}>
               {i > 0 && ', '}
-              <SenderName id={id} picture={pictureOf([thread], id)} actions={actions} />
+              <SenderName id={id} {...picturesOf([thread], id)} actions={actions} />
             </span>
           ))}
           {thread.messages.length > 1 && <span className="reader-count"> · {thread.messages.length} messages</span>}
         </p>
       </header>
-      {thread.summary && (
-        <aside className="summary" aria-label="Summary">
-          <p>{thread.summary}</p>
-          <ModelNote job="summary" what="Summarised" />
-        </aside>
-      )}
+      <Drawn failed="Mail can’t show this conversation’s summary." of={thread.messages}><ConversationSummary thread={thread} account={account} leaving={leaving} /></Drawn>
       <ol className="messages" ref={list}>
         {inReadingOrder(thread.messages, newest).map(m => {
           const isOpen = open.has(m.id)
@@ -458,29 +517,31 @@ export function Reader({
               />
               {isOpen && (
                 <div className="message-body">
-                  <MessageInvite m={m} />
-                  <Body m={m} />
+                  <Drawn failed="Mail can’t show the invitation in this message." of={[m]}><MessageInvite m={m} /></Drawn>
+                  <Drawn failed="Mail can’t show this message." of={[m]}><Body m={m} leaving={leaving} /></Drawn>
                   {m.attachments && m.attachments.length > 0 && (
-                    <div className="files">
-                      {m.attachments.map(a => (
-                        <figure key={a.id} className="file">
-                          <button
-                            type="button"
-                            className="file-open"
-                            // A click, Space or Return: Quick Look, which steps through this message's files.
-                            onClick={() => openQuickLook(desk, m.attachments!, a.id)}
-                            aria-label={`Quick Look ${a.name}`}
-                          >
-                            <FileThumb file={a} className="file-picture" />
-                          </button>
-                          <figcaption>
-                            <span className="file-name">{a.name}</span>
-                            <span className="file-meta">{a.size}</span>
-                            {a.caption && a.kind === 'photo' && <span className="file-caption">{a.caption}</span>}
-                          </figcaption>
-                        </figure>
-                      ))}
-                    </div>
+                    <Drawn failed="Mail can’t show the files in this message." of={[m]}>
+                      <div className="files">
+                        {m.attachments.map(a => (
+                          <figure key={a.id} className="file">
+                            <button
+                              type="button"
+                              className="file-open"
+                              // A click, Space or Return: Quick Look, which steps through this message's files.
+                              onClick={() => openQuickLook(desk, m.attachments!, a.id)}
+                              aria-label={`Quick Look ${a.name}`}
+                            >
+                              <FileThumb file={a} className="file-picture" />
+                            </button>
+                            <figcaption>
+                              <span className="file-name">{a.name}</span>
+                              <span className="file-meta">{a.size}</span>
+                              {a.caption && a.kind === 'photo' && <span className="file-caption">{a.caption}</span>}
+                            </figcaption>
+                          </figure>
+                        ))}
+                      </div>
+                    </Drawn>
                   )}
                 </div>
               )}

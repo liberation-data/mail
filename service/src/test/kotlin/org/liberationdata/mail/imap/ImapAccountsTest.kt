@@ -165,6 +165,47 @@ class ImapAccountsTest {
     }
 
     @Test
+    fun `mail whose subject was read wrongly is read again beside the sync, recent mail by itself, older mail as it is opened (#599)`() {
+        val m = MimeMessage(Session.getInstance(Properties())).apply { setFrom(InternetAddress("tess@example.com")); subject = "Recent"; setText("New."); saveChanges() }
+        green.managers.imapHostManager.getInbox(user).appendMessage(m, Flags(), Date())
+        accounts.addImap(request(), password)
+        accounts.run(acct)!!.engine.run()
+        fun subjects() = store.messages(store.held(acct).map { it.id }).map { it.subject }.toSet()
+        val old = store.messages(store.held(acct).map { it.id }).single { it.subject == "Hello" }
+        accounts.run(acct)!!.content.bodiesNow(listOf(old.id))
+        store.execForTest("MATCH (m:Message {account: \$a}) SET m.subject = \$s", mapOf("a" to acct, "s" to String("Grüße".toByteArray(), Charsets.ISO_8859_1)))
+        val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db"))
+        val syncing = Accounts(
+            store, secrets, AccountList(dir.resolve("syncing.json")), ContentFiles(dir), index,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, everyMillis = 600_000, log = {},
+        )
+        val port = ServerSocket(0).use { it.localPort }
+        val server = ApiServer(store, null, port, secret = secret, accounts = syncing)
+        server.start()
+        fun until(what: String, test: () -> Boolean) {
+            val end = System.nanoTime() + 20_000_000_000
+            while (!test() && System.nanoTime() < end) Thread.sleep(20)
+            assertTrue(test(), what)
+        }
+        try {
+            syncing.addImap(request(), password)
+            until("recent mail") { "Recent" in subjects() }
+            assertFalse("Hello" in subjects())
+            until("the search index built") { index.built() }
+            store.execForTest("MATCH (b:Body {id: \$id}) SET b.subject = 'As misread'", mapOf("id" to old.id))
+            index.index(store.bodies(listOf(old.id)).values)
+            val path = "/api/threads/${java.net.URLEncoder.encode(old.threadId, Charsets.UTF_8)}/bodies"
+            http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port$path")).header("X-Mail-Secret", secret).build(), HttpResponse.BodyHandlers.ofString())
+            until("older mail, opened") { "Hello" in subjects() }
+            assertEquals(listOf(listOf(old.id), emptyList()), listOf("Hello", "misread").map { w -> index.search(w, 5).map { it.messageId } }, "searched by it as it is now (#601)")
+        } finally {
+            server.stop()
+            syncing.runs().forEach { it.stop() }
+            index.close()
+        }
+    }
+
+    @Test
     fun `a wrong password is turned down with what to do, and nothing is kept`() {
         val e = assertFailsWith<ImapSignInException> { accounts.addImap(request(), "not-the-password") }
         assertTrue(e.refused)

@@ -1,6 +1,7 @@
 package org.liberationdata.mail.store
 
-import org.drivine.annotation.FullTextIndex
+import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.gmail.Misread
 import org.drivine.annotation.NodeFragment
 import org.drivine.annotation.NodeId
 import org.drivine.annotation.RangeIndex
@@ -14,6 +15,7 @@ import org.drivine.annotation.Unique
  *   (:Message)-[:LABELLED]->(:Label)
  *   (:Message)-[:HAS_BODY]->(:Body)
  *   (:Message)-[:IS]->(:MessageId)-[:REPLIES_TO|REFERS_TO]->(:MessageId)   // threads from headers
+ *   (:Picture), (:WebPicture)                                             // senders' logos, and their pictures from the web ([PictureNode], [WebPictureNode])
  *   (:Split)-[:SPLITS]->(:Message)                                         // Move to a new conversation ([SplitNode])
  *   (:Draft)                                                               // a message being written ([DraftNode])
  *   (:OutgoingFile)                                                        // a file to send ([OutgoingFileNode])
@@ -23,6 +25,7 @@ import org.drivine.annotation.Unique
  *   (:Listing), (:ListingSpan)                                             // the threads each place lists, by time ([ListingNode])
  *   (:ThreadPeople), (:Correspondent)                                      // who the mail is from and to ([CorrespondentNode])
  *   (:ThreadReads), (:UnbodiedSpan), (:DmarcDomain), (:AccountReads)        // what the sync's own reads find by an equality ([Reads])
+ *   (:Summary)                                                             // a long conversation's, by a local model ([SummaryNode])
  *
  * Every id is the provider's own, namespaced by account (`gmail:<account>:<id>`), so a resync matches what is there
  * rather than adding to it. A few values are kept on the nodes as well as in the edges (a message's sender and
@@ -89,8 +92,8 @@ data class AccountNode(
  */
 @NodeFragment(labels = ["Message"])
 // By sender within an account: a sender's mail found by index (the first-time sender check, GET /api/sender; a search
-// narrowed to senders), not by reading every message of the account (#298). Drivine's SQL on SQLite looks up only an
-// equality by an index, so both are asked as one (`{account: …, fromEmail: …}`).
+// narrowed to senders), not by reading every message of the account (#298). Both are asked as one equality
+// (`{account: …, fromEmail: …}`): up to drivine4j 12.1, all that its SQL on SQLite looked up by an index.
 @RangeIndex(properties = ["account", "fromEmail"])
 // What the content fetch and the threading headers' reading take next, found by an equality ([Reads], #362).
 @RangeIndex(properties = ["account", "unbodiedSpan"])
@@ -160,9 +163,14 @@ data class MessageNode(
     /**
      * The From domain DMARC passed for, as the receiving provider's own Authentication-Results said
      * ([org.liberationdata.mail.pictures.AuthResults]): the only mail a sender picture (a BIMI logo) is shown on. Null:
-     * no pass, or not known (mail stored before Mail read the header, IMAP mail).
+     * no pass, or not known (mail stored before Mail read the header, IMAP mail). What is shown goes by [provenDomain].
      */
     @RangeIndex val dmarcDomain: String? = null,
+    /**
+     * How From was read for [dmarcDomain], when there is one: [SENDER_STRICTLY], or null, as before #546: it counts for
+     * nothing then, until From is read again ([org.liberationdata.mail.sync.SendersAgain]).
+     */
+    val senderRead: String? = null,
     /**
      * Fetched, its body not ([MailStore.unbodied]): the span of its time ([Listings.spanOf]; [Reads.TIMELESS] with none),
      * else null. Kept by the store ([Reads.unbodiedSpan]), never set from outside it.
@@ -172,7 +180,27 @@ data class MessageNode(
     val threadingUnread: Boolean? = null,
     /** The span [at] is in ([TimeSpans]), worked out from it here; null on mail stored before they were kept, until [MailStore.keepTimeSpans] has run. */
     val timeSpan: Long? = at?.let(TimeSpans::of),
-)
+) {
+    /** [dmarcDomain], if From was read strictly for it: what a picture is shown by. */
+    fun provenDomain(): String? = dmarcDomain.takeIf { senderRead == SENDER_STRICTLY }
+
+    /** Who it is from, as its body is searched by it ([BodyNode.sender]). */
+    fun sender(): String? = listOfNotNull(fromName, fromEmail).joinToString(" ").ifBlank { null }
+
+    /** Whether an address, a name or the subject looks misread ([Misread]), or it has no sender, IMAP mail's only: read again when opened ([org.liberationdata.mail.imap.ImapAddressesAgain]). */
+    fun misread(): Boolean = Ids.providerOf(account) == "imap" &&
+        ((listOf(fromEmail) + toEmails.orEmpty() + ccEmails.orEmpty() + replyToEmails.orEmpty()).any(Misread::looksSo) ||
+            (listOf(fromName, subject) + toNames.orEmpty() + ccNames.orEmpty()).any(Misread::textLooksSo) ||
+            // An "à" in an address made a space of its second byte, and the address was taken for none.
+            (fromEmail == null && "DRAFT" !in labelIds.orEmpty()))
+
+    /** Whether [dmarcDomain] waits for From to be read again. */
+    fun senderToRead(): Boolean = dmarcDomain != null && senderRead != SENDER_STRICTLY
+
+    companion object {
+        const val SENDER_STRICTLY = "strictly"
+    }
+}
 
 /**
  * A message as the world knows it, by its Message-ID: every copy (a Message in each account that holds it) IS it, and
@@ -234,7 +262,7 @@ data class ThreadNode(
  * A thread as one place lists it (#359): one for each place a summarised thread is in ([Listings.of]), kept with the
  * summary as it is saved ([MailStore.refreshThreads]). A list page reads them by account, place and [span], an
  * equality the index answers, a span at a time ([ListingSpanNode] says which hold any), instead of every thread of the
- * place: on SQLite, Drivine's SQL looks rows up by an index for an equality only, never for a range or an order.
+ * place: on SQLite, Drivine's SQL looked rows up by an index for an equality only (up to drivine4j 12.1), never for a range or an order.
  */
 @NodeFragment(labels = ["Listing"])
 @RangeIndex(properties = ["account", "place", "span"])
@@ -363,6 +391,37 @@ data class UnbodiedSpanNode(
     val span: Long,
 )
 
+/**
+ * The summary a local model wrote of a long conversation (#12, [org.liberationdata.mail.summaries.Summaries]): plain text, to
+ * show and never to act on. It goes with any account it has words of ([MailStore.removeAccount]); one that covers a message no
+ * longer in the conversation isn't shown, and is written again when the conversation is opened.
+ */
+@NodeFragment(labels = ["Summary"])
+data class SummaryNode(
+    /** [conversation]; for one account's part of a conversation that others have more of, `<account>|<conversation>`. */
+    @NodeId @Unique val id: String,
+    /** The conversation's id ([conversationOf]) as it was written. */
+    val conversation: String,
+    /** The account and thread it was asked for in. */
+    val account: String,
+    val threadId: String,
+    /** Every account with a message it covers. */
+    val accounts: List<String>,
+    /** The messages it covers: each one's Message-ID (a move between IMAP folders keeps that), or its id with none. */
+    val covers: List<String>,
+    /** When the latest of them is from. */
+    val coversTo: Long,
+    val text: String,
+    /** What the next summary is made from, with the messages that came since. */
+    val notes: String,
+    /** The model that wrote it: its id, and Fornax4j's name for it. */
+    val model: String,
+    val modelTitle: String? = null,
+    val writtenAt: Long,
+    /** How often it was added to since the whole conversation was read. */
+    val updates: Long = 0,
+)
+
 /** That every message and thread has its reads kept, by the rules of [id] ([Reads.KEPT]): a store from before them has none till [MailStore.keepReads] has run. */
 @NodeFragment(labels = ["ReadsKept"])
 data class ReadsKeptNode(
@@ -422,13 +481,17 @@ data class LabelNode(
 // By when, for a search for a kind of file with no words (#361).
 @RangeIndex(properties = ["account", "timeSpan"])
 data class AttachmentNode(
+    /** The message's and the part's, and on a Microsoft account more; another file is never given it ([MailStore.saveContent], #600). */
     @NodeId @Unique val id: String,
     @RangeIndex val messageId: String,
     /** Indexed for an account's counts (GET /api/sync/status), found by `{account: $a}`. */
     @RangeIndex val account: String? = null,
     val threadId: String? = null,
-    /** The message's time, epoch millis: what the 14-day preload and the Media grid go by. */
-    @RangeIndex val at: Long? = null,
+    /**
+     * The message's time, epoch millis: what the 14-day preload and the Media grid go by. Not indexed by itself: SQLite would take
+     * that index for a file's time before the one on account and span, and read every file ([RetiredIndexes]).
+     */
+    val at: Long? = null,
     /** The MIME part, and Gmail's attachmentId to fetch it by. */
     val partId: String? = null,
     val providerAttachmentId: String? = null,
@@ -461,10 +524,9 @@ data class AttachmentNode(
 /**
  * A message's body as text, for search and for a reader with no HTML: the text/plain part, or the words of the HTML.
  * The HTML itself is on disk ([ContentFiles], `htmlFile`), cleaned when it is shown. Subject and sender are here too,
- * so one full-text index finds a message by any of them.
+ * so the search index ([org.liberationdata.mail.search.SearchIndex]) is built again from these alone.
  */
 @NodeFragment(labels = ["Body"])
-@FullTextIndex(properties = ["subject", "sender", "text"])
 data class BodyNode(
     @NodeId @Unique val id: String,
     @RangeIndex val threadId: String,
@@ -530,7 +592,34 @@ data class PictureNode(
     val file: String? = null,
     val checkedAt: Long,
     val expiresAt: Long,
+    /** It couldn't be found whether it has one (its DNS or a server didn't answer): asked again soon. Null: it was. */
+    val failed: Boolean? = null,
 )
+
+/**
+ * What a source on the web ([source]: [org.liberationdata.mail.pictures.PictureSource]) gave for a sender of one
+ * account's mail: their picture, drawn again small as a JPEG and kept in `pictures/` ([ContentFiles]), or that it has
+ * none. Asked again once [expiresAt] has passed. Removed with the account, and all of them when the web isn't to be asked.
+ */
+@NodeFragment(labels = ["WebPicture"])
+data class WebPictureNode(
+    /** [idOf]. */
+    @NodeId @Unique val id: String,
+    @RangeIndex val account: String,
+    val source: String,
+    /** What the source knows the sender by. */
+    @RangeIndex val key: String,
+    /** The picture's SHA-256 (hex): what the app asks for it by. Null: the source has none. */
+    @RangeIndex val hash: String? = null,
+    /** Where it is on disk, relative to the data directory; null with none. */
+    val file: String? = null,
+    val checkedAt: Long,
+    val expiresAt: Long,
+) {
+    companion object {
+        fun idOf(account: String, source: String, key: String) = "$account|$source|$key"
+    }
+}
 
 /**
  * A message being written in Compose (#42), saved as it is typed so it outlives a restart, and copied to its account's
@@ -762,7 +851,7 @@ data class DraftTombstoneNode(
 
 /**
  * How far a send got ([org.liberationdata.mail.gmail.OnceOutbox]), kept so a restart knows it: ids, a state
- * and a hash, nothing of the message. Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
+ * and a hash, nothing of the message but, until its copy is in Sent, an invitation's calendar ([calendar]). Goes with its account; else once it is old and its draft is gone ([MailStore.pruneSends]).
  */
 @NodeFragment(labels = ["Send"])
 data class SendNode(
@@ -788,6 +877,11 @@ data class SendNode(
     val files: List<String>? = null,
     /** For [LEFT]: when it was first handed over, epoch millis, however often since: an earlier try is looked for back to then. Null before Mail kept this. */
     val since: Long? = null,
+    /** The account it went, or may have gone, from, when that isn't [account]: signed out of since ([org.liberationdata.mail.gmail.OnceOutbox.Outcomes.forget]). */
+    val wentFrom: String? = null,
+    /** For [SENT]: the calendar part of an invitation or an answer to one, and its METHOD ([org.liberationdata.mail.gmail.SendRequest.calendarMethod]), which the copy in Sent has too (#569). */
+    val calendar: String? = null,
+    val calendarMethod: String? = null,
 ) {
     /** The server took it. */
     val went: Boolean get() = state == SENT || state == FILED
@@ -883,6 +977,26 @@ data class OrganisedEventNode(
      * none. Kept, so Send again, or the next change, still tells them.
      */
     val untold: String? = null,
+    /** The dates of a repeating one changed or cancelled on their own (#567), as JSON ([org.liberationdata.mail.invites.OneDate]); null for none. [calendar] has them too. */
+    val dates: String? = null,
+    /** The day of the series its last version was about, when that was one date alone; null: all of it. */
+    val about: String? = null,
+    /** What the guests were sent then: that date's REQUEST or CANCEL. Null when they were sent [calendar]. */
+    val oneDate: String? = null,
+    /** The day its last version cancelled a repeating one from, that date and all after it (#617), when that is all it said; else null. */
+    val endedFrom: String? = null,
+    /** Of the dates its last version cancelled so, whether or not that is all it said, those that had been moved to before that day, as JSON as [dates] is; null for none. */
+    val endedMoved: String? = null,
+    /** When its last version ended a repeating one before a day, a new invitation going on from there (#618): that day and what the new one needs of it, as JSON ([org.liberationdata.mail.invites.SplitAt]); else null. */
+    val splitAt: String? = null,
+    /** The event this one goes on from, and the one that goes on from it (#618), as JSON ([org.liberationdata.mail.invites.LinkedEvent]); null for none. */
+    val goesOnFrom: String? = null,
+    val goesOnIn: String? = null,
+    /** The day after the last date left before a new invitation that was to go on from this one (#618), the earliest there was, whatever this one was changed to since, and whether or not Mail knows that it went; null: none. */
+    val splitFrom: String? = null,
+    /** The mail its last version was, when that was about one date alone, and those that go after it, not gone yet, to guests of single dates (#619), as JSON ([org.liberationdata.mail.invites.DateMail]); null for none. */
+    val dateMail: String? = null,
+    val dateMails: String? = null,
 ) {
     companion object {
         fun idOf(account: String, uid: String): String {

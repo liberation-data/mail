@@ -25,6 +25,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { launch, until } from './e2e-page-dies.mjs'
 import { e2eFolder } from './test-temp.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -35,6 +36,8 @@ const RECORDINGS = {
   'capture-1': 'src/fixtures/swipe-capture-1.jsonl',
   'capture-2': 'src/fixtures/swipe-capture-2.jsonl',
   'reported-3': 'src/fixtures/swipe-capture-3.jsonl',
+  // A busy machine (#497); steps DevTools drops in a stall don't lower the floor its push is measured against (#514).
+  'capture-55': 'src/fixtures/swipe-capture-55.jsonl',
   ...Object.fromEntries(['5', '6a', '6b', '7', '24', '28', '32'].map(n => [`capture-${n}`, `src/fixtures/swipe-stress/capture-${n}.jsonl`])),
 }
 const RATES = (process.env.MAIL_SWIPE_STRESS_RATES ?? '1,2,4,6').split(',').map(Number)
@@ -180,7 +183,7 @@ export async function swipeStress() {
   return table
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   const table = await swipeStress()
   const carried = Object.values(table).flat().reduce((a, c) => a + c.carryOvers.length, 0)
   process.exitCode = carried ? 1 : 0

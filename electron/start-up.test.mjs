@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ORIGIN, appHandler } from './app-protocol.cjs'
 import { createDraftFlush } from './draft-flush.cjs'
 import {
-  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, fadeSteps, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
+  LINUX_EDGE, PAINT_WAIT_MS, SPLASH_FADE_MS, SPLASH_PAGE, SPLASH_SIZE, askGoneOn, bringForward, toBeSeen, fadeSteps, firstRunWindow, goneQuestion, handOver, oneStart, pageStep, reopenAt, showWhenPainted, shownPage,
   splashEdge, splashOptions, splashPosition, splashUrl, startUp, watchSplash, windowBar,
 } from './start-up.cjs'
 import { exitedBeforeAnswer } from './service.cjs'
@@ -219,6 +219,71 @@ describe('goneQuestion: the service stopped while Mail is open', () => {
   })
 })
 
+describe('firstRunWindow: Mail’s window small and centred while first run shows, then filling the screen (#507)', () => {
+  const large = { x: 100, y: 40, width: 1920, height: 1040 }
+  const usual = { width: 1280, height: 820 }
+  const small = { x: 680, y: 92, width: 760, height: 936 }
+  function made({ shown = false, background = false, area = large } = {}) {
+    const win = fakeWindow('main')
+    const at = { shown, maximized: false }
+    win.isMaximized = () => at.maximized
+    win.isFullScreen = () => false
+    win.setBounds = b => win.calls.push(b)
+    return { win, at, first: firstRunWindow(win, { area: () => area, usual, shown: () => at.shown, background }) }
+  }
+
+  it('told before it shows, it shows so, not maximized; told it is over, it fills the screen, its usual size under that', () => {
+    const { win, at, first } = made()
+    first.told(true)
+    first.told(true)
+    handOver(win, { closeSplash: () => {}, maximize: () => !first.small })
+    win.emit('ready-to-show')
+    expect(win.calls).toEqual([small, 'show'])
+    at.shown = true
+    win.calls.length = 0
+    first.told(false)
+    first.told(false)
+    expect(win.calls).toEqual([{ x: 420, y: 150, ...usual }, 'maximize'])
+  })
+
+  it('is as high as what it asks, with nothing to scroll to, where the screen has room', () => {
+    const { win, first } = made({ area: { x: 0, y: 0, width: 2560, height: 1400 } })
+    first.told(true)
+    expect(win.calls).toEqual([{ x: 900, y: 204, width: 760, height: 992 }])
+  })
+
+  it('is never as high as a low screen, nor its usual size larger than one', () => {
+    const { win, at, first } = made({ area: { x: 0, y: 30, width: 1200, height: 690 } })
+    first.told(true)
+    at.shown = true
+    first.told(false)
+    expect(win.calls).toEqual([{ x: 220, y: 65, width: 760, height: 621 }, { x: 0, y: 30, width: 1200, height: 690 }, 'maximize'])
+  })
+
+  it('is as at any start when first run was seen, and one already shown is never made small', () => {
+    const { win, first } = made()
+    first.told(false)
+    expect(win.calls).toEqual([])
+    const open = made({ shown: true })
+    open.first.told(true)
+    expect(open.win.calls).toEqual([])
+    expect(open.first.small).toBe(false)
+  })
+
+  it('is left as it is if the person had it fill the screen already, and doesn’t fill it for a test in the background', () => {
+    const filled = made()
+    filled.first.told(true)
+    Object.assign(filled.at, { shown: true, maximized: true })
+    filled.first.told(false)
+    expect(filled.win.calls).toEqual([small])
+    const behind = made({ background: true })
+    behind.first.told(true)
+    behind.at.shown = true
+    behind.first.told(false)
+    expect(behind.win.calls).not.toContain('maximize')
+  })
+})
+
 describe('handOver: Mail’s window, made hidden, shown once its page has painted, then the splash closed', () => {
   it('never shows an empty main window, shows it maximized when painted, and only then closes the splash', async () => {
     const steps = []
@@ -425,14 +490,29 @@ describe('shownPage: Mail’s window once it has shown', () => {
     main.webContents.isDestroyed = () => false
     const draftFlush = createDraftFlush({ timeoutMs: 60_000 })
     const handed = handOver(main, { closeSplash: vi.fn(), waitMs: 60_000 })
-    await expect(draftFlush.flush(shownPage(main, handed.shown)?.webContents)).resolves.toEqual({ answered: false, unsaved: [] })
+    await expect(draftFlush.flush(shownPage(main, handed.shown)?.webContents)).resolves.toEqual({ answered: false, unsaved: [], saved: 0 })
     expect(send).not.toHaveBeenCalled()
     main.emit('ready-to-show')
     expect(shownPage(main, handed.shown)).toBe(main)
     const flushed = draftFlush.flush(shownPage(main, handed.shown)?.webContents)
     expect(send).toHaveBeenCalledWith('mail:flush-drafts', 1)
-    draftFlush.done(1, [])
-    await expect(flushed).resolves.toEqual({ answered: true, unsaved: [] })
+    draftFlush.done(1, [], 0)
+    await expect(flushed).resolves.toEqual({ answered: true, unsaved: [], saved: 0 })
+  })
+})
+
+describe('toBeSeen: before a question on Mail’s window', () => {
+  const window = (minimized, visible) => ({ did: [], isMinimized: () => minimized, isVisible: () => visible, restore() { this.did.push('restored'); visible = true }, show() { this.did.push('shown') } })
+  it('leaves one that can be seen as it is, restores a minimized one, and shows a hidden one, a Mac’s app too', () => {
+    const app = { show: vi.fn() }
+    const [seen, small, hidden, linux] = [window(false, true), window(true, false), window(false, false), window(false, false)]
+    toBeSeen(seen, app)
+    toBeSeen(small, app)
+    expect(app.show).not.toHaveBeenCalled()
+    toBeSeen(hidden, app)
+    expect(app.show).toHaveBeenCalledTimes(1)
+    toBeSeen(linux, {})
+    expect([seen, small, hidden, linux].map(w => w.did)).toEqual([[], ['restored'], ['shown'], ['shown']])
   })
 })
 

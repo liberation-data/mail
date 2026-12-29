@@ -319,11 +319,19 @@ textarea {
 }
 
 .chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--desk-space-1);
   padding: 2px var(--desk-space-2);
   border-radius: 999px;
   font-size: var(--desk-text-small);
   background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
   color: var(--desk-ink);
+}
+
+/* A photo in a chip sits at its start, inside the chip's own curve. */
+.chip:has(> .avatar) {
+  padding-inline-start: var(--desk-space-1);
 }
 
 .understood-foot {
@@ -340,6 +348,10 @@ textarea {
   gap: 4px;
   font-size: var(--desk-text-caption);
   color: var(--desk-muted);
+}
+
+.model-note svg {
+  flex: none;
 }
 
 .quiet-banner {
@@ -386,6 +398,8 @@ textarea {
    text (past the unread gutter) and set apart by space, not a rule; the second section's heading has more space above. */
 .list-section-heading {
   margin: 0;
+  /* It slides with the rows: as theirs (.row). */
+  transform: translateY(0);
   padding: var(--desk-space-3) var(--desk-space-3) var(--desk-space-1) calc(var(--desk-space-1) + 14px + var(--desk-space-2));
 }
 
@@ -410,7 +424,22 @@ textarea {
   /* Rows out of sight are skipped in layout and paint: a long list scrolls as smoothly as a short one. */
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
+  /* Moves nothing: a row given its first transform, or losing its last, has Chromium lay out the whole list again, so
+     one that slides (listMotion.ts) starts and ends with this. */
+  transform: translateY(0);
   border-block-end: 1px solid color-mix(in srgb, var(--desk-rule) 60%, transparent);
+}
+
+/* The rows that left, as they fade: under the others, and laid out by itself, never with every row (listMotion.ts). */
+.list-leaving {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: -1;
+  block-size: 0;
+  contain: layout size style;
+  pointer-events: none;
+  overflow-anchor: none;
 }
 
 /* Coming in, from behind the row above; or gone, under those that slide over its place (listMotion.ts). */
@@ -690,9 +719,47 @@ textarea {
   border-radius: 50%;
   font-weight: 600;
   color: white;
-  background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  /* The person's hue at one lightness in OKLCH, so white initials read at 4.5:1 or more on every hue, yellow too (#697):
+     at least 4.8:1 at the lighter end, 7:1 at the darker. In HSL a yellow came out at 1.6:1. */
+  --avatar-hue: hsl(var(--hue) 55% 50%);
+  background: linear-gradient(160deg, oklch(from var(--avatar-hue) 0.54 0.09 h), oklch(from var(--avatar-hue) 0.44 0.09 h));
   position: relative;
   overflow: hidden;
+  /* Initials follow the text size, but the circle doesn't (it sets a row's height), so they're held inside it (#705).
+     It is a container so they can be sized against it (cqi: % of the circle), and its own font size is the smallest
+     text's at this text size, so a query in em asks whether that fits. */
+  container: avatar / inline-size;
+  font-size: var(--desk-text-caption);
+}
+
+/* Two initials at their size from avatarText (`--avatar-text`, 0.4 of the circle or less at 100%), never more than 0.4
+   of the circle at a larger text size, so the widest pair (WM) stays inside it. */
+.avatar-initials {
+  font-size: min(var(--avatar-text), 40cqi);
+}
+
+/* One initial alone may take up to 0.75 of the circle, which still holds a W or a 王. */
+.avatar-initials:not([data-letters="2"]) {
+  font-size: min(var(--avatar-text), 75cqi);
+}
+
+/* Where two at the smallest text (12 px × the text size) would take more than 0.4 of the circle (under 30 px at
+   100%, 37.5 at 125%, 45 at 150%), the first initial shows alone, so neither is drawn under the smallest text. One goes
+   under it only where 0.75 of the circle is less: the 16 px circle over 100%, whose initial stays at 12 px, the largest
+   that fits it (18 at 150% was clipped). */
+.avatar-initials[data-letters="1"] {
+  display: none;
+}
+
+@container avatar (width < 2.5em) {
+  .avatar-initials[data-letters="2"] { display: none; }
+  .avatar-initials[data-letters="1"] { display: inline; }
+}
+
+/* Forced colours drop the gradient: an edge keeps the circle, in the initials' colour. A selection that keeps its own
+   colours (a list's row, a suggestion) would keep the gradient too, under HighlightText: none there either. */
+@media (forced-colors: active) {
+  .avatar { background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; }
 }
 
 /* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
@@ -713,6 +780,16 @@ textarea {
   /* A hairline keeps a white-backed logo a circle on a white row; it also covers the initials' colour at the edge. */
   outline: 1px solid var(--desk-rule);
   outline-offset: -1px;
+}
+
+/* The icon of the sender's domain, not of them and not verified: small, in the middle of a white circle, where a logo
+   fills its own. */
+.avatar-picture[data-icon] {
+  box-sizing: border-box;
+  padding: 20%;
+  object-fit: contain;
+  /* Its corners aren't rounded with the circle's. */
+  overflow: visible;
 }
 
 /* ---- Reader ---- */
@@ -805,12 +882,38 @@ textarea {
   margin-block: var(--desk-space-4);
 }
 
+.summary-writing,
 .summary p {
   margin: 0 0 var(--desk-space-1);
   padding: var(--desk-space-3) var(--desk-space-4);
   border-radius: var(--desk-radius);
   background: color-mix(in srgb, var(--desk-accent) 9%, transparent);
   border-inline-start: 3px solid var(--desk-accent-mark);
+}
+
+/* About the room a summary takes, kept while it is written so the messages below hardly move. */
+.summary-writing {
+  min-block-size: 4lh;
+}
+
+.summary-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-1) var(--desk-space-2);
+}
+
+/* Beside the button, wrapping, until it is this narrow; then above it. */
+.summary-foot .model-note {
+  flex: 1 1 16rem;
+}
+
+.summary .summary-failed {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .messages {
@@ -829,6 +932,8 @@ textarea {
   background: var(--desk-surface);
   /* A card has no Desk part of its own: the surface, the rule and the raised shadow (none in dark). */
   box-shadow: var(--desk-shadow-raised);
+  /* Its width, for what inside it lays itself out again when the reader is narrow (#622). */
+  container: message / inline-size;
 }
 
 .message-head {
@@ -894,7 +999,9 @@ textarea {
   align-items: center;
   column-gap: var(--desk-space-2);
   min-inline-size: 0;
-  /* A name with no spaces wraps, rather than push the head (and "Sent from" beside it) past the reader's edge. */
+  /* A name with no spaces wraps, rather than push the head (and "Sent from" beside it) past the reader's edge: anywhere,
+     as break-word would leave the name's flex items as wide as its longest word. A narrow card keeps its words whole by
+     putting the time under the name (#622). */
   overflow-wrap: anywhere;
 }
 
@@ -986,6 +1093,11 @@ textarea {
   user-select: text;
 }
 
+.sender-card-saved {
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
+}
+
 .sender-card-why {
   margin: 0;
   padding: var(--desk-space-2) var(--desk-space-3);
@@ -1030,8 +1142,45 @@ textarea {
   color: var(--desk-muted);
 }
 
+/* A narrow card (#622): the time goes under the name, so the name keeps its words whole instead of breaking letter by
+   letter. */
+@container message (max-inline-size: 16rem) {
+  .message-head {
+    grid-template-columns: auto 1fr;
+    row-gap: var(--desk-space-1);
+  }
+
+  .message-head:has(.message-more) {
+    grid-template-columns: auto 1fr auto;
+  }
+
+  .message-head time {
+    grid-row: 2;
+    grid-column: 2;
+  }
+}
+
 .message-body {
   padding: 0 var(--desk-space-4) var(--desk-space-4);
+}
+
+/* A part that couldn't be drawn (#582): what, and Try again, in its place. */
+.not-drawn {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2) var(--desk-space-3);
+  padding-block: var(--desk-space-3);
+  color: var(--desk-muted);
+}
+
+/* The whole conversation, in the reader's place. */
+:not(.message-body) > .not-drawn {
+  box-sizing: border-box;
+  align-content: start;
+  block-size: 100%;
+  padding: var(--desk-space-4);
+  background: linear-gradient(var(--desk-recess) 0 0), var(--desk-page, var(--desk-surface));
 }
 
 /* Plain text reads at the measure; HTML mail and pictures take the width the sender designed for. */
@@ -1167,6 +1316,29 @@ img.photo {
   display: block;
   object-fit: cover;
   background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+/* One still to come: its place, saying so, and the picture itself out of sight until it is whole. */
+span.photo-coming {
+  position: relative;
+  display: grid;
+  place-content: center;
+  overflow: hidden;
+  font-size: var(--desk-text-caption);
+  color: var(--desk-muted);
+  background: color-mix(in srgb, var(--desk-ink) 5%, transparent);
+}
+
+.photo-coming .coming {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+}
+
+/* Too small for the word: its label still says it. */
+.attached-thumb.photo-coming > span {
+  display: none;
 }
 
 /* A PDF's first page as its thumbnail: the top of the page, where its title is. */
@@ -1546,65 +1718,6 @@ img.quicklook-picture.photo {
   inset-inline-end: 0;
 }
 
-/* People suggested under To and Cc (addressField.tsx): Desk's pop-up list, in the body, as wide as the field and placed by
-   script. Over the windows (1000) and beneath a popover (1350). */
-.desk-popup-list.people-list {
-  position: fixed;
-  z-index: 1250;
-  min-width: 0;
-  max-width: none;
-  font-family: var(--desk-font);
-  color: var(--desk-ink);
-}
-
-.people-list .desk-popup-option {
-  flex-direction: column;
-  justify-content: center;
-  gap: 0;
-  cursor: pointer;
-}
-
-.people-list .desk-popup-option:not([data-active]):hover {
-  background: color-mix(in srgb, var(--desk-ink) 8%, transparent);
-}
-
-.people-name {
-  max-inline-size: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Never cut: where an address ends says whose it is. */
-.people-address {
-  overflow-wrap: anywhere;
-}
-
-/* Read to be sure of who it is: as clear as the name on the chosen row, and on the one under the pointer. */
-.people-list .desk-popup-option:is([data-active], :hover) .people-address {
-  color: inherit;
-}
-
-.people-list mark {
-  background: none;
-  color: inherit;
-  font-weight: 600;
-}
-
-/* A forced palette would draw it in MarkText, black on black in a dark one: a letter of an address gone. */
-@media (forced-colors: active) {
-  .people-list mark {
-    color: CanvasText;
-    forced-color-adjust: none;
-  }
-}
-
-@media (pointer: coarse) {
-  .people-list .desk-popup-option {
-    min-block-size: 44px;
-  }
-}
-
 .compose-body {
   margin: 0 var(--desk-space-4);
   overflow: auto;
@@ -1651,6 +1764,13 @@ img.quicklook-picture.photo {
   gap: var(--desk-field-gap);
 }
 
+/* How it repeats (#242), and what ends that, close under it. */
+.invite-repeat {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
+}
+
 /* A change of one set in another zone (#241): whose clock its times are, close under them. */
 .invite-times {
   display: flex;
@@ -1661,6 +1781,11 @@ img.quicklook-picture.photo {
 .invite-zone {
   margin: 0;
   font-size: var(--desk-text-small);
+  color: var(--desk-muted);
+}
+
+.invite-one-date {
+  margin: 0;
   color: var(--desk-muted);
 }
 
@@ -2013,6 +2138,29 @@ button.attached-open:focus-visible {
   margin: 0;
 }
 
+/* Drawn here, as the browser's own is white where nothing is done yet, in the dark too. */
+.models-progress {
+  appearance: none;
+  inline-size: 100%;
+  block-size: var(--desk-space-2);
+  overflow: hidden;
+  border: 1px solid var(--desk-control-edge, color-mix(in srgb, var(--desk-ink) 55%, var(--desk-surface)));
+  border-radius: var(--desk-radius-small);
+  background: var(--desk-recess);
+}
+
+.models-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.models-progress::-webkit-progress-value {
+  background: var(--desk-accent-mark);
+}
+
+.models-absent a {
+  color: var(--desk-link);
+}
+
 .models-absent-title {
   font-weight: 600;
 }
@@ -2125,22 +2273,68 @@ button.attached-open:focus-visible {
 .outbox-status.bad { color: var(--desk-bad); }
 .outbox-actions { display: flex; gap: var(--desk-space-2); flex: none; margin-left: auto; }
 
-/* First run: no account yet. One thing to do (HIG §8). */
+/*
+ * First run's picture: the splash's (.splash-art), with the title in its sky as there, in the same ink. It goes across the
+ * small window first run shows in; in a larger one (a browser's, or signed out later) it is no wider, with its own corners.
+ */
+.first-run-picture { position: relative; flex: none; box-sizing: border-box; inline-size: 100%; max-inline-size: 760px; block-size: 200px; margin-inline: auto; overflow: hidden; user-select: none; }
+.first-run-picture img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; object-position: center 40%; }
+.first-run-picture h1 { position: absolute; inset: var(--desk-space-6) auto auto var(--desk-space-6); max-inline-size: 60%; margin: 0; color: #231a3f; font-size: var(--desk-text-hero); font-weight: 600; letter-spacing: -0.01em; line-height: 1.15; text-align: start; }
+
+/* First run: no account yet. One thing to do (HIG §8), under the picture. */
 .welcome {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  /* On a Mac, below the window's own controls, as .first-look; scrolled too. */
+  height: calc(100% - var(--desk-host-bar-height));
+  margin-block-start: var(--desk-host-bar-height);
+  overflow-y: auto;
+  color: var(--desk-ink);
+}
+.welcome .first-run-picture { block-size: min(380px, 45vh); }
+/* The ranges and the sun, with the eagle over them; in a short window, where that would put its wing over the title, the eagle. */
+@media (min-height: 720px) {
+  /* In the window first run opens in, what there is to do fills the rest, with no empty band; higher than all of it is wide, the sky at the left goes, never the eagle's wing. */
+  .welcome .first-run-picture { block-size: min(560px, 56vh); }
+  .welcome .first-run-picture img { object-position: right 85%; }
+}
+.welcome-body {
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: var(--desk-space-4);
-  height: 100%;
   padding: var(--desk-space-6);
   text-align: center;
-  color: var(--desk-ink);
 }
-.welcome > svg { color: var(--desk-accent-mark); }
-.welcome h1 { margin: 0; font-size: var(--desk-text-display); }
-.welcome p { margin: 0; max-width: var(--desk-measure); }
+@media (min-width: 800px) {
+  .first-run-picture { border-radius: var(--desk-radius); }
+  .welcome { justify-content: safe center; }
+  .welcome-body { flex: none; }
+  .first-look-scroll { padding-block-start: var(--desk-space-6); }
+}
+.welcome p { margin: 0; max-width: var(--desk-measure); text-wrap: balance; }
 .welcome-note { color: var(--desk-muted); font-size: var(--desk-text-small); }
+/* First run's one look at the defaults: a column of settings that scrolls, and Continue always in sight under it. */
+/* On a Mac it starts below the window's own controls: with large text the column is as wide as the window, and would scroll under them. */
+.first-look { box-sizing: border-box; display: flex; flex-direction: column; height: 100%; padding-block-start: var(--desk-host-bar-height); }
+.first-look-scroll { flex: 1; min-block-size: 0; overflow-y: auto; }
+.first-look-column, .first-look-foot { box-sizing: border-box; inline-size: 100%; max-inline-size: 760px; margin-inline: auto; padding-inline: var(--desk-space-6); }
+.first-look-column { display: flex; flex-direction: column; gap: var(--desk-space-4); padding-block: var(--desk-space-5); }
+.first-look :is(h2, p) { margin: 0; }
+.first-look-title { display: flex; flex-direction: column; gap: var(--desk-space-1); }
+.first-look-title h2 { font-size: var(--desk-text-title); font-weight: 600; }
+.first-look-column p { max-inline-size: var(--desk-measure); }
+.first-look-foot { display: flex; justify-content: flex-end; padding-block: var(--desk-space-4); }
+/* The offer to install Fornax4j, and the install: Settings › On-device AI, and once over the mail. */
+.fornax-install { display: flex; flex-direction: column; gap: var(--desk-space-3); max-inline-size: var(--desk-measure); }
+.fornax-install:focus { outline: none; }
+.fornax-install :is(p, ul) { margin: 0; }
+.fornax-install ul { display: flex; flex-direction: column; gap: var(--desk-space-2); padding-inline-start: var(--desk-space-5); }
+.fornax-install-folder { overflow-wrap: anywhere; }
+.fornax-install-actions { display: flex; gap: var(--desk-space-2); }
 .signin-status { margin: 0; color: var(--desk-muted); }
 .signin-status.bad { color: var(--desk-bad); }
 .account-actions { display: flex; gap: var(--desk-space-2); flex-wrap: wrap; }
@@ -2162,17 +2356,24 @@ button.attached-open:focus-visible {
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
 .settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
 
-/* A section heading that is still too long (an account's name) ends in an ellipsis rather than scrolling the
-   sidebar sideways. */
+/* A section heading too long for the sidebar's line (an account's name; Sorted for you at a large text size in a
+   narrow sidebar) wraps onto the next, between words or within an address, rather than being cut or scrolling the
+   sidebar sideways (#709): the sidebar is as wide as the person left it, whatever the text size.
+   And as they are written, not in capitals (#710): an account's name is one ("Northwind", "Gmail · ada.lovelace"), as
+   long as its address makes it, and capitals are for short labels only (HIG §2 Type). Desk's Sidebar has no way to mark
+   one section's heading, so Mailboxes and Sorted for you are as written too, and the sidebar's headings read alike, as
+   Apple Mail's do. Still headings: Desk's caption size and muted colour, at a title's weight (HIG: bold is for
+   figures), without the tracking that goes with capitals. */
 .mail-side .desk-sidebar-heading {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 600;
 }
 
-.account-own-replies {
-  padding-top: var(--desk-space-4);
-}
+/* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */
+.accounts-every { padding-top: var(--desk-space-4); }
+.accounts-every:empty { display: none; }
 /* Adding an IMAP account: the column and its gap are .desk-fields', the width the sheet's; security beside its port, labels in line. */
 .imap-form-row { display: flex; gap: var(--desk-space-3); align-items: flex-start; }
 .imap-form-row > :last-child { flex: 1; }
@@ -2379,7 +2580,7 @@ button.attached-open:focus-visible {
 
 @media (forced-colors: active) {
   .splash-own-edge { outline: 1px solid CanvasText; outline-offset: -1px; }
-  .splash-title { color: CanvasText; background: Canvas; padding: 4px 8px; }
+  .splash-title, .first-run-picture h1 { color: CanvasText; background: Canvas; padding: 4px 8px; }
   .splash-footer, .splash-failed { background: Canvas; color: CanvasText; border-top: 1px solid CanvasText; }
   .splash-progress::before { background: Highlight; }
 }
@@ -2491,11 +2692,29 @@ button.attached-open:focus-visible {
   color: var(--desk-muted);
 }
 
+.invite-repeats,
 .invite-where,
-.invite-who {
+.invite-who,
+.invite-reply-dates {
   font-size: var(--desk-text-small);
   color: var(--desk-muted);
   overflow-wrap: anywhere;
+}
+
+/* The dates of a repeating event changed or cancelled on their own (#567), a line each. */
+.invite-own-dates {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--desk-text-small);
+  overflow-wrap: anywhere;
+}
+
+/* All dates, or one: the date to choose under its choice. */
+.invite-which {
+  display: grid;
+  gap: var(--desk-space-3);
+  justify-items: start;
 }
 
 /* Mail's accent as a link is under 4.5:1 on light (3.6 on the banner's tint): ink is mixed in, 5:1 or more on both grounds. */
@@ -2513,6 +2732,8 @@ button.attached-open:focus-visible {
 
 .invite-buttons {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--desk-space-1);
 }
 
@@ -2545,7 +2766,8 @@ button.attached-open:focus-visible {
 /* An invitation sent from Mail (#238): its guests, each with their answer in words; a reply's one line. */
 .invite-guests {
   display: grid;
-  grid-template-columns: minmax(0, max-content) max-content;
+  /* A long answer wraps at a little over half the list, and leaves the names the rest (#622). */
+  grid-template-columns: minmax(0, max-content) fit-content(55%);
   column-gap: var(--desk-space-3);
   row-gap: var(--desk-space-1);
   margin: var(--desk-space-1) 0 0;
@@ -2559,7 +2781,7 @@ button.attached-open:focus-visible {
 }
 
 .invite-guest {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .invite-guest-answer {
@@ -2570,6 +2792,41 @@ button.attached-open:focus-visible {
 .invite-guests > li:not([data-answer='none']) > .invite-guest-answer {
   color: var(--desk-ink);
   font-weight: 500;
+}
+
+/* What they said of single dates of a repeating event (#242): under their row, the whole width. */
+.invite-guest-dates {
+  grid-column: 1 / -1;
+  padding-inline-start: var(--desk-space-3);
+  color: var(--desk-muted);
+  overflow-wrap: anywhere;
+}
+
+/* A narrow card (#622): each guest's answer under their name, so names keep their words whole. */
+@container message (max-inline-size: 16rem) {
+  .invite-guests {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
+  }
+
+  .invite-guest-answer {
+    padding-inline-start: var(--desk-space-3);
+    padding-block-end: var(--desk-space-1);
+  }
+
+  /* A card narrower than a button (#626): its words wrap inside it, rather than run past the banner's edge.
+     Desk's Button keeps one line until it decides otherwise (desk#446). */
+  .invite-buttons .desk-button,
+  .invite-add .desk-button {
+    max-inline-size: 100%;
+    padding-block: var(--desk-space-1);
+    white-space: normal;
+  }
+
+  /* Beside words that wrap, the icon keeps its size. */
+  .invite-add .desk-button-icon {
+    flex: none;
+  }
 }
 
 .invite-reply {

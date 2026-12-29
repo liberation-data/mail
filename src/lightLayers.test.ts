@@ -67,8 +67,7 @@ describe('marks in the accent', () => {
     }
   })
 
-  it('are Desk’s accent mark for an icon in the accent too: the welcome’s and an invitation’s (icons hold 3:1, HIG §2)', () => {
-    expect(css).toMatch(/\n\.welcome > svg \{ color: var\(--desk-accent-mark\); \}/)
+  it('are Desk’s accent mark for an icon in the accent too: an invitation’s (icons hold 3:1, HIG §2)', () => {
     expect(rule('.invite-icon')).toMatch(/color: var\(--desk-accent-mark\);/)
   })
 })

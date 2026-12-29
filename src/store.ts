@@ -56,6 +56,17 @@ export const replaceThreads = (threads: readonly Thread[]) => {
 }
 
 /**
+ * Contacts turned off or an account signed out of (accounts.ts): the photos from them (#481) that loaded mail names go at
+ * once, as the service's do, not when that mail is next loaded. Mail loaded again brings those still kept.
+ */
+export function dropPhotos() {
+  const has = (t: Thread) => t.messages.some(m => m.photo)
+  if (!state.threads.some(has)) return
+  const without = ({ photo: _, ...m }: Message): Message => m
+  set({ ...state, threads: state.threads.map(t => (has(t) ? { ...t, messages: t.messages.map(without) } : t)) })
+}
+
+/**
  * Threads changed in this window (moved, flagged, read) whose change hasn't been settled: when the service sends one
  * of them meanwhile, what was done here stays. With the Mail service, a thread leaves once its change is saved (the
  * service then sends it as Gmail holds it); with the made-up mail, which saves nothing, it stays.
@@ -694,11 +705,14 @@ export const latest = (t: Thread): string => t.messages.at(-1)!.at
  * one's instead, as the newest may only claim to be from there (`Message.picture`: a message's own, once it is proven). Of one
  * time, one without a picture counts as the newest. None for ME: that is any of your addresses, or no one (`toNobody`).
  */
-export function pictureOf(threads: readonly Thread[], id: string): string | undefined {
-  if (id === ME) return undefined
+export const pictureOf = (threads: readonly Thread[], id: string): string | undefined => picturesOf(threads, id).picture
+
+/** As [pictureOf], its photo from your contacts too (#481): both of the newest message, proven or not, as Avatar takes them. */
+export function picturesOf(threads: readonly Thread[], id: string): { readonly picture?: string; readonly photo?: string } {
+  if (id === ME) return {}
   let newest: Message | undefined
-  for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at > newest.at || (m.at === newest.at && !m.picture))) newest = m
-  return newest?.picture
+  for (const t of threads) for (const m of t.messages) if (m.from === id && (!newest || m.at > newest.at || (m.at === newest.at && !(m.picture || m.photo)))) newest = m
+  return { ...(newest?.picture ? { picture: newest.picture } : {}), ...(newest?.photo ? { photo: newest.photo } : {}) }
 }
 
 /** Newest first, by `latest`, and of one time the greatest id first: the order of every list, and the service's pages (its PageCursor). */

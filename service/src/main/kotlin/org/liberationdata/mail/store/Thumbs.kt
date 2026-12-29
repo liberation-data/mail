@@ -29,6 +29,7 @@ import javax.imageio.ImageIO
 import javax.imageio.ImageReader
 import javax.imageio.ImageWriteParam
 import javax.imageio.event.IIOReadProgressListener
+import javax.imageio.stream.ImageInputStream
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -58,6 +59,10 @@ sealed interface Drawn<out T> {
  */
 object Thumbnailer {
     const val SIZE = 256
+    /** A person's photo, square: twice the largest circle it is drawn in (a person's page, 64 px). */
+    const val PHOTO_SIZE = 128
+    /** The most of a photo that is read: an address book's are far smaller (iCloud's cards are 256 KB at most). */
+    const val PHOTO_BYTES = 1024 * 1024
     /** Quick Look's pages of a PDF: drawn this size on the longest side, the first [PAGES] of them. */
     const val PAGE_SIZE = 1600
     const val PAGES = 20
@@ -83,6 +88,27 @@ object Thumbnailer {
         !drawable(mimeType, name) -> Drawn.None
         FileKind.of(mimeType, name) == FileKind.PDF -> draw { pdfPage(path, 0, SIZE)?.let(::jpeg) }
         else -> draw { picture(path, SIZE)?.let(::jpeg) }
+    }
+
+    /** The picture in [bytes], whatever kind Java reads, as a JPEG [size] px at most on its longest side, under [draw]'s limits. */
+    fun small(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        read({ ImageIO.createImageInputStream(bytes.inputStream()) }, size, cover = false)?.let { oriented(fit(it, size), orientationOf(bytes)) }?.let(::jpeg)
+    }
+
+    /**
+     * The website's icon in [bytes] (an .ico, by [IconFile], or any picture Java reads) as a JPEG on white [size] px at
+     * most on its longest side; none for one that couldn't be made out: under 16 px, or white on white.
+     */
+    fun icon(bytes: ByteArray, size: Int): Drawn<ByteArray> = draw {
+        val held = if (IconFile.isOne(bytes)) IconFile.largest(bytes) else null
+        val image = if (held == null || held.isPng) read({ ImageIO.createImageInputStream((held?.bytes ?: bytes).inputStream()) }, size, cover = false)?.let { fit(it, size) } else IconFile.bitmap(held.bytes)?.let { fit(it, size) }
+        image?.takeIf { max(it.width, it.height) >= 16 && shows(it) }?.let(::jpeg)
+    }
+
+    /** Whether at least one dot in fifty of [image], on white, can be told from it. */
+    private fun shows(image: BufferedImage): Boolean {
+        val dots = image.getRGB(0, 0, image.width, image.height, null, 0, image.width)
+        return dots.count { minOf(it shr 16 and 0xff, it shr 8 and 0xff, it and 0xff) < 215 } * 50 >= dots.size
     }
 
     /** How many of a PDF's pages Quick Look shows (at most [PAGES]), and how many it has. */
@@ -149,8 +175,35 @@ object Thumbnailer {
     // ---- pictures -------------------------------------------------------------------------------------------------
 
     /** A picture read no bigger than needed for [size], oriented as its EXIF says; null when it can't be or is too big. */
-    internal fun picture(path: Path, size: Int): BufferedImage? {
-        val image = ImageIO.createImageInputStream(path.toFile())?.use { input ->
+    internal fun picture(path: Path, size: Int): BufferedImage? =
+        read({ ImageIO.createImageInputStream(path.toFile()) }, size, cover = false)?.let { oriented(fit(it, size), orientation(path)) }
+
+    /**
+     * A person's photo from their address book (#481), as Mail keeps and shows it: read under [draw]'s limits as any
+     * picture is, from at most [PHOTO_BYTES], turned as its EXIF says, cut to a square from its middle and scaled to
+     * [PHOTO_SIZE] px, then written again as a JPEG, so nothing of the file it came in (its metadata, a place it was
+     * taken among them) is kept. None: not a picture Java reads, or too big.
+     */
+    fun photo(bytes: ByteArray): Drawn<ByteArray> {
+        if (bytes.isEmpty() || bytes.size > PHOTO_BYTES) return Drawn.None
+        return draw {
+            read({ ImageIO.createImageInputStream(bytes.inputStream()) }, PHOTO_SIZE, cover = true)
+                ?.let { oriented(it, orientationOf(bytes)) }?.let { jpeg(fit(square(it), PHOTO_SIZE)) }
+        }
+    }
+
+    /** [image]'s middle, as wide as it is high. */
+    internal fun square(image: BufferedImage): BufferedImage {
+        val side = min(image.width, image.height)
+        return image.getSubimage((image.width - side) / 2, (image.height - side) / 2, side, side)
+    }
+
+    /**
+     * The picture in what [open] gives, read no bigger than needed for [size] on its longest side, or its shortest when
+     * it is to [cover] that size (then its middle square alone); null when it can't be or is too big.
+     */
+    internal fun read(open: () -> ImageInputStream?, size: Int, cover: Boolean): BufferedImage? =
+        open()?.use { input ->
             val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return null
             try {
                 reader.setInput(input, true, true)
@@ -158,8 +211,13 @@ object Thumbnailer {
                 val h = reader.getHeight(0)
                 if (w <= 0 || h <= 0 || w.toLong() * h > MAX_PIXELS) return null
                 // Read every s-th pixel: still at least twice the size wanted, for a smooth scale after.
-                val step = max(1, max(w, h) / (size * 2))
-                val param = reader.defaultReadParam.apply { if (step > 1) setSourceSubsampling(step, step, 0, 0) }
+                val step = max(1, (if (cover) min(w, h) else max(w, h)) / (size * 2))
+                val param = reader.defaultReadParam.apply {
+                    if (step > 1) setSourceSubsampling(step, step, 0, 0)
+                    // To cover it, only its middle square is kept ([square]): read alone, so a long thin picture, read at
+                    // no step, isn't held whole.
+                    if (cover) min(w, h).let { side -> sourceRegion = java.awt.Rectangle((w - side) / 2, (h - side) / 2, side, side) }
+                }
                 // ImageIO doesn't heed interrupts: the reader is aborted when [draw]'s limit interrupts this thread, so
                 // a picture that reads for too long gives its turn back, and what it read is not a thumbnail.
                 reader.addIIOReadProgressListener(StopWhenInterrupted)
@@ -168,9 +226,7 @@ object Thumbnailer {
             } finally {
                 reader.dispose()
             }
-        } ?: return null
-        return oriented(fit(image, size), orientation(path))
-    }
+        }
 
     /** Aborts a picture's read, at its next row or so, once its thread is interrupted. */
     private object StopWhenInterrupted : IIOReadProgressListener {
@@ -357,6 +413,9 @@ class Thumbs(private val store: MailStore, private val files: ContentFiles, priv
         }
         Drawn.Busy -> false
     }
+
+    /** Makes and records [a]'s thumbnail from its [bytes], which aren't kept: a file downloaded only for its tile (#658). */
+    fun makeAlone(a: AttachmentNode, bytes: ByteArray): Boolean = files.staging().use { staged -> make(a, staged.path(staged.file(a.id, bytes))!!) }
 
     /**
      * Saves a thumbnail and records it on its Attachment. Not when that went meanwhile (its message deleted, its

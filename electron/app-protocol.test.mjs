@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -37,6 +38,17 @@ describe('assetPath', () => {
 })
 
 describe('appHandler', () => {
+  it('tells how long the service took to answer, or to fail, and nothing of the page’s own files (#665)', async () => {
+    const answered = vi.fn()
+    let fetcher = async () => new Response('[]')
+    const handler = appHandler({ root: ui(), service: () => 'http://127.0.0.1:1', fetcher: (...a) => fetcher(...a), answered })
+    await handler(new Request(`${ORIGIN}/api/threads?place=inbox`))
+    await handler(new Request(`${ORIGIN}/index.html`))
+    fetcher = async () => { throw new TypeError('fetch failed') }
+    expect((await handler(new Request(`${ORIGIN}/api/threads/change`, { method: 'POST', body: '{}' }))).status).toBe(502)
+    expect(answered.mock.calls).toEqual([['GET', '/api/threads', expect.any(Number), true], ['POST', '/api/threads/change', expect.any(Number), false]])
+  })
+
   const root = ui()
 
   it('serves the page with its type and a policy that keeps it to its own files', async () => {
@@ -63,6 +75,24 @@ describe('appHandler', () => {
     expect(res.status).toBe(200)
     expect(res.headers.get('set-cookie')).toBeNull()
     expect(await res.json()).toEqual({ threads: [] })
+  })
+
+  it('slow answers hold up no other (#658): a grid of pictures still to come, and something asked for beside them', async () => {
+    const waiting = []
+    const server = createServer((req, res) => void (req.url.includes('/thumb') ? waiting.push(res) : res.end('{}')))
+    await new Promise(done => server.listen(0, '127.0.0.1', done))
+    try {
+      const handle = appHandler({ root, service: () => `http://127.0.0.1:${server.address().port}` })
+      const tiles = Array.from({ length: 20 }, (_, n) => handle(new Request(`${ORIGIN}/api/attachments/f${n}/thumb?make=1`)))
+      await vi.waitFor(() => expect(waiting).toHaveLength(20))
+      expect((await handle(new Request(`${ORIGIN}/api/threads`))).status).toBe(200)
+      expect(waiting.some(res => res.writableEnded)).toBe(false)
+      for (const res of waiting) res.end('x')
+      for (const tile of await Promise.all(tiles)) expect(await tile.text()).toBe('x')
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
   })
 
   it('passes on what the service says of a file: its name, and how it may be shown', async () => {
@@ -101,11 +131,27 @@ describe('appHandler', () => {
     // Unlock, for the keyring: the same.
     expect((await handle(new Request(`${ORIGIN}/api/keyring/unlock`, { method: 'POST' }))).status).toBe(200)
     expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
+    // Check again in Settings › On-device AI, which may start Fornax4j: the same.
+    expect((await handle(new Request(`${ORIGIN}/api/models/check`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:6123/api/models/check')
+    expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
+    // Downloading a model, and stopping that (#687): the same.
+    for (const [n, method] of [[5, 'POST'], [6, 'DELETE']]) {
+      expect((await handle(new Request(`${ORIGIN}/api/models/download/summary`, { method }))).status).toBe(200)
+      expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/download/summary')
+      expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
+    }
+    // Installing Fornax4j, and cancelling that (#31): the same.
+    for (const [n, method] of [[7, 'POST'], [8, 'DELETE']]) {
+      expect((await handle(new Request(`${ORIGIN}/api/models/install`, { method }))).status).toBe(200)
+      expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/install')
+      expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
+    }
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST']]) {
+    for (const [path, method] of [['/api/models/install', 'PUT'], ['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(4)
+    expect(fetcher).toHaveBeenCalledTimes(9)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
@@ -133,16 +179,78 @@ describe('appHandler', () => {
   })
 
   it('waits as long for a message with files as the service may take, and as before for any other', () => {
-    const asked = body => patience('/api/send', new TextEncoder().encode(body))
+    const asked = body => patience('POST', '/api/send', new TextEncoder().encode(body))
     expect(asked('{"attachments":["f1"]}')).toBe(5 * 60000)
     expect(asked('{"attachments":[]}')).toBe(60000)
     expect(asked('{}')).toBe(60000)
     expect(asked('not JSON')).toBe(60000)
-    expect(patience('/api/outgoing')).toBe(5 * 60000)
-    expect(patience('/api/threads')).toBe(60000)
+    expect(patience('POST', '/api/outgoing')).toBe(5 * 60000)
+    // A tile's picture waits for the downloads of those before it (#658).
+    expect(patience('GET', '/api/attachments/f%3A1/thumb')).toBe(5 * 60000)
+    // Signing out deletes all of the account's mail (#678); renaming it doesn't.
+    expect(patience('DELETE', '/api/accounts/gmail%3Aa')).toBe(5 * 60000)
+    expect(patience('PUT', '/api/accounts/gmail%3Aa')).toBe(60000)
+    expect(patience('GET', '/api/threads')).toBe(60000)
   })
 
-  it('changes threads with the secret (POST /api/threads/change), and nothing else under /api/threads', async () => {
+  it('lets through every write the page makes (#656)', async () => {
+    // Each place in src/ that names a writing method, with the path beside it, and each call of a helper that posts.
+    // Where the path isn't said there, it is named here, one for each such place in the file, in order: null for a
+    // helper itself, whose calls are each found by their own path (a new helper's calls are to be looked for below too).
+    const elsewhere = {
+      'conversationSummary.tsx': ['/api/threads/x/summary'],
+      'drafts.ts': ['/api/drafts/x', '/api/drafts/x'],
+      'models.ts': ['/api/models/download/x', '/api/models/download/x'], // the download, and stopping it
+      'sendFiles.ts': [null], // post
+      'source.ts': [null], // postJson
+    }
+    const PATH = '(accountPath\\(\\w+\\)|\'[^\'\\n]+\'|`[^`\\n]+`)\\s*'
+    const src = new URL('../src/', import.meta.url)
+    const writes = []
+    const unread = {}
+    for (const name of readdirSync(src, { recursive: true }).filter(f => /\.[jt]sx?$/.test(f) && !/\.test\.[jt]sx?$/.test(f))) {
+      const file = name.replaceAll('\\', '/')
+      const text = readFileSync(new URL(file, src), 'utf8')
+      expect(text, `${file}: a write this test can't read`).not.toMatch(/sendBeacon|XMLHttpRequest/)
+      const found = (at, method, said) => {
+        const path = said?.replace(/['`]/g, '').replace(/^(\$\{)?accountPath\(\w+\)\}?/, '/api/accounts/x').replace(/\$\{[^}]*\}/g, 'x')
+        if (path?.startsWith('/api/')) writes.push([method, path])
+        else (unread[file] ??= []).push([method, `${file}:${text.slice(0, at).split('\n').length}`])
+      }
+      for (const m of text.matchAll(/(['"`])(POST|PUT|PATCH|DELETE)\1/g)) {
+        const before = text.slice(0, m.index)
+        const after = text.slice(m.index + m[0].length)
+        // A type that lists methods, or a look at which one it is: not a write.
+        if (/\|\s*$/.test(before) || /^\s*\|(?!\|)/.test(after) || /[!=]==\s*$/.test(before)) continue
+        const said = /\bwrite\(\s*\w+,\s*$/.test(before)
+          ? new RegExp(`^,\\s*${PATH}[,)]`).exec(after)
+          : new RegExp(`\\(\\s*${PATH},\\s*\\{\\s*method:\\s*$`).exec(before)
+        found(m.index, m[2], said?.[1])
+      }
+      for (const m of text.matchAll(/\b(?:postJson\(\s*\w+,|post\()\s*/g)) {
+        found(m.index, 'POST', new RegExp(`^${PATH}[,)]`).exec(text.slice(m.index + m[0].length))?.[1])
+      }
+    }
+    for (const file of new Set([...Object.keys(unread), ...Object.keys(elsewhere)])) {
+      const places = unread[file] ?? []
+      expect(places.length, `writes whose path is to be named here: ${places.map(([, at]) => at).join(', ') || file}`).toBe(elsewhere[file]?.length ?? 0)
+      places.forEach(([method], i) => elsewhere[file][i] && writes.push([method, elsewhere[file][i]]))
+    }
+    // Among them, one whose fetch isn't called fetcher.
+    expect(writes).toContainEqual(['PUT', '/api/contacts/computer'])
+    expect(writes).toContainEqual(['POST', '/api/conversations/split'])
+    expect(writes).toContainEqual(['POST', '/api/conversations/rejoin'])
+    expect(writes).toContainEqual(['DELETE', '/api/accounts/x'])
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher: async () => new Response('{}') })
+    const refused = []
+    for (const [method, path] of writes) {
+      const { status } = await handle(new Request(`${ORIGIN}${path}`, { method, body: '{}' }))
+      if (status !== 200) refused.push(`${method} ${path}`)
+    }
+    expect(refused).toEqual([])
+  })
+
+  it('changes threads with the secret (POST /api/threads/change), and nothing by another path like it', async () => {
     const fetcher = vi.fn(async () => new Response('{"failed":[]}', { status: 200, headers: { 'content-type': 'application/json' } }))
     const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
     const body = JSON.stringify({ threads: ['gmail:a@example.org:t:1'], unread: false })
@@ -152,10 +260,26 @@ describe('appHandler', () => {
     expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/preferences`, { method: 'PUT', body: '{"ownRepliesRead":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[1][1].headers['x-mail-secret']).toBe('the-secret')
-    for (const [path, method] of [['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
+    expect((await handle(new Request(`${ORIGIN}/api/contacts/computer`, { method: 'PUT', body: '{"on":false}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect(fetcher.mock.calls[2][1].headers['x-mail-secret']).toBe('the-secret')
+    for (const [path, method] of [['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks for a conversation’s summary with the secret (#12), and changes nothing else of a thread by its id', async () => {
+    const fetcher = vi.fn(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }))
+    const handle = appHandler({ root, service: () => 'http://127.0.0.1:6123', secret: 'the-secret', fetcher })
+    const path = `/api/threads/${encodeURIComponent('gmail:ada@example.org:t:1')}/summary`
+    expect((await handle(new Request(`${ORIGIN}${path}?account=ada%40example.org`, { method: 'POST', body: '{"again":true}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    const [url, init] = fetcher.mock.calls[0]
+    expect(`${init.method} ${url}`).toBe(`POST http://127.0.0.1:6123${path}?account=ada%40example.org`)
+    expect(init.headers['x-mail-secret']).toBe('the-secret')
+    for (const [p, method] of [[path, 'PUT'], [path, 'DELETE'], [`${path}/x`, 'POST'], ['/api/threads/summary', 'POST']]) {
+      expect((await handle(new Request(`${ORIGIN}${p}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
+    }
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   it('names or signs out of an account with the secret; a sign-in starts only in the app, never from the page', async () => {
@@ -170,6 +294,8 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/accounts/gnome`, { method: 'POST', body: '{"id":"account_1"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     // Asked before signing out: its drafts copied to its own Drafts (#66).
     expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}/drafts`, { method: 'POST' }))).status).toBe(200)
+    // And the copies missing from its Sent made (#571).
+    expect((await handle(new Request(`${ORIGIN}/api/accounts/${id}/copies`, { method: 'POST' }))).status).toBe(200)
     for (const [, init] of fetcher.mock.calls) expect(init.headers['x-mail-secret']).toBe('the-secret')
     expect(fetcher.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
       `PUT http://127.0.0.1:6123/api/accounts/${id}`,
@@ -177,11 +303,12 @@ describe('appHandler', () => {
       'POST http://127.0.0.1:6123/api/accounts/imap',
       'POST http://127.0.0.1:6123/api/accounts/gnome',
       `POST http://127.0.0.1:6123/api/accounts/${id}/drafts`,
+      `POST http://127.0.0.1:6123/api/accounts/${id}/copies`,
     ])
-    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST'], [`/api/accounts/${id}/drafts`, 'DELETE'], [`/api/accounts/${id}/drafts`, 'PUT'], [`/api/accounts/${id}/drafts/x`, 'POST']]) {
+    for (const [path, method] of [['/api/accounts/sign-in', 'POST'], [`/api/accounts/${id}/x`, 'PUT'], ['/api/accounts', 'DELETE'], [`/api/accounts/${id}`, 'POST'], ['/api/accounts/imap/x', 'POST'], ['/api/accounts/gnome/x', 'POST'], [`/api/accounts/${id}/drafts`, 'DELETE'], [`/api/accounts/${id}/drafts`, 'PUT'], [`/api/accounts/${id}/drafts/x`, 'POST'], [`/api/accounts/${id}/copies`, 'PUT'], [`/api/accounts/${id}/copies/x`, 'POST']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(fetcher).toHaveBeenCalledTimes(6)
   })
 
   it('saves and deletes a draft with the secret, and makes no other change to drafts', async () => {

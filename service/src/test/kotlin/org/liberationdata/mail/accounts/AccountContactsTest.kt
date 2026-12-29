@@ -89,7 +89,7 @@ class AccountContactsTest {
         accounts.startAll()
         until("the address book") { people("harb").size == 1 }
         val tess = people("ferry").single()
-        assertEquals(listOf("Harbour Bank", "tess@elsewhere.example", "true", "Ferrywoman"), listOf("name", "email", "saved", "foundBy").map { tess[it].asText() })
+        assertEquals(listOf("Harbour Bank", "tess@elsewhere.example", "true", "Ferrywoman", "true"), listOf("name", "email", "saved", "foundBy", "foundBySaved").map { tess[it].asText() })
         assertEquals("""{"on":true,"problem":null,"ask":false}""", account()["contacts"].toString())
         assertTrue(account(1)["contacts"].isNull)
 

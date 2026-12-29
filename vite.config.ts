@@ -25,7 +25,7 @@ export default defineConfig(({ mode }) => {
       // One temp folder for the run, removed when it ends, a killed run's by the next (#305): electron/test-temp.mjs.
       globalSetup: ['./electron/test-temp.mjs'],
       // No test connects to another computer (#323).
-      setupFiles: ['./test/thisComputerOnly.cjs', './test/patience.ts'],
+      setupFiles: ['./test/thisComputerOnly.cjs', './test/patience.ts', './test/firstLookSeen.ts'],
       // A busy computer takes many times as long, and a test's first import of the app counts too: only one that never ends is to fail.
       testTimeout: 30_000,
       // A beforeEach draws the page and waits for it too.

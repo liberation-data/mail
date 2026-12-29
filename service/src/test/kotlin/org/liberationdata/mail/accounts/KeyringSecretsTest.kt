@@ -1,6 +1,7 @@
 package org.liberationdata.mail.accounts
 
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.github.javakeyring.PasswordAccessException
 import com.github.javakeyring.internal.freedesktop.SimpleCollection
 import org.liberationdata.mail.imap.ImapRequest
 import org.liberationdata.mail.imap.ImapSettingsException
@@ -21,7 +22,7 @@ import kotlin.test.assertTrue
 
 /**
  * The real system keyring, only when asked (MAIL_KEYRING_TEST=1): a dummy entry under a test service name, written,
- * read and deleted. Off by default, as CI has no keyring and a developer's keyring isn't the tests' to touch.
+ * read and deleted. Off by default, as a developer's keyring isn't the tests' to touch; the release build asks on Windows.
  */
 class KeyringSecretsTest {
     @Test
@@ -33,10 +34,18 @@ class KeyringSecretsTest {
             assertNull(secrets.get(name))
             secrets.put(name, "dummy-value")
             assertEquals("dummy-value", secrets.get(name))
+            // Over one entry's 2560 bytes in Credential Manager, renewed, and short again.
+            for (length in listOf(3000, 10_000, 3000, 20)) {
+                val value = (1..length).joinToString("") { "${it % 10}" }
+                secrets.put(name, value)
+                assertEquals(value, secrets.get(name))
+            }
         } finally {
             secrets.delete(name)
         }
         assertNull(secrets.get(name))
+        // Looked for by release.yml on Windows: this test passes without trying anything where it isn't asked to.
+        println("The system keyring was tried")
     }
 
     /** As above, and on Linux alone. With two entries for one name java-keyring gives neither, and replaces and deletes neither. */
@@ -115,54 +124,256 @@ class KeyringSecretsTest {
         .put("account", "someone.with.a.long.name@example.com")
         .apply { putArray("scopes").add("https://www.googleapis.com/auth/gmail.modify").add("https://www.googleapis.com/auth/userinfo.email").add("openid") }
 
-    /** Secrets in memory with Credential Manager's limit, as KeyringSecrets has it on Windows. */
-    private class Limited : Secrets {
-        val kept = HashMap<String, String>()
-        private val limit = KeyringSecrets(maxBytes = KeyringSecrets.WINDOWS_MAX_BYTES)
-        override fun get(name: String) = kept[name]
-        override fun put(name: String, value: String) {
-            check(value)
+    /** Credential Manager in memory: an entry over its limit is refused. [stop] is asked before each change, and may throw, as Mail stopping there or a refusal. */
+    private class Limited(var stop: (String) -> Unit = {}) : Entries {
+        val kept = sortedMapOf<String, String>()
+        /** Asked at each reading: one that fails is given as no entry, as java-keyring doesn't say which it was. */
+        var unread: (String) -> Boolean = { false }
+        override fun get(name: String) = if (unread(name)) null else kept[name]
+        override fun set(name: String, value: String) {
+            stop("set $name")
+            if (value.toByteArray(Charsets.UTF_16LE).size > KeyringSecrets.WINDOWS_MAX_BYTES) throw PasswordAccessException("1783")
             kept[name] = value
         }
-        override fun delete(name: String, ask: Boolean) {
-            kept.remove(name)
+        override fun delete(name: String): Boolean {
+            // Refused is given as none there, as [LibraryEntries] has it from java-keyring.
+            try { stop("delete $name") } catch (_: PasswordAccessException) { return false }
+            return kept.remove(name) != null
         }
-        override fun check(value: String) = limit.check(value)
+    }
+
+    /** As on Windows, over [entries]. */
+    private fun windows(entries: Limited) = KeyringSecrets("Liberation Data Mail (test)", KeyringSecrets.WINDOWS_MAX_BYTES, other = { entries }) { null }
+
+    private val ada = "ada@example.org"
+
+    @Test
+    fun `on Windows a value over Credential Manager's 2560 bytes, UTF-16, is kept in several entries, and given back as one`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        for (length in listOf(1, 1280, 1281, 2560, 2561, 8 * 1280)) {
+            val value = (1..length).joinToString("") { "${it % 10}" }
+            secrets.put(ada, value)
+            assertEquals(value, secrets.get(ada), "$length")
+            // One that fits is an entry by its name alone, as before; none is left of the value before.
+            val parts = if (length <= 1280) 0 else (length + 1279) / 1280
+            assertEquals(parts + 1, entries.kept.size, "$length: ${entries.kept.keys}")
+            if (parts == 0) assertEquals(value, entries.kept[ada])
+        }
+        secrets.delete(ada)
+        assertTrue(entries.kept.isEmpty())
+        assertNull(secrets.get(ada))
     }
 
     @Test
-    fun `on Windows an entry over Credential Manager's 2560 bytes, UTF-16, is refused with the reason, before the keyring is touched`() {
-        // The keyring is made at first use: a refusal never gets that far, so no keyring is read or written here.
-        val windows = KeyringSecrets("Liberation Data Mail (test)", maxBytes = KeyringSecrets.WINDOWS_MAX_BYTES)
-        windows.check("p".repeat(1280))
-        val e = assertFailsWith<SecretTooLargeException> { windows.put("imap:ada@example.org", "p".repeat(1281)) }
-        assertEquals("Windows Credential Manager keeps at most 2560 bytes in an entry, and this one needs 2562.", e.message)
+    fun `a character of two halves isn't cut in two, and a password that reads as Mail's own note of the parts is given back as it is`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        val faces = "x" + "\uD83D\uDE00".repeat(2000)
+        secrets.put(ada, faces)
+        assertEquals(faces, secrets.get(ada))
+        assertTrue(entries.kept.values.none { it.first().isLowSurrogate() || it.last().isHighSurrogate() })
+        val note = entries.kept.getValue(ada)
+        secrets.put(ada, note)
+        assertEquals(note, secrets.get(ada))
+    }
+
+    @Test
+    fun `stopped or refused anywhere in a write, the sign-in is the one before or the new one, whole, and the next write and a sign-out leave nothing over`() {
+        val short = "s".repeat(500)
+        val long = "a".repeat(3000)
+        val longer = "b".repeat(5000)
+        for ((before, after) in listOf(short to long, long to longer, longer to long, long to short)) for (refused in listOf(false, true)) {
+            var step = 0
+            while (true) {
+                val entries = Limited()
+                val secrets = windows(entries)
+                secrets.put(ada, before)
+                var left = step
+                // Stopped, nothing comes after; refused, only that one change isn't made.
+                entries.stop = { if (left-- == 0 || (left < 0 && !refused)) if (refused) throw PasswordAccessException("refused") else throw IllegalStateException("stopped") }
+                val put = runCatching { secrets.put(ada, after) }
+                val reached = left < 0
+                entries.stop = {}
+                val now = secrets.get(ada)
+                assertTrue(now == before || now == after, "${before.length} to ${after.length}, step $step: ${now?.length}")
+                if (refused) {
+                    assertEquals(if (put.isSuccess) after else before, now, "step $step")
+                    put.exceptionOrNull()?.let { assertTrue(it is SecretNotKeptException, "$it") }
+                }
+                secrets.put(ada, longer)
+                assertEquals(longer, secrets.get(ada))
+                secrets.delete(ada)
+                assertEquals(emptySet<String>(), entries.kept.keys)
+                if (!reached) break
+                step++
+            }
+            assertTrue(step > 1)
+        }
+    }
+
+    @Test
+    fun `a sign-out that leaves a part behind says so, and done again removes it, and a part gone by hand is no sign-in`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        secrets.put(ada, "a".repeat(3000))
+        for (left in listOf("$ada#a2", ada)) {
+            entries.stop = { if (it == "delete $left") throw PasswordAccessException("refused") }
+            assertFailsWith<SecretNotRemovedException>(left) { secrets.delete(ada) }
+        }
+        entries.stop = {}
+        secrets.delete(ada)
+        assertTrue(entries.kept.isEmpty())
+        secrets.put(ada, "a".repeat(3000))
+        entries.kept.remove("$ada#a2")
+        assertNull(secrets.get(ada))
+    }
+
+    @Test
+    fun `KWallet is read back after a write and a delete it says it made, and not after a delete it refuses, as it may ask the person each time`() {
+        if (!KeyringSecrets.LINUX) return
+        val entries = Limited()
+        val secrets = KeyringSecrets("Liberation Data Mail (test)", null, other = { entries }) { null }
+        var reads = 0
+        entries.unread = { reads++; false }
+        secrets.put(ada, "a password")
+        assertEquals(1, reads)
+        entries.stop = { throw PasswordAccessException("refused") }
+        secrets.delete(ada)
+        assertEquals(1, reads)
+        entries.stop = {}
+        secrets.delete(ada)
+        assertEquals(2, reads)
+        entries.unread = { true }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "a password") }
+    }
+
+    @Test
+    fun `stopped anywhere in a sign-out, it is the sign-in still whole or none, never a part of it, and its entry goes last, so it can be done again`() {
+        val long = "a".repeat(3000)
+        var step = 0
+        while (true) {
+            val entries = Limited()
+            val secrets = windows(entries)
+            secrets.put(ada, long)
+            var left = step
+            entries.stop = { if (left-- <= 0) throw IllegalStateException("stopped") }
+            val stopped = runCatching { secrets.delete(ada) }.isFailure
+            entries.stop = {}
+            if (!stopped) break
+            assertTrue(secrets.get(ada).let { it == null || it == long }, "step $step")
+            assertTrue(ada in entries.kept, "step $step")
+            // Signed in to again, or out of.
+            secrets.put(ada, "b".repeat(5000))
+            assertEquals("b".repeat(5000), secrets.get(ada))
+            secrets.delete(ada)
+            assertEquals(emptySet<String>(), entries.kept.keys, "step $step")
+            step++
+        }
+        assertTrue(step > 2)
+    }
+
+    @Test
+    fun `a write that can't read the entry there, and is then refused, leaves the sign-in before as it was`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        val long = "a".repeat(3000)
+        secrets.put(ada, long)
+        entries.unread = { it == ada }
+        entries.stop = { if (it.startsWith("set") && it.endsWith("2")) throw PasswordAccessException("refused") }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "b".repeat(5000)) }
+        entries.unread = { false }
+        entries.stop = {}
+        assertEquals(long, secrets.get(ada))
+    }
+
+    @Test
+    fun `what half a sign-out left isn't mixed with a write that can't read the entry and then stops or is refused`() {
+        for (refused in listOf(false, true)) for (step in 0..4) {
+            val entries = Limited()
+            val secrets = windows(entries)
+            secrets.put(ada, "a".repeat(3000))
+            entries.stop = { if (it.endsWith("a2")) throw PasswordAccessException("refused") }
+            assertFailsWith<SecretNotRemovedException> { secrets.delete(ada) }
+            entries.unread = { it == ada }
+            var left = step
+            entries.stop = { if (left-- == 0 || (left < 0 && !refused)) if (refused) throw PasswordAccessException("refused") else throw IllegalStateException("stopped") }
+            // Four parts and the entry by its name: five changes, each of them stopped or refused in turn.
+            assertTrue(runCatching { secrets.put(ada, "c".repeat(5000)) }.isFailure)
+            entries.stop = {}
+            entries.unread = { false }
+            assertNull(secrets.get(ada), "refused $refused, step $step")
+            secrets.delete(ada)
+            assertEquals(emptySet<String>(), entries.kept.keys)
+        }
+    }
+
+    @Test
+    fun `a first write refused at its first entry removes nothing, as nothing may have been readable`() {
+        val entries = Limited()
+        val secrets = windows(entries)
+        val long = "a".repeat(3000)
+        secrets.put(ada, long)
+        entries.unread = { true }
+        entries.stop = { if (it.startsWith("set")) throw PasswordAccessException("refused") }
+        assertFailsWith<SecretNotKeptException> { secrets.put(ada, "b".repeat(5000)) }
+        entries.unread = { false }
+        assertEquals(long, secrets.get(ada))
+    }
+
+    @Test
+    fun `on Windows a value too long for the parts there can be is refused with the reason, before the keyring is touched`() {
+        val windows = KeyringSecrets("Liberation Data Mail (test)", KeyringSecrets.WINDOWS_MAX_BYTES, other = { error("opened") }) { null }
+        windows.check("p".repeat(8 * 1280))
+        val e = assertFailsWith<SecretTooLargeException> { windows.put("imap:ada@example.org", "p".repeat(8 * 1280 + 1)) }
+        assertEquals("Mail keeps at most 20480 bytes in Windows Credential Manager, and this one needs 20482.", e.message)
         KeyringSecrets("Liberation Data Mail (test)", maxBytes = null).check("p".repeat(100_000))
     }
 
     @Test
+    fun `a long Microsoft sign-in is kept, renewed and removed on Windows`() {
+        val entries = Limited()
+        val signIns = SignIns(windows(entries))
+        val token = jacksonObjectMapper().createObjectNode().put("refresh_token", "0.A" + "r".repeat(2500)).put("client_id", "an-id")
+        signIns.putToken(ada, token)
+        val holder = signIns.holder(ada)
+        assertEquals(token, holder.read())
+        // Microsoft gives a new one at every use.
+        repeat(3) {
+            val next = token.deepCopy().put("refresh_token", "$it.A" + "n".repeat(1200 * (it + 1)))
+            holder.write(next)
+            assertEquals(next, holder.read())
+        }
+        signIns.delete(ada)
+        assertTrue(entries.kept.isEmpty())
+    }
+
+    @Test
     fun `a Gmail sign-in is kept whole where it fits, and without its access token where it doesn't, as a run refreshes one it lacks`() {
-        val secrets = Limited()
+        val secrets = windows(Limited())
         val signIns = SignIns(secrets)
+        fun kept() = jacksonObjectMapper().readTree(secrets.get(ada))
         // As most are: an access token of about 250 characters, the whole sign-in about 1560 bytes as UTF-16.
         val usual = gmailToken(253)
         assertTrue(usual.toString().toByteArray(Charsets.UTF_16LE).size in 1500..2000, "${usual.toString().length}")
         signIns.putToken("ada@example.org", usual)
-        assertEquals(usual, jacksonObjectMapper().readTree(secrets.kept["ada@example.org"]))
+        assertEquals(usual, kept())
+        // Google allows access tokens up to 2048 characters: about 6000 bytes, three entries.
+        signIns.putToken("ada@example.org", gmailToken(2048))
+        assertEquals(gmailToken(2048), kept())
 
-        // Google allows access tokens up to 2048 characters: kept whole, that's about 6000 bytes.
-        val long = gmailToken(2048)
+        val long = gmailToken(12_000)
         assertFalse(runCatching { secrets.check(long.toString()) }.isSuccess)
         signIns.putToken("ada@example.org", long)
-        val kept = jacksonObjectMapper().readTree(secrets.kept["ada@example.org"])
+        val kept = kept()
         assertFalse(kept.has("token") || kept.has("expiry"), kept.fieldNames().asSequence().toList().toString())
         assertEquals(long.path("refresh_token"), kept.path("refresh_token"))
         assertEquals(long.path("scopes"), kept.path("scopes"))
 
         // A run's refresh with a long one is kept the same way.
         signIns.holder("ada@example.org").write(long.deepCopy().put("refresh_token", "1//0new"))
-        assertEquals("1//0new", jacksonObjectMapper().readTree(secrets.kept["ada@example.org"]).path("refresh_token").asText())
-        assertFalse(jacksonObjectMapper().readTree(secrets.kept["ada@example.org"]).has("token"))
+        assertEquals("1//0new", kept().path("refresh_token").asText())
+        assertFalse(kept().has("token"))
     }
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
@@ -172,15 +383,15 @@ class KeyringSecretsTest {
         val store = MailStore(dir.resolve("mail.db"))
         try {
             val secrets = Limited()
-            val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { error("no sync here") }, signIn = null, sync = false, log = {})
+            val accounts = Accounts(store, windows(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { error("no sync here") }, signIn = null, sync = false, log = {})
             accounts.migrate(dir.resolve("no-token.json"))
-            val e = assertFailsWith<ImapSettingsException> { accounts.addImap(ImapRequest(email = "ada@example.org", service = org.liberationdata.mail.imap.Presets.OTHER, imapHost = "127.0.0.1", imapPort = 1, imapSecurity = org.liberationdata.mail.imap.Security.NONE), "p".repeat(1281)) }
-            assertEquals("Mail can't keep this password: Windows Credential Manager keeps at most 2560 bytes in an entry, and this one needs 2562.", e.message)
+            val e = assertFailsWith<ImapSettingsException> { accounts.addImap(ImapRequest(email = "ada@example.org", service = org.liberationdata.mail.imap.Presets.OTHER, imapHost = "127.0.0.1", imapPort = 1, imapSecurity = org.liberationdata.mail.imap.Security.NONE), "p".repeat(8 * 1280 + 1)) }
+            assertEquals("Mail can't keep this password: Mail keeps at most 20480 bytes in Windows Credential Manager, and this one needs 20482.", e.message)
             assertTrue(secrets.kept.isEmpty())
 
-            val huge = gmailToken(253).put("refresh_token", "r".repeat(2000))
+            val huge = gmailToken(253).put("refresh_token", "r".repeat(12_000))
             val f = assertFailsWith<SignInFailed> { accounts.add(SignedIn("ada@example.org", huge)) }
-            assertTrue(f.message!!.startsWith("Mail can't keep this sign-in: Windows Credential Manager"), f.message)
+            assertTrue(f.message!!.startsWith("Mail can't keep this sign-in: Mail keeps at most"), f.message)
             assertTrue(secrets.kept.isEmpty() && accounts.all().isEmpty())
         } finally {
             store.close()

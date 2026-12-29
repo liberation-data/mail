@@ -34,18 +34,17 @@ import java.util.zip.GZIPInputStream
  * - Its logo is the one in its logotype extension (RFC 3709, [LOGOTYPE]): the subject logo, `image/svg+xml`, given
  *   directly as a `data:` URL of base64 gzipped SVG, at most [SvgSafety.MAX_BYTES] once unzipped. A record's `l=` is
  *   never fetched: the certificate's logo is the one its issuer checked.
- *
+ * - It was made public in a Certificate Transparency log Mail knows, by the log's signature inside it ([CtLogs]).
  * - Neither it nor its issuing CA (nor any CA between) is revoked, by CRL, as the draft requires: each certificate's
  *   CRL, from a URL in its CRL Distribution Points ([Crls], over http://: [HttpCrlFetcher]), verified with its issuer's
  *   key, current and covering it ([Crls.covers]); no OCSP, no other source. A certificate with no CRL Mail can fetch: refused. A CRL that can't be fetched, or doesn't verify:
  *   [Result.Unchecked], no logo, asked again sooner. Checked last, so a certificate refused anyway costs no fetch.
- *
- * Not checked yet: the Certificate Transparency SCTs the draft asks receivers to check against logs they know.
  */
 class MarkCertificates(
     private val roots: Set<TrustAnchor> = bundledRootsOrNone(),
     /** Where each certificate's CRL comes from; tests give their own CA's. */
     private val crls: Crls,
+    private val logs: CtLogs = CtLogs.KNOWN,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** What checking a mark certificate gave. */
@@ -87,6 +86,7 @@ class MarkCertificates(
         val names = leaf.subjectAlternativeNames.orEmpty().filter { it[0] == 2 }.mapNotNull { it[1] as? String }
         if (!covers(names, domain)) return Result.Refused("not for $domain: $names")
         val svg = logo(leaf) ?: return Result.Refused("no SVG logo in it")
+        if (!logs.has(leaf, issuer, now.time)) return Result.Refused("in no Certificate Transparency log Mail knows")
         return revoked(path, now) ?: Result.Verified(svg)
     }
 
@@ -226,7 +226,7 @@ class MarkCertificates(
     }
 }
 
-/** Just enough DER to read a logotype extension: definite lengths, low tag numbers, every bound checked. */
+/** Just enough DER to read a logotype extension, and to take a certificate's SCTs out of it: definite lengths, low tag numbers, every bound checked. */
 internal class Der private constructor(val tag: Int, val content: ByteArray) {
     fun children(): List<Der>? {
         if (tag and 0x20 == 0) return null
@@ -243,10 +243,22 @@ internal class Der private constructor(val tag: Int, val content: ByteArray) {
 
     fun text(): String = String(content, Charsets.US_ASCII)
 
+    /** The item as DER writes it, its length as short as it goes: the very bytes it was read from, in a certificate. */
+    fun encoded(): ByteArray = encode(tag, content)
+
     companion object {
         const val SEQUENCE = 0x30
         const val OCTET_STRING = 0x04
         const val IA5_STRING = 0x16
+
+        fun encode(tag: Int, content: ByteArray): ByteArray {
+            val size = content.size
+            val length = if (size < 0x80) byteArrayOf(size.toByte()) else {
+                val bytes = listOf(size shr 24, size shr 16, size shr 8, size).map(Int::toByte).dropWhile { it == 0.toByte() }
+                byteArrayOf((0x80 or bytes.size).toByte()) + bytes
+            }
+            return byteArrayOf(tag.toByte()) + length + content
+        }
 
         /** [bytes] as one DER item, nothing after it; null when it isn't. */
         fun read(bytes: ByteArray): Der? = readAt(bytes, 0)?.takeIf { it.second == bytes.size }?.first

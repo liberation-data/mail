@@ -5,15 +5,17 @@ import type { MenuItem } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { calledIn } from './data'
 import type { Attachment, Thread } from './data'
+import { Drawn } from './drawn'
 import { Picture } from './art'
 import { Icon } from './icons'
-import { latest, pictureOf } from './store'
+import { latest, picturesOf } from './store'
 import { SwipeRow } from './swipe'
 import type { RowAction } from './swipe'
 import { archiveKey, Avatar, snippet, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isMadeNow, TilePicture } from './tilePictures'
 import { listRows, rowStep, shownRow } from './rows'
-import { useListMotion } from './listMotion'
+import { LEAVING, useListMotion } from './listMotion'
 
 /*
  * The message list. Rows swipe as Apple Mail's do, in two steps: a short swipe opens a button, and a swipe
@@ -215,9 +217,12 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   // Kept between draws that change no row, as most of a window's are: a long list's rows aren't gone through for them.
   const drawnRows = useMemo(
     () => rows.map(({ key, thread }) => (
-      <MessageRow key={key} row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
+      <Drawn key={key} of={[thread, name]} failed="Mail can’t show this message." instead={words => <RowNotDrawn row={key} thread={thread} chosen={key === shown} handlers={handlers} words={words} />}>
+        <MessageRow row={key} thread={thread} chosen={key === shown} actions={actions} handlers={handlers} files={extra?.(thread)} badge={badge?.(thread, key)} detail={detail?.(thread)} />
+      </Drawn>
     )),
-    [rows, shown, actions, handlers, extra, badge, detail],
+    // `name`: a row that failed in one list (a search's passage) is tried afresh in the next.
+    [rows, name, shown, actions, handlers, extra, badge, detail],
   )
 
   // Keyed: as the list's own element, it would have its old scroll position again once there are rows.
@@ -307,6 +312,7 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
       ) : (
         drawnRows
       )}
+      <div className={LEAVING} aria-hidden="true" />
       {context.menu}
     </div>
   )
@@ -371,7 +377,7 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
             {t.unread && <span className="dot" title="Unread" />}
             {t.flagged && <span className="flag-mark" title="Flagged"><Icon name="flag" size={12} /></span>}
           </div>
-          <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} picture={outgoing ? pictureOf([t], last.to[0]!) : senderLatest?.picture} />
+          <Avatar id={outgoing ? last.to[0]! : senders.at(-1)!} size={34} {...(!outgoing && senderName ? { name: senderName } : {})} {...(outgoing ? picturesOf([t], last.to[0]!) : { picture: senderLatest?.picture, photo: senderLatest?.photo })} />
           <div className="row-text">
             <div className="row-top">
               <span className="row-from">
@@ -394,6 +400,31 @@ const MessageRow = memo(function MessageRow({ row, thread: t, chosen, actions, h
   )
 }, (a, b) => sameProps(a, b))
 
+/** In place of a row that couldn't be drawn (#582): chosen, opened and deleted as any other. */
+const RowNotDrawn = ({ row, thread: t, chosen, handlers, words }: Pick<MessageRowProps, 'row' | 'thread' | 'chosen' | 'handlers'> & { readonly words: string }) => (
+  <div id={`row-${row}`} data-thread={t.id} role="option" aria-selected={chosen} className="row" onClick={() => handlers.onSelect(t.id, row)} onDoubleClick={() => handlers.onOpen(t, row)}>
+    {/* As a row at rest is, so the selection's colours reach it. */}
+    <div className="swipe-content">
+      <div className="row-inner">
+        <div className="row-gutter" />
+        <div className="row-text">
+          <div className="row-snippet">{words}</div>
+        </div>
+      </div>
+    </div>
+  </div>
+)
+
+/** A row's picture of a file: its thumbnail, or one made as the row comes into view; its name, where there is none to be had. */
+function RowPicture({ file: f, src }: { file: Attachment; src: string }) {
+  const [missing, setMissing] = useState<string | null>(null)
+  if (missing === src) return <RowFile file={f} />
+  if (isMadeNow(src)) return <TilePicture key={src} src={src} className="row-thumb" alt={f.name} onError={() => setMissing(src)} />
+  return <img src={src} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+}
+
+const RowFile = ({ file: f }: { file: Attachment }) => <span className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+
 function RowFiles({ files }: { files: readonly Attachment[] }) {
   const download = useDownloadChoice()
   return (
@@ -402,9 +433,9 @@ function RowFiles({ files }: { files: readonly Attachment[] }) {
         f.scene ? (
           <Picture key={f.id} scene={f.scene} className="row-thumb" label={f.caption} />
         ) : pictureUrl(f, download) ? (
-          <img key={f.id} src={pictureUrl(f, download)!} className={`row-thumb photo${f.kind === 'pdf' ? ' page' : ''}`} alt={f.name} loading="lazy" decoding="async" />
+          <RowPicture key={f.id} file={f} src={pictureUrl(f, download)!} />
         ) : (
-          <span key={f.id} className="row-file"><Icon name="doc" size={12} />{f.name}</span>
+          <RowFile key={f.id} file={f} />
         ),
       )}
     </div>

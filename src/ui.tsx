@@ -6,6 +6,8 @@ import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
 import { pictureUrl, useDownloadChoice } from './attachments'
+import { isMadeNow, TilePicture } from './tilePictures'
+import { isDomainIcon } from './source'
 import { modelDoes } from './models'
 import type { ModelJob } from './models'
 import { plainPreview } from './plainPreview'
@@ -166,8 +168,9 @@ const pictureListeners = new Set<() => void>()
 const pictureLookupsOn = () => pictureLookups
 
 /**
- * Settings › Privacy › Look up sender pictures, as the app last set it: turned off, avatars draw no picture at once,
- * not even one a thread loaded before names, so nothing is asked for afterwards (the service forgets them as well).
+ * Settings › Privacy › Look up sender pictures, as the app last set it: turned off, avatars draw no logo at once, not
+ * even one a thread loaded before names, so nothing is asked for afterwards (the service forgets them as well). Photos
+ * from your contacts aren't looked up: they come with the contacts, and go with them.
  */
 export function setPictureLookups(on: boolean): void {
   if (on === pictureLookups) return
@@ -183,19 +186,59 @@ const subscribePictureLookups = (l: () => void) => {
 }
 
 /**
- * A person's initials on their colour, or their picture (a sender's logo, from the service) in the same circle once it
- * has loaded: the initials stay until then, and if it never loads. The picture is only ever an <img>, which draws an SVG
- * without running anything in it. `name`: the name this message gives them, when it isn't their usual one.
+ * The pictures a circle may show, best first (#481): the person's photo from your contacts, then what the service gave as
+ * their picture (a brand's verified logo, else theirs from Gravatar, else their domain's icon: #482), only while sender
+ * pictures are looked up (Settings › Privacy). With none that loads, the initials.
  */
-export function Avatar({ id, size = 32, name, picture }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined }) {
+export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | undefined; readonly picture?: string | undefined }, lookups: boolean): readonly string[] =>
+  [photo, lookups ? picture : undefined].filter((p): p is string => !!p)
+
+/** Desk's type scale (HIG › Typography), smallest first: its tokens and their px at the default text size. */
+const TYPE_SCALE = [['caption', 12], ['small', 13], ['body', 14], ['lead', 16], ['title', 18], ['display', 24], ['hero', 30]] as const
+
+/** The smallest text anywhere (HIG › Typography): initials are never drawn under it. */
+export const SMALLEST_TEXT = TYPE_SCALE[0][1]
+
+/**
+ * The size a circle of [size] px draws its initials at by default (#697): the largest on Desk's type scale that is at most
+ * 0.4 of the circle, as a token so it follows the chosen text size, and never under the smallest (12). At other text
+ * sizes mail.css keeps them inside the circle (#705): see `.avatar` there, which also picks one letter or two.
+ */
+export function avatarText(size: number): { readonly token: string; readonly px: number } {
+  const [token, px] = TYPE_SCALE.filter(([, px]) => px <= size * 0.4).at(-1) ?? TYPE_SCALE[0]
+  return { token: `--desk-text-${token}`, px }
+}
+
+/**
+ * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
+ * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none
+ * loads; one that fails gives way to the next. A picture is only ever an <img>, which draws an SVG without running
+ * anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a verified logo, or for a
+ * picture of them. Initials are sized by `avatarText`. `name`: the name this message gives them, when it isn't their usual one.
+ */
+export function Avatar({ id, size = 32, name, picture, photo }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined; readonly photo?: string | undefined }) {
   const p = usePerson(id)
-  const initials = avatarInitials(name ?? p.name, p.email)
+  const text = avatarText(size)
+  const two = avatarInitials(name ?? p.name, p.email)
+  const one = graphemes(two)[0] ?? ''
   const [loaded, setLoaded] = useState<string | null>(null)
+  const [failed, setFailed] = useState<readonly string[]>([])
   const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
-  const shown = lookups ? picture : undefined
+  const shown = picturesInOrder({ photo, picture }, lookups).find(url => !failed.includes(url))
   return (
-    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
-      {initials || <Icon name="person" size={Math.round(size * 0.6)} />}
+    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, ['--avatar-text' as string]: `var(${text.token})`, ['--hue' as string]: p.hue }}>
+      {/* Two initials and the first alone, each whole (so a joined script keeps its joins): mail.css shows the two only
+          where they fit at this text size. One initial is the only one there is. */}
+      {one !== two ? (
+        <>
+          <span className="avatar-initials" data-letters="2">{two}</span>
+          <span className="avatar-initials" data-letters="1">{one}</span>
+        </>
+      ) : one ? (
+        <span className="avatar-initials">{one}</span>
+      ) : (
+        <Icon name="person" size={Math.round(size * 0.6)} />
+      )}
       {shown && (
         <img
           key={shown}
@@ -204,8 +247,12 @@ export function Avatar({ id, size = 32, name, picture }: { readonly id: string; 
           alt=""
           draggable={false}
           data-loaded={loaded === shown || undefined}
+          data-icon={isDomainIcon(shown) || undefined}
           onLoad={() => setLoaded(shown)}
-          onError={() => setLoaded(null)}
+          onError={() => {
+            setLoaded(null)
+            setFailed(f => [...f, shown])
+          }}
         />
       )}
     </span>
@@ -272,12 +319,12 @@ export const snippet = (m: Message) => {
 }
 
 /** Says which model did something, every time it shows: "Drafted by Qwen3 4B, on this computer". Nothing, when none did (modelDoes). */
-export function ModelNote({ job, what, children }: { readonly job: ModelJob; readonly what: string; readonly children?: ReactNode }) {
+export function ModelNote({ job, what, model = MODELS[job], children }: { readonly job: ModelJob; readonly what: string; readonly model?: string; readonly children?: ReactNode }) {
   if (!modelDoes(job)) return null
   return (
     <span className="model-note">
       <Icon name="sparkle" size={12} />
-      {what} by {MODELS[job]}, on this computer{children}
+      <span>{what} by {model}, on this computer{children}</span>
     </span>
   )
 }
@@ -300,13 +347,17 @@ export const HasFiles = () => (
 
 /**
  * A file as a picture: the drawn scene of a made-up one; for real mail its thumbnail (a picture, or a PDF's first page),
- * else a picture itself (loaded lazily), else the file's kind. [large] (Quick Look) shows the whole picture.
+ * else one made as it comes into view (TilePicture), else the file's kind. [large] (Quick Look) shows the whole picture.
  */
 export function FileThumb({ file, className, large, onError }: { readonly file: Attachment; readonly className: string; readonly large?: boolean; readonly onError?: () => void }) {
   const download = useDownloadChoice()
+  // The one that couldn't be had: the file's kind stands for it.
+  const [missing, setMissing] = useState<string | null>(null)
   if (file.scene) return <Picture scene={file.scene} className={className} label={large ? file.caption : undefined} />
   const src = large ? file.url : pictureUrl(file, download)
-  if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
+  if (src && !large && isMadeNow(src)) {
+    if (missing !== src) return <TilePicture key={src} src={src} className={className} alt="" onError={() => { setMissing(src); onError?.() }} />
+  } else if (src && (file.kind === 'photo' || (!large && file.kind === 'pdf'))) {
     return <img src={src} className={`${className} photo${file.kind === 'pdf' ? ' page' : ''}`} alt={large ? file.name : ''} loading="lazy" decoding="async" onError={onError} />
   }
   return (

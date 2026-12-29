@@ -8,9 +8,9 @@ import type { ClipboardEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { ActionSheet, Alert, Button, PopUpButton, Section, SegmentedControl, Sheet, TextField, Toggle } from '@liberation-data/desk/react'
 import { listed, readField } from './addresses'
-import { Icon } from './icons'
 import { drafts } from './drafts'
 import type { Draft } from './drafts'
+import { FirstRunPicture } from './firstRunPicture'
 import { useKeptField } from './keptField'
 import { sendFiles } from './sendFiles'
 import { KeyringNotice } from './keyringView'
@@ -19,9 +19,12 @@ import {
   addImapAccount,
   appPasswordPage,
   cancelContacts,
+  COMPUTER_CONTACTS_HELP,
   contactsHelp,
   contactsPlace,
   contactsProblem,
+  copiesLost,
+  copiesNotInSent,
   draftsLost,
   draftsNotCopied,
   emptyImapForm,
@@ -41,6 +44,7 @@ import {
   signOut,
   suggestContacts,
   useAccounts,
+  useComputerContacts,
   usePreferences,
   wholeAddress,
   ZOHO_REGIONS,
@@ -108,27 +112,28 @@ export function Welcome() {
   const cannot = accounts && !accounts.canSignIn
   return (
     <div className="welcome">
-      <Icon name="inbox" size={48} />
-      <h1>Welcome to Liberation Mail</h1>
-      <p>Sign in with Google to bring in your Gmail. Your mail is kept on this computer, and searched here too.</p>
-      {cannot ? (
-        <p className="signin-status bad" role="alert">
-          This copy of Mail has no Google sign-in set up. Put Google&rsquo;s client_secret.json in ~/.config/mail, then open Mail again.
-        </p>
-      ) : (
-        <Button intent="default" onClick={() => void start()} disabled={phase.k === 'waiting' || !accounts}>
-          {phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in with Google'}
-        </Button>
-      )}
-      <SignInStatus phase={phase} onCancel={cancel} />
-      <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
-      <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
-      <OtherAccountChoice
-        onGoogle={null}
-        onMicrosoft={accounts?.canSignInMicrosoft ? () => void microsoft.start() : null}
-        label={accounts?.canSignInMicrosoft ? 'Use Outlook, Zoho Mail, iCloud Mail or another server…' : 'Use Zoho Mail, iCloud Mail or another server…'}
-        disabled={microsoft.phase.k === 'waiting'}
-      />
+      <FirstRunPicture title="Welcome to Liberation Mail" />
+      <div className="welcome-body">
+        <p>Sign in with Google to bring in your Gmail. Your mail is kept on this computer, and searched here too.</p>
+        {cannot ? (
+          <p className="signin-status bad" role="alert">
+            This copy of Mail has no Google sign-in set up. Put Google&rsquo;s client_secret.json in ~/.config/mail, then open Mail again.
+          </p>
+        ) : (
+          <Button intent="default" onClick={() => void start()} disabled={phase.k === 'waiting' || !accounts}>
+            {phase.k === 'waiting' ? 'Waiting for Google…' : 'Sign in with Google'}
+          </Button>
+        )}
+        <SignInStatus phase={phase} onCancel={cancel} />
+        <p className="welcome-note">Mail asks Google to read, send and organise your mail. It can&rsquo;t delete mail for good or change your Gmail settings.</p>
+        <SignInStatus phase={microsoft.phase} onCancel={microsoft.cancel} waiting={WAITING_FOR_MICROSOFT} />
+        <OtherAccountChoice
+          onGoogle={null}
+          onMicrosoft={accounts?.canSignInMicrosoft ? () => void microsoft.start() : null}
+          label={accounts?.canSignInMicrosoft ? 'Use Outlook, Zoho Mail, iCloud Mail or another server…' : 'Use Zoho Mail, iCloud Mail or another server…'}
+          disabled={microsoft.phase.k === 'waiting'}
+        />
+      </div>
     </div>
   )
 }
@@ -235,7 +240,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
       open
       onDismiss={() => !busy && onDone()}
       title={again ? `Sign in to ${again.email} again` : info.title}
-      description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to.'}
+      description={service === 'other' ? 'Mail reads, changes and sends this account’s mail.' : 'Mail reads, changes and sends this account’s mail, and reads its contacts to suggest who to write to, find people in search and show your names for them.'}
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
@@ -279,7 +284,7 @@ export function ImapSheet({ service, again, onDone }: { readonly service: ImapSe
             label="Data centre"
             value={form.region}
             onChange={set('region')}
-            options={ZOHO_REGIONS.map(r => ({ value: r.value, label: r.label, description: r.description }))}
+            options={ZOHO_REGIONS}
           />
         )}
         <TextField
@@ -398,7 +403,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     return change === null ? null : renameAccount(account.id, change)
   }, `The name for ${account.email} wasn’t saved.`, () => signedOut(account.id))
   const [asking, setAsking] = useState(false)
-  /** What signing out would lose of its drafts, in words, once looked at; `looking` until then. */
+  /** What signing out would lose of its drafts and its Sent, in words, once looked at; `looking` until then. */
   const [lost, setLost] = useState('')
   const [looking, setLooking] = useState(false)
   const askToLeave = async () => {
@@ -414,7 +419,9 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
     // A file on its way is given a moment, as when Mail quits: its draft isn't copied without it, so it would count as lost (#450).
     if (sendFiles.coming) await sendFiles.settled(1500)
     const tooLarge = () => drafts.tooLargeIds.filter(id => drafts.get(id)?.account?.toLowerCase() === account.email.toLowerCase())
-    setLost(draftsLost(await draftsNotCopied(account.id, saveAll, tooLarge)))
+    // Only an IMAP account's copies in Sent are Mail's to make.
+    const [left, unsent] = await Promise.all([draftsNotCopied(account.id, saveAll, tooLarge), account.provider === 'imap' ? copiesNotInSent(account.id) : { notInSent: 0, sending: 0 }])
+    setLost(draftsLost(left) + copiesLost(unsent))
     setLooking(false)
     setAsking(true)
   }
@@ -506,7 +513,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           )}
           {/* Plain, not destructive: the mail stays at the provider. The Alert keeps Return on Cancel. */}
           <Button disabled={leaving} onClick={() => void askToLeave()}>
-            {leaving ? 'Signing out…' : looking ? 'Checking drafts…' : 'Sign out…'}
+            {leaving ? 'Signing out…' : looking ? (account.provider === 'imap' ? 'Checking drafts and Sent…' : 'Checking drafts…') : 'Sign out…'}
           </Button>
         </div>
       </div>
@@ -646,7 +653,10 @@ export function ServiceAccountsSettings() {
             : 'Gmail, Zoho Mail, iCloud Mail and other IMAP accounts. Microsoft accounts can’t be added yet.'}
         </p>
       </div>
-      {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
+      <div className="settings-rows accounts-every">
+        {accounts.accounts.length > 0 && <ComputerContactsSetting />}
+        {accounts.accounts.length > 1 && <OwnRepliesSetting preferences={preferences} />}
+      </div>
     </div>
   )
 }
@@ -661,7 +671,9 @@ function OneNameSetting({ preferences: [prefs, save] }: { readonly preferences: 
 }
 
 function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly save: PreferencesState[1] }) {
-  const [name, setName] = useState(prefs.name ?? '')
+  // Until something is typed it is the name kept, which may yet change: the last save refused, or an answer still to come.
+  const [own, setOwn] = useState<string | null>(null)
+  const name = own ?? prefs.name ?? ''
   const { error, field, typed } = useKeptField(again => {
     const change = nameChange(prefs.name, name, again)
     return change === null ? null : save({ name: change || null })
@@ -675,10 +687,29 @@ function OneNameField({ prefs, save }: { readonly prefs: Preferences; readonly s
         error={error ?? undefined}
         onChange={e => {
           typed()
-          setName(e.target.value)
+          setOwn(e.target.value)
         }}
         {...field}
       />
+    </div>
+  )
+}
+
+/** People from this computer's own address books, suggested for every account; nothing where it has none. */
+export function ComputerContactsSetting() {
+  const [contacts, turn] = useComputerContacts()
+  const [error, setError] = useState<string | null>(null)
+  if (!contacts) return null
+  return (
+    <div>
+      <Toggle
+        checked={contacts.on}
+        onChange={(on: boolean) => void turn(on).then(setError)}
+        label="Suggest people from this computer’s contacts"
+        description={COMPUTER_CONTACTS_HELP}
+      />
+      {contacts.on && contacts.failing && <p className="signin-status">Mail can’t read all of this computer’s contacts at the moment and will try again later. People it read before are still suggested.</p>}
+      {error && <p className="signin-status bad" role="alert">{error}</p>}
     </div>
   )
 }
@@ -688,7 +719,7 @@ function OwnRepliesSetting({ preferences: [prefs, save] }: { readonly preference
   const [error, setError] = useState<string | null>(null)
   if (!prefs) return null
   return (
-    <div className="account-own-replies">
+    <div>
       <Toggle
         checked={prefs.ownRepliesRead}
         onChange={(on: boolean) => void save({ ownRepliesRead: on }).then(setError)}

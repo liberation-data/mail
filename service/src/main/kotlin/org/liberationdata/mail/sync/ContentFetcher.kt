@@ -33,8 +33,10 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.withLock
 
 /**
  * Settings › Reading › Download attachments: which files are fetched ahead, before anyone opens them. Every file is
@@ -87,12 +89,13 @@ class ContentProgress {
 }
 
 /**
- * Where a message's body and files come from: Gmail's API ([GmailContent]) or an IMAP server
- * ([org.liberationdata.mail.imap.ImapContent]). [ContentFetcher] stores what either gives the same way.
+ * Where a message's body and files come from: Gmail's API ([GmailContent]), an IMAP server
+ * ([org.liberationdata.mail.imap.ImapContent]) or Microsoft Graph ([org.liberationdata.mail.graph.GraphContent]).
+ * [ContentFetcher] stores what any of them gives the same way.
  */
 interface ContentSource {
     /**
-     * [m]'s body and files from its MIME tree, as [Mime.walk] gives Gmail's (with no [MessageContent.pending] left:
+     * [m]'s body and files as [Mime.walk] gives Gmail's from its MIME tree (with no [MessageContent.pending] left:
      * every text part read), inline pictures marked. A file may come without its data, to fetch by [download]. Null
      * when the provider no longer has the message; a [ContentRefusedException] when it won't give this one. [urgent]:
      * whether someone is waiting for it, asked as it goes, since they may come to while it waits its turn.
@@ -108,6 +111,9 @@ interface ContentSource {
      * one then. (Null rather than this one, so that a source that wraps another by delegation isn't passed over for it.)
      */
     fun together(ms: List<MessageNode>): ContentSource? = null
+
+    /** Whether a message can have other files later, its id the same: one that no longer has a file is read again. */
+    val filesChange: Boolean get() = false
 
     /** A word on the pace for the log, if the source has one. */
     fun pace(): String? = null
@@ -257,7 +263,7 @@ class ContentFetcher(
     private val filesWanted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val fileLocks = ConcurrentHashMap<String, Any>()
     private val wake = Semaphore(0)
-    private val putOff = PutOff(clock)
+    internal val putOff = PutOff(clock)
     @Volatile private var closed = false
     /** New mail is here since the last batch was chosen. */
     @Volatile private var newer = false
@@ -331,8 +337,9 @@ class ContentFetcher(
     /** Every body not stored yet, newest first, then the files [download] asks for; then returns. */
     fun runOnce(account: String, stop: () -> Boolean = { false }) {
         putOff.begin()
+        forgetGone()
         try {
-            reindexIfEmpty()
+            reindex()
             // Newest first: once the bodies reach past the recent months, those months' files are fetched before the rest
             // (with All too, so choosing more doesn't keep the recent files waiting for every body).
             var preloaded = false
@@ -350,6 +357,14 @@ class ContentFetcher(
         } finally {
             progress.phase = "idle"
         }
+    }
+
+    /** What is put off goes with its message, or its file: kept, it would stay until a restart (#279). */
+    private fun forgetGone() {
+        val held = putOff.ids
+        if (held.isEmpty()) return
+        val messages = store.messages(held).mapTo(HashSet()) { it.id }
+        putOff.forget(held.filter { it !in messages && store.attachment(it) == null })
     }
 
     /**
@@ -529,13 +544,18 @@ class ContentFetcher(
         private fun store(m: MessageNode, found: MessageContent) = files.staging().use { staged ->
             val made = content(m, found, staged)
             writing {
-                // Its conversation may have been split, or joined, meanwhile.
-                val thread = store.messages(listOf(m.id)).firstOrNull()?.threadId ?: return@writing
-                val c = if (thread == made.threadId) made else made.copy(threadId = thread, body = made.body?.copy(threadId = thread), attachments = made.attachments.map { it.copy(threadId = thread) })
-                staged.keep { store.saveContent(listOf(c), tell = false) }
+                // Its conversation may have been split, or joined, meanwhile, and its sender or subject put right.
+                val held = store.messages(listOf(m.id)).firstOrNull() ?: return@writing
+                val thread = held.threadId
+                val c = made.copy(
+                    threadId = thread, body = made.body?.copy(threadId = thread, subject = held.subject, sender = held.sender()),
+                    attachments = if (thread == made.threadId) made.attachments else made.attachments.map { it.copy(threadId = thread) },
+                )
+                var kept = c
+                staged.keep { kept = store.saveContent(listOf(c), tell = false).single() }
                 changed += thread
                 index?.index(listOfNotNull(c.body))
-                index?.indexFiles(fileDocs(c))
+                index?.indexFiles(fileDocs(kept))
             }
         }
     }
@@ -554,7 +574,7 @@ class ContentFetcher(
             account = m.account,
             at = m.at,
             subject = m.subject,
-            sender = listOfNotNull(m.fromName, m.fromEmail).joinToString(" ").ifBlank { null },
+            sender = m.sender(),
             text = (if (textIsHtml) HtmlSafety.text(text!!) else text ?: html?.let(HtmlSafety::text))?.take(MAX_TEXT),
             plain = text != null && !textIsHtml,
             htmlFile = html?.let { staged.html(m.id, it) },
@@ -626,7 +646,7 @@ class ContentFetcher(
 
     /**
      * An attachment's file, fetched now if it isn't on disk; null when the provider no longer has it. An [IOException] when
-     * it doesn't answer, or this is closed meanwhile. [urgent] false: for work in the background (a guest's reply read,
+     * it doesn't answer (an IMAP connection throws its own exceptions instead), or this is closed meanwhile. [urgent] false: for work in the background (a guest's reply read,
      * #244), paced as the files fetched ahead are, behind anyone waiting.
      */
     fun fileNow(attachmentId: String, urgent: Boolean = true): Pair<AttachmentNode, Path>? {
@@ -642,17 +662,31 @@ class ContentFetcher(
         return a to path
     }
 
-    private fun fileOf(a: AttachmentNode, urgent: Boolean): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
+    /** [a]'s file, downloaded unless it is here. [forTile]: only its thumbnail stays, and this is null, unless it is [kept]. */
+    private fun fileOf(a: AttachmentNode, urgent: Boolean, forTile: Boolean = false): Path? = synchronized(fileLocks.computeIfAbsent(a.id) { Any() }) {
         try {
             // Fetched meanwhile by whoever held the lock.
-            val current = store.attachment(a.id) ?: return null
+            var current = store.attachment(a.id) ?: return null
             current.localPath?.let(files::file)?.let { return it }
             val m = store.messages(listOf(a.messageId)).firstOrNull() ?: return null.also { writing { store.markFileFailed(a.id) } }
             val bytes = source.download(m, current) { urgent || a.id in filesWanted }
             if (bytes == null) {
-                writing { store.markFileFailed(a.id) }
+                writing {
+                    store.markFileFailed(a.id)
+                    // Its message has other files now: read again, so those listed are right.
+                    if (source.filesChange) store.readAgain(m.id)
+                }
                 putOff.worked(a.id)
                 return null
+            }
+            if (forTile && !kept(current)) {
+                thumbs.makeAlone(current, bytes)
+                // Opened while it was drawn, it is kept after all, not downloaded again.
+                if (a.id !in filesWanted) {
+                    putOff.worked(a.id)
+                    return null
+                }
+                current = store.attachment(a.id) ?: return null
             }
             val rel = files.staging().use { staged ->
                 val rel = staged.file(a.id, bytes)
@@ -686,36 +720,85 @@ class ContentFetcher(
         return store.attachment(a.id)?.thumbPath?.let(files::file)
     }
 
+    /** One file at a time for the tiles ([thumbNow]), in the order asked. */
+    private val tiles = ReentrantLock(true)
+
+    /** A picture for a tile ([thumbNow]): its thumbnail, or the file itself where none can be made of it. */
+    data class ForTile(val path: Path, val thumbnail: Boolean)
+
     /**
-     * The search index is built again from the Body nodes until it has been built in full ([SearchIndex.built]): when it
-     * is new (deleted, or from before it existed), from before messages' times were kept, or stopped part way.
+     * What a tile shows of a picture with no thumbnail yet (#658): made now, the file downloaded first if it isn't here. One
+     * at a time for the account and paced as the background's, so whoever opens something waits behind one file at most, and
+     * the server isn't asked for a grid of them at once. A file downloaded for this alone isn't kept, only its thumbnail
+     * ([kept]). With no thumbnail to be had, a file that is here is itself; one that isn't is never downloaded for that.
+     * Null when there is neither, or the provider no longer has it; an [IOException] as [fileNow]'s.
      */
-    private fun reindexIfEmpty() {
+    fun thumbNow(attachmentId: String): ForTile? {
+        val a = store.attachment(attachmentId) ?: return null
+        // Nothing to make, so it waits for no other's download.
+        if (a.noThumb == true || !Thumbnailer.drawable(a.mimeType, a.name)) return a.localPath?.let(files::file)?.let { ForTile(it, thumbnail = false) }
+        return tiles.withLock {
+            val was = store.attachment(attachmentId) ?: return null
+            // Made while this waited its turn.
+            was.thumbPath?.let(files::file)?.let { return ForTile(it, thumbnail = true) }
+            val here = was.localPath?.let(files::file)
+            if (here == null && was.failed == true) return null
+            val path = here ?: try {
+                fileOf(was, urgent = false, forTile = true)
+            } catch (e: SyncStoppedException) {
+                throw IOException("signed out of meanwhile", e)
+            }
+            if (here != null) try {
+                thumbs.make(was, here)
+            } catch (_: IOException) {
+                // Drawn and not kept, for want of room say.
+            }
+            store.attachment(attachmentId)?.thumbPath?.let(files::file)?.let { ForTile(it, thumbnail = true) } ?: path?.let { ForTile(it, thumbnail = false) }
+        }
+    }
+
+    /**
+     * Whether file [a], downloaded for its tile, stays: someone opens it meanwhile, or it would be fetched ahead ([preload]).
+     * A path it still has is of one gone from the disk.
+     */
+    private fun kept(a: AttachmentNode): Boolean = a.id in filesWanted || Preload.wanted(a.copy(localPath = null), clock(), download()) && freeSpace() >= Preload.FREE_FLOOR_BYTES
+
+    /**
+     * The search index is built again from the Body nodes, their files with them, until it has been built in full
+     * ([SearchIndex.built]): when it is new (deleted, or from before it existed), from before messages' times were kept, or
+     * stopped part way. However many of either are in it already: what is stored meanwhile is indexed as it comes (#610).
+     */
+    private fun reindex() {
         val idx = index ?: return
-        if (idx.fileCount() == 0L) reindexFiles(idx)
         if (idx.built()) return
         var n = 0
-        // Every body's id read once, then a page at a time by them (#298).
-        for (some in store.bodyIds().chunked(PAGE)) {
+        var f = 0
+        // Every body's id read once, and those of messages with files and no words, then a page at a time by them (#298).
+        for (some in (store.bodyIds() + store.idsWithFiles()).distinct().chunked(PAGE)) {
             // Read and indexed in one, so none of an account signed out of between the two is.
-            n += writing { store.bodies(some).values.also(idx::index) }.size
+            writing {
+                val page = store.bodies(some)
+                n += page.values.also(idx::index).size
+                f += indexFiles(some, page).size
+            }
         }
         idx.builtInFull()
         if (n > 0) log("Search index built again: $n bodies")
+        if (f > 0) log("File search built again: $f files")
     }
 
-    /** Files are indexed from the bodies kept (a file's message gives its subject and sender), a page at a time. */
-    private fun reindexFiles(idx: SearchIndex) {
-        var n = 0
-        for (some in store.bodyIds().chunked(PAGE)) {
-            writing {
-                val page = store.bodies(some).values
-                val files = store.attachmentsOf(page.map { it.id })
-                n += page.flatMap { b -> fileDocs(MailStore.Content(b.id, b.threadId, b, files[b.id].orEmpty())) }.also(idx::indexFiles).size
-            }
-        }
-        if (n > 0) log("File search built again: $n files")
+    /** [bodies], of messages whose sender or subject was put right ([MailStore.saveAddresses]), are found by those now, and so are their files (#601). */
+    fun searchedBy(bodies: List<BodyNode>) = writing {
+        index?.index(bodies)
+        indexFiles(bodies.map { it.id }, bodies.associateBy { it.id })
     }
+
+    /** The files of the messages [ids] indexed, those there are, by the subject and sender its body in [bodies] has: one with no words has none. */
+    private fun indexFiles(ids: Collection<String>, bodies: Map<String, BodyNode>): List<FileDoc> =
+        store.attachmentsOf(ids).flatMap { (id, files) ->
+            val body = bodies[id]
+            (body?.threadId ?: files.first().threadId)?.let { fileDocs(MailStore.Content(id, it, body, files)) }.orEmpty()
+        }.also { index?.indexFiles(it) }
 
     companion object {
         /** The files of [c] as search finds them: listed ones with a name. */

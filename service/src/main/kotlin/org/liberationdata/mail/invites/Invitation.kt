@@ -81,7 +81,7 @@ data class Invitation(
             val events = cal.children("VEVENT")
             val event = events.firstOrNull { it.first("RECURRENCE-ID") == null } ?: events.firstOrNull() ?: return null
             val uid = event.first("UID")?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val zones = cal.children("VTIMEZONE").mapNotNull { z -> z.first("TZID")?.value?.trim()?.let { it to z } }.toMap()
+            val zones = zonesOf(cal)
             val startProp = event.first("DTSTART") ?: return null
             val start = time(startProp, zones, here) ?: return null
             val end = event.first("DTEND")?.let { time(it, zones, here) ?: return null }
@@ -91,6 +91,8 @@ data class Invitation(
             if ((start.date == null) != (end.date == null)) return null
             if (start.date != null && end.date!! < start.date) return null
             if (start.instant != null && end.instant!! < start.instant) return null
+            // Four figures in any zone: the page can't show other years.
+            if (listOf(start, end).any { (it.date ?: it.instant!!.atZone(ZoneOffset.UTC).toLocalDate()).year !in 1..9998 }) return null
             val text = { name: String -> event.first(name)?.value?.let(ICalendar::text)?.trim()?.takeIf { it.isNotEmpty() } }
             val location = text("LOCATION")
             return Invitation(
@@ -115,6 +117,9 @@ data class Invitation(
             )
         }
 
+        /** [cal]'s VTIMEZONEs by TZID. */
+        internal fun zonesOf(cal: Component): Map<String, Component> = cal.children("VTIMEZONE").mapNotNull { z -> z.first("TZID")?.value?.trim()?.let { it to z } }.toMap()
+
         /** Google names a guest with no name by their address: that is no name. */
         private fun party(p: Prop): Party {
             val email = address(p.value)!!
@@ -134,6 +139,13 @@ data class Invitation(
         private val DATE = DateTimeFormatter.ofPattern("uuuuMMdd")
         private val LOCAL = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss")
 
+        /** The longest zone name read. The longest IANA name is 32 characters, Outlook's own under 100. */
+        internal const val MOST_ZONE_NAME = 255
+        /** The most of a VTIMEZONE read, in characters: one with a zone's whole history is some 20,000. */
+        internal const val MOST_ZONE = 64_000
+        /** The most RDATEs read in a VTIMEZONE: a whole history has some 250. */
+        internal const val MOST_ZONE_DATES = 1_000
+
         internal fun time(p: Prop, zones: Map<String, Component>, here: ZoneId): EventTime? {
             val v = p.value.trim()
             val dateOnly = p.param("VALUE")?.equals("DATE", ignoreCase = true) == true || (v.length == 8 && v.all(Char::isDigit))
@@ -146,6 +158,7 @@ data class Invitation(
             val tzid = p.param("TZID")?.trim()?.takeIf { it.isNotEmpty() }
                 // Floating: the same wall time wherever it is read.
                 ?: return EventTime(local.atZone(here).toInstant(), null, local, null, here)
+            if (tzid.length > MOST_ZONE_NAME) return null
             val zone = zoneOf(tzid, zones[tzid])
             if (zone != null) return EventTime(local.atZone(zone).toInstant(), null, local, tzid, zone)
             val offset = zones[tzid]?.let { offsetAt(it, local) } ?: return null
@@ -176,46 +189,69 @@ data class Invitation(
 
         /**
          * The IANA zone a TZID names: itself (Google's, Apple's), the end of a Mozilla-style path, or its VTIMEZONE's
-         * X-LIC-LOCATION. Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
+         * X-LIC-LOCATION. But for UTC and GMT, one with no slash in it (CET, EST5EDT) only where there is no VTIMEZONE to say its
+         * rules (#586).
+         * Null when it names none (Outlook's Windows names: their VTIMEZONE's rules are used instead).
          */
         internal fun zoneOf(tzid: String, vtimezone: Component?): ZoneId? {
-            fun iana(s: String): ZoneId? = s.trim().takeIf { '/' in it || it == "UTC" || it == "GMT" }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            fun iana(s: String): ZoneId? = s.trim().takeIf { it.length <= MOST_ZONE_NAME && ('/' in it || it == "UTC" || it == "GMT") }?.let { runCatching { ZoneId.of(it) }.getOrNull() }
             iana(tzid)?.let { return it }
             Regex("([A-Za-z_]+/[A-Za-z0-9_+\\-]+(?:/[A-Za-z0-9_+\\-]+)?)$").find(tzid)?.groupValues?.get(1)?.let(::iana)?.let { return it }
-            return vtimezone?.first("X-LIC-LOCATION")?.value?.let(::iana)
+            if (vtimezone == null) return tzid.takeIf { it in ZoneId.getAvailableZoneIds() }?.let(ZoneId::of)
+            return vtimezone.first("X-LIC-LOCATION")?.value?.let(::iana)
         }
 
         /**
          * The offset a VTIMEZONE gives at [local]: that of the observance (STANDARD, DAYLIGHT) whose latest onset is at or
          * before it. Onsets from DTSTART, RDATE and yearly RRULEs by month and weekday (`BYMONTH=10;BYDAY=-1SU`, as
-         * Outlook and Apple write them, or BYMONTHDAY with BYDAY). Null for rules of another shape.
+         * Outlook and Apple write them, or BYMONTHDAY with BYDAY). Null for rules of another shape, or more of them than any zone has ([observancesOf]).
          */
         internal fun offsetAt(tz: Component, local: LocalDateTime): ZoneOffset? {
             var best: Pair<LocalDateTime, ZoneOffset>? = null
             var earliest: Pair<LocalDateTime, ZoneOffset>? = null
-            for (o in tz.children.filter { it.name == "STANDARD" || it.name == "DAYLIGHT" }) {
-                val to = o.first("TZOFFSETTO")?.value?.let(::offset) ?: return null
-                val from = o.first("TZOFFSETFROM")?.value?.let(::offset) ?: to
-                val dtstart = o.first("DTSTART")?.value?.trim()?.let { runCatching { LocalDateTime.parse(it.removeSuffix("Z"), LOCAL) }.getOrNull() } ?: return null
-                val onsets = mutableListOf(dtstart)
-                o.all("RDATE").flatMap { it.value.split(',') }.mapNotNull { runCatching { LocalDateTime.parse(it.trim().removeSuffix("Z"), LOCAL) }.getOrNull() }.forEach(onsets::add)
-                o.first("RRULE")?.let { rule ->
-                    val parts = rule.value.split(';').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].uppercase(Locale.ROOT) to it[1].uppercase(Locale.ROOT) } }.toMap()
-                    if (parts["FREQ"] != "YEARLY") return null
-                    val until = parts["UNTIL"]?.let { u -> runCatching { LocalDateTime.parse(u.removeSuffix("Z"), LOCAL) }.recoverCatching { LocalDate.parse(u.take(8), DATE).atTime(23, 59, 59) }.getOrNull() }
-                    for (year in listOf(local.year - 1, local.year)) {
-                        if (year < dtstart.year) continue
-                        val day = yearly(year, parts, dtstart) ?: return null
-                        val at = day.atTime(dtstart.toLocalTime())
-                        if (until == null || at <= until) onsets += at
-                    }
+            for (o in tz.observances ?: return null) {
+                val onsets = o.onsets.toMutableList()
+                if (o.yearly != null) for (year in listOf(local.year - 1, local.year)) {
+                    if (year < o.dtstart.year) continue
+                    val at = (yearly(year, o.yearly, o.dtstart) ?: return null).atTime(o.dtstart.toLocalTime())
+                    if (o.until == null || at <= o.until) onsets += at
                 }
                 for (at in onsets) {
-                    if (earliest == null || at < earliest.first) earliest = at to from
-                    if (at <= local && (best == null || at > best.first)) best = at to to
+                    if (earliest == null || at < earliest.first) earliest = at to o.from
+                    if (at <= local && (best == null || at > best.first)) best = at to o.to
                 }
             }
             return best?.second ?: earliest?.second
+        }
+
+        /** One STANDARD or DAYLIGHT of a VTIMEZONE: [onsets], its DTSTART and RDATEs; [yearly], its RRULE's parts, up to [until]. */
+        internal class Observance(val to: ZoneOffset, val from: ZoneOffset, val dtstart: LocalDateTime, val onsets: List<LocalDateTime>, val yearly: Map<String, String>?, val until: LocalDateTime?)
+
+        /** [tz]'s observances, for [offsetAt]; null where one can't be read, or there are more than any zone has. Read once ([Component.observances]). */
+        internal fun observancesOf(tz: Component): List<Observance>? {
+            if (!bounded(tz)) return null
+            return tz.children.filter { it.name == "STANDARD" || it.name == "DAYLIGHT" }.map { o ->
+                val to = o.first("TZOFFSETTO")?.value?.let(::offset) ?: return null
+                val from = o.first("TZOFFSETFROM")?.value?.let(::offset) ?: to
+                val dtstart = o.first("DTSTART")?.value?.trim()?.let { runCatching { LocalDateTime.parse(it.removeSuffix("Z"), LOCAL) }.getOrNull() } ?: return null
+                val rdates = o.all("RDATE").flatMap { it.value.split(',') }.mapNotNull { runCatching { LocalDateTime.parse(it.trim().removeSuffix("Z"), LOCAL) }.getOrNull() }
+                val parts = o.first("RRULE")?.let { rule -> rule.value.split(';').mapNotNull { kv -> kv.split('=', limit = 2).takeIf { it.size == 2 }?.let { it[0].uppercase(Locale.ROOT) to it[1].uppercase(Locale.ROOT) } }.toMap() }
+                if (parts != null && parts["FREQ"] != "YEARLY") return null
+                val until = parts?.get("UNTIL")?.let { u -> runCatching { LocalDateTime.parse(u.removeSuffix("Z"), LOCAL) }.recoverCatching { LocalDate.parse(u.take(8), DATE).atTime(23, 59, 59) }.getOrNull() }
+                Observance(to, from, dtstart, listOf(dtstart) + rdates, parts, until)
+            }
+        }
+
+        /** Whether [tz] is no longer than a time zone is, so what reading one costs is bounded. */
+        private fun bounded(tz: Component): Boolean {
+            var length = 0
+            var dates = 0
+            for (o in tz.children) for (p in o.props) {
+                length += p.line.length
+                if (p.name == "RDATE") dates += 1 + p.value.count { it == ',' }
+                if (length > MOST_ZONE || dates > MOST_ZONE_DATES) return false
+            }
+            return true
         }
 
         /** The day a yearly rule falls on in [year]. */
@@ -223,11 +259,12 @@ data class Invitation(
             val month = rule["BYMONTH"]?.toIntOrNull() ?: dtstart.monthValue
             if (month !in 1..12) return null
             val byDay = rule["BYDAY"] ?: return if (rule.keys.all { it in setOf("FREQ", "UNTIL", "BYMONTH", "INTERVAL") } && (rule["INTERVAL"] ?: "1") == "1") runCatching { LocalDate.of(year, month, dtstart.dayOfMonth) }.getOrNull() else null
-            val m = Regex("^([+-]?\\d)?(MO|TU|WE|TH|FR|SA|SU)$").find(byDay) ?: return null
+            val m = BY_DAY.find(byDay) ?: return null
             val weekday = DAYS.getValue(m.groupValues[2])
             val first = LocalDate.of(year, month, 1)
             rule["BYMONTHDAY"]?.let { days ->
-                val wanted = days.split(',').mapNotNull { it.trim().toIntOrNull() }
+                // No month has more.
+                val wanted = days.split(',', limit = 32).take(31).mapNotNull { it.trim().toIntOrNull() }
                 return wanted.sorted().map { first.withDayOfMonth(it.coerceIn(1, first.lengthOfMonth())) }.firstOrNull { it.dayOfWeek == weekday }
             }
             val n = m.groupValues[1].toIntOrNull() ?: return null
@@ -238,6 +275,7 @@ data class Invitation(
             }
         }
 
+        private val BY_DAY = Regex("^([+-]?\\d)?(MO|TU|WE|TH|FR|SA|SU)$")
         private val DAYS = mapOf(
             "MO" to DayOfWeek.MONDAY, "TU" to DayOfWeek.TUESDAY, "WE" to DayOfWeek.WEDNESDAY, "TH" to DayOfWeek.THURSDAY,
             "FR" to DayOfWeek.FRIDAY, "SA" to DayOfWeek.SATURDAY, "SU" to DayOfWeek.SUNDAY,

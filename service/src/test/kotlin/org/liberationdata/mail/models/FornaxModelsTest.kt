@@ -22,10 +22,15 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** FornaxModels against a made-up Fornax4j server: never a real model or server. */
+/**
+ * FornaxModels against a made-up Fornax4j server, found through fornax-api in a temp data directory: never a real model
+ * or server (see ServerDiscoveryTest for how the tests keep fornax-api off the real ones).
+ */
 class FornaxModelsTest {
     private val json = jacksonObjectMapper()
     private val dir: Path = Files.createTempDirectory("fornax-models")
+    /** The version the made-up server says it is, in GET /v1/info. */
+    @Volatile private var version = "0.4.5"
     private val token = "tok_SECRET_never_logged_0123456789abcdefghijk"
     private val logs = ConcurrentLinkedQueue<String>()
 
@@ -71,6 +76,7 @@ class FornaxModelsTest {
 
     private fun defaultAnswer(a: Asked): Pair<Int, String> = when (a.path) {
         "/health" -> 200 to """{"status": "ok"}"""
+        "/v1/info" -> 200 to """{"version": "$version"}"""
         "/v1/models" -> 200 to """{"object": "list", "data": [
             {"id": "qwen3-4b", "title": "Qwen3 4B Instruct 2507", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
             {"id": "qwen3-embedding-0.6b", "title": "Qwen3 Embedding 0.6b", "kind": "embedding", "state": {"status": "not_loaded"}, "unknownField": 1},
@@ -87,15 +93,19 @@ class FornaxModelsTest {
         else -> 404 to """{"error": {"message": "not found", "type": "invalid_request_error", "param": null, "code": null}}"""
     }
 
-    private fun writeServerJson(format: Int = 1, p: Int = port) = Files.writeString(Files.createDirectories(dir.resolve("hosts/test-box")).also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }.resolve("server.json"),
-        """{"format": $format, "url": "http://127.0.0.1:$p", "port": $p, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+    /** This machine's discovery file in [dir], as fornax-api has it. */
+    private val serverJson: Path get() = org.fornax4j.api.ServerDiscovery.file(dir)
+
+    /** The discovery file, as the server writes it (0600), naming the server at [p] run by [pid]. */
+    private fun writeServerJson(p: Int = port, pid: Long = ProcessHandle.current().pid()) = Files.writeString(Files.createDirectories(serverJson.parent).resolve("server.json"),
+        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
-    /** The found server's process, as the fake ProcessHandle seam gives it. */
-    @Volatile private var pidAlive = true
+    /** A process that has ended: its pid names none. */
+    private fun deadPid(): Long = ProcessBuilder("true").start().also { it.waitFor() }.pid()
 
     private fun models(roles: RoleModels = RoleModels.DEFAULT, within: Duration = Duration.ofSeconds(20)) = FornaxModels(
-        ServerDiscovery(env = mapOf("FORNAX_DATA_DIR" to dir.toString())::get, hostName = { "Test-Box" }, pidAlive = { pidAlive }, log = { logs += it }),
+        ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, log = { logs += it }),
         roles = { roles }, interactiveWithin = within, backgroundWithin = within, log = { logs += it },
     )
 
@@ -124,6 +134,7 @@ class FornaxModelsTest {
         val body = sent.body!!
         assertEquals("qwen3-4b", body.path("model").asText())
         assertEquals(false, body.path("stream").asBoolean())
+        assertEquals(false, body.path("enable_thinking").takeIf { it.isBoolean }?.asBoolean(), "a model that can think first answers at once")
         assertEquals(64, body.path("max_tokens").asInt())
         assertEquals("json_schema", body.path("response_format").path("type").asText())
         assertEquals("subject", body.path("response_format").path("json_schema").path("name").asText())
@@ -171,12 +182,16 @@ class FornaxModelsTest {
     @Test
     fun `no server, a stale one or a newer one each say so`() {
         assertFailsWith<ModelsException.NoServer> { models().embed(listOf("x")) }
-        writeServerJson(format = 2)
+        writeServerJson()
+        version = "0.5.0"
         assertFailsWith<ModelsException.NeedsUpdate> { models().embed(listOf("x")) }
+        version = "0.4.5"
         val gone = java.net.ServerSocket(0).use { it.localPort }
         writeServerJson(p = gone)
         assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        assertTrue(Files.exists(dir.resolve("hosts/test-box").resolve("server.json")))
+        writeServerJson(pid = deadPid())
+        assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
+        assertTrue(Files.exists(serverJson))
     }
 
     @Test
@@ -201,7 +216,7 @@ class FornaxModelsTest {
         refuse(503, "model_failed")
         assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
         refuse(400, "context_length_exceeded")
-        assertTrue(assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }.message!!.contains("too long"))
+        assertTrue(assertFailsWith<ModelsException.TooLong> { m.embed(listOf("x")) }.message!!.contains("too long"))
         refuse(500, null)
         assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
         // A reply that isn't the JSON asked for, or one cut off.
@@ -233,10 +248,10 @@ class FornaxModelsTest {
         val m = models()
         m.embed(listOf("x"))
         // The server died and something else took its port: the token and text must not go there.
-        pidAlive = false
+        writeServerJson(pid = deadPid())
         assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
         assertEquals(1, asked.count { it.path == "/v1/embeddings" })
-        pidAlive = true
+        writeServerJson()
         m.status(check = true)
         m.embed(listOf("x"))
         // The server went and another program took its port (its pid alive again, another process's): it can't attest.
@@ -303,7 +318,7 @@ class FornaxModelsTest {
         assertEquals("0.4.5", status.version)
         val byRole = status.roles.associateBy { it.role }
         assertEquals(listOf("understand", "summary", "draft", "embed", "vision"), status.roles.map { it.role })
-        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true), byRole["summary"])
+        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true, bytes = 2_497_281_120), byRole["summary"])
         assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3 Embedding 0.6b", available = true, loaded = false), byRole["embed"])
         // Still downloading: not available yet.
         assertEquals(false, byRole["vision"]!!.available)
@@ -320,7 +335,7 @@ class FornaxModelsTest {
         val status = m.status(check = true)
         assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
         assertEquals(false, status.roles.single { it.role == "draft" }.available)
-        Files.delete(dir.resolve("hosts/test-box").resolve("server.json"))
+        Files.delete(serverJson)
         assertEquals(ModelsStatus.RUNNING, m.status().state, "what was found last, without looking")
         val none = m.status(check = true)
         assertEquals(ModelsStatus.NOT_RUNNING, none.state)
@@ -329,7 +344,190 @@ class FornaxModelsTest {
         // The default models are named even with no server to list them; another model by its id.
         assertEquals("Qwen3 4B Instruct 2507", none.roles.single { it.role == "summary" }.title)
         assertNull(none.roles.single { it.role == "draft" }.title)
-        writeServerJson(format = 2)
+        writeServerJson()
+        // Nothing more is known of why none ran.
+        assertEquals(null to null, none.stuck to none.needs)
+        // One of an older line: not used, and said with its version and the one that will do.
+        version = "0.3.16"
+        val old = m.status(check = true)
+        assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4"), listOf(old.state, old.stuck, old.version, old.needs))
+        version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
+    }
+
+    private fun summary(s: ModelsStatus) = s.roles.single { it.role == "summary" }
+    private fun refusal(code: String) = """{"error": {"message": "no", "type": "invalid_request_error", "param": "model", "code": "$code"}}"""
+
+    @Test
+    fun `a model is downloaded by Fornax4j when asked, never by a look, and its status says how far it is and why it failed (#687)`() {
+        writeServerJson()
+        // The made-up server's word on qwen3-4b: its state in the list, or null for not listed.
+        var state: String? = null
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [${state?.let { """{"id": "qwen3-4b", "state": $it}""" } ?: ""}]}"""
+                a.path == "/v1/models/qwen3-4b/download" && a.method == "POST" -> { state = """{"status": "downloading"}"""; 202 to """{"id": "qwen3-4b"}""" }
+                a.path == "/v1/models/qwen3-4b/download" && a.method == "DELETE" -> { state = null; 200 to """{"id": "qwen3-4b"}""" }
+                else -> null
+            }
+        }
+        val m = models()
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, null, 2_497_281_120L), listOf(it.available, it.download, it.problem, it.bytes)) }
+        assertTrue(asked.none { it.path.endsWith("/download") }, "a look asked for a download")
+        // Begun: how much isn't known yet.
+        assertEquals(Downloading(null, null), summary(m.download(Role.SUMMARY)).download)
+        assertEquals("POST" to "Bearer $token", asked.single { it.path.endsWith("/download") }.let { it.method to it.auth })
+        state = """{"status": "downloading", "progress": 0.4, "downloaded_bytes": 40, "total_bytes": 100}"""
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, Downloading(40, 100), null), listOf(it.available, it.download, it.problem)) }
+        // Stopped.
+        summary(m.download(Role.SUMMARY, cancel = true)).let { assertEquals(listOf<Any?>(false, null, null), listOf(it.available, it.download, it.problem)) }
+        assertEquals("DELETE", asked.last { it.path.endsWith("/download") }.method)
+        // Failed on the way: listed, but not here.
+        for ((code, problem) in listOf("checksum_mismatch" to DownloadProblem.NOT_GENUINE, "hub_unreachable" to DownloadProblem.NETWORK, "something_new" to DownloadProblem.FAILED)) {
+            state = """{"status": "not_loaded", "error": {"code": "$code", "message": "..."}}"""
+            summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, problem), listOf(it.available, it.download, it.problem), code) }
+        }
+        // Here.
+        state = """{"status": "not_loaded"}"""
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(true, null, null), listOf(it.available, it.download, it.problem)) }
+    }
+
+    @Test
+    fun `a download refused before it begins is said until it is asked for again or the model is here (#687)`() {
+        writeServerJson()
+        var refused: Pair<Int, String>? = 409 to "insufficient_disk"
+        var here = false
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [${if (here) """{"id": "qwen3-4b", "state": {"status": "not_loaded"}}""" else ""}]}"""
+                a.path.endsWith("/download") -> refused?.let { (status, code) -> status to refusal(code) } ?: (202 to "{}")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.download(Role.SUMMARY)).problem)
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.status(check = true)).problem)
+        for ((r, problem) in listOf(
+            (404 to "download_route_off") to DownloadProblem.OFF, (503 to "hub_offline") to DownloadProblem.NETWORK,
+            (502 to "hub_rate_limited") to DownloadProblem.FAILED, (404 to "model_not_found") to DownloadProblem.FAILED,
+        )) {
+            refused = r
+            assertEquals(problem, summary(m.download(Role.SUMMARY)).problem, r.second)
+        }
+        // Come by some other way.
+        here = true
+        assertNull(summary(m.status(check = true)).problem)
+        here = false
+        assertNull(summary(m.status(check = true)).problem)
+        // No server: only that is said.
+        Files.delete(serverJson)
+        m.download(Role.SUMMARY).let { assertEquals(ModelsStatus.NOT_RUNNING, it.state); assertNull(summary(it).problem) }
+    }
+
+    @Test
+    fun `a try again refused before it begins says so, not why the try before it failed (#687)`() {
+        writeServerJson()
+        // Fornax4j keeps the last failure in its list until a download begins.
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "not_loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}"""
+                a.path.endsWith("/download") -> 409 to refusal("insufficient_disk")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.NETWORK, summary(m.status(check = true)).problem)
+        assertEquals(DownloadProblem.NO_SPACE, summary(m.download(Role.SUMMARY)).problem)
+    }
+
+    @Test
+    fun `a refusal is the server's that gave it, another may download (#687)`() {
+        writeServerJson()
+        answer = { _, a ->
+            when {
+                a.path == "/v1/models" -> 200 to """{"data": []}"""
+                a.path.endsWith("/download") -> 404 to refusal("download_route_off")
+                else -> null
+            }
+        }
+        val m = models()
+        assertEquals(DownloadProblem.OFF, summary(m.download(Role.SUMMARY)).problem)
+        val other = ProcessBuilder("sleep", "30").start()
+        try {
+            writeServerJson(pid = other.pid())
+            summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null), listOf(it.available, it.problem)) }
+        } finally {
+            other.destroyForcibly()
+        }
+    }
+
+    @Test
+    fun `a model still loaded can be used, though a download of it failed (#687)`() {
+        writeServerJson()
+        answer = { _, a ->
+            if (a.path == "/v1/models") 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}""" else null
+        }
+        summary(models().status(check = true)).let { assertEquals(listOf<Any?>(true, true, null), listOf(it.available, it.loaded, it.problem)) }
+    }
+
+    @Test
+    fun `a model set by hand is asked for by its own id, a slash and all (#687)`() {
+        writeServerJson()
+        models(RoleModels.withOverrides(mapOf("summary" to "qwen3-4b/unloadé"))).download(Role.SUMMARY)
+        assertEquals("/v1/models/qwen3-4b/unloadé/download", asked.single { it.method == "POST" }.path)
+        asked.clear()
+        models(RoleModels.withOverrides(mapOf("summary" to "someone/a model?:Q4_K_M"))).download(Role.SUMMARY)
+        assertEquals("/v1/models/someone/a model?:Q4_K_M/download", asked.single { it.method == "POST" }.path)
+    }
+
+    @Test
+    fun `only status with start runs the launcher Fornax4j's install names, and says Mail started the server until another is found`() {
+        // A made-up install in the tests' own account home (TestAccountHome): its launcher notes each run and writes the
+        // discovery file of the made-up server, as `fornax server --detach` would.
+        val install = TestAccountHome.HOME.resolve(".local/share/fornax")
+        val runs = dir.resolve("runs.txt")
+        val launcher = Files.createDirectories(install.resolve("fornax-cli-0.4.9/bin")).resolve("fornax")
+        val prepared = Files.writeString(dir.resolve("prepared.json"),
+            """{"format": 1, "url": "http://127.0.0.1:$port", "port": $port, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        Files.writeString(launcher, "#!/bin/sh\necho run >> '$runs'\numask 077; mkdir -p '${serverJson.parent}' && cp '$prepared' '$serverJson'\n")
+        Files.setPosixFilePermissions(launcher, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
+        Files.writeString(install.resolve("install.json"),
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.9", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+        try {
+            val m = FornaxModels(
+                ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true),
+                roles = { RoleModels.DEFAULT }, log = { logs += it },
+            )
+            // A look, or a call that needs the server, never starts one.
+            assertEquals(ModelsStatus.NOT_RUNNING, m.status(check = true).state)
+            assertFailsWith<ModelsException.NoServer> { m.embed(listOf("x")) }
+            assertFalse(Files.exists(runs))
+            // A launcher from before it could start a shared server: said, with the version that can.
+            val works = Files.readString(launcher)
+            Files.writeString(launcher, "#!/bin/sh\nexit 2\n")
+            val old = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", null, "0.4.8"), listOf(old.state, old.stuck, old.version, old.needs))
+            Files.writeString(launcher, works)
+            // Start Fornax4j (start): run once, and Settings is told Mail started it, on later looks too.
+            val started = m.status(check = true, start = Start.ALLOWED)
+            assertEquals(ModelsStatus.RUNNING, started.state)
+            assertTrue(started.startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            assertTrue(m.status().startedByMail, "what was found last, without looking")
+            assertTrue(m.status(check = true).startedByMail)
+            // Found running, a start asked again runs nothing.
+            assertTrue(m.status(start = Start.ALLOWED).startedByMail)
+            assertEquals(1, Files.readAllLines(runs).size)
+            // Another server in its place: not Mail's.
+            val other = ProcessBuilder("sleep", "30").start()
+            try {
+                writeServerJson(pid = other.pid())
+                assertFalse(m.status(check = true).startedByMail)
+            } finally {
+                other.destroyForcibly()
+            }
+        } finally {
+            TestAccountHome.HOME.resolve(".local").toFile().deleteRecursively()
+        }
     }
 }

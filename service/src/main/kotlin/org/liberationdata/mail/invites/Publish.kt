@@ -13,15 +13,15 @@ import java.time.format.DateTimeFormatter
 object Publish {
     private val STAMP = DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
 
-    /** [cal] as PUBLISH, CRLF line ends, folded. */
-    fun of(cal: Component, note: String?, now: Instant = Instant.now()): String {
+    /** [cal] as PUBLISH, CRLF line ends, folded. [noteOf]: the note of one of its events, where they don't all have [note] (one date's own guests, #619). */
+    fun of(cal: Component, note: String?, now: Instant = Instant.now(), noteOf: (Component) -> String? = { note }): String {
         val lines = buildList {
             add("BEGIN:VCALENDAR")
             for (p in cal.props) add(if (p.name == "METHOD") "METHOD:PUBLISH" else p.line)
             for (c in cal.children) {
                 if (c.name != "VEVENT") { addAll(c.lines()); continue }
                 add("BEGIN:VEVENT")
-                val words = listOfNotNull(c.first("DESCRIPTION")?.value?.let(ICalendar::text), note)
+                val words = listOfNotNull(c.first("DESCRIPTION")?.value?.let(ICalendar::text), noteOf(c))
                     .joinToString("\n\n").takeIf { it.isNotEmpty() }?.let { "DESCRIPTION:${ICalendar.escape(it)}" }
                 var said = false
                 for (p in c.props) when (p.name) {

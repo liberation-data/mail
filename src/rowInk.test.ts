@@ -56,3 +56,9 @@ describe('a row’s snippet', () => {
     expect(css).toMatch(/\n\.reason \+ \.row-snippet \{\s*-webkit-line-clamp: 1;/)
   })
 })
+
+it('a row that leaves has no other laid out again: pictures in a layer laid out by itself, rows with a transform at rest (#501)', () => {
+  expect(css).toMatch(/\n\.list-leaving \{[^}]*contain: layout size style;/)
+  expect(css).toMatch(/\n\.row \{[^}]*transform: translateY\(0\);/)
+  expect(css).toMatch(/\n\.list-section-heading \{[^}]*transform: translateY\(0\);/)
+})

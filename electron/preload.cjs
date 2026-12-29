@@ -9,6 +9,7 @@
 //   menus           a Desk MenuHost ({ publish, onSelect }), for <MenuBar host={…}> on a Mac, where the app's menu bar
 //                   is the system's (native-menus.cjs). Off a Mac the page draws Desk's own and needs none
 //   quit()          quits Mail, as Ctrl+Q does: the app menu's Quit where the page draws the menu bar
+//   zoom(what)      View's Zoom in ('in'), Zoom out ('out') and Actual size ('actual'): the whole page's size
 //   showLog()       shows the app's log file in the file manager
 //   tryAgain()      the splash's, after a failed start: starts Mail again, in the splash (#56)
 //   openFile(id, name)  Quick Look's Open: the app fetches the attachment from the service, keeps it in a folder only
@@ -20,8 +21,14 @@
 //                   onState(fn), check(), setAutomatic(on), putAway(), restart() }
 //   doNotDisturb()  whether the system's Do Not Disturb is on, true or false: false when it can't be told
 //                   (do-not-disturb.cjs)
-//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of the ids of those the service
-//                   didn't take, kept in the page's storage); the app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   onFlushDrafts(fn)  closing the window or quitting: fn saves the drafts (a promise of { unsaved, saved }: the ids of
+//                   those the service didn't take, kept in the page's storage, and how many open in Compose it has); the
+//                   app waits for it, a few seconds at most (draft-flush.cjs). Returns an unsubscribe
+//   composeWindows(n)  how many Compose windows are open, as that changes: a count for the app's log (#489)
+//   slowWindow(what, waited, worked, drawn)  a click or key ('click', 'key') that was slow to show anything, or a time the
+//                   page answered nothing ('busy'), in ms, for the app's log (slow-window.cjs, #665)
+//   outboxLog(line)  a line of the Outbox's life for the app's log (src/outboxLog.ts, #664): numbers and the app's own
+//                   words only, of the shape the app takes (outbox-guard.cjs outboxLines)
 //   lostOutbox()    how many messages waited in the Outbox of a page that died, told once to the one loaded after it
 //                   (page-life.cjs)
 //   lostStillOpen(n)  how many of those are still open in Compose, as that changes: only they are said again if it dies too
@@ -86,6 +93,7 @@ contextBridge.exposeInMainWorld('mailNative', {
     onSelect: listener => hear('mail:menu', listener),
   },
   quit: () => ipcRenderer.send('mail:quit'),
+  zoom: what => ipcRenderer.send('mail:zoom', String(what)),
   showLog: () => ipcRenderer.send('mail:show-log'),
   tryAgain: () => ipcRenderer.send('mail:try-again'),
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
@@ -100,17 +108,25 @@ contextBridge.exposeInMainWorld('mailNative', {
   },
   doNotDisturb: () => ipcRenderer.invoke('mail:do-not-disturb'),
   // How many messages wait in the Outbox, and how many drafts are too large to save, so closing or quitting asks first.
-  outbox: (count, drafts) => ipcRenderer.send('mail:outbox', count, drafts),
+  // And how many of the messages are kept nowhere else: a quit from outside asks about those (#494); and how many are no draft, but kept by the page (#512).
+  outbox: (count, drafts, unkept, noDraft) => ipcRenderer.send('mail:outbox', count, drafts, unkept, noDraft),
   lostOutbox: () => ipcRenderer.invoke('mail:lost-outbox'),
   lostStillOpen: count => ipcRenderer.send('mail:lost-still-open', count),
-  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved (for the log): the app waits a
-  // few seconds at most anyway.
+  composeWindows: count => ipcRenderer.send('mail:compose-windows', count),
+  slowWindow: (what, waited, worked, drawn) => ipcRenderer.send('mail:slow-window', String(what), waited, worked, drawn),
+  outboxLog: line => ipcRenderer.send('mail:outbox-log', String(line)),
+  // Answered once fn's promise settles, saved or not, with the ids of drafts not saved and how many were (for the log):
+  // the app waits a few seconds at most anyway.
   onFlushDrafts: listener =>
     hear('mail:flush-drafts', id => {
       Promise.resolve()
         .then(() => listener())
-        .then(unsaved => (Array.isArray(unsaved) ? unsaved.filter(u => typeof u === 'string') : []), () => [])
-        .then(unsaved => ipcRenderer.send('mail:drafts-flushed', id, unsaved));
+        .then(
+          answer => ({ unsaved: Array.isArray(answer?.unsaved) ? answer.unsaved.filter(u => typeof u === 'string') : [], saved: Number.isInteger(answer?.saved) ? answer.saved : null }),
+          // Saving failed: nothing confirmed, no count.
+          () => ({ unsaved: [], saved: null }),
+        )
+        .then(({ unsaved, saved }) => ipcRenderer.send('mail:drafts-flushed', id, unsaved, saved));
     }),
   swipeLog: process.argv.includes('--mail-swipe-log'),
   window: {
@@ -121,4 +137,6 @@ contextBridge.exposeInMainWorld('mailNative', {
     state: () => windowState,
     onState: listener => hear('mail:window-state', listener),
   },
+  // Whether first run shows: Mail's window is small for it. Waits, so that it is known before the page first paints.
+  firstRun: first => void ipcRenderer.sendSync('mail:first-run', first === true),
 });

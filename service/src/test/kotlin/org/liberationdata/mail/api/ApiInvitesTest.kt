@@ -6,9 +6,11 @@ import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Look
 import org.liberationdata.mail.gmail.Mapping
+import org.liberationdata.mail.gmail.NotSentException
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.invites.MadeUpInvites
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.AttachmentNode
@@ -38,8 +40,12 @@ class ApiInvitesTest {
     private val sent = Collections.synchronizedList(mutableListOf<Pair<String, SendRequest>>())
     /** The account's aliases, as Gmail's send-as would say. */
     @Volatile private var aliases = setOf("ada.lovelace@example.org")
+    @Volatile private var lose = false
+    @Volatile private var refuse = false
     private val inner = object : Outbox {
         override fun send(account: String, request: SendRequest): String {
+            if (lose) throw SendUncertainException("the connection was lost")
+            if (refuse) throw NotSentException("Turned down.")
             sent += account to request
             return "sent${sent.size}"
         }
@@ -149,6 +155,32 @@ class ApiInvitesTest {
     }
 
     @Test
+    fun `an answer refused after a try that may have gone, or went - never told as nothing sent (#516)`() {
+        val id = message("m1", 1000, listOf("text/calendar" to MadeUpInvites.google), thread = "t-m")
+        val retry = ""","retry":true"""
+        lose = true
+        assertEquals(502 to true, answer(id, "accepted", "maybe-0000000000-1").let { it.first to it.second["uncertain"] })
+        lose = false
+        // Surely turned down, however often it is tried.
+        refuse = true
+        assertNull(answer(id, "accepted", "surely-000000000-1").second["uncertain"])
+        refuse = false
+        assertEquals(200, answer(id, "accepted", "went-00000000000-1").first)
+        message("m2", 2000, listOf("text/calendar" to MadeUpInvites.googleUpdate), thread = "t-m")
+        val more = mapOf("error" to "This invitation has been updated, so nothing more was sent. Answer the newest one.", "uncertain" to true)
+        val nothing = mapOf("error" to "This invitation has been updated, so nothing was sent. Answer the newest one.")
+        assertEquals(400 to more, answer(id, "accepted", "maybe-0000000000-1", retry))
+        assertEquals(400 to more, answer(id, "accepted", "went-00000000000-1", retry))
+        assertEquals(400 to nothing, answer(id, "accepted", "surely-000000000-1", retry))
+        // Never tried before, and so it is known when it is tried again.
+        assertEquals(400 to nothing, answer(id, "accepted", "first-0000000000-1"))
+        assertEquals(400 to nothing, answer(id, "accepted", "first-0000000000-1", retry))
+        // Nothing kept of an earlier try: it may have gone.
+        assertEquals(400 to more, answer(id, "accepted", "unknown-00000000-1", retry))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
     fun `an older copy of an event, in the same conversation - no buttons, and the words say where the newest is`() {
         val first = message("u1", 1000, listOf("text/calendar" to MadeUpInvites.google), thread = "t-u")
         val update = message("u2", 2000, listOf("text/calendar" to MadeUpInvites.googleUpdate), thread = "t-u")
@@ -198,6 +230,10 @@ class ApiInvitesTest {
         val broken = message("b1", 1000, listOf("text/calendar" to "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n"))
         assertNull(invite(broken))
         assertEquals(400, answer(broken, "accepted", "5a0a6fa7-b1b3-9b6e").first)
+        // Nor one whose zone's name is longer, or whose year is later, than Mail reads.
+        val google = MadeUpInvites.google
+        assertNull(invite(message("b2", 1000, listOf("text/calendar" to google.replace("Australia/Sydney", "z".repeat(300))))))
+        assertNull(invite(message("b3", 1000, listOf("text/calendar" to google.replace("20261222T", "99991222T")))))
         assertEquals(1, sent.size)
     }
 

@@ -21,7 +21,7 @@ object Security {
 data class ImapSettings(
     /** zoho, icloud or other: whose servers these are, for the words Mail uses about them. */
     val service: String,
-    /** Zoho's data centre: com, eu, in or com.au. */
+    /** Zoho's data centre, one of [Presets.ZOHO_REGIONS]. */
     val region: String? = null,
     val imapHost: String,
     val imapPort: Int,
@@ -60,10 +60,22 @@ object Presets {
     const val OTHER = "other"
     val SERVICES = setOf(ZOHO, ICLOUD, OTHER)
 
-    /** Zoho's data centres, by the ending of their server names (zoho.com, zoho.eu, zoho.in, zoho.com.au). */
-    val ZOHO_REGIONS = listOf("com", "eu", "in", "com.au")
+    /**
+     * The data centres Zoho Mail is in (https://www.zoho.com/mail/help/api/getting-started-with-api.html),
+     * each with the domain its servers' names end in: mail's, contacts' and accounts' alike.
+     */
+    val ZOHO_REGIONS = mapOf(
+        "com" to "zoho.com", "eu" to "zoho.eu", "in" to "zoho.in", "com.au" to "zoho.com.au",
+        "jp" to "zoho.jp", "ca" to "zohocloud.ca", "sa" to "zoho.sa", "ae" to "zoho.ae", "com.cn" to "zoho.com.cn",
+    )
 
-    /** Zoho's own address domains: a personal account, whose servers are imap.zoho.*; any other domain is an organisation's. */
+    /** Zoho's domain at [region], an account's own; none kept with it: zoho.com. */
+    fun zoho(region: String?): String = ZOHO_REGIONS[region] ?: ZOHO_REGIONS.getValue("com")
+
+    /**
+     * Zoho's own address domains: a personal account, whose servers are imap.zoho.*; any other domain is an organisation's.
+     * One not here (Zoho gives no list) is only tried at an organisation's server first.
+     */
     private val ZOHO_PERSONAL = setOf("zoho.com", "zohomail.com", "zoho.eu", "zohomail.eu", "zoho.in", "zohomail.in", "zoho.com.au", "zohomail.com.au")
 
     /** Apple's own address domains, whose IMAP username may be the address's own part (Apple's help says to try it). */
@@ -78,9 +90,9 @@ object Presets {
 
     /**
      * The settings to try, in order, for [r]: one for another server, and for Zoho and iCloud each of the ways their
-     * own help gives. Zoho: an organisation's address (its own domain) is on imappro.zoho.<region> (a paid plan) or
-     * imap.zoho.<region> (a free one, and the older name, which still answers for paid ones); a personal address on
-     * imap.zoho.<region>. iCloud: imap.mail.me.com, the username the address's own part for Apple's domains (as
+     * own help gives. Zoho: an organisation's address (its own domain) is on imappro.<Zoho's domain there> (a paid plan) or
+     * imap.<it> (a free one, and the older name, which still answers for paid ones); a personal address on
+     * imap.<it>. iCloud: imap.mail.me.com, the username the address's own part for Apple's domains (as
      * Apple's help says) and then the whole address. The first that logs in is kept.
      */
     fun candidates(r: ImapRequest): List<ImapSettings> {
@@ -89,10 +101,10 @@ object Presets {
         return when (r.service) {
             ZOHO -> {
                 val region = r.region?.lowercase(Locale.ROOT) ?: "com"
-                if (region !in ZOHO_REGIONS) throw ImapSettingsException("Choose your Zoho data centre: zoho.com, zoho.eu, zoho.in or zoho.com.au.")
+                val zoho = ZOHO_REGIONS[region] ?: throw ImapSettingsException("Choose your Zoho data centre: ${ZOHO_REGIONS.values.joinToString()}.")
                 val hosts = if (domain in ZOHO_PERSONAL) listOf("") else listOf("pro", "")
                 hosts.map { pro ->
-                    ImapSettings(ZOHO, region, "imap$pro.zoho.$region", 993, Security.SSL, "smtp$pro.zoho.$region", 465, Security.SSL, email)
+                    ImapSettings(ZOHO, region, "imap$pro.$zoho", 993, Security.SSL, "smtp$pro.$zoho", 465, Security.SSL, email)
                 }
             }
             ICLOUD -> {
@@ -132,7 +144,7 @@ object Presets {
     /** The settings of [r], given with its servers' names (GNOME's), known for Zoho's or iCloud's by them. */
     fun found(r: ImapRequest): ImapSettings {
         val s = candidates(r.copy(service = OTHER)).single()
-        val zoho = Regex("""imap(?:pro)?\.zoho\.(.+)""").matchEntire(s.imapHost)?.groupValues?.get(1)?.takeIf { it in ZOHO_REGIONS }
+        val zoho = ZOHO_REGIONS.entries.firstOrNull { (_, domain) -> s.imapHost == "imap.$domain" || s.imapHost == "imappro.$domain" }?.key
         return when {
             s.imapHost == "imap.mail.me.com" -> s.copy(service = ICLOUD)
             zoho != null -> s.copy(service = ZOHO, region = zoho)

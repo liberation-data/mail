@@ -61,7 +61,7 @@ export function List({ ids, done, back, stays }: { ids: readonly string[]; done:
   )
 }
 
-/** Each play starts far on from the last: the swipe's gesture is the page's, kept from one to the next. */
+/** Each play starts far on from the last one's end: the swipe's gesture is the page's, kept from one to the next. */
 let epoch = 0
 /** A time far on from any play's so far, for a test that sends its own wheel events: the base to add theirs to. */
 export const freshTime = () => (epoch += 100_000)
@@ -138,6 +138,9 @@ export function play(events: readonly Wheel[], { ids = ['a', 'b', 'c', 'd'], on,
   }
   pressUntil(Infinity)
   until(now + 1500)
+  // A recording can run far longer than one epoch (capture 53, 50 minutes): the next play starts after this one's end,
+  // or its steps came before the gesture's last one and all read as the same gesture.
+  epoch = Math.max(epoch, base + now)
   return { done, when, moved, scrollsTaken }
 }
 

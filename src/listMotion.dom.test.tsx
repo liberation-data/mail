@@ -189,6 +189,7 @@ describe('the list', () => {
     const [a, b, c] = some('a', 'b', 'c') as [Thread, Thread, Thread]
     show([a, b, c], { top: [a, b] })([b, c], { top: [b] })
     expect(sliding()).toMatchObject({ 'list-section-all': ROW, c: 2 * ROW })
+    expect(leaving().map(e => e.parentElement!.className)).toEqual(['list-leaving', 'list-leaving'])
   })
 
   it('scrolled down: mail above what is read moves nothing; a delete in sight still closes its gap', () => {
@@ -276,27 +277,28 @@ describe('the list', () => {
     expect(document.querySelector('[data-moving]')).toBeNull()
   })
 
-  it('the last row back part-way, put after the picture of it that is leaving: that stays a picture, and goes', () => {
+  it('the last row back part-way, while the picture of it is leaving: that stays a picture, and goes', () => {
     const change = show(some('a', 'b'))
     change(some('a'))
     change(some('a', 'b'))
     expect(leaving()).toHaveLength(1)
     expect(sliding()).toEqual({ b: -ROW })
     change(some('a'))
-    // Every one there but the list's own row is out of the flow, so none holds a place open.
-    expect([...list().children].filter(e => (e as HTMLElement).dataset.moving !== 'out').map(e => e.id)).toEqual(['row-a'])
+    // Beside the list's own row there is only the layer the pictures are in, so none holds a place open.
+    expect([...list().children].map(e => e.id || e.className)).toEqual(['row-a', 'list-leaving'])
+    expect(leaving().every(e => e.parentElement!.className === 'list-leaving')).toBe(true)
     act(() => slides.forEach(s => s.finish()))
-    expect(list().children).toHaveLength(1)
+    expect(leaving()).toEqual([])
   })
 
-  it('scrolled to the end: the picture of one deleted just before holds no room for the list to scroll in', () => {
+  it('scrolled to the end: the picture of one deleted just before goes as the next is, as the list scrolls back', () => {
     const left = many(30)
     scroll = 25 * ROW
     const change = show(left)
     change(left.slice(0, 29))
     expect(leaving()).toHaveLength(1)
     change(left.slice(0, 28))
-    // Its own only: the one before it, further down, would keep the list scrolled past its end until it went.
+    // Its own only: the one before it would jump down as the shorter list scrolls back.
     expect(leaving().map(e => e.style.top)).toEqual([`${28 * ROW}px`])
   })
 

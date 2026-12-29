@@ -43,10 +43,10 @@ data class OutgoingMessage(
     val draftVersion: String? = null,
     /**
      * Who it goes to unseen (#254). Written as a Bcc header only where nobody it goes to can read it: a draft's copy in the
-     * account's Drafts (#43); a message handed to Gmail or Outlook, which take its recipients from its headers and take the
-     * Bcc header out of what they deliver, keeping it in the sender's own copy in Sent; and the copy an IMAP account's Sent
-     * is given ([Outgoing.written] with `bcc` true). What goes over SMTP never carries it (`bcc` false): there the Bcc
-     * people are the envelope's alone, as for every SMTP client.
+     * account's Drafts (#43); a message handed to Gmail, which takes its recipients from its headers and takes the Bcc
+     * header out of what it delivers, keeping it in the sender's own copy in Sent; and the copy an IMAP account's Sent is
+     * given ([Outgoing.written] with `bcc` true). What goes over SMTP never carries it (`bcc` false): there the Bcc people
+     * are the envelope's alone, as for every SMTP client. Outlook is given them in a field of their own (#255), no header.
      */
     val bcc: List<Address> = emptyList(),
     /** A draft's copy (#43): it may have no one to go to yet. */
@@ -263,10 +263,10 @@ object Outgoing {
         return "$shown <${a.email}>"
     }
 
-    /** A Message-ID as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
+    /** A Message-ID, as it is or as mail over IMAP is stored with it ([Headers.utf8]), as `<id@host>`, or null when it isn't one or is too long for a line (nothing else may go into these headers). */
     internal fun messageId(id: String): String? {
-        val bare = oneLine(id).trim().removePrefix("<").removeSuffix(">")
-        return if (bare.isNotEmpty() && bare.length <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
+        val bare = oneLine(Headers.utf8(id)).trim().removePrefix("<").removeSuffix(">")
+        return if (bare.isNotEmpty() && bare.toByteArray().size <= MAX_PLAIN && bare.none { it.isWhitespace() || it == '<' || it == '>' } && '@' in bare) "<$bare>" else null
     }
 
     /** A header's free text: one line, encoded where it isn't plain ASCII. */

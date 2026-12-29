@@ -56,6 +56,34 @@ class ContactBookTest {
     }
 
     @Test
+    fun `an address whose domain is written with its letters and as DNS has it is one person's (#603)`() {
+        val card = Contact(listOf("Zoë"), listOf("zoe@exämple.org", "zoe@xn--exmple-cua.org"), saved = true)
+        val book = ContactBook(listOf(source(who("Info", "info@xn--exmple-cua.org", written = 3), who("Kim", "kim@xn--exmple-cua.org")), source(who("The office", "info@exämple.org", written = 2), card)))
+        assertEquals(listOf("info@exämple.org"), book.emails("info"))
+        assertEquals(listOf("info@exämple.org"), book.emails("office"))
+        assertEquals(listOf("zoe@exämple.org"), book.emails("zoe"))
+        // One never seen with its letters is shown as it is written.
+        assertEquals(listOf("kim@xn--exmple-cua.org"), book.emails("kim"))
+        // In the field already, or one's own, whichever way.
+        for (a in listOf("info@exämple.org", "info@xn--exmple-cua.org")) {
+            assertEquals(emptyList(), book.emails("info", not = setOf(a)))
+            assertEquals(listOf("kim@xn--exmple-cua.org"), book.suggest("exmple", all, own = setOf(a), now = now).map { it.email })
+        }
+    }
+
+    @Test
+    fun `oneself, when no one else matches, once however one's domain is written, and not when in the field either way (#603)`() {
+        val both = listOf("me@exämple.org", "me@xn--exmple-cua.org")
+        for (book in listOf(ContactBook(listOf(source())), ContactBook(listOf(source(who("Me", both[1]), who("Me", both[0])))))) {
+            assertEquals(listOf(both[0]), book.suggest("me", all, own = both.toSet(), now = now).map { it.email })
+            for (mine in both) for (there in both) assertEquals(emptyList(), book.suggest("me", all, own = setOf(mine), not = setOf(there), now = now))
+        }
+        // Known only as DNS has it, by a card or mail another app sent: oneself is still shown, and found, by the letters of one's own account.
+        val known = ContactBook(listOf(source(who("Me", both[1]))))
+        for (typed in listOf("me", "exäm")) assertEquals(listOf("Me" to both[0]), known.suggest(typed, all, own = setOf(both[0]), now = now).map { it.name to it.email })
+    }
+
+    @Test
     fun `not who is in the field already, and oneself only when no one else matches`() {
         val book = ContactBook(listOf(source(who("Mel", "mel@example.org"), who("Me", "me@example.com", written = 50))))
         assertEquals(listOf("mel@example.org"), book.emails("me"))
@@ -110,8 +138,9 @@ class ContactBookTest {
         val mum = Suggestion("Mum", "anna@example.org", saved = true)
         assertEquals(listOf(mum), found("mum"))
         assertEquals(listOf(mum), found("anna@"))
+        // Their mail's own name for them is said to be that: the page trusts it less.
         assertEquals(listOf(mum.copy(foundBy = "Anna Berg")), found("anna ber"))
-        assertEquals(listOf(mum.copy(foundBy = "Harbour Choir")), found("choir"))
+        assertEquals(listOf(mum.copy(foundBy = "Harbour Choir", foundBySaved = true)), found("choir"))
         assertEquals(emptyList(), found("mum choir"))
         // An address kept with no name there goes by the one it signs its mail with, as anyone's does.
         assertEquals(listOf(Suggestion("Bo Berg", "bo@example.org")), book.suggest("bo", all, me, now = now))
@@ -128,7 +157,7 @@ class ContactBookTest {
         val bo = ada.copy(name = "Bo Berg")
         assertEquals(listOf(ada), found("ada"))
         assertEquals(listOf(bo), found("bo"))
-        assertEquals(listOf(bo.copy(foundBy = "Bosse")), found("bosse"))
+        assertEquals(listOf(bo.copy(foundBy = "Bosse", foundBySaved = true)), found("bosse"))
         assertEquals(listOf(ada.copy(foundBy = "The Bergs")), found("bergs"))
         assertEquals(listOf(ada), found("family@"))
     }
@@ -161,5 +190,16 @@ class ContactBookTest {
     fun `what the app puts in the field (people_test_ts) is read back as it was meant, a comma left at its end too`() {
         val read = org.liberationdata.mail.gmail.Addresses.parse("""Dr. Ada O'Brien-Lee <a@example.org>, "Lindqvist, Ada \"Ace\"" <b@example.org>, "Zoë" <z@example.org>, c@example.org, "Ada, \"x\" <L>; (=:" <d@example.org>, """)
         assertEquals(listOf("Dr. Ada O'Brien-Lee" to "a@example.org", "Lindqvist, Ada \"Ace\"" to "b@example.org", "Zoë" to "z@example.org", null to "c@example.org", "Ada, \"x\" <L>, (=:" to "d@example.org"), read.map { it.name to it.email })
+    }
+
+    @Test
+    fun `everyone in an address book, by their name there and all their addresses, once - not who is only in the mail`() {
+        val grace = Contact(listOf("Grace Hopper", "Amazing Grace"), listOf("grace@example.net", "grace@navy.example"), aliases = listOf("Gran", "Navy"), saved = true)
+        val book = ContactBook(listOf(
+            source(grace, Contact(emptyList(), listOf("no.name@example.org"), saved = true), Contact(listOf("No Address"), emptyList(), saved = true)),
+            source(grace),
+            source(who("Grace H", "grace@example.net"), who("Ann", "ann@example.org")),
+        ))
+        assertEquals(listOf(SavedPerson("Grace Hopper", listOf("Amazing Grace", "Gran", "Navy"), listOf("grace@example.net", "grace@navy.example"))), book.saved(all))
     }
 }

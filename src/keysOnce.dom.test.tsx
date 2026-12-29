@@ -209,6 +209,17 @@ describe('keys with a Mac’s own menu bar', () => {
   it('no item has a key both would answer: an action’s (showOnly) is the page’s, and the bar has it too', async () => {
     const { items } = await onMac()
     expect(items().length).toBeGreaterThan(20)
-    expect(items().filter(i => i.showOnly)).toEqual([])
+    // The text size's are the page's alone (below).
+    expect(items().filter(i => i.showOnly).map(i => i.label)).toEqual(['Make text bigger', 'Make text smaller', 'Default text size'])
+  })
+
+  it('the text size’s keys are taken by the page, at the ends too, so the bar never steps it a second time', async () => {
+    await onMac()
+    const { textScale } = await import('@liberation-data/desk')
+    const seen = Array.from({ length: 5 }, () => (expect(left({ key: '=', code: 'Equal' })).toBe(false), textScale()))
+    expect(seen).toEqual([1.1, 1.25, 1.5, 1.5, 1.5])
+    expect(left({ key: '0', code: 'Digit0' })).toBe(false)
+    expect(textScale()).toBe(1)
+    expect(left({ key: '0', code: 'Digit0' })).toBe(false)
   })
 })

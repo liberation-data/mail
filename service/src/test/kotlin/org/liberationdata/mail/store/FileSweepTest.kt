@@ -43,17 +43,18 @@ class FileSweepTest {
 
     @Test
     fun `what the store doesn't know goes once old, and what it knows stays`() {
-        val known = setOf(files.saveHtml(m, "<p>Hi</p>"), files.saveFile("$m:a:1", byteArrayOf(1)), files.saveThumb("$m:a:1", byteArrayOf(2)), files.savePicture(acct, "example.org", byteArrayOf(3)))
+        val known = setOf(files.saveHtml(m, "<p>Hi</p>"), files.saveFile("$m:a:1", byteArrayOf(1)), files.saveThumb("$m:a:1", byteArrayOf(2)), files.savePicture(acct, "example.org", byteArrayOf(3)), files.saveWebPicture("w", byteArrayOf(4)))
         store.saveContent(listOf(MailStore.Content(m, "t", BodyNode(id = m, threadId = "t", account = acct, htmlFile = known.first()), listOf(
             AttachmentNode("$m:a:1", m, acct, "t", localPath = known.first { it.startsWith("files/") && !it.endsWith(".jpg") }, thumbPath = known.first { it.endsWith(".jpg") }),
         ))))
         store.savePicture(PictureNode(id = "$acct|example.org", account = acct, domain = "example.org", hash = "h", file = known.first { it.startsWith("pictures/") }, checkedAt = 0, expiresAt = 0))
-        val left = setOf(files.saveHtml("x", ""), files.saveFile("x:a:1", byteArrayOf()), files.saveThumb("x:a:1", byteArrayOf()), files.savePicture("x", "x", byteArrayOf()))
+        store.saveWebPicture(WebPictureNode("w", acct, "test", "k", hash = "h", file = files.webPicturePath("w"), checkedAt = 0, expiresAt = 0))
+        val left = setOf(files.saveHtml("x", ""), files.saveFile("x:a:1", byteArrayOf()), files.saveThumb("x:a:1", byteArrayOf()), files.savePicture("x", "x", byteArrayOf()), files.saveWebPicture("x", byteArrayOf()))
         val cut = dir.resolve("bodies/ab").also(Files::createDirectories).resolve(".tmp-123").also(Files::createFile)
         assertEquals(0, FileSweep(store, files).run())
         assertEquals(known + left + dir.relativize(cut).joinToString("/"), all())
         age()
-        assertEquals(5, FileSweep(store, files).run())
+        assertEquals(6, FileSweep(store, files).run())
         assertEquals(known, all())
     }
 
@@ -164,6 +165,18 @@ class FileSweepTest {
             held.forEachIndexed { i, f -> Files.createLink(dir.resolve("also$i.db"), f) }
             FileSweep(store, files).run()
             for (f in held) assertEquals("held", lockFromAnotherProcess(f), "the service lost its locks on ${f.fileName}")
+        }
+    }
+
+    /** Nor the lock that keeps a second service off the store (#642), under its own name or another: a close would let one in. */
+    @Test
+    fun `the look for another database leaves the service its lock on the store`() {
+        StoreLock.take(dir.resolve("mail.db"), ::println).use {
+            val lock = dir.resolve("mail.db.lock")
+            assertEquals("held", lockFromAnotherProcess(lock), "the service holds its lock")
+            Files.createLink(dir.resolve("also.lock"), lock)
+            assertEquals(0, FileSweep(store, files).run())
+            assertEquals("held", lockFromAnotherProcess(lock), "the service lost its lock on the store")
         }
     }
 

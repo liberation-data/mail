@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /** The accounts module with real mail (SOURCE 'service'), against a made-up service and desktop app. */
@@ -241,6 +242,15 @@ describe('signing out at Google', () => {
     expect((await signOut('gmail:ada@example.org', answer({ revoked: false, left: 'Liberation Data Mail|ada@example.org' }))).notice).toBe(
       `${leftInKeyring('Liberation Data Mail|ada@example.org')} ${NOT_REVOKED}`,
     )
+    // On Windows it can be several entries, in Credential Manager.
+    vi.stubGlobal('mailNative', { platform: 'win32' })
+    try {
+      expect(leftInKeyring('Liberation Data Mail|imap:ada@example.org')).toBe(
+        'Signed out, but the password for ada@example.org is still in Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “Liberation Data Mail|imap:ada@example.org”, and any with “#” after that name.',
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 
@@ -471,6 +481,12 @@ describe('making an app password', () => {
     const { appPasswordPage } = await import('./accounts')
     expect(appPasswordPage('zoho', 'com')).toBe('https://accounts.zoho.com/home#security/app_password')
     expect(appPasswordPage('zoho', 'com.au')).toBe('https://accounts.zoho.com.au/home#security/app_password')
+    // Each as the service has it, which picks the servers.
+    const { ZOHO_REGIONS } = await import('./accounts')
+    const service = readFileSync('service/src/main/kotlin/org/liberationdata/mail/imap/ImapSettings.kt', 'utf8')
+    const theirs = /ZOHO_REGIONS = mapOf\(([^)]*)\)/.exec(service)![1]!
+    expect(ZOHO_REGIONS.map(r => [r.value, r.domain])).toEqual([...theirs.matchAll(/"([^"]+)" to "([^"]+)"/g)].map(m => [m[1], m[2]]))
+    expect(appPasswordPage('zoho', 'ca')).toBe('https://accounts.zohocloud.ca/home#security/app_password')
     expect(appPasswordPage('zoho', 'evil.example/' as never)).toBe('https://accounts.zoho.com/home#security/app_password')
     expect(appPasswordPage('icloud', 'com')).toBe('https://account.apple.com/')
     expect(appPasswordPage('other', 'com')).toBeNull()

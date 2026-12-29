@@ -2,7 +2,7 @@ package org.liberationdata.mail.store
 
 /**
  * What the sync's own reads ask of an account's mail each round and each start (#362), kept as mail is stored so that
- * each is found by an equality: on SQLite, Drivine's SQL looks rows up by an index for an equality only, never for a
+ * each is found by an equality: on SQLite, Drivine's SQL looked rows up by an index for an equality only (up to drivine4j 12.1), never for a
  * range, an `IS NULL` or an order, so these read every message of the account at 300,000 messages.
  *
  * Each message keeps two flags, by the index on account and flag: [unbodiedSpan] (what the content fetch takes next,

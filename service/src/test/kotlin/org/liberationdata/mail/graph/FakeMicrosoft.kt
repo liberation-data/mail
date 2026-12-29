@@ -44,7 +44,12 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         val headers: List<Pair<String, String>> = emptyList(),
         /** `singleValueExtendedProperties` given when it was made or changed, by id. */
         val extended: MutableMap<String, String> = mutableMapOf(),
+        /** A meeting request: Graph calls it an eventMessageRequest. */
+        val meeting: Boolean = false,
     )
+
+    /** What sendMail was given as fields: each message's JSON. */
+    val sentFields = CopyOnWriteArrayList<com.fasterxml.jackson.databind.JsonNode>()
 
     /** What sendMail was given, each as the MIME Graph took. */
     val sent = CopyOnWriteArrayList<jakarta.mail.internet.MimeMessage>()
@@ -133,7 +138,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     /** How many next requests get a 429, with [retryAfter] seconds (null: none said). */
     val throttle = AtomicInteger()
     @Volatile var retryAfter: String? = "1"
+    /** Each Graph request taken (its method and path): one with no access token of this fake's is in [refusedRequests] instead (#731). */
     val requests = CopyOnWriteArrayList<String>()
+    /** Each Graph request turned away for its access token (401): an expired one, or another fake's, as a client left running has. */
+    val refusedRequests = CopyOnWriteArrayList<String>()
     /** Messages a delta listing leaves out, though asking for them by id finds them. */
     val unlisted: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /**
@@ -153,9 +161,22 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     // ---- the identity platform -----------------------------------------------------------------------------------
 
+    /** Each token request answered with a token; one refused is in [refusedTokenRequests] instead (#731). */
     val tokenRequests = CopyOnWriteArrayList<Map<String, String>>()
+    /** Each token request refused (400): a secret sent, a code or refresh token not taken (another fake's, or used). */
+    val refusedTokenRequests = CopyOnWriteArrayList<Map<String, String>>()
+    /**
+     * This fake's own, in every token it hands out: one another fake gave is turned away here, as Microsoft would. A
+     * client a test left running, its fake gone, that reaches this one on the same port is refused, and no read of it
+     * reaches this test's callbacks or counts (#722).
+     */
+    private val own = java.util.UUID.randomUUID().toString().substring(0, 8)
+    /** The [n]th refresh token this fake hands out. */
+    fun refreshToken(n: Int) = "rt-$own-$n"
+    /** The refresh token a test's kept token starts with: taken once, as any other is. */
+    val firstRefreshToken = refreshToken(0)
     /** Refresh tokens it takes; one used is replaced, as Microsoft's are. */
-    val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { add("rt-0") }
+    val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { add(firstRefreshToken) }
     val accessTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val issued = AtomicInteger()
     @Volatile var grantedScope = "openid profile offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send"
@@ -188,17 +209,20 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
 
     private fun token(ex: HttpExchange) {
         val q = BrowserSignIn.query(String(ex.requestBody.readAllBytes(), StandardCharsets.UTF_8))
-        tokenRequests += q
-        if (q.containsKey("client_secret")) return send(ex, 400, mapOf("error" to "invalid_client"))
+        if (q.containsKey("client_secret")) {
+            refusedTokenRequests += q
+            return send(ex, 400, mapOf("error" to "invalid_client"))
+        }
         val ok = when (q["grant_type"]) {
             "authorization_code" -> codeError == null && q["code"] != null && q["code_verifier"] != null
             "refresh_token" -> refreshError == null && refreshTokens.remove(q["refresh_token"])
             else -> false
         }
+        (if (ok) tokenRequests else refusedTokenRequests) += q
         if (!ok) return send(ex, 400, mapOf("error" to (if (q["grant_type"] == "refresh_token") refreshError ?: "invalid_grant" else codeError ?: "invalid_grant")))
         val n = issued.incrementAndGet()
-        val access = "at-$n"
-        val refresh = "rt-$n"
+        val access = "at-$own-$n"
+        val refresh = refreshToken(n)
         accessTokens += access
         refreshTokens += refresh
         send(ex, 200, mapOf("access_token" to access, "refresh_token" to refresh, "expires_in" to 3599, "scope" to grantedScope, "token_type" to "Bearer"))
@@ -215,9 +239,12 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun graph(ex: HttpExchange) {
         val path = ex.requestURI.rawPath.removePrefix("/v1.0")
         val q = query(ex.requestURI.rawQuery)
-        requests += "${ex.requestMethod} $path"
         val bearer = ex.requestHeaders.getFirst("Authorization")?.removePrefix("Bearer ")
-        if (bearer !in accessTokens) return send(ex, 401, error("InvalidAuthenticationToken"))
+        if (bearer !in accessTokens) {
+            refusedRequests += "${ex.requestMethod} $path"
+            return send(ex, 401, error("InvalidAuthenticationToken"))
+        }
+        requests += "${ex.requestMethod} $path"
         if (path == "/me" && q["\$select"] == "proxyAddresses") return send(ex, 200, mapOf("proxyAddresses" to proxyAddresses))
         if (path == "/me") return send(ex, 200, mapOf("displayName" to name, "mail" to email, "userPrincipalName" to email))
         if (throttle.get() > 0 && throttle.getAndDecrement() > 0) {
@@ -277,19 +304,68 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             // Only the fields asked for, as Graph gives them: a look that leaves one out doesn't see it.
             parts.size == 3 && parts[1] == "messages" -> messages[parts[2]]?.let { m ->
                 val select = q["\$select"]?.split(',')?.toSet()
-                val read = fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } }
+                val read = fields(m).let { all -> if (select == null) all else all.filterKeys { it == "id" || it in select } }.toMutableMap()
+                if (select != null && "body" in select) {
+                    val c = org.liberationdata.mail.gmail.MimeParts.walk(mimeOf(m))
+                    // Graph takes scripts out of it unless told not to.
+                    val whole = "outlook.allow-unsafe-html" in ex.requestHeaders.getFirst("Prefer").orEmpty()
+                    read["body"] = mapOf("contentType" to if (c.html != null) "html" else "text", "content" to (c.html?.let { if (whole) it else it.replace(Regex("<script.*?</script>"), "") } ?: c.text.orEmpty()))
+                    if (m.meeting) read["@odata.type"] = "#microsoft.graph.eventMessageRequest"
+                }
                 afterRead(m.id)
                 send(ex, 200, read)
             } ?: send(ex, 404, error("ErrorItemNotFound"))
             parts.size == 4 && parts[1] == "messages" && parts[3] == "\$value" -> {
                 val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
+                served.addAndGet((m.mime?.size ?: 0).toLong())
                 val bytes = m.mime ?: "Subject: ${m.subject}\r\nFrom: ${m.from}\r\nContent-Type: text/plain\r\n\r\nHello from ${m.subject}\r\n".toByteArray()
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.use { it.write(bytes) }
+            }
+            parts.size == 4 && parts[1] == "messages" && parts[3] == "attachments" -> {
+                val m = messages[parts[2]] ?: return send(ex, 404, error("ErrorItemNotFound"))
+                if (refuseAttachments != 0) return send(ex, refuseAttachments, error("RequestBroker--ParseUri"))
+                val select = q["\$select"].orEmpty().split(',').map { it.substringAfterLast('/') }.toSet()
+                val all = attached(m)
+                val from = q["\$skip"]?.toInt() ?: 0
+                send(ex, 200, buildMap {
+                    put("value", all.drop(from).take(attachmentPage).map { a -> a.filterKeys { it in select || it == "@odata.type" } })
+                    if (all.size > from + attachmentPage) put("@odata.nextLink", "$base/me/messages/${m.id}/attachments?${ex.requestURI.rawQuery.substringBefore("&\$skip")}&\$skip=${from + attachmentPage}")
+                })
+            }
+            parts.size == 6 && parts[1] == "messages" && parts[3] == "attachments" && parts[5] == "\$value" -> {
+                if (refuseFiles != 0) return send(ex, refuseFiles, error("ErrorAccessDenied"))
+                val part = messages[parts[2]]?.let { m -> attached(m).firstOrNull { it["id"] == parts[4] }?.let { org.liberationdata.mail.gmail.MimeParts.find(mimeOf(m), parts[4].removePrefix("att/")) } }
+                    ?: return send(ex, 404, error("ErrorItemNotFound"))
+                val bytes = org.liberationdata.mail.gmail.MimeParts.bytes(part)
+                served.addAndGet(bytes.size.toLong())
                 ex.sendResponseHeaders(200, bytes.size.toLong())
                 ex.responseBody.use { it.write(bytes) }
             }
             else -> send(ex, 404, error("ErrorInvalidUrl"))
         }
     }
+
+    /** The status the list of a message's attachments is refused with; 0: it isn't. */
+    @Volatile var refuseAttachments = 0
+    /** The status a file asked for by its id is refused with; 0: it isn't. */
+    @Volatile var refuseFiles = 0
+    @Volatile var attachmentPage = 10
+    /** Bytes given of messages' MIME and of files. */
+    val served = java.util.concurrent.atomic.AtomicLong()
+
+    private fun mimeOf(m: Msg) = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), (m.mime ?: ByteArray(0)).inputStream())
+
+    /** What is attached to [m], from its MIME, as Graph lists it: a calendar part of its body isn't there; its id has a slash in it. */
+    private fun attached(m: Msg): List<Map<String, Any?>> = if (m.mime == null) emptyList() else org.liberationdata.mail.gmail.MimeParts.walk(mimeOf(m)).attachments
+        .filter { it.mimeType != "text/calendar" || it.name != "invite.ics" }.map { a ->
+            mapOf(
+                "@odata.type" to if (a.mimeType == "message/rfc822") "#microsoft.graph.itemAttachment" else "#microsoft.graph.fileAttachment",
+                "id" to "att/${a.partId}", "name" to a.name, "contentType" to a.mimeType, "size" to a.size, "isInline" to (a.contentId != null), "contentId" to a.contentId.takeIf { !hideContentIds },
+            )
+        }
+    /** Files are listed without their Content-ID. */
+    @Volatile var hideContentIds = false
 
     private fun delta(ex: HttpExchange, folder: String, q: Map<String, String>) {
         val pageSize = Regex("odata.maxpagesize=(\\d+)").find(ex.requestHeaders.getFirst("Prefer").orEmpty())?.groupValues?.get(1)?.toInt() ?: 10
@@ -366,6 +442,10 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     private fun write(ex: HttpExchange, parts: List<String>) {
         val body = ex.requestBody.readAllBytes()
         if (body.size > requestLimit) return send(ex, 413, error("RequestEntityTooLarge"))
+        // Graph reads sendMail's body as its Content-Type says: fields as JSON, MIME as text/plain (base64 has no brace).
+        if (parts.last() == "sendMail" && ex.requestHeaders.getFirst("Content-Type") != (if (body.firstOrNull() == '{'.code.toByte()) "application/json" else "text/plain")) {
+            return send(ex, 400, error("RequestBodyRead"))
+        }
         val failing = (failOnly == null || ex.requestURI.rawPath.endsWith(failOnly!!)) && failWrites.get() > 0 && failWrites.getAndDecrement() > 0
         if (failing && fail == Fail.THROTTLE) {
             retryAfter?.let { ex.responseHeaders.add("Retry-After", it) }
@@ -440,6 +520,26 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
             }
             method == "POST" && parts == listOf("me", "sendMail") -> {
                 refuseSend?.let { (status, code) -> return status to error(code) }
+                // JSON: base64 has no brace.
+                if (body.firstOrNull() == '{'.code.toByte()) {
+                    val m = tree().path("message")
+                    // Graph takes no header of an app's that isn't named x-….
+                    if (m.path("internetMessageHeaders").any { !it.path("name").asText().startsWith("x-", ignoreCase = true) }) return 400 to error("InvalidInternetMessageHeader")
+                    sentFields.add(m)
+                    val given = m.path("internetMessageId").asText("").ifEmpty { "<made-${sentFields.size}@outlook.example>" }
+                    val inReplyTo = m.path("singleValueExtendedProperties").firstOrNull { it.path("id").asText() == "String 0x1042" }?.path("value")?.asText()
+                    deliver(
+                        Msg(
+                            id = "sentf${sentFields.size}", folder = folders.getValue("sentitems"), subject = m.path("subject").asText(), received = Instant.now(), isRead = true,
+                            conversation = messages.values.firstOrNull { inReplyTo != null && it.internetMessageId == inReplyTo }?.conversation ?: "conv-sentf${sentFields.size}", from = email,
+                            internetMessageId = if (rewriteMessageId) "<rewritten-f${sentFields.size}@outlook.example>" else given,
+                            headers = m.path("internetMessageHeaders").map { it.path("name").asText() to it.path("value").asText() },
+                            hasAttachments = !m.path("attachments").isEmpty,
+                            to = recipients(m.path("toRecipients")), cc = recipients(m.path("ccRecipients")), bcc = recipients(m.path("bccRecipients")),
+                        ),
+                    )
+                    return 202 to null
+                }
                 val raw = java.util.Base64.getMimeDecoder().decode(body)
                 val mime = jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(java.util.Properties()), raw.inputStream())
                 sent += mime

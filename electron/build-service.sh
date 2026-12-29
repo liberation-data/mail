@@ -11,7 +11,10 @@
 # mailService.jre.modules; jdeps' list over the jars must be the same, or this fails, printing both: update
 # package.json. MAIL_SKIP_GRADLE=1 stages what service/build/install already has, without building it.
 #
-#   JAVA_HOME   the JDK to build and link with (21 or later; default: the one java on the PATH belongs to)
+# When all it is made from is as it was last time, electron/service is left alone: made again, its files have new dates,
+# and the service's class archive, which the JVM uses only with the files it was made with, is no use (class-archive.cjs).
+#
+#   JAVA_HOME   the JDK to build and link with (22 or later; default: the one java on the PATH belongs to)
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 out="$here/electron/service"
@@ -20,13 +23,23 @@ jdk="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")}
 # On Windows (Git Bash, as release.yml runs this) JAVA_HOME is C:\...: Git Bash's own form, so tests and globs work. The
 # JDK's tools print CRLF there, which is taken off wherever their output is read.
 if command -v cygpath > /dev/null; then jdk="$(cygpath -u "$jdk")"; fi
-[ -x "$jdk/bin/jlink" ] || { echo "No jlink in $jdk: set JAVA_HOME to a JDK 21 or later" >&2; exit 1; }
+[ -x "$jdk/bin/jlink" ] || { echo "No jlink in $jdk: set JAVA_HOME to a JDK 22 or later" >&2; exit 1; }
 
 if [ -z "${MAIL_SKIP_GRADLE:-}" ]; then
-  (cd "$here/service" && ./gradlew --no-daemon -Dkotlin.compiler.daemon=false -q installDist)
+  (cd "$here/service" && ./gradlew --no-daemon -q installDist)
 fi
 [ -f "$dist/bin/mail-service" ] || { echo "No $dist: the service's installDist failed" >&2; exit 1; }
 
+# A hash of all electron/service is made from, kept once it is made whole.
+staged="$here/service/build/staged-service.sha256"
+from="$(node "$here/electron/staged-from.mjs" "$here" "$jdk")"
+[ -n "$from" ] || { echo "No hash from electron/staged-from.mjs" >&2; exit 1; }
+if [ -d "$out/lib" ] && [ -s "$out/classpath.txt" ] && [ -f "$out/parent-watch.jar" ] && [ -x "$out/jre/bin/java" ] && [ "$(cat "$staged" 2>/dev/null)" = "$from" ]; then
+  echo "The Mail service in electron/service is up to date"
+  exit 0
+fi
+
+rm -f "$staged"
 rm -rf "$out"
 mkdir -p "$out/lib"
 cp "$dist"/lib/*.jar "$out/lib/"
@@ -61,5 +74,10 @@ fi
 # the DNS client sender pictures look BIMI records up with: pictures/Dns.kt).
 extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []).join(',')" "$here/package.json" | tr -d '\r')"
 "$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
+# jlink writes the runtime's legal/ files read-only. Squirrel.Mac takes the quarantine attribute off every file of an
+# update it installs, fails (EACCES) on one its owner can't write, and gives the update up: the old version opens again
+# (#715). Made writable here, before anything signs the runtime; release.yml checks it (electron/check-writable.mjs).
+chmod -R u+w "$out/jre"
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
+printf '%s\n' "$from" > "$staged"

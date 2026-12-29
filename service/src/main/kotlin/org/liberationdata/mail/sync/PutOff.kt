@@ -35,6 +35,9 @@ internal class PutOff(private val clock: () -> Long) {
     /** How many are held, put off or tried again and not yet fetched. */
     val size: Int @Synchronized get() = failed.size
 
+    /** Those held, to ask the store which are still there ([forget]). */
+    val ids: Set<String> @Synchronized get() = failed.keys.toSet()
+
     val down: Boolean @Synchronized get() = inARow >= DOWN
 
     /** A new round: the server is asked again, also for those that failed with nothing heard from it since. */
@@ -42,6 +45,12 @@ internal class PutOff(private val clock: () -> Long) {
     fun begin() {
         inARow = 0
         failed.replaceAll { _, f -> if (f.heard == heard && f.mayTryAgain) f.copy(until = 0, triedAgain = true) else f }
+    }
+
+    /** [gone] are in the store no more, so nothing will ask for them again. That they failed still tells of an outage. */
+    @Synchronized
+    fun forget(gone: Collection<String>) {
+        failed -= gone.toSet()
     }
 
     /** Whether [id] is to wait still. Never longer than [MOST_MILLIS], should the clock have been put back meanwhile. */

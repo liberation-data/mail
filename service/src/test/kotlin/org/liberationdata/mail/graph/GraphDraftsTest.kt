@@ -47,7 +47,7 @@ class GraphDraftsTest {
     }
 
     private val token = OAuthToken(
-        Kept(json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
+        Kept(json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
         keepAccess = false,
     )
     private val logged = mutableListOf<String>()
@@ -115,6 +115,15 @@ class GraphDraftsTest {
         assertTrue(store.threads(acct, Place.DRAFTS, 10, null).isEmpty())
         // Nothing of what it says in the log.
         assertTrue(logged.none { "Plans" in it || "tess" in it })
+    }
+
+    @Test
+    fun `a draft's copy has every address as it was typed, in any script (#592)`() {
+        save(1, subject = "Grüße", to = "Zoë “Zo” <zoë@exämple.org>, a..b@example.com, 田中@example.net")
+        uploader().round()
+        val made = drafts().single()
+        assertEquals(listOf("zoë@exämple.org" to "Zoë “Zo”", "a..b@example.com" to null, "田中@example.net" to null), made.to)
+        assertEquals("Grüße", made.subjectNow)
     }
 
     @Test

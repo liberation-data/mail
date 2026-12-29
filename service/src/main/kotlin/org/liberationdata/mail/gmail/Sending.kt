@@ -70,9 +70,23 @@ class SendRefusedException(message: String) : IllegalArgumentException(message)
 
 /**
  * A send that surely didn't go (the server couldn't be reached, or turned the message down before taking it): the
- * message says so in words for the person, never in the server's own (which can quote what was sent).
+ * message says so in words for the person, never in the server's own (which can quote what was sent). [turnedDown]: the
+ * server was reached and wouldn't take this message; another may go.
  */
-class NotSentException(message: String) : java.io.IOException(message)
+class NotSentException(message: String, val turnedDown: Boolean = false) : java.io.IOException(message)
+
+/**
+ * Whether [e] is about the one message that was tried, so another can be tried at once (#628): turned down, or looked for and not found.
+ * Not when nothing goes just now (no connection, a sign-in that ended, a limit), where each would be waited for in turn.
+ */
+internal fun ofThisMessage(e: Throwable): Boolean = when (e) {
+    // Sent again after a lost answer, and that failed: by why it did.
+    is SendUncertainException -> e.looked && e.cause?.let(::ofThisMessage) ?: true
+    is SendRefusedException -> true
+    is NotSentException -> e.turnedDown
+    is GmailException -> e.status in 400..499 && SyncProblem.of(e) == SyncProblem.FAILED
+    else -> false
+}
 
 /**
  * Why a try didn't go, from what it threw ([e]), with no full stop, for when an earlier try may have: without "nothing
@@ -105,6 +119,9 @@ fun SendRequest.addressed(toNamed: String = "To"): Recipients {
         Addresses.parse(field)
     } catch (e: IllegalArgumentException) {
         throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
+    }.onEach {
+        // From mail stored before its letters were read right (#599), or a draft or suggestion made from it.
+        if (Misread.looksSo(it.email)) throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
     }
     return Recipients(read(to, toNamed), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
@@ -407,6 +424,23 @@ class OnceOutbox(
         /** The messages whose copy in Sent the outbox that sent them is making now. */
         private val filing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+        /** The messages an outbox that makes their copies in Sent itself is sending now, not yet taken by the server (#574). */
+        private val handing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        /** Sends [request] from [account] with [send], which makes its copy in Sent itself: it is [handing] until [taken]. */
+        fun <T> handing(account: String, request: SendRequest, send: () -> T): T {
+            val id = SendNode.idOf(account, request.sendId ?: return send())
+            handing += id
+            try {
+                return send()
+            } finally {
+                handing -= id
+            }
+        }
+
+        /** How many messages from [account] are being sent, not yet taken by the server: their copies in Sent aren't begun on. */
+        fun handing(account: String): Int = handing.count { it.startsWith(SendNode.idOf(account, "")) }
+
         /**
          * What is kept of the message [sendId]; null: nothing. The furthest it got from any account, [account]'s first: From
          * can be changed in one that may have gone. Not read (the store failing), nothing may be taken from that.
@@ -418,13 +452,27 @@ class OnceOutbox(
             throw SendUncertainException("Mail couldn't read its store on this computer", e)
         }
 
+        /**
+         * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though it can't be
+         * sent now from [account] (null: none is signed in to). One going now may go yet. A retry of which nothing is kept may have (signing out
+         * forgets); a first try surely hasn't, which is kept.
+         */
+        fun mayHaveGone(account: String?, request: SendRequest): Boolean = attempts.containsKey(request.sendId.orEmpty()) || try {
+            val known = known(account.orEmpty(), request.sendId.orEmpty())
+            if (known == null && !request.retry && account != null) notGone(account, request)
+            if (known == null) request.retry else known.state != SendNode.BEGUN
+        } catch (_: Exception) {
+            true
+        }
+
         /** When Send was first pressed on [request], epoch millis: no try of it was made before, and any since is kept. Null: not known. */
         internal fun pressed(request: SendRequest): Long? =
             runCatching { request.draft?.let { store?.draft(it) } }.getOrNull()?.takeIf { it.sendId == request.sendId }?.pressedAt
 
-        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null) {
+        private fun keep(account: String, request: SendRequest, state: String, id: String? = null, digest: String? = request.digest(account), since: Long? = null, wentFrom: String? = null) {
             val sendId = request.sendId ?: return
-            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since)
+            val node = SendNode(SendNode.idOf(account, sendId), account, sendId, state, request.draft, id, clock(), digest, request.attachments.takeIf { it.isNotEmpty() }, since, wentFrom,
+                calendar = request.calendar.takeIf { state == SendNode.SENT }, calendarMethod = request.calendarMethod.takeIf { state == SendNode.SENT })
             val message = if (state == SendNode.SENT) request.asDraft(node.id, account) else null
             try {
                 store?.saveSend(node, message)
@@ -449,11 +497,12 @@ class OnceOutbox(
         fun leaving(account: String, request: SendRequest) {
             try {
                 val kept = known(account, request.sendId.orEmpty())
-                val before = kept?.takeIf { it.account == account && it.state == SendNode.LEFT }
+                // Its own earlier try, or one kept in its name, or in another's since it was signed out of ([forget]).
+                val before = kept?.takeIf { (it.account == account || it.wentFrom == account) && it.state == SendNode.LEFT }
                 // Nothing kept of an earlier try, which may have gone too: looked for as far back as that one.
                 val first = if (kept == null && request.retry) pressed(request) ?: (clock() - KEEP.toMillis()) else clock()
                 val digest = request.digest(account)
-                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first)
+                keep(account, request, SendNode.LEFT, digest = if (before == null || before.digest == digest) digest else SendNode.SEVERAL, since = before?.since ?: before?.at ?: first, wentFrom = before?.wentFrom?.takeIf { it != account })
             } catch (e: Exception) {
                 throw NotSentException("Nothing was sent: Mail couldn't write to its store on this computer. Check that its disk has room, then try again.")
             }
@@ -468,6 +517,8 @@ class OnceOutbox(
         fun taken(account: String, request: SendRequest, id: String? = null, filed: Boolean = true, digest: String? = request.digest(account)) {
             if (!filed) request.sendId?.let { filing += SendNode.idOf(account, it) }
             runCatching { keep(account, request, if (filed) SendNode.FILED else SendNode.SENT, id, digest) }
+            // Only now: at every moment it is one or the other.
+            request.sendId?.let { handing -= SendNode.idOf(account, it) }
         }
 
         /** [request]'s outbox has made its copy in Sent, or given up: one not made is left to [toFile]. */
@@ -491,9 +542,12 @@ class OnceOutbox(
         }
 
         /** The messages from [account] that went and whose copy in Sent isn't made, nor being made. */
-        fun toFile(account: String): List<SendNode> {
+        fun toFile(account: String): List<SendNode> = notFiled(account).filter { it.id !in filing }
+
+        /** The messages from [account] that went and whose copy isn't in Sent yet, one being made counted. */
+        fun notFiled(account: String): List<SendNode> {
             store?.writeUnwritten()
-            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account && it.id !in filing }
+            return (store?.sendsToFile() ?: memory.values.filter { it.state == SendNode.SENT }).filter { it.account == account }
         }
 
         internal fun prune(before: Long) {
@@ -507,21 +561,27 @@ class OnceOutbox(
          * Signed out of [account]: nothing of its sends stays in the store ([MailStore.removeAccount]). The window's Outbox
          * can still hold one, for when it is signed in to again, so how far each got is remembered until Mail stops. One that
          * may have gone, and whose draft goes from another account now (From changed in Edit), is kept as that one's: its
-         * draft stays, and sent from there it is asked about still.
+         * draft stays, and sent from there it is asked about still. So it is in the name of any other account a try of it was
+         * only turned down from (an invitation has no draft): what is kept of that says it surely hasn't gone (#516).
          */
         fun forget(account: String) {
             val store = store ?: return
             for (s in runCatching { store.sendsOf(account) }.getOrDefault(emptyList())) runCatching {
                 memory.putIfAbsent(s.id, s)
-                val other = s.draft?.let(store::draft)?.account?.takeIf { it != account } ?: return@runCatching
-                if (s.state != SendNode.BEGUN && store.sends(s.sendId).none { it.account == other && it.state != SendNode.BEGUN }) {
-                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT))
+                if (s.state == SendNode.BEGUN) return@runCatching
+                val kept = store.sends(s.sendId).associateBy { it.account }
+                for (other in kept.keys + setOfNotNull(s.draft?.let(store::draft)?.account) - account) {
+                    if ((kept[other]?.state ?: SendNode.BEGUN) != SendNode.BEGUN) continue
+                    store.saveSend(s.copy(id = SendNode.idOf(other, s.sendId), account = other, state = if (s.went) SendNode.FILED else SendNode.LEFT, wentFrom = s.wentFrom ?: account, calendar = null, calendarMethod = null))
                 }
             }
         }
     }
 
     private val attempts = outcomes.attempts
+
+    /** [Outcomes.mayHaveGone]. */
+    fun mayHaveGone(account: String?, request: SendRequest): Boolean = outcomes.mayHaveGone(account, request)
 
     override fun filesLimit(account: String): Long? = inner.filesLimit(account)
     override fun addresses(account: String): Set<String> = inner.addresses(account)
@@ -559,7 +619,7 @@ class OnceOutbox(
         var why = "The connection was lost, or Mail stopped, as it was being sent"
         return try {
             val known = outcomes.known(account, sendId)
-            from = known?.account ?: account
+            from = known?.wentFrom ?: known?.account ?: account
             lost = known?.state == SendNode.LEFT
             if (lost || (known == null && request.retry)) {
                 look = lookFor(account, request, known?.let { it.since ?: it.at } ?: outcomes.pressed(request) ?: (clock() - keep.toMillis()))

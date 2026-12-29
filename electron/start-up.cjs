@@ -88,6 +88,45 @@ function splashPosition(platform, { width, height }, area) {
   return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2) };
 }
 
+/** Mail's window while first run shows (src/firstLook.tsx), in CSS pixels: as narrow as Mail's window goes, and as high as what it asks. */
+const FIRST_RUN_SIZE = { width: 760, height: 992 };
+
+/** A window of a size in the middle of the screen's work area, and no higher than that part of it (first run's never looks full). */
+function centred(size, area, part = 1) {
+  const width = Math.min(size.width, area.width);
+  const height = Math.min(size.height, Math.round(area.height * part));
+  return { x: Math.round(area.x + (area.width - width) / 2), y: Math.round(area.y + (area.height - height) / 2), width, height };
+}
+
+/**
+ * Mail's window as first run goes by (#507). told(true), from the page before it first paints: it shows small, in the
+ * middle of the screen, not maximized. told(false), as the person goes on to the mail: it fills the screen, as it does at
+ * any other start, with its usual size (usual) to go back to; but for Wayland, which keeps the small one to go back to,
+ * until the next start. One already shown is never made small.
+ */
+function firstRunWindow(win, { area, usual, shown, background = false }) {
+  let small = false;
+  return {
+    get small() {
+      return small;
+    },
+    told(first) {
+      if (first === small || win.isDestroyed()) return;
+      if (first) {
+        if (shown()) return;
+        small = true;
+        win.setBounds(centred(FIRST_RUN_SIZE, area(), 0.9));
+        return;
+      }
+      small = false;
+      if (win.isMaximized() || win.isFullScreen()) return;
+      win.setBounds(centred(usual, area()));
+      // Not shown yet, handOver fills the screen with it, as at any start.
+      if (shown() && !background) win.maximize();
+    },
+  };
+}
+
 /**
  * The splash's address: starting, or, given an error, the start that failed and where the log is. With an edge (Linux:
  * splashOptions), the page draws the splash that far inside the window, with its own corners and shadow.
@@ -164,9 +203,10 @@ const PAINT_WAIT_MS = 10000;
  * splash closed (closeSplash), so there is never an empty main window, nor a moment with neither. Not painted within
  * waitMs, it shows anyway (late is told); its page stopped before then (render-process-gone), stopped(details) is told
  * instead, to say so in the splash, and it stays hidden. Gives { shown }: whether it has shown, which stays so once
- * minimized or hidden (Cmd+H), when isVisible() is false again (main.cjs tellSignIn).
+ * minimized or hidden (Cmd+H), when isVisible() is false again (main.cjs tellSignIn). Not maximized while maximize()
+ * says no (first run).
  */
-function handOver(win, { closeSplash, background = false, shown = () => {}, late = () => {}, stopped = () => {}, waitMs = PAINT_WAIT_MS }) {
+function handOver(win, { closeSplash, background = false, maximize = () => true, shown = () => {}, late = () => {}, stopped = () => {}, waitMs = PAINT_WAIT_MS }) {
   let settled = false;
   let didShow = false;
   const settle = () => {
@@ -177,7 +217,7 @@ function handOver(win, { closeSplash, background = false, shown = () => {}, late
   };
   const show = () => {
     if (win.isDestroyed() || !settle()) return;
-    reveal(win, { background, maximize: true });
+    reveal(win, { background, maximize: maximize() });
     didShow = true;
     shown();
     void closeSplash();
@@ -344,6 +384,17 @@ function bringForward({ page, shown = false, splash }, reopen, recover = () => {
 }
 
 /**
+ * Before a question is asked on Mail's window: restored if minimized, shown if hidden (a Mac's app too, Cmd+H). There a
+ * question is part of its window, so on one not seen nobody would see it, and Quit from the dock would seem to do nothing.
+ */
+function toBeSeen(win, app) {
+  if (win.isMinimized()) win.restore();
+  if (win.isVisible()) return;
+  app.show?.(); // A Mac's only.
+  win.show();
+}
+
+/**
  * Who draws the top of Mail's window on a platform. On Linux no title bar of the system's: the page's menu bar is the
  * frame, dragging the window and drawing its controls through mailNative.window, and the system keeps the shadow,
  * corners and resizing edges. A Mac draws its own controls over the page's first row, which keeps clear of them and
@@ -366,6 +417,7 @@ module.exports = {
   askGoneOn,
   bringForward,
   fadeSteps,
+  firstRunWindow,
   goneQuestion,
   handOver,
   oneStart,
@@ -378,6 +430,7 @@ module.exports = {
   splashPosition,
   splashUrl,
   startUp,
+  toBeSeen,
   watchSplash,
   windowBar,
 };

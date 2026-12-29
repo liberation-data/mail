@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, windowType, WINDOW_SIZES } from '@liberation-data/desk'
+import { createDesk, DeskCommands, focusedId, isHostWindow, isInstalledApp, localLayoutStore, matchesShortcut, parseShortcut, setTextScale, steppedTextScale, TEXT_SCALES, textScale, watchTextSizeKeys, windowType, WINDOW_SIZES } from '@liberation-data/desk'
 import type { HostWindow } from '@liberation-data/desk'
 import type { WindowLimits } from '@liberation-data/desk'
 import { EditorCommands } from '@liberation-data/desk/editor'
@@ -11,7 +11,6 @@ import {
   DeskShell,
   MenuBar,
   RadioGroup,
-  SoundsToggle,
   menuAction,
   menuCommand,
   menuSeparator,
@@ -23,6 +22,8 @@ import {
   useDocumentTitle,
   useLook,
   useShortcuts,
+  useTextScale,
+  useWindowId,
   windowMenuItems,
 } from '@liberation-data/desk/react'
 import type { DeskApp, Menu, MenuHost, MenuItem } from '@liberation-data/desk/react'
@@ -33,17 +34,17 @@ import { Compose, PersonPage } from './others'
 import { setChangeOpener } from './invites'
 import { changedBy, changeRoute, INVITE_ROUTE, inviteRoute, NewInvitation } from './newInvite'
 import { QuickLook, quickLookTitle } from './quickLook'
-import { DOWNLOAD_CHOICES, setDownloadChoice, useDownloadChoice } from './attachments'
+import { DOWNLOAD_CHOICES, setDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
 import { modelDoes } from './models'
-import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, setPictureLookups, TO_INBOX_KEY } from './ui'
+import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
 import { draftIdOf, drafts, reopenDrafts, sameDraftRoutes, sameOnlyThroughAdopt, serverDraftOf } from './drafts'
 import { letFilesFall, sendFiles } from './sendFiles'
 import { OutboxToasts } from './outboxView'
-import { signedIn, useAccounts, usePreferences } from './accounts'
+import { signedIn, useAccounts, usePreferences, watchPreferences } from './accounts'
 import { useGetMail } from './getMail'
 import { SOURCE } from './source'
 import { ServiceAccountsSettings, Welcome } from './accountsView'
@@ -51,9 +52,13 @@ import { saveFields } from './keptField'
 import { ServiceModelsSettings } from './modelsView'
 import { nativeUpdates } from './updates'
 import { checkForUpdates, UpdatesSettings } from './updatesView'
-import { setLoadImages, setNewestFirst, useLoadImages, useNewestFirst } from './readingPrefs'
-import { playSound, sounds } from './sounds'
+import { setNewestFirst, useNewestFirst } from './readingPrefs'
+import { playSound } from './sounds'
+import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
+import { FornaxOffer } from './fornaxOffer'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups } from './settingsRows'
 import { askingFirst } from './closeGuard'
+import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
 
 // Each kind of window opens where it was last left (Compose where the last message was written), kept in this browser.
@@ -78,12 +83,12 @@ const newInvitation = (route: string = INVITE_ROUTE) => {
   desk.setRoute(id, route)
 }
 
-// Change… on an invitation sent from Mail (#241): one window for each event, in front if it is open.
-setChangeOpener(event => {
+// Change… on an invitation sent from Mail (#241): one window for each event, or date of it (#567), in front if it is open.
+setChangeOpener(key => {
   const { stack, routes } = desk.getState()
-  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === event)
+  const up = stack.find(w => windowType(w) === 'invite' && changedBy(routes?.[w] ?? '') === key)
   if (up) desk.focus(up)
-  else newInvitation(changeRoute(event))
+  else newInvitation(changeRoute(key))
 })
 
 /** Opens [route] in a Compose window, or brings the one it is in already to the front. */
@@ -135,7 +140,7 @@ live.mailDrafts = (() => {
     if (item.message.draft) void drafts.sent(item.message.draft)
     if (draft) drafts.add(draft)
   })
-  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<string[]>) => () => void } }).mailNative
+  const native = (globalThis as { mailNative?: { onFlushDrafts?: (save: () => Promise<{ unsaved: string[]; saved: number }>) => () => void; composeWindows?: (count: number) => void } }).mailNative
   // A file on its way is given a moment too, then its draft saved with it: Mail waits 3 s in all (draft-flush.cjs).
   const offFlush = native?.onFlushDrafts?.(async () => {
     // A setting typed and not left goes with them (#318), beside them: a slow one takes none of the files' moment.
@@ -147,8 +152,11 @@ live.mailDrafts = (() => {
     }
     await fields
     // One too large to save is kept nowhere: the app asks about it (outboxView.tsx), and doesn't log it as kept here.
-    return unsaved.filter(id => !drafts.tooLarge(id))
+    return flushAnswer(drafts.items, unsaved, id => drafts.tooLarge(id))
   })
+  // How many Compose windows are open, for the app's log: counts only (draftLog.ts).
+  const composeWindows = native?.composeWindows
+  const offWindows = composeWindows ? tellComposeWindows(desk, count => composeWindows(count)) : undefined
   const away = () => {
     void drafts.flushAll()
     void saveFields()
@@ -157,6 +165,7 @@ live.mailDrafts = (() => {
   return () => {
     offSent()
     offFlush?.()
+    offWindows?.()
     globalThis.removeEventListener?.('pagehide', away)
   }
 })()
@@ -190,11 +199,27 @@ function title(id: string): string {
   }
 }
 
-/** The mail; or, with real mail and no account signed in, the first-run sign-in. */
+/** Whether Mail's window shows first run, not the mail: with real mail, until someone is signed in and has been through the first look. */
+function useFirstRun(): boolean {
+  const accounts = useAccounts()
+  const { due } = useFirstLook()
+  return SOURCE === 'service' && (due || Boolean(accounts && !signedIn(accounts)))
+}
+
+/** The mail; or, with real mail, the first-run sign-in while no account is signed in, then once what Mail does by default. */
 function MailOrWelcome() {
   const accounts = useAccounts()
+  const look = useFirstLook()
+  const id = useWindowId()
   if (accounts && !signedIn(accounts)) return <Welcome />
-  return <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+  // Nothing until the accounts are known, a moment: the mail drawn first would open its newest message, and mark it read.
+  if (SOURCE === 'service' && look.due) return accounts && <FirstLook onContinue={look.done} />
+  return (
+    <>
+      <MailWindow onCompose={compose} onInvite={() => newInvitation()} onSearchWindow={searchWindow} />
+      {SOURCE === 'service' && <FornaxOffer inFront={() => focusedId(desk.getState()) === id} />}
+    </>
+  )
 }
 
 const renderWindow = (id: string): ReactNode => {
@@ -252,8 +277,31 @@ const quitItems = (): MenuItem[] => {
   return [menuSeparator(), menuAction('Quit', () => native.quit?.(), { shortcut: 'mod+q' })]
 }
 
+/**
+ * View's text size: what ⌘= ⌘- ⌘0 (Ctrl off a Mac) do, Desk's own keys for it (HIG §5), and the same choice as Settings ›
+ * Appearance. In the desktop app the page's zoom follows, with no keys: it goes further, and makes everything larger.
+ */
+const sizeItems = (scale: number): MenuItem[] => {
+  // From the size as it is when chosen: a key may have changed it while the menu was open.
+  const step = (by: 1 | -1) => () => setTextScale(steppedTextScale(textScale(), by))
+  const zoom = (globalThis as { mailNative?: { zoom?: (what: 'in' | 'out' | 'actual') => void } }).mailNative?.zoom
+  return [
+    menuSeparator(),
+    menuAction('Make text bigger', step(1), { shortcut: 'mod+=', disabled: scale >= TEXT_SCALES.at(-1)! }),
+    menuAction('Make text smaller', step(-1), { shortcut: 'mod+-', disabled: scale <= TEXT_SCALES[0] }),
+    menuAction('Default text size', () => setTextScale(1), { shortcut: 'mod+0', disabled: scale === 1 }),
+    ...(zoom ? [menuSeparator(), menuAction('Zoom in', () => zoom('in')), menuAction('Zoom out', () => zoom('out')), menuAction('Actual size', () => zoom('actual'))] : []),
+  ]
+}
+
 /** Keys Mail had before (Find's, and New message's in the desktop app): they still work, and the menu shows the new. */
 const OLDER_KEYS = { 'mod+alt+f': Commands.findInMail, 'mod+alt+n': AppCommands.compose }
+
+/** The menus there are in first run: a Mac's bar has its own Edit and View besides (native-menus.cjs). */
+const FIRST_RUN_MENUS = new Set(['app', 'window'])
+/** The windows that have mail to act on whatever Mail's own window shows. */
+const WINDOWS_WITH_MAIL = new Set<string>(['compose', 'invite', 'person', 'preview'])
+const NO_KEYS = {}
 
 const CLOSE_KEY = parseShortcut('mod+w')
 /**
@@ -308,7 +356,12 @@ function MailMenuBar() {
   useBccFields()
   // A file dropped beside a message being written, which takes it.
   useEffect(() => letFilesFall(window), [])
-  useShortcuts(OLDER_KEYS)
+  const state = useDeskState()
+  // In first run there is no mail to act on: its menus come with it, their keys too. A message being written, in a window
+  // in front, has them all the same.
+  const front = focusedId(state)
+  const bare = useFirstRun() && (!front || isMainWindow(front) || !WINDOWS_WITH_MAIL.has(windowType(front)))
+  useShortcuts(bare ? NO_KEYS : OLDER_KEYS)
   useCommand(AppCommands.showMail, () => desk.open('mail'), { at: 'app' })
   // A Mail window in front answers first, starting from the account it shows; anywhere else, a plain new message.
   useCommand(AppCommands.compose, () => compose('new'), { at: 'app' })
@@ -317,8 +370,8 @@ function MailMenuBar() {
   useCommand(AppCommands.minimizeMain, () => nativeWindow?.minimize(), { at: 'app' })
   const getMail = useGetMail()
   useCommand(Commands.getMail, getMail.run, { at: 'app', enabled: getMail.enabled })
-  const state = useDeskState()
   const look = useLook()
+  const textSize = useTextScale()
   const app = useDeskApp()
   const canUndo = useCanUndo()
   // ⌘N and ⌘R belong to the browser in a tab; an installed app takes them, as Apple Mail does. So does the desktop app,
@@ -330,6 +383,10 @@ function MailMenuBar() {
     const native = (globalThis as { mailNative?: { onOpenAccounts?: (open: () => void) => () => void } }).mailNative
     return native?.onOpenAccounts?.(() => openSettings(desk, 'accounts'))
   }, [])
+  // The bare main window is the app's window itself, so closing it closes that.
+  const closeItem = closeNative() && isMainWindow(front ?? '')
+    ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
+    : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' })
   const menus: Menu[] = [
     { id: 'app', label: 'Liberation Mail', emphasis: true, items: [...updateItems(), ...quitItems()] },
     {
@@ -345,10 +402,7 @@ function MailMenuBar() {
         // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
         menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),
         menuSeparator(),
-        // The bare main window is the app's window itself, so closing it closes that.
-        closeNative() && isMainWindow(focusedId(state) ?? '')
-          ? menuCommand('Close window', AppCommands.closeMain, { shortcut: 'mod+w' })
-          : menuCommand('Close window', DeskCommands.closeWindow, { shortcut: installed ? 'mod+w' : 'alt+w' }),
+        closeItem,
       ],
     },
     {
@@ -377,6 +431,7 @@ function MailMenuBar() {
         menuSeparator(),
         menuCommand('Expand all messages', Commands.expandAll, { shortcut: 'mod+alt+arrowright' }),
         menuCommand('Collapse all messages', Commands.collapseAll, { shortcut: 'mod+alt+arrowleft' }),
+        ...sizeItems(textSize),
       ],
     },
     {
@@ -428,8 +483,10 @@ function MailMenuBar() {
       id: 'window',
       label: 'Window',
       items: () => [
+        // File's, while there is no File menu.
+        ...(bare ? [closeItem] : []),
         // The bare main window is the app's window itself: minimizing or maximizing it is the real window's.
-        ...(nativeWindow && isMainWindow(focusedId(state) ?? '')
+        ...(nativeWindow && isMainWindow(front ?? '')
           ? [menuCommand('Minimize', AppCommands.minimizeMain, { shortcut: 'mod+m' }), menuAction('Maximize', () => nativeWindow.zoom())]
           : [
               menuCommand('Minimize', DeskCommands.minimizeWindow, { shortcut: 'mod+m' }),
@@ -444,7 +501,7 @@ function MailMenuBar() {
       ],
     },
   ]
-  return <MenuBar menus={menus} {...(nativeMenus ? { host: nativeMenus } : nativeWindow ? { frame: nativeWindow } : {})} />
+  return <MenuBar menus={bare ? menus.filter(m => FIRST_RUN_MENUS.has(m.id)) : menus} {...(nativeMenus ? { host: nativeMenus } : nativeWindow ? { frame: nativeWindow } : {})} />
 }
 
 function BrowserTitle() {
@@ -458,7 +515,6 @@ function ReadingSettings() {
   const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
-  const [summaries, setSummaries] = useState(true)
   const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
@@ -470,7 +526,6 @@ function ReadingSettings() {
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
       {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
-      {modelDoes('summary') && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -487,79 +542,36 @@ function Downloads({ value, onChange, error }: { readonly value: DownloadChoice;
   )
 }
 
+// The pictures in the lists follow the choice at once, and go back with it when it is refused, Settings open or not.
+watchPreferences(({ downloadAttachments }) => {
+  if (downloadAttachments) setDownloadChoice(downloadAttachments)
+})
+
 /** The real choice, kept by the Mail service, which fetches the files. */
 function ServiceDownloads() {
   const [prefs, save] = usePreferences()
-  const shown = useDownloadChoice()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.downloadAttachments
-  useEffect(() => {
-    if (kept) setDownloadChoice(kept)
-  }, [kept])
   // A service from before the setting has none to change.
   if (!prefs || !kept) return null
-  return (
-    <Downloads
-      value={shown}
-      error={error}
-      onChange={v => {
-        setDownloadChoice(v)
-        void save({ downloadAttachments: v }).then(e => {
-          setError(e)
-          if (e) setDownloadChoice(kept)
-        })
-      }}
-    />
-  )
+  return <Downloads value={kept} error={error} onChange={v => void save({ downloadAttachments: v }).then(setError)} />
 }
-
-/** What Look up sender pictures does, said under the switch. */
-const PICTURE_LOOKUPS_HELP =
-  'Shows a company’s verified logo on mail that proves it’s from them. Logos are looked up as mail arrives, never when you open it, so no one can tell when you read it. Turning it off deletes saved logos.'
 
 function PrivacySettings() {
   const [demo, setDemo] = useState(true)
-  const loadImages = useLoadImages()
+  const [demoServices, setDemoServices] = useState(false)
   return (
     <div className="settings-rows">
-      <Toggle
-        checked={loadImages}
-        onChange={setLoadImages}
-        label="Load pictures from the web"
-        description="In every message, without asking. Senders can tell when you open their mail, from their pictures being fetched."
-      />
-      {SOURCE === 'service' ? <ServicePictureLookups /> : <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />}
+      <LoadPictures />
+      {SOURCE === 'service' ? (
+        <ServicePictureLookups />
+      ) : (
+        <>
+          <Toggle checked={demo} onChange={setDemo} label="Look up sender pictures" description={PICTURE_LOOKUPS_HELP} />
+          <PictureServices checked={demoServices} onChange={setDemoServices} lookups={demo} />
+        </>
+      )}
     </div>
-  )
-}
-
-/** The real switch, kept by the Mail service, which does the lookups. */
-function ServicePictureLookups() {
-  const [prefs, save] = usePreferences()
-  const [error, setError] = useState<string | null>(null)
-  const kept = prefs?.pictureLookups
-  useEffect(() => {
-    if (kept !== undefined) setPictureLookups(kept)
-  }, [kept])
-  // A service from before the setting has none to change.
-  if (!prefs || kept === undefined) return null
-  return (
-    <>
-      <Toggle
-        checked={kept}
-        onChange={(on: boolean) => {
-          // Turned off, the avatars stop drawing pictures at once: none is asked for, even of the service, from then on.
-          setPictureLookups(on)
-          void save({ pictureLookups: on }).then(e => {
-            setError(e)
-            if (e) setPictureLookups(kept)
-          })
-        }}
-        label="Look up sender pictures"
-        description={PICTURE_LOOKUPS_HELP}
-      />
-      {error && <p className="signin-status bad" role="alert">{error}</p>}
-    </>
   )
 }
 
@@ -580,16 +592,14 @@ function QuietSettings() {
 function SoundsSettings() {
   return (
     <div className="settings-rows">
-      <SoundsToggle
-        fx={sounds}
-        label="Play sounds for new and sent mail"
-        description="One when new mail reaches the Inbox, another when a message you sent has gone. Mail in Quiet makes no sound."
-      />
+      <MailSounds />
     </div>
   )
 }
 
+/** Settings › On-device AI in the made-up mailbox: Summarise long conversations is here, beside its model, as with real mail (#719). */
 function ModelsSettings() {
+  const [summaries, setSummaries] = useState(true)
   const rows: [string, string][] = [
     ['Understanding searches', MODELS.understand],
     ['Matching by meaning', MODELS.embed],
@@ -602,6 +612,7 @@ function ModelsSettings() {
         Every model runs on this computer through Fornax4j. Your mail is never sent anywhere to be read. In this prototype the models are
         simulated.
       </p>
+      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Runs ${MODELS.summary} on this computer while a long conversation is open.`} />
       <dl className="models">
         {rows.map(([what, model]) => (
           <div key={what}>
@@ -647,7 +658,7 @@ const APP: DeskApp = {
       Open source under the Apache License 2.0. © 2026 Liberation Data.
     </>
   ),
-  note: SOURCE === 'service' ? 'An early build: the local models are still to come.' : 'A demo with made-up mail: the AI is simulated.',
+  note: SOURCE === 'service' ? 'An early build: a local model can summarise long conversations, and more is to come.' : 'A demo with made-up mail: the AI is simulated.',
   settings: {
     layout: 'sidebar',
     appearance: { scheme: true, look: true },
@@ -664,7 +675,15 @@ const APP: DeskApp = {
   },
 }
 
+/*
+ * Desk's own watcher for the text size's keys, started before the menu binds View's: the first to hear a key takes it.
+ * The menu goes by the key's place too, and on a Swedish, Danish, Norwegian or Finnish keyboard + is where a US one has -,
+ * so there Ctrl and + made the text smaller.
+ */
+watchTextSizeKeys()
+
 desk.open('mail')
+if (SOURCE === 'service') sizeWindow()
 
 export function App() {
   const limits = useCallback((id: string) => LIMITS[windowType(id) as Kind] ?? null, [])

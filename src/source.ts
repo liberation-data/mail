@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react'
+import type { Repeat } from './repeat'
+import { pictureFrom } from './pictureUrls'
 import { addPeople, knownPeople, ME, ownAddresses, setOwnAddresses } from './data'
 import type { Attachment, MailboxId, Message, Named, Person, Thread } from './data'
 import { allThreads, asking, conversationById, dropThreadsBefore, mergeThreads, messageHolding, newestFirst, setBodies, setChangeSink, setSplitter, threadById, threadsBefore } from './store'
@@ -11,6 +13,7 @@ import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
+import { summariesChanged } from './summaryEvents'
 import { playSound } from './sounds'
 
 /*
@@ -65,6 +68,10 @@ interface MessageJson {
   readonly messageId?: string | null
   /** Its sender's picture, by hash (GET /api/pictures/<hash>): only on mail that passed DMARC. */
   readonly picture?: string | null
+  /** Its sender's photo from the address books (#481), by hash, served as `picture` is: only on mail that passed DMARC. */
+  readonly photo?: string | null
+  /** The picture is only their domain's icon: only when true. */
+  readonly icon?: boolean
   /** A draft in the account's Drafts made elsewhere (#43): only when true. */
   readonly draft?: boolean
   /** Such a draft's: the message it is a reply to, and its thread, when its account holds it. */
@@ -138,16 +145,16 @@ let me: string | null = null
 /** Every signed-in account's address and its aliases, as the service last said: mail from any of them is from ME. */
 let mine: ReadonlySet<string> = new Set()
 
-/** "48 KB", "1.2 MB". */
+/** "48 KB", "1.2 MB", "2.3 GB". */
 export function size(bytes: number | null | undefined): string {
   if (bytes == null) return ''
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`
 }
 
-/** Where the service serves a sender's picture, by its hash (only ever drawn as an <img>). */
-export const senderPictureUrl = (hash: string) => `/api/pictures/${encodeURIComponent(hash)}`
+export { isDomainIcon, pictureFrom, senderPictureUrl } from './pictureUrls'
 
 /** Where the service serves a file. */
 export const fileUrl = (id: string) => `/api/attachments/${encodeURIComponent(id)}/content`
@@ -213,17 +220,19 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
       const at = (iso: string | null) => iso ?? t.latest.at ?? new Date(0).toISOString()
       // The list names the first recipient of a sent message: give one even when the header had none (`toNobody`).
       // `to` is everyone it went to, To and Cc together (as replies and lists use it); `cc` says which were Cc.
-      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null, answerTo?: readonly PersonJson[]): Message => {
+      const message = (id: string, from: PersonJson | null, to: readonly PersonJson[], when: string | null, body: string | null, files?: readonly AttachmentJson[], messageId?: string | null, copied: readonly PersonJson[] = [], picture?: string | null, icon?: boolean, answerTo?: readonly PersonJson[], photo?: string | null): Message => {
         const cc = copied.map(idOf)
         const replyTo = answerTo?.length ? [...new Set(answerTo.map(idOf))] : undefined
         const ids = [...new Set([...to.map(idOf), ...cc])]
         const attachments = files?.length ? files.map(toAttachment) : undefined
         const fromName = shownName(from?.name ?? '').trim() || undefined
         const header = { ...(from ? { from: named(from) } : {}), to: to.map(recipient), cc: copied.map(recipient) }
-        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(picture && /^[0-9a-f]{64}$/.test(picture) ? { picture: senderPictureUrl(picture) } : {}) }
+        const pictureUrl = pictureFrom(picture, icon === true)
+        const photoUrl = pictureFrom(photo)
+        return { id, header, from: idOf(from), ...(fromName ? { fromName } : {}), to: ids.length ? ids : [ME], ...(cc.length ? { cc } : {}), ...(replyTo ? { replyTo } : {}), at: at(when), body: body ?? '', loaded: false, ...(attachments ? { attachments } : {}), ...(messageId ? { messageId } : {}), ...(pictureUrl ? { picture: pictureUrl } : {}), ...(photoUrl ? { photo: photoUrl } : {}) }
       }
       const messages: Message[] = t.messages.length
-        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.replyTo), ...(m.from && !m.to.length && !m.cc?.length ? { toNobody: true as const } : {}), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
+        ? t.messages.map(m => ({ ...message(m.id, m.from, m.to, m.at, m.snippet, m.attachments, m.messageId, m.cc, m.picture, m.icon, m.replyTo, m.photo), ...(m.from && !m.to.length && !m.cc?.length ? { toNobody: true as const } : {}), ...(typeof m.first === 'boolean' ? { first: m.first } : {}), ...(m.draft === true ? { draft: true, written: { subject: m.subject ?? '', to: addresses(m.to), cc: addresses(m.cc), ...(m.answers ? { answers: m.answers } : {}) } } : {}) }))
         : [message(t.latest.id ?? `${t.id}:latest`, t.latest.from, t.latest.to, t.latest.at, t.latest.snippet)]
       const also = [...(t.inSent && t.mailbox !== 'sent' ? ['sent' as const] : []), ...(t.inDrafts && t.mailbox !== 'drafts' ? ['drafts' as const] : [])]
       threads.push({
@@ -516,7 +525,8 @@ export const REOPEN_AFTER = 3000
  * a place keeps its own. Mail the service says has just arrived in the Inbox (`arrived`, beside its `mail`; the service's
  * NewMail decides) is [newMail]'s: the sound.
  * An account's sign-in that stopped working, or works again, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
- * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s.
+ * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s,
+ * and summaries written (`summaries`, #12), [onSummaries]'s.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
@@ -596,6 +606,7 @@ export function connectEvents(
       })
     })
     es.addEventListener('answers', e => answersTold((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
+    es.addEventListener('summaries', e => summariesChanged((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
     es.addEventListener('error', () => {
       dropped = true
       // Closed (2): an answer that is no stream (the service away, 502 or 503), which a browser never asks again after.
@@ -604,6 +615,7 @@ export function connectEvents(
     es.addEventListener('open', () => {
       void accountsTold()
       answersTold(null)
+      summariesChanged(null)
       missed = true
       if (dropped) void again()
       // The first time too, as something may have changed since the first pages were asked for, but without haste.
@@ -827,7 +839,7 @@ const searchedFrom = (filters: Filters): readonly string[] => {
 }
 
 /** How many addresses the service takes in one search. */
-const MOST_SENDERS = 20
+const MOST_SENDERS = 100
 
 /** What narrows a search, as the service takes it (GET /api/search); '' when nothing does. */
 const narrowing = (filters: Filters): string => {
@@ -1037,10 +1049,14 @@ export interface Outgoing {
 export interface EventVersion {
   readonly event: string
   readonly sequence: number
+  /** One date of a repeating event alone (#567), by the day the series has it on, `2027-01-05`; none: all of it. */
+  readonly date?: string
+  /** With date: that date and all after it, cancelled (#617) or changed (#618). */
+  readonly after?: boolean
 }
 
 /**
- * A meeting as New invitation sets it (#238): its first day, its wall times in the person's own zone (an IANA name),
+ * A meeting as New invitation sets it (#238): its first day, its wall times in the person's own zone (an IANA name, or `UTC-10:00`; none: the service's),
  * or all day with a last day; where, as typed (a place or a meeting link); a note.
  */
 export interface NewEvent {
@@ -1053,6 +1069,8 @@ export interface NewEvent {
   readonly zone?: string
   readonly location?: string
   readonly note?: string
+  /** How it repeats (#242); none for a single meeting. */
+  readonly repeat?: Repeat | null
 }
 
 /**

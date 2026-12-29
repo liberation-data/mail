@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { addPeople, ME } from './data'
 import { replyRecipients } from './compose'
 import { draftFromElsewhere } from './drafts'
-import { SOURCE, toThreads } from './source'
+import { isDomainIcon, SOURCE, toThreads } from './source'
 import type { HitJson, MediaJson, ThreadJson, ThreadsJson } from './source'
 
 // A made-up page as the Mail service answers /api/threads.
@@ -366,6 +366,23 @@ describe('the service, live', () => {
     expect(told).toHaveBeenLastCalledWith(['gmail:a@x.org:o:1'])
     listeners.open!({})
     expect(told).toHaveBeenLastCalledWith(null)
+    stop()
+  })
+
+  it('summaries written (#12) are told by event, and as any after the stream opens again', async () => {
+    const { onSummaries } = await import('./summaryEvents')
+    const { f } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const told = vi.fn()
+    const off = onSummaries(told)
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    listeners.summaries!({ data: JSON.stringify({ ids: ['c:1'] }) })
+    expect(told).toHaveBeenLastCalledWith(['c:1'])
+    listeners.open!({})
+    expect(told).toHaveBeenLastCalledWith(null)
+    off()
     stop()
   })
 
@@ -1215,11 +1232,11 @@ describe('the service, live', () => {
     expect(here(store.allThreads(), understand('from me')).length).toBe(2)
   })
 
-  it('asks for the 20 addresses the service takes, however many senders a word names', async () => {
+  it('asks for the 100 addresses the service takes, however many senders a word names', async () => {
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
     const ids = Array.from({ length: 900 }, (_, i) => `person${i}@example.org`)
     await source.searchService({ from: { label: 'Example', ids }, topic: [] }, undefined, f)
-    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 20))
+    expect(decodeURIComponent(asked[0]!.split('&from=')[1]!).split(',')).toEqual(ids.slice(0, 100))
   })
 
   it('searches every body on the service, narrowed here by what it does not filter', async () => {
@@ -1249,8 +1266,8 @@ describe('the service, live', () => {
     expect(asked).toEqual(['/api/search?q=&limit=200&from=ada%40example.org'])
     await source.searchService({ from: { label: 'Ada', ids: ['ada@example.org'] }, topic: ['kiwi'] }, undefined, f)
     expect(asked[1]).toBe('/api/search?q=kiwi&limit=200&from=ada%40example.org')
-    // More senders than it takes: with words, the first 20's mail would leave the others' out, so they narrow here.
-    const ids = Array.from({ length: 21 }, (_, i) => `person${i}@example.org`)
+    // More senders than it takes: with words, the first 100's mail would leave the others' out, so they narrow here.
+    const ids = Array.from({ length: 101 }, (_, i) => `person${i}@example.org`)
     await source.searchService({ from: { label: 'Example', ids }, topic: ['kiwi'] }, undefined, f)
     expect(asked[2]).toBe('/api/search?q=kiwi&limit=200')
   })
@@ -2203,6 +2220,21 @@ describe('sender pictures', () => {
     const t = thread({ messages: [{ ...m, picture: hash }, { ...m, id: 'x2', picture: '../../api/send' }, { ...m, id: 'x3', picture: null }] })
     const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
     expect(threads[0]!.messages.map(x => x.picture)).toEqual([`/api/pictures/${hash}`, undefined, undefined])
+  })
+
+  it('and its photo from the address books (#481), the same way, beside its logo', () => {
+    const [photo, logo] = ['b'.repeat(64), 'c'.repeat(64)]
+    const m = thread({}).messages[0]!
+    const t = thread({ messages: [{ ...m, photo, picture: logo }, { ...m, id: 'x2', photo: 'javascript:alert(1)' }, { ...m, id: 'x3', photo: null }] })
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [t], next: null }])
+    expect(threads[0]!.messages.map(x => [x.photo, x.picture])).toEqual([[`/api/pictures/${photo}`, `/api/pictures/${logo}`], [undefined, undefined], [undefined, undefined]])
+  })
+
+  it('a domain\'s icon is marked as one, so it isn\'t drawn as a logo or a person', () => {
+    const hash = 'a'.repeat(64)
+    const m = thread({}).messages[0]!
+    const { threads } = toThreads([{ me: 'me@example.com', threads: [thread({ messages: [{ ...m, picture: hash, icon: true }, { ...m, id: 'x2', picture: hash }] })], next: null }])
+    expect(threads[0]!.messages.map(x => isDomainIcon(x.picture!))).toEqual([true, false])
   })
 })
 

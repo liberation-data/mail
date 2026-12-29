@@ -276,6 +276,23 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a Message-ID outside ASCII is kept as mail stored before has it, so replies still join it, and the rest is read as UTF-8 (#595)`() {
+        fun raw(subject: String, id: String, inReplyTo: String? = null) = MimeMessage(
+            session,
+            ("From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: $subject\r\nMessage-ID: <$id>\r\n" + inReplyTo?.let { "In-Reply-To: <$it>\r\n" }.orEmpty() +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Grüße", "plan@exämple.org"))
+        append("INBOX", raw("Antwort", "answer@example.com", inReplyTo = "plan@exämple.org"), at = 1_700_000_001_000)
+        sync()
+        val (plan, answer) = store.messages(store.held(acct).map { it.id }).sortedBy { it.at }
+        assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), listOf(plan.subject, plan.fromName, plan.fromEmail))
+        val before = String("plan@exämple.org".toByteArray(), Charsets.ISO_8859_1)
+        assertEquals(listOf(before, before), listOf(plan.messageId, answer.inReplyTo))
+        assertEquals(store.thread(plan.threadId)!!.conversationOf, store.thread(answer.threadId)!!.conversationOf)
+    }
+
+    @Test
     fun `a split stays when its message is found only a round after it left (#35)`() {
         val uid = splitPlan()
         expunge(uid)
@@ -550,6 +567,29 @@ class ImapSyncTest {
     }
 
     @Test
+    fun `a body and a file in a transfer encoding Jakarta Mail doesn't know come from the server as they are (#686)`() {
+        val file = ByteArray(3 * org.liberationdata.mail.gmail.MimeParts.PIECE + 500) { ('a' + it % 26).code.toByte() }
+        append("INBOX", MimeMessage(
+            session,
+            ("From: Tess <tess@example.com>\r\nTo: $email\r\nSubject: Odd\r\nDate: Tue, 14 Nov 2023 22:13:20 +0000\r\nMIME-Version: 1.0\r\n" +
+                "Content-Type: multipart/mixed; boundary=b\r\n\r\n" +
+                "--b\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: x-made-up\r\n\r\nThe words, as they came.\r\n" +
+                "--b\r\nContent-Type: application/octet-stream; name=odd.bin\r\nContent-Disposition: attachment; filename=odd.bin\r\n" +
+                "Content-Transfer-Encoding: X-Made-Up\r\n\r\n" + String(file) + "\r\n--b--\r\n").byteInputStream(),
+        ))
+        sync()
+        val files = ContentFiles(dir.resolve("data"))
+        val now = 1_700_000_000_000 + 86_400_000L
+        ContentFetcher(ImapContent(connection, store, acct), store, files, null, concurrency = 2, log = {}, clock = { now }).use { it.runOnce(acct) }
+
+        val message = store.held(acct).single()
+        assertEquals("The words, as they came.", store.bodies(listOf(message.id)).values.single().text?.trim())
+        val odd = store.attachmentsOf(listOf(message.id)).values.single().single()
+        assertEquals("odd.bin", odd.name)
+        assertTrue(file.contentEquals(Files.readAllBytes(files.file(store.attachment(odd.id)!!.localPath!!)!!)))
+    }
+
+    @Test
     fun `a snippet comes from the words, not the markup, of a text-plain part that is HTML or an HTML-only message`() {
         // A sender that labels its HTML text/plain.
         append("INBOX", MimeMessage(session).apply {
@@ -658,6 +698,180 @@ class ImapSyncTest {
         NamesAgain(store, acct, ImapNames(connection, store, acct), log = { error(it) }).run({ false }) {}
         assertEquals(given + ("Gone" to listOf("")), names())
         assertTrue(store.unnamed(acct, 10).isEmpty())
+    }
+
+    @Test
+    fun `addresses stored before a header's UTF-8 was read as that are read again, recent or suggested or opened, and nothing else (#599)`() {
+        val now = System.currentTimeMillis()
+        val day = 24 * 3600_000L
+        // As it comes from elsewhere, its headers in UTF-8.
+        fun raw(subject: String, from: String = "Tess <tess@example.com>", to: String = email, replyTo: String? = null, at: Long) = MimeMessage(
+            session,
+            ("From: $from\r\nTo: $to\r\n" + replyTo?.let { "Reply-To: $it\r\n" }.orEmpty() + "Subject: $subject\r\nMessage-ID: <$at@example.com>\r\n" +
+                "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream(),
+        )
+        append("INBOX", raw("Recent", from = "Zoë <Info@Exämple.org>", at = now - day), at = now - day)
+        append("INBOX", raw("Reply", replyTo = "田中@example.net", at = now - 2 * day), at = now - 2 * day)
+        append("INBOX", raw("Grüße", at = now - 3 * day), at = now - 3 * day)
+        append("INBOX", raw("No sender", from = "Al <voilà@example.org>", at = now - 84 * 3600_000L), at = now - 84 * 3600_000L)
+        append("INBOX", raw("Fine", from = "Zoë <zoë@example.org>", at = now - 4 * day), at = now - 4 * day)
+        append("Sent", raw("Written", from = email, to = "Bo <bo@exämple.org>", at = now - 400 * day), Flags.Flag.SEEN, at = now - 400 * day)
+        append("INBOX", raw("Older", to = "$email, Kim <kim@exämple.org>", at = now - 500 * day), at = now - 500 * day)
+        sync()
+        fun all() = store.messages(store.held(acct).map { it.id }).associateBy { it.providerId }
+        val right = all()
+        assertEquals(7, right.size)
+        assertEquals(emptyList(), right.values.filter { it.misread() }.map { listOf(it.subject, it.fromName, it.fromEmail, it.toEmails, it.toNames, it.replyToEmails) }, "read right by the sync")
+        // As a Mail from before stored them.
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        val before = right.values.filter { it.subject != "Fine" }.map { m ->
+            fun some(emails: List<String>?, names: List<String>?) = emails.orEmpty().zip(names.orEmpty()) { e, n -> org.liberationdata.mail.gmail.Address(misread(e).lowercase(), misread(n).ifEmpty { null }) }
+            // An "à" had a space in it, and its address was taken for none.
+            val from = misread(m.fromEmail!!).lowercase().takeIf { "\u00A0" !in it }?.let { org.liberationdata.mail.gmail.Address(it, m.fromName?.let(::misread)) }
+            val to = some(m.toEmails, m.toNames)
+            org.liberationdata.mail.gmail.ParsedMessage(m.copy(subject = misread(m.subject!!), fromEmail = from?.email, fromName = from?.name, toEmails = to.map { it.email }, toNames = to.map { it.name.orEmpty() }, replyToEmails = m.replyToEmails?.map { misread(it).lowercase() }), from, to, emptyList())
+        }
+        store.saveFetched(acct, before)
+        for (m in before) if (m.from == null) store.execForTest("MATCH (m:Message {id: \$id}) SET m.fromEmail = null, m.fromName = null", mapOf("id" to m.node.id))
+        assertEquals(before.map { it.node.id }.toSet(), all().values.filter { it.misread() }.map { it.id }.toSet())
+        val asked = mutableListOf<String?>()
+        val names = ImapNames(connection, store, acct)
+        val source = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = messages.forEach { m -> asked += right.getValue(m.providerId).subject }.let { names.headers(messages) }
+        }
+        val opened = java.util.concurrent.LinkedBlockingQueue<String>()
+        val again = ImapAddressesAgain(store, acct, source, opened, log = { error(it) })
+        again.run({ false }) {}
+        assertEquals(listOf<String?>("Recent", "Reply", "Grüße", "No sender", "Written"), asked, "newest first, none that is right")
+        assertEquals(right.filterValues { it.subject != "Older" }, all().filterValues { it.subject != "Older" }, "all as it would be stored now")
+        val (heard, written) = store.correspondents(acct)
+        assertEquals(listOf("bo@exämple.org"), written.map { it.email })
+        assertTrue("info@exämple.org" in heard.map { it.email } && heard.none { org.liberationdata.mail.gmail.Misread.looksSo(it.email) }, "$heard")
+        // The rest as it is opened.
+        opened += right.values.single { it.subject == "Older" }.id
+        val worker = kotlin.concurrent.thread { runCatching { again.whenOpened { false } } }
+        try {
+            val until = System.nanoTime() + 20_000_000_000
+            while (all() != right) { assertTrue(System.nanoTime() < until, "as opened"); Thread.sleep(10) }
+        } finally {
+            worker.interrupt(); worker.join(20_000)
+        }
+        again.run({ false }) {}
+        assertEquals(6, asked.size, "once each")
+        // One whose sender wrote it so: asked for once a run, and not told of as changed. Nor are headers that didn't come taken for none.
+        val fine = right.values.single { it.subject == "Fine" }
+        append("INBOX", raw(misread("Grüße"), at = now - 5 * day), at = now - 5 * day)
+        sync()
+        val asWritten = all().values.single { it.misread() }
+        var told = 0
+        store.changes.listen { _, _ -> told++ }.use {
+            var reads = 0
+            fun run(headers: Map<String, String>?) = ImapAddressesAgain(store, acct, object : org.liberationdata.mail.sync.NamesSource {
+                override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = (headers?.let { h -> messages.associate { it.providerId to h } } ?: names.headers(messages)).also { reads++ }
+            }, opened, log = { error(it) }).run({ false }) {}
+            run(null)
+            run(emptyMap())
+            assertEquals(2, reads)
+        }
+        assertEquals(0, told)
+        assertEquals(listOf(asWritten, fine), store.messages(listOf(asWritten.id, fine.id)))
+    }
+
+    @Test
+    fun `a name or a Reply-To that read rightly is none doesn't stay as it was misread (#599)`() {
+        val now = System.currentTimeMillis()
+        // A name that is the address is none; nor can an address have a space in it, whichever of Unicode's.
+        val raw = "From: \"INFO@EXÄMPLE.ORG\" <info@exämple.org>\r\nTo: $email\r\nReply-To: kim\u3000lee@example.org\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n" +
+            "MIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n"
+        append("INBOX", MimeMessage(session, raw.byteInputStream()), at = now)
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("info@exämple.org", null, null), listOf(right.fromEmail, right.fromName, right.replyToEmails))
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        store.execForTest(
+            "MATCH (m:Message {id: \$id}) SET m.fromEmail = \$f, m.fromName = \$n, m.replyToEmails = \$r",
+            mapOf("id" to right.id, "f" to misread("info@exämple.org").lowercase(), "n" to misread("INFO@EXÄMPLE.ORG"), "r" to listOf(misread("kim\u3000lee@example.org"))),
+        )
+        assertTrue(held().misread())
+        ImapAddressesAgain(store, acct, ImapNames(connection, store, acct), java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
+        assertEquals(null, inbox().single().latestFromName)
+    }
+
+    @Test
+    fun `mail put right is searched by its sender and subject as they are now, its files too (#601)`() {
+        fun misread(t: String) = String(t.toByteArray(), Charsets.ISO_8859_1)
+        val raw = "From: Zoë <zoë@example.org>\r\nTo: $email\r\nSubject: Grüße\r\nMessage-ID: <1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n" +
+            "--b\r\nContent-Type: text/plain\r\n\r\nSee you\r\n--b\r\nContent-Type: application/pdf; name=plan.pdf\r\nContent-Disposition: attachment\r\n\r\nx\r\n--b--\r\n"
+        append("INBOX", MimeMessage(session, raw.byteInputStream()), at = System.currentTimeMillis())
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        fun before() = store.execForTest(
+            "MATCH (m:Message {id: \$id}) SET m.fromEmail = \$f, m.fromName = \$n, m.subject = \$s",
+            mapOf("id" to right.id, "f" to misread("zoë@example.org").lowercase(), "n" to misread("Zoë"), "s" to misread("Grüße")),
+        )
+        before()
+        org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).use { index ->
+            var meanwhile = {}
+            val source = ImapContent(connection, store, acct)
+            val slow = object : org.liberationdata.mail.sync.ContentSource by source {
+                override fun fetch(m: org.liberationdata.mail.store.MessageNode, urgent: () -> Boolean) = source.fetch(m, urgent).also { meanwhile() }
+            }
+            org.liberationdata.mail.sync.ContentFetcher(slow, store, org.liberationdata.mail.store.ContentFiles(dir.resolve("data")), index, concurrency = 1, log = {}).use { content ->
+                fun again(searched: (List<org.liberationdata.mail.store.BodyNode>) -> Unit, log: (String) -> Unit = { error(it) }) =
+                    ImapAddressesAgain(store, acct, ImapNames(connection, store, acct), java.util.concurrent.LinkedBlockingQueue(), log = log, retryMillis = 1, searched = searched).run({ false }) {}
+                fun found() = listOf("Zoë", "Grüße").map { index.search(it, 5).size to index.searchFiles(it, 5, null, null).size }
+                content.bodiesNow(listOf(right.id))
+                assertEquals(listOf(0 to 0, 0 to 0), found())
+                // The index can't take it: nothing is stored, so it is read again.
+                again({ error("the disk is full") }, log = {})
+                assertTrue(held().misread())
+                again(content::searchedBy)
+                assertEquals(listOf("Grüße", "Zoë", "zoë@example.org"), held().let { listOf(it.subject, it.fromName, it.fromEmail) })
+                assertEquals(listOf(1 to 1, 1 to 1), found())
+                val body = store.bodies(listOf(right.id)).getValue(right.id)
+                assertEquals(listOf("Grüße", "Zoë zoë@example.org", "See you"), listOf(body.subject, body.sender, body.text?.trim()))
+                // Put right while its body was on its way.
+                before()
+                store.execForTest("MATCH (b:Body) DETACH DELETE b", emptyMap())
+                store.execForTest("MATCH (m:Message) SET m.bodyFetched = null", emptyMap())
+                index.removeMessages(listOf(right.id))
+                meanwhile = { again(content::searchedBy) }
+                content.bodiesNow(listOf(right.id))
+                assertEquals(listOf(1 to 1, 1 to 1), found())
+                assertEquals(body.copy(fetchedAt = null), store.bodies(listOf(right.id)).getValue(right.id).copy(fetchedAt = null))
+                // Read rightly it has neither: it isn't found by what it had.
+                store.saveAddresses(acct, mapOf(right.id to mapOf("to" to email)), content::searchedBy)
+                assertEquals(listOf(null, null), store.bodies(listOf(right.id)).getValue(right.id).let { listOf(it.subject, it.sender) })
+                assertEquals(listOf(0 to 0, 0 to 0), found())
+                // Signed out of as it is read: nothing is stored.
+                before()
+                content.close()
+                assertFailsWith<SyncStoppedException> { again(content::searchedBy) }
+                assertTrue(held().misread())
+                assertEquals(null, store.bodies(listOf(right.id)).getValue(right.id).subject)
+            }
+        }
+    }
+
+    @Test
+    fun `names read for the addresses as they were misread aren't stored over those read again meanwhile (#599)`() {
+        append("INBOX", MimeMessage(session, "From: tess@example.com\r\nTo: Zoë <zoë@exämple.org>, Ada <$email>\r\nSubject: Hi\r\nMessage-ID: <1@example.com>\r\n\r\nHi\r\n".byteInputStream()), at = System.currentTimeMillis())
+        sync()
+        fun held() = store.messages(store.held(acct).map { it.id }).single()
+        val right = held()
+        assertEquals(listOf("Zoë", "Ada"), right.toNames)
+        store.execForTest("MATCH (m:Message) SET m.toEmails = \$t, m.toNames = null, m.ccNames = null", mapOf("t" to listOf(String("zoë@exämple.org".toByteArray(), Charsets.ISO_8859_1).lowercase(), email)))
+        val names = ImapNames(connection, store, acct)
+        val meanwhile = object : org.liberationdata.mail.sync.NamesSource {
+            override fun headers(messages: List<org.liberationdata.mail.store.MailStore.Unnamed>) = names.headers(messages).also {
+                ImapAddressesAgain(store, acct, names, java.util.concurrent.LinkedBlockingQueue(), log = { error(it) }).run({ false }) {}
+            }
+        }
+        NamesAgain(store, acct, meanwhile, log = { error(it) }).run({ false }) {}
+        assertEquals(right, held())
     }
 
     @Test
@@ -1071,5 +1285,209 @@ class ImapSyncTest {
         val before = connection.withFolder("INBOX") { it }
         repeat(ImapConnection.REOPEN_AFTER / some.size) { assertEquals(25, names.headers(some).size) }
         assertNotSame(before, connection.withFolder("INBOX") { it })
+    }
+
+    @Test
+    fun `a large file fetched ahead gives way between its parts to a read someone waits for in the same folder, and comes whole (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+
+        // The fetch ahead is asked whether it has come to be wanted as it waits and between its parts: at the third,
+        // a read someone waits for comes to the same folder.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val askedThen = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            if (asked.incrementAndGet() == 3) {
+                urgent = kotlin.concurrent.thread { connection.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { askedThen.set(asked.get()) } }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent read never waited" }
+                    Thread.sleep(2)
+                }
+            }
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // It went at once, not once the file was read: the fetch ahead, having given way, is asked again as it waits its turn back.
+        assertTrue(askedThen.get() in 3..10, "went at ask ${askedThen.get()}")
+        assertTrue(asked.get() - askedThen.get() > 10, "most of the file read after it: asked ${asked.get()} times")
+    }
+
+    @Test
+    fun `a folder reopened for a read someone waits for closes between a fetch ahead's parts, and that file is read again whole in the folder opened afresh (#672)`() {
+        val pdf = ByteArray(400_000) { (it * 31 % 251).toByte() }
+        append("INBOX", MimeMessage(session).apply {
+            setFrom(InternetAddress("Tess <tess@example.com>"))
+            setRecipients(Message.RecipientType.TO, email)
+            subject = "Plans"
+            sentDate = Date(1_700_000_000_000)
+            setContent(MimeMultipart("mixed").apply {
+                addBodyPart(MimeBodyPart().apply { setText("The plans.", "UTF-8") })
+                addBodyPart(MimeBodyPart().apply {
+                    dataHandler = DataHandler(ByteArrayDataSource(pdf, "application/pdf"))
+                    fileName = "Plans.pdf"
+                    disposition = "attachment"
+                })
+            })
+            saveChanges()
+        })
+        sync()
+        ContentFetcher(ImapContent(connection, store, acct), store, ContentFiles(dir.resolve("data")), null, concurrency = 1, log = {}).use { it.runOnce(acct) }
+        val message = store.messages(store.held(acct).map { it.id }).single()
+        val file = store.attachmentsOf(listOf(message.id)).values.single().single { it.name == "Plans.pdf" }
+        val before = connection.withFolder("INBOX") { it }
+
+        // At the fetch ahead's third ask, between its parts, a read someone waits for has the folder opened afresh
+        // (as ImapContent does for a message the folder kept open doesn't know yet).
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        // The first ask to find the old folder closed: seen on the fetch's own thread, so however late the urgent one runs on.
+        val closedAt = java.util.concurrent.atomic.AtomicInteger(-1)
+        var urgent: Thread? = null
+        val bytes = ImapContent(connection, store, acct).download(message, file) {
+            val n = asked.incrementAndGet()
+            if (n == 3) {
+                urgent = kotlin.concurrent.thread { connection.reopen("INBOX") { true } }
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent!!.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent close never waited" }
+                    Thread.sleep(2)
+                }
+            } else if (n > 3 && closedAt.get() < 0 && !before.isOpen) closedAt.set(n)
+            false
+        }
+        urgent!!.join(10_000)
+        assertTrue(pdf.contentEquals(bytes), "the file comes whole")
+        // Closed while the file was read, not once it was; the file then read again from its start (an ask between each part).
+        assertTrue(closedAt.get() > 3, "closed at ask ${closedAt.get()}")
+        assertTrue(asked.get() - closedAt.get() >= pdf.size / org.liberationdata.mail.gmail.MimeParts.PIECE, "read again whole: asked ${asked.get()} times")
+        assertTrue(!before.isOpen)
+        assertNotSame(before, connection.withFolder("INBOX") { it })
+    }
+
+    @Test
+    fun `a read someone waits for that closes the folder after its last read there doesn't wait for a fetch ahead to end (#672)`() {
+        append("INBOX", message("Hello"))
+        connection.withFolder("INBOX", messages = ImapConnection.REOPEN_AFTER - 1) { }
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val let = java.util.concurrent.CountDownLatch(1)
+        // A fetch ahead that gives way between its parts until let go (read again in the folder opened afresh).
+        val ahead = kotlin.concurrent.thread {
+            connection.withFolder("INBOX") { f ->
+                reading.countDown()
+                while (let.count > 0) {
+                    connection.giveWay(f)
+                    Thread.sleep(5)
+                }
+            }
+        }
+        reading.await()
+        val urgent = kotlin.concurrent.thread { connection.withFolder("INBOX", urgent = { true }) { } }
+        urgent.join(10_000)
+        val wentFirst = !urgent.isAlive
+        let.countDown()
+        listOf(ahead, urgent).forEach { it.join(10_000) }
+        assertTrue(wentFirst, "the urgent read waited for the fetch ahead to end before its folder was closed")
+    }
+
+    @Test
+    fun `a folder's close interrupted as it waits its turn leaves its thread interrupted, so a stopped fetch stops (#672)`() {
+        append("INBOX", message("Hello"))
+        val reading = java.util.concurrent.CountDownLatch(1)
+        val let = java.util.concurrent.CountDownLatch(1)
+        val holder = kotlin.concurrent.thread { connection.withFolder("INBOX") { reading.countDown(); let.await() } }
+        reading.await()
+        var stillTold: Boolean? = null
+        val closer = kotlin.concurrent.thread {
+            connection.reopen("INBOX")
+            stillTold = Thread.currentThread().isInterrupted
+        }
+        val end = System.nanoTime() + 10_000_000_000
+        while (closer.state != Thread.State.TIMED_WAITING) {
+            check(System.nanoTime() < end) { "the close never waited" }
+            Thread.sleep(2)
+        }
+        closer.interrupt()
+        closer.join(10_000)
+        let.countDown()
+        holder.join(10_000)
+        assertEquals(true, stillTold)
+    }
+
+    @Test
+    fun `a read someone waits for that waited long for its folder is logged by kind and role, never by name (#672)`() {
+        val said = java.util.concurrent.CopyOnWriteArrayList<String>()
+        append("INBOX", message("Hello"))
+        ImapConnection(settings, { password }, log = { said += it }).use { c ->
+            // Each holds the folder until the urgent read waits, then over a second more, however slow the machine.
+            val urgent = Thread.currentThread()
+            fun holdLong() {
+                val end = System.nanoTime() + 10_000_000_000
+                while (urgent.state != Thread.State.TIMED_WAITING) {
+                    check(System.nanoTime() < end) { "the urgent read never waited" }
+                    Thread.sleep(2)
+                }
+                Thread.sleep(1_100)
+            }
+            val reading = java.util.concurrent.CountDownLatch(1)
+            val file = kotlin.concurrent.thread { c.withFolder("INBOX", what = "file", role = FolderRole.INBOX) { reading.countDown(); holdLong() } }
+            reading.await()
+            c.withFolder("INBOX", what = "file", role = FolderRole.INBOX, urgent = { true }) { }
+            file.join(10_000)
+            // One that went at once, and one in a folder of no known role: as nothing, and as "a folder".
+            c.withFolder("INBOX", what = "body", role = FolderRole.INBOX, urgent = { true }) { }
+            val again = java.util.concurrent.CountDownLatch(1)
+            val other = kotlin.concurrent.thread { c.withFolder("INBOX", what = "names") { again.countDown(); holdLong() } }
+            again.await()
+            c.withFolder("INBOX", urgent = { true }) { }
+            other.join(10_000)
+        }
+        assertEquals(2, said.size, "$said")
+        assertTrue(Regex("""IMAP: an urgent file waited \d+ ms for its turn in Inbox, behind background file ×1""").matches(said[0]), said[0])
+        assertTrue(Regex("""IMAP: an urgent read waited \d+ ms for its turn in a folder, behind background names ×1""").matches(said[1]), said[1])
+        assertTrue(said.none { "INBOX" in it || email in it })
+    }
+
+    @Test
+    fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly the server's mail (#678)`() {
+        val uids = (1..6).map { append("INBOX", message("In $it", id = "in$it@example.com"), at = 1_700_000_000_000 + it * 100_000) }
+        append("Sent", message("Re: In 1", from = email, to = "tess@example.com", id = "re1@example.org", inReplyTo = "in1@example.com"), Flags.Flag.SEEN, at = 1_700_000_900_000)
+        for ((round, parts) in listOf(0, 1, 3).withIndex()) {
+            sync()
+            var n = 0
+            assertFailsWith<IllegalStateException> {
+                store.removeMessages(acct, batch = 2, named = { if (parts == 0) error("stopped") }) { _, _ -> if (++n == parts) error("stopped") }
+            }
+            // Meanwhile one is read, one deleted, one come.
+            folder("INBOX").setFlags(Flags(Flags.Flag.SEEN), true, uids[round], null, false)
+            folder("INBOX").setFlags(Flags(Flags.Flag.DELETED), true, uids[5 - round], null, false)
+            append("INBOX", message("New $round", id = "new$round@example.com"), at = 1_700_001_000_000 + round)
+            sync()
+            assertEquals(((1..5 - round).map { "In $it" } + (0..round).map { "New $it" }).sorted(), inbox().map { it.subject!! }.sorted(), "$parts")
+            assertEquals((0..round).map { "In ${it + 1}" }, inbox().filter { !it.unread!! }.map { it.subject!! }.sorted(), "$parts")
+            assertEquals(1, inbox(Place.SENT).size)
+            assertEquals(inbox().first { it.subject == "In 1" }.conversationOf, inbox(Place.SENT).single().conversationOf)
+            store.keepListings()
+            assertEquals(inbox().size.toLong(), store.placeCount(acct, Place.INBOX))
+        }
     }
 }

@@ -15,11 +15,11 @@ import type { Queued } from './outbox'
 
 const toastId = (item: Queued) => `outbox:${item.message.sendId}`
 
-/** After Mail's window died with messages in the Outbox: they are open in Compose again (outbox.ts, tellCameBack). */
+/** After Mail's window died with messages in the Outbox, or Mail was quit from outside (#494): they are open in Compose again (outbox.ts, tellCameBack). */
 export const cameBackWords = (messages: number): string =>
   messages === 1
-    ? 'Mail’s window stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
-    : `Mail’s window stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
+    ? 'Mail stopped and opened again. A message you had sent may not have gone, so it’s open again. Sending it won’t send it twice.'
+    : `Mail stopped and opened again. ${messages} messages you had sent may not have gone, so they’re open again. Sending them won’t send them twice.`
 
 /**
  * What is said once an invitation sent from Mail has gone, with Add to calendar beside it (#238); null for any other
@@ -39,7 +39,7 @@ export function OutboxToasts() {
   useEffect(
     () =>
       outbox.watch(e => {
-        const { kind, item, already, draft, organised } = e
+        const { kind, item, already, draft, organised, restored } = e
         const id = toastId(item)
         // An answer, yes or maybe, gone (#289): its event to the calendar app, which asks; said only when it couldn't go.
         void handOverAnswer(e)?.then(why => why && toast.show({ message: handOverFailedWords(why), tone: 'bad' }))
@@ -50,8 +50,8 @@ export function OutboxToasts() {
             action: { label: 'Undo', onSelect: () => undo(item) },
             duration: UNDO_SECONDS * 1000,
           })
-        } else if (kind === 'taken') {
-          // Taken back from the Outbox's list: its Sending toast's Undo has nothing left to undo.
+        } else if (kind === 'taken' || kind === 'again') {
+          // Taken back, or tried again, from the Outbox's list: what its toast says and offers is over.
           toast.dismiss(id)
         } else if (kind === 'sent' && invitationSentWords(item, organised)) {
           // An invitation sent from Mail (#238): offered once, now, for the person's own calendar; never added unasked.
@@ -85,17 +85,21 @@ export function OutboxToasts() {
             id,
             message: `${item.state.uncertain ? 'May have been sent' : 'Not sent'} to ${item.toShown}. ${item.state.error}`,
             tone: 'bad',
-            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again.
-            action: !editable(item)
+            // An invitation's answer, or an event's cancellation, has nothing to edit: it is tried again. So is one
+            // Mail stopping kept from going, with nothing wrong in it; the Outbox's list has Edit.
+            action: restored === 'stopped' || !editable(item)
               ? { label: 'Send again', onSelect: () => outbox.retry(item.message.sendId) }
               : { label: 'Edit', onSelect: () => void reopen(item.message.sendId) },
-            // One Mail can't be sure about stays until it is read.
-            duration: item.state.uncertain ? 0 : 10_000,
+            // One Mail can't be sure about stays until it is read; so does one from before, as nobody may have been there.
+            duration: restored || item.state.uncertain ? 0 : 10_000,
           })
         }
       }),
     [toast],
   )
+
+  // Those kept as Mail stopped, once what becomes of them is heard above.
+  useEffect(() => outbox.restore(), [])
 
   // Stays until it is read: the person had pressed Send.
   useEffect(() => watchCameBack(messages => toast.show({ id: 'outbox:came-back', message: cameBackWords(messages), tone: 'bad', duration: 0 })), [toast])
@@ -103,16 +107,20 @@ export function OutboxToasts() {
   // The desktop app asks before closing or quitting while messages wait, or a draft is too large to save (#454;
   // electron/outbox-guard.cjs).
   useEffect(() => {
-    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number) => void } }).mailNative
+    const native = (globalThis as { mailNative?: { outbox?: (count: number, drafts: number, unkept: number, noDraft: number) => void } }).mailNative
     if (!native?.outbox) return
     let told = ''
     const tell = () => {
       const large = drafts.tooLargeIds.length
+      // Unkept: its draft turned down by the service for good, or the page's storage full.
+      const safe = outbox.items.filter(i => outbox.isSafe(i, id => Boolean(drafts.get(id))))
+      const unkept = outbox.items.length - safe.length
+      const noDraft = safe.filter(i => !i.message.draft).length
       // Drafts tell of every change to any of them.
-      const now = `${outbox.items.length} ${large}`
+      const now = `${outbox.items.length} ${large} ${unkept} ${noDraft}`
       if (now === told) return
       told = now
-      native.outbox?.(outbox.items.length, large)
+      native.outbox?.(outbox.items.length, large, unkept, noDraft)
     }
     tell()
     const offs = [outbox.subscribe(tell), drafts.subscribe(tell)]
@@ -129,6 +137,9 @@ export function OutboxToasts() {
 export const heldWords = (keyring: 'locked' | 'missing'): string =>
   keyring === 'locked' ? 'Your keyring is locked. It goes once you unlock it.' : 'Your keyring isn’t answering. It goes once it does.'
 
+/** From how many seconds into a send its row says it is still sending, and for how long. */
+export const STILL_SENDING_S = 10
+
 /** What a message in the Outbox is doing, in words. */
 export function outboxStatus(item: Queued, now: number): string {
   switch (item.state.k) {
@@ -137,8 +148,12 @@ export function outboxStatus(item: Queued, now: number): string {
       const s = Math.min(UNDO_SECONDS, Math.max(0, Math.ceil((item.state.until - now) / 1000)))
       return s > 0 ? `Sending in ${s} s` : 'Sending…'
     }
-    case 'sending':
-      return 'Sending…'
+    case 'sending': {
+      // A send that takes long says so, so a message isn't taken to be stuck (#664).
+      const s = item.state.since === undefined ? 0 : Math.max(0, Math.floor((now - item.state.since) / 1000))
+      if (s < STILL_SENDING_S) return 'Sending…'
+      return `Still sending, ${s} s so far.${item.message.attachments?.length ? ' A message with files can take a few minutes.' : ''}`
+    }
     case 'held':
       return item.state.keyring === 'locked' ? 'Waiting for your keyring to be unlocked' : 'Waiting for your keyring'
     case 'failed':
@@ -171,12 +186,13 @@ const editLabel = (item: Queued) => (editable(item) ? 'Edit' : 'Remove')
 export function OutboxList() {
   const items = useOutbox()
   const [now, setNow] = useState(() => Date.now())
-  const counting = items.some(i => i.state.k === 'waiting')
+  // Undo's countdown, quarter seconds; a send's time so far, seconds.
+  const counting = items.some(i => i.state.k === 'waiting') ? 250 : items.some(i => i.state.k === 'sending') ? 1000 : 0
   useEffect(() => {
     if (!counting) return
     // From now, not from when the last countdown stopped: a new one doesn't start at "Sending in 300 s".
     setNow(Date.now())
-    const tick = window.setInterval(() => setNow(Date.now()), 250)
+    const tick = window.setInterval(() => setNow(Date.now()), counting)
     return () => window.clearInterval(tick)
   }, [counting])
 

@@ -76,9 +76,13 @@ async function answer(method, path, query, body) {
     return [200, { hits: found.map(t => ({ thread: t, score: 1, messageId: t.latest.id, passage: null, from: t.latest.from, at: t.latest.at })), next: null }]
   }
   if (path === '/api/drafts') return [200, { drafts: [...drafts.values()] }]
+  // Asked before a draft is sent: no other device sent it, and none here was made elsewhere.
+  if (/^\/api\/drafts\/[^/]+\/sent$/.test(path)) return [200, { sent: false, message: null }]
   if (path.startsWith('/api/drafts/')) {
     const id = decodeURIComponent(path.slice('/api/drafts/'.length))
     if (method === 'DELETE') return [drafts.delete(id) ? 200 : 404, {}]
+    // Anything else asked of one is newer than this stand-in: said so, rather than kept as a draft (#503).
+    if (method !== 'PUT' || id.includes('/')) return [404, { error: `The made-up service has no ${method} ${path}` }]
     if (gone.has(id)) return [409, { error: 'Its message was sent.' }]
     if (holdSaves) await new Promise(resolve => saving.push(resolve))
     const kept = drafts.get(id)

@@ -136,6 +136,161 @@ describe('the swipe log', () => {
   })
 })
 
+/*
+ * The wheel's end goes by the wheel's clock (e.timeStamp), not by when a timer ran (#497): on a busy page a wheel event
+ * waits for a frame while timers don't, so the end's timer ran with the next step still waiting (capture 55: the end at
+ * 1167074 on the page's clock, then a step stamped 1166953.9), and let the swipe go under moving fingers.
+ */
+describe('the wheel’s end, by the wheel’s clock (#497)', () => {
+  const rows = () =>
+    render(
+      <div>
+        {['a', 'b'].map(id => (
+          <div key={id} data-id={id}>
+            <SwipeRow leading={{ label: 'Flag', icon: null, tone: 'flag', removes: false, run: () => {} }} trailing={{ label: 'Trash', icon: null, tone: 'bad', removes: true, run: () => {} }}>
+              {id}
+            </SwipeRow>
+          </div>
+        ))}
+      </div>,
+    )
+  /** Sends a wheel step to the first row, stamped `t` after `base`, without running any timer. */
+  const send = (base: number, t: number, dx: number) => {
+    const ev = new WheelEvent('wheel', { deltaX: dx, deltaY: 0, bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'timeStamp', { value: base + t })
+    act(() => void document.querySelector('.swipe')!.dispatchEvent(ev))
+  }
+  const kinds = (lines: string[]) => swipeRecords(lines.join('\n')).filter(r => r.k !== 'wheel' || r.did !== 'moves').map(r => (r.k === 'wheel' ? `${r.k} ${r.did}` : r.k))
+
+  it('a step that came in time, though the page handles it after the end’s timer ran, goes on with the swipe', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    rows()
+    const base = freshTime()
+    for (const e of SWIPE.slice(0, 10)) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, e.t, e.dx)
+    }
+    // The page busy until the end's timer has run, the next step (16 ms after the last) still waiting for a frame.
+    act(() => vi.advanceTimersByTime(121))
+    send(base, SWIPE[9]!.t + 16, 32)
+    expect(kinds(lines)).toEqual(['wheel undecided'])
+    act(() => vi.advanceTimersByTime(3000))
+    expect(kinds(lines)).toEqual(['wheel undecided', 'end'])
+  })
+
+  it('a step that comes long after the last, before the end’s timer could run, ends the swipe first', () => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    rows()
+    const base = freshTime()
+    for (const e of SWIPE) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, e.t, e.dx)
+    }
+    // The page busy from the last step on: no timer ran, and the next step is stamped 300 ms after the last.
+    send(base, SWIPE.at(-1)!.t + 300, 6)
+    expect(kinds(lines).slice(1)).toEqual(['end', 'commit', 'wheel spent'])
+  })
+
+  it('a short swipe on a page that draws few frames opens its button, as on one that draws all of them', () => {
+    // Five frames a second: the row is drawn only a little of the way the fingers went when the wheel ends.
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 200))
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
+    rows()
+    const base = freshTime()
+    for (let i = 1; i <= 4; i++) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, 16 * i, 20)
+    }
+    act(() => vi.advanceTimersByTime(3000))
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
+  })
+
+  it('a swipe in a window that draws no frames (hidden, minimised) still ends', () => {
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    vi.stubGlobal('cancelAnimationFrame', () => {})
+    rows()
+    const base = freshTime()
+    for (let i = 1; i <= 4; i++) {
+      act(() => vi.advanceTimersByTime(16))
+      send(base, 16 * i, 20)
+    }
+    act(() => vi.advanceTimersByTime(3000))
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).not.toBe('moving')
+  })
+})
+
+/*
+ * The row's width is read as it starts to move and on a resize, never each frame (#506): read after a frame's writes,
+ * it had the browser lay the page out in the middle of the script.
+ */
+describe('the row’s width (#506)', () => {
+  const reads = () => vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length
+
+  it('is read once a swipe, not each frame', () => {
+    const before = reads()
+    const second = SWIPE.map(e => ({ ...e, t: e.t + 3000 }))
+    expect(play([...SWIPE, ...GLIDE, ...second]).done).toEqual(['Trash a', 'Trash b'])
+    expect(reads() - before).toBe(2)
+  })
+
+  it('a resize mid-swipe counts at once: a swipe that latches only at the new width sends the row away', () => {
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        o: { cb: ResizeObserverCallback; el?: Element }
+        constructor(cb: ResizeObserverCallback) {
+          observers.push((this.o = { cb }))
+        }
+        observe(el: Element) {
+          this.o.el = el
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    const steady = Array.from({ length: 28 }, (_, i) => ({ t: 16 * (i + 1), dx: 20 }))
+    const resized = (w: number) => {
+      const el = document.querySelector('.swipe')!
+      for (const o of observers.filter(o => o.el === el)) o.cb([{ target: el, borderBoxSize: [{ inlineSize: w, blockSize: 80 }], contentRect: { width: w } } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+    }
+    // 560 px of travel draws the row 210 px across: short of the latch on a 364 px row (255), past it on a 250 px one (175).
+    expect(play(steady).done).toEqual([])
+    cleanup()
+    const at250 = play([...steady, { t: 16 * 29 + 2000, dx: 0 }], { on: e => (e.t === 16 * 14 ? (resized(250), undefined) : undefined) })
+    expect(at250.done).toEqual(['Trash a'])
+  })
+
+  it('is watched only on a row that has moved, and no longer once that row is gone', () => {
+    const watched = new Set<Element>()
+    let made = 0
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        el?: Element
+        constructor() {
+          made++
+        }
+        observe(el: Element) {
+          watched.add((this.el = el))
+        }
+        unobserve() {}
+        disconnect() {
+          if (this.el) watched.delete(this.el)
+        }
+      },
+    )
+    expect(play(SWIPE).done).toEqual(['Trash a'])
+    // Of the rows drawn, only the one swiped.
+    expect(document.querySelectorAll('.swipe').length).toBeGreaterThan(1)
+    expect(made).toBe(1)
+    cleanup()
+    expect(watched.size).toBe(0)
+  })
+})
+
 describe('replay: a recorded swipe log played through real rows', () => {
   /** Records a play of these events and gives the log, as the app's stdout would have it. */
   const recordOf = (events: readonly Wheel[], options?: Parameters<typeof play>[1]) => {
@@ -274,5 +429,60 @@ describe('a press on the button a half swipe left open (#465)', () => {
     lines.length = 0
     const ran = play(short, { presses: [{ t: end + 400 }] })
     expect(ran.done).toEqual(['Trash a'])
+  })
+})
+
+/*
+ * A stray flick (#488), recorded on a Magic Mouse (capture 53): a vertical scroll on row 23 ends at 3435523, and at
+ * 3438066 row 24 gets two sideways notches 11 ms apart (96 px), nothing more. Two clearly sideways steps decided a
+ * swipe, and 84 px of finger travel opened the row to Flag. The swipes on row 24 after it (three steps, then sixteen)
+ * and row 25's (sent away) were meant.
+ */
+/*
+ * A double delete on a busy machine (#497), recorded on a Magic Mouse (capture 55, load about 22 on 32 threads): row 31
+ * (w, 20th in the list) swiped, its events late and merged (3897 px in one, 470 ms after the first notch), the row
+ * drawn only 25 px; the fingers lifted (a glide of 75 to 32 px a frame onto the row below, the list scrolled 96 px)
+ * and swiped again at once, in notches 11 ms apart, from 1166716. Row 31 had committed at its wheel's end, 33 ms
+ * before (1166683 on the wheel's clock), and that second stroke rose past the slowest since and took row 32 (x), which
+ * had slid into its place, and its glide sent x away 1.0 s after w.
+ */
+describe('a second push begun as the first committed, on a busy machine (#497)', () => {
+  it('sends only the row it was aimed at away; the swipes before still send theirs', { timeout: 30_000 }, () => {
+    const log = capture(55)
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash b', 'Trash e', 'Trash d', 'Trash w', 'Trash x'])
+    expect(ran.done).toEqual(['Trash b', 'Trash e', 'Trash d', 'Trash w'])
+  })
+
+  it('...and moves no other row after its commit', { timeout: 30_000 }, () => {
+    const text = upTo(capture(55), 1168000)
+    const ran = replay(text, { from: at(text, 1166702) })
+    expect(Object.entries(ran.moved).filter(([id, px]) => id !== 'w' && px > 0)).toEqual([])
+  })
+})
+
+describe('a stray flick of two notches (#488)', () => {
+  const log = capture(53)
+  /** The furthest any row was drawn from rest between these two times (the app's clock), the recording played to the second. */
+  const movedBetween = (from: number, to: number) => {
+    const text = upTo(log, to)
+    return Math.max(...Object.values(replay(text, { from: at(text, from) }).moved))
+  }
+
+  it('opens no row', { timeout: 30_000 }, () => {
+    expect(movedBetween(3438000, 3438300)).toBe(0)
+  })
+
+  it('...while the swipes after it, of three notches and of sixteen, each open row 24 to its button', { timeout: 30_000 }, () => {
+    expect(movedBetween(3440100, 3440400)).toBeGreaterThanOrEqual(84)
+    cleanup()
+    expect(movedBetween(3442500, 3443200)).toBeGreaterThanOrEqual(84)
+  })
+
+  it('...and row 25’s swipe still sends its row away, and the five presses before each send theirs', { timeout: 30_000 }, () => {
+    const ran = replay(log)
+    expect(ran.recorded).toEqual(['Trash b', 'Trash a', 'Trash d', 'Trash e', 'Trash c', 'Trash z'])
+    expect(ran.done).toEqual(ran.recorded)
+    expect(ran.done.filter((_, i) => ran.when[i]! >= at(log, 3482000))).toEqual([expect.stringMatching(/^Trash /)])
   })
 })

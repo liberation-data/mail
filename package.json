@@ -19,6 +19,7 @@
     "preelectron:test": "install-electron",
     "electron:test": "node electron/e2e.mjs",
     "swipe:stress": "node electron/e2e-swipe-stress.mjs",
+    "reader:stress": "node electron/e2e-reader-stress.mjs",
     "pretest:electron": "install-electron",
     "test:electron": "vitest run electron",
     "package:linux": "npm run build:electron && npm run service:build && electron-builder --linux --dir",
@@ -37,7 +38,7 @@
   },
   "homepage": "https://github.com/liberation-data/mail#readme",
   "dependencies": {
-    "@liberation-data/desk": "^0.85.0",
+    "@liberation-data/desk": "^0.88.0",
     "electron-updater": "6.8.11",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.3",
@@ -59,6 +60,7 @@
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",
     "happy-dom": "^21.0.4",
+    "js-yaml": "^4.3.3",
     "puppeteer-core": "^26.1.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.3",
@@ -106,6 +108,9 @@
       "owner": "liberation-data",
       "repo": "mail"
     },
+    "toolsets": {
+      "appimage": "1.0.3"
+    },
     "directories": {
       "output": "release",
       "buildResources": "electron/build"
@@ -152,6 +157,12 @@
           "StartupWMClass": "liberation-mail"
         }
       },
+      "extraFiles": [
+        {
+          "from": "electron/build/linux/AppRun",
+          "to": "AppRun"
+        }
+      ],
       "extraResources": [
         {
           "from": "electron/dictionaries",
@@ -160,13 +171,29 @@
       ]
     },
     "deb": {
-      "packageName": "liberation-mail"
+      "packageName": "liberation-mail",
+      "fpm": [
+        "--exclude",
+        "opt/Liberation Mail/AppRun",
+        "--depends",
+        "libasound2t64 | libasound2",
+        "--depends",
+        "libgbm1",
+        "electron/build/linux/installed-by-package.deb=/usr/share/liberation-mail/installed-by-package"
+      ]
     },
     "rpm": {
       "packageName": "liberation-mail",
       "fpm": [
+        "--exclude",
+        "opt/Liberation Mail/AppRun",
         "--rpm-rpmbuild-define",
-        "_build_id_links none"
+        "_build_id_links none",
+        "--depends",
+        "(alsa-lib or libasound2)",
+        "--depends",
+        "(mesa-libgbm or libgbm1)",
+        "electron/build/linux/installed-by-package.rpm=/usr/share/liberation-mail/installed-by-package"
       ]
     },
     "mac": {

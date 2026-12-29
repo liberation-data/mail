@@ -113,6 +113,13 @@ class OutgoingTest {
     }
 
     @Test
+    fun `no line is longer than RFC 5322 allows with a long Message-ID outside ASCII (#604)`() {
+        val raw = Outgoing.rfc5322(message(inReplyTo = "<${"田".repeat(400)}@example.org>", references = listOf("<${"中".repeat(200)}@example.org>")), date)
+        assertTrue(raw.split("\r\n").all { it.toByteArray().size <= 998 }, "a line over 998 bytes")
+        assertTrue("References: <${"中".repeat(200)}@example.org>" in headers(raw))
+    }
+
+    @Test
     fun `no line is longer than RFC 5322 allows with a long plain-ASCII subject, name or Message-ID`() {
         val raw = Outgoing.rfc5322(
             message(
@@ -147,7 +154,7 @@ class OutgoingTest {
     }
 
     @Test
-    fun `Bcc is a header for Gmail and Outlook to send to and take out, and never over SMTP (#254)`() {
+    fun `Bcc is a header for Gmail to send to and take out, and never over SMTP (#254)`() {
         val m = message().copy(bcc = listOf(Address("boss@example.com", "The Boss"), Address("ana@example.com", null)))
         assertTrue("Bcc: \"The Boss\" <boss@example.com>, ana@example.com" in headers(Outgoing.rfc5322(m, date)))
         val smtp = Outgoing.rfc5322(m, date, boundary = "b", bcc = false)

@@ -6,12 +6,14 @@ import { Button, menuAction, PopUpButton, Sheet, Spinner, TextField, useCommand,
 import { PEOPLE, person } from './data'
 import type { Attachment, Message, Thread } from './data'
 import { Icon } from './icons'
+import { contactPhoto, useSavedPeople } from './savedPeople'
 import { accountHolding, conversationById, latest, messageHolding, newestFirst, pictureOf, threadById, useThreads } from './store'
 import { Editor, fromHTML, toHTML } from '@liberation-data/desk/editor'
 import { answeredMessage, answersFrom, appendOriginal, standInDraft, replySubject, composeRoute, forwardRoute, fromAccount, fromChoices, holdsForwarded, ownWords, quotedOriginal, quotedRoute, replyRecipients, speaksOfFiles, startingBody, streamDraft, TEXT_KEPT, withoutDrafts, withoutText, withOriginal } from './compose'
 import { draftAsOpened, draftBcc, draftSentElsewhere, loadBodies, loadDraft, loadForwarded, loadForwardedFiles, SOURCE } from './source'
 import type { NoText, SentElsewhere } from './source'
 import { openComposer, originalRoute, outbox, takenBack } from './outbox'
+import { composeWait } from './outboxLog'
 import { asWritten, draftFromElsewhere, draftIdOf, drafts, editorLines, isBlank, liveDraft, overLimit, serverDraftOf, serverDraftRoute, triesBefore, useTooLarge } from './drafts'
 import { guardClose } from './closeGuard'
 import { deleteDraft } from './draftsView'
@@ -23,7 +25,8 @@ import { askForThread, Avatar, BCC_KEY, bccKeyNamed, Commands, FileThumb, fullDa
 import { setBccFieldShown } from './bccField'
 import { pictureUrl, useDownloadChoice } from './attachments'
 import { AddressField } from './addressField'
-import { entryEnd, noOneWords, notAddressWords, readField, recipients } from './addresses'
+import type { AddressFieldHandle, MoveTo } from './addressField'
+import { entriesOf, fieldOf, noOneWords, notAddressWords, readField, recipients } from './addresses'
 import { fieldShown } from './people'
 import { AttachedFiles, DropSign, focusFile, useFileDrop } from './attachedFiles'
 import { droppedFiles, limitWords, MOST_FILES, notAmong, pastedFiles, pastedName, receivedDropped, sendFiles } from './sendFiles'
@@ -207,6 +210,7 @@ export function PersonPage() {
   const threads = useThreads()
   const showThread = useShowThread()
   const p = person(route || 'tess')
+  useSavedPeople(true)
   const theirs = threads
     .filter(t => t.mailbox !== 'trash' && t.messages.some(m => m.from === p.id || m.to.includes(p.id)))
     .sort(newestFirst)
@@ -217,8 +221,9 @@ export function PersonPage() {
   return (
     <div className="person">
       <header className="person-head">
-        {/* Of all their mail, the Trash's too: one there may be what only claims to be from them. */}
-        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} />
+        {/* A logo: of all their mail, the Trash's too, as one there may be what only claims to be from them. Their photo:
+            the page stands for the person, so it is the one in your contacts, whatever their mail says (#481). */}
+        <Avatar id={p.id} size={64} picture={pictureOf(threads, p.id)} photo={contactPhoto(p.id)} />
         <div>
           <h1>{p.name}</h1>
           <p>{[p.role, p.org].filter(Boolean).join(' · ')}</p>
@@ -260,7 +265,7 @@ export function PersonPage() {
             {colleagues.map(c => (
               <li key={c.id}>
                 <button type="button" onClick={() => desk.open('person', { route: c.id })}>
-                  <Avatar id={c.id} size={24} />
+                  <Avatar id={c.id} size={24} photo={contactPhoto(c.id)} />
                   {c.name}
                 </button>
               </li>
@@ -524,6 +529,8 @@ export function Compose() {
   const told = useRef('')
   // Send without it was pressed, and waits only for files.
   const goWithout = useRef(false)
+  // That wait, in the Outbox's log (#664): every way it starts and ends goes through this.
+  const [sendWait] = useState(() => composeWait(() => sendId.current))
   // One written before, here or elsewhere, holds its quote already, or was left without one. A reply kept before it came
   // still gets it, unless Send was pressed on it.
   const quoted = useRef(kept && !quoteIn && !kept.sendId ? false : original !== '' || Boolean(restored || kept || elsewhere))
@@ -586,7 +593,10 @@ export function Compose() {
     if (ready && filesComing()) return
     setWaiting(false)
     if (ready) send(goWithout.current)
-    else toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
+    else {
+      sendWait.end('noText')
+      toast.show({ message: 'Not sent. Mail couldn’t get the text of the message you’re forwarding.', tone: 'bad' })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waiting, fetching, textIn, noText, rows, looking, unknown])
   // A new forward starts with the original's files on it, once its text is here and they are known. Those in its text
@@ -983,18 +993,26 @@ export function Compose() {
   const [blankBefore] = useState(() => Boolean(restored && blankOf(restored.message.subject, fromHTML(restored.message.html), Boolean(restored.message.attachments?.length))))
   const answeredBlank = useRef(blankBefore)
   const dontSend = () => {
+    sendWait.end('calledOff')
     setWaiting(false)
     body.current?.focus()
   }
+  // Send waited here, then didn't go: a question asked once it could was answered Cancel, or Compose said why not (#664).
+  useEffect(() => {
+    if (!waiting && !checking && !asking && !blankAsked && !sentAsked && !versionAsked) sendWait.end('calledOff')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiting, checking, asking, blankAsked, sentAsked, versionAsked])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => () => void sendWait.end('closed'), [])
 
   /*
    * An entry in To, Cc or Bcc that isn't an email address (letters typed, no one taken) is said beside its field as Send is
    * pressed, read by the service's own rule (addresses.ts), and the window stays, the keyboard in that field at the
    * end of the entry, so the list of people comes for it again (#235). Changing the entry lifts what was said.
    */
-  const toField = useRef<HTMLInputElement>(null)
-  const ccField = useRef<HTMLInputElement>(null)
-  const bccField = useRef<HTMLInputElement>(null)
+  const toField = useRef<AddressFieldHandle>(null)
+  const ccField = useRef<AddressFieldHandle>(null)
+  const bccField = useRef<AddressFieldHandle>(null)
   const [notAddresses, setNotAddresses] = useState<{ readonly to: readonly string[]; readonly cc: readonly string[]; readonly bcc: readonly string[]; readonly told: number }>({ to: [], cc: [], bcc: [], told: 0 })
   /** What is said of [field] once it reads [value]: the entries named still not addresses. */
   const lift = (field: 'to' | 'cc' | 'bcc', value: string) =>
@@ -1005,14 +1023,13 @@ export function Compose() {
     })
   useEffect(() => {
     if (!notAddresses.told) return
-    const [input, bad] = notAddresses.to.length ? [toField.current, notAddresses.to] : notAddresses.cc.length ? [ccField.current, notAddresses.cc] : [bccField.current, notAddresses.bcc]
+    const [field, bad] = notAddresses.to.length ? [toField.current, notAddresses.to] : notAddresses.cc.length ? [ccField.current, notAddresses.cc] : [bccField.current, notAddresses.bcc]
     const entry = bad[0]
-    if (!input || entry === undefined) return
+    if (!field || entry === undefined) return
     // The keyboard there already (Send's key pressed in the field): no focus to read the field's words with, so said.
-    if (document.activeElement === input) setSaid(notAddressWords(bad))
-    input.focus()
-    const end = entryEnd(input.value, entry)
-    input.setSelectionRange(end, end)
+    if (field.hasFocus()) setSaid(notAddressWords(bad))
+    // On its token, which says what is wrong with it (#671); one not a token yet, at the end of the text.
+    field.focusEntry(entry)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notAddresses.told])
 
@@ -1041,13 +1058,18 @@ export function Compose() {
     if (finished.current) return
     /** Send was pressed, and waits: its sound is the press's, so it plays now, not as the message goes to the Outbox. */
     const wait = () => {
+      const onTheirWay = files.rows.filter(r => r.state === 'coming').length
+      sendWait.start(coming ? 'the forwarded text' : files.coming ? `${onTheirWay === 1 ? '1 file' : `${onTheirWay} files`} still being fetched or uploaded` : 'the list of the forwarded message’s files')
       playSound('sent')
       told.current = leftOut
       setWaiting(true)
     }
     const coming = !textIn || fetching
     if (waiting && (filesComing() || (coming && !without))) return
-    const refuse = (message: string) => toast.show({ message, tone: 'bad' })
+    const refuse = (message: string) => {
+      sendWait.end('refused')
+      toast.show({ message, tone: 'bad' })
+    }
     // Before any question: what is asked of the message comes once it can go to everyone in it.
     // A draft made elsewhere whose Bcc isn't known yet: it could go without them.
     // Gone from its server: what became of it is asked below.
@@ -1079,15 +1101,13 @@ export function Compose() {
     const ccRead = readField(cc)
     const bccEntries = readField(bcc)
     if (toRead.bad.length || ccRead.bad.length || bccEntries.bad.length) {
+      sendWait.end('refused')
       setNotAddresses(was => ({ to: toRead.bad, cc: ccRead.bad, bcc: bccEntries.bad, told: was.told + 1 }))
       return
     }
     // Someone in To, Cc or Bcc is enough, as in Apple Mail (#248, #254). No one in any (nothing typed, or commas alone:
     // someone taken, then deleted, leaves ", "): not sent, as the service would say once closed, and the window stays.
-    if (!recipients(to, cc, bcc).length) {
-      toast.show({ message: noOneWords({ bcc: bccShown }), tone: 'bad' })
-      return
-    }
+    if (!recipients(to, cc, bcc).length) return refuse(noOneWords({ bcc: bccShown }))
     // Every file listed goes, or nothing does. Said at once, whatever else is on its way (#158).
     const not = files.rows.filter(r => r.state !== 'kept' && r.state !== 'coming')
     if (not.length) {
@@ -1098,10 +1118,7 @@ export function Compose() {
     if (room?.over) return refuse(`Not sent. ${room.words}`)
     // One whose Send was pressed before, without the text, goes so again.
     if (coming && !without && !(noText === 'left' && kept?.sendId)) {
-      if (noText === 'left') {
-        toast.show({ message: 'Not sent. Choose Include it or Send without it.', tone: 'bad' })
-        return
-      }
+      if (noText === 'left') return refuse('Not sent. Choose Include it or Send without it.')
       goWithout.current = false
       wait()
       if (noText) load()
@@ -1193,13 +1210,17 @@ export function Compose() {
     files.forwards = false
     drafts.change(draftId.current, now)
     void drafts.flush(draftId.current)
-    outbox.add({
-      message: outgoing(),
-      route: keptRoute,
-      // A message to Cc or Bcc alone is shown by who it goes to there.
-      toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
-      tries: restored?.tries ?? triesBefore(kept),
-    })
+    const waited = sendWait.end('queued')
+    outbox.add(
+      {
+        message: outgoing(),
+        route: keptRoute,
+        // A message to Cc or Bcc alone is shown by who it goes to there.
+        toShown: fieldShown(to) || fieldShown(cc) || fieldShown(bcc),
+        tries: restored?.tries ?? triesBefore(kept),
+      },
+      { bytes: files.rows.reduce((sum, r) => sum + (r.bytes ?? 0), 0), ...(waited === undefined ? {} : { waited }) },
+    )
     // The Outbox has them now, and gives them back with the message.
     sendFiles.drop(draftId.current)
     if (id) desk.close(id)
@@ -1208,7 +1229,9 @@ export function Compose() {
   sendNow.current = send
 
   // Message › Send and its key (#234): what pressing Send does, the same questions and all.
-  useCommand(Commands.send, () => send(), { enabled: !waiting && !checking })
+  // It reads To, Cc and Bcc, so an address half typed in one is made a token first, as typed (#671): by the menu, which
+  // never takes the keyboard, by its key, and by the host's menu.
+  useCommand(Commands.send, () => send(), { enabled: !waiting && !checking, endsEditing: true })
 
   /** Shows the Bcc field, the keyboard in it; or hides it, when it holds no one (a comma left is no one). */
   const showBcc = (on: boolean) => {
@@ -1221,7 +1244,7 @@ export function Compose() {
         lift('bcc', '')
         save()
       }
-      if (document.activeElement === bccField.current) ccField.current?.focus()
+      if (bccField.current?.hasFocus()) ccField.current?.focus()
     }
   }
   const bccHolds = readField(bcc).emails.length + readField(bcc).bad.length > 0
@@ -1234,6 +1257,20 @@ export function Compose() {
   useEffect(() => () => {
     if (id) setBccFieldShown(id, false)
   }, [id])
+  /** A token's Move to: the other fields shown, Bcc shown first if it isn't (#671). */
+  const moveTo = (from: 'to' | 'cc' | 'bcc'): readonly MoveTo[] => [
+    ...(from !== 'to' ? [{ label: 'To', add: (e: readonly string[]) => toField.current?.add(e) }] : []),
+    ...(from !== 'cc' ? [{ label: 'Cc', add: (e: readonly string[]) => ccField.current?.add(e) }] : []),
+    ...(from !== 'bcc' ? [{
+      label: 'Bcc',
+      add: (e: readonly string[]) => {
+        if (bccField.current) return bccField.current.add(e)
+        setBcc(was => fieldOf([...entriesOf(was), ...e]))
+        setBccShown(true)
+        save()
+      },
+    }] : []),
+  ]
   const bccHint = (
     <Button
       size="small"
@@ -1303,6 +1340,7 @@ export function Compose() {
             }}
             placeholder="name@example.com"
             error={notAddresses.to.length ? notAddressWords(notAddresses.to) : undefined}
+            moveTo={moveTo('to')}
           />
         </div>
         <div className="compose-address">
@@ -1316,6 +1354,7 @@ export function Compose() {
               save()
             }}
             error={notAddresses.cc.length ? notAddressWords(notAddresses.cc) : undefined}
+            moveTo={moveTo('cc')}
           />
           {!bccShown && bccHint}
         </div>
@@ -1331,6 +1370,7 @@ export function Compose() {
                 save()
               }}
               error={notAddresses.bcc.length ? notAddressWords(notAddresses.bcc) : undefined}
+              moveTo={moveTo('bcc')}
             />
           </div>
         )}

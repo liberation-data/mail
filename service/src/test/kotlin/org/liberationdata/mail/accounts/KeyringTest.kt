@@ -27,10 +27,15 @@ class KeyringTest {
     private val file = dir.resolve("sign-ins.json")
     private val ada = "ada@example.org"
     private val states = CopyOnWriteArrayList<KeyringState>()
+    /** Every keyring a test makes: stopped after it, before its Secret Service goes, so none goes on looking (#731). */
+    private val made = CopyOnWriteArrayList<Keyring>()
+
+    private fun Keyring.made() = also { made += it }
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun close() {
+        made.forEach { it.close() }
         fake.close()
         dir.deleteRecursively()
     }
@@ -43,7 +48,7 @@ class KeyringTest {
     }
 
     private fun keyring(elsewhere: (Secrets) -> Boolean = { true }, patience: Duration = Duration.ofMillis(100)) =
-        Keyring({ openSecrets(file, {}, inFile = false, keyring = ::secrets, elsewhere = elsewhere) }, Duration.ofMillis(20), patience).apply { changed = { states += it } }
+        Keyring({ openSecrets(file, {}, inFile = false, keyring = ::secrets, elsewhere = elsewhere) }, Duration.ofMillis(20), patience).made().apply { changed = { states += it } }
 
     private fun until(what: String, done: () -> Boolean) {
         val end = System.nanoTime() + 5_000_000_000
@@ -392,7 +397,7 @@ class KeyringTest {
         store.saveAccount(org.liberationdata.mail.store.AccountNode(id = Ids.account(bo), provider = "gmail", email = bo))
         val list = AccountList(dir.resolve("accounts.json"))
         val accounts = Accounts(
-            store, Keyring({ secrets }, Duration.ofMillis(20)).apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            store, Keyring({ secrets }, Duration.ofMillis(20)).made().apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
             gmailFor = { org.liberationdata.mail.gmail.GmailClient(org.liberationdata.mail.gmail.OAuthToken(it)) }, signIn = null, sync = false, log = {},
         )
         try {
@@ -440,7 +445,7 @@ class KeyringTest {
     @Test
     fun `what is wanted again and again comes later each time, soon again once it isn't, and one that fails ends nothing (#391)`() {
         val every = Duration.ofMillis(50)
-        val keyring = Keyring({ MemorySecrets() }, every).apply { open() }
+        val keyring = Keyring({ MemorySecrets() }, every).made().apply { open() }
         val failed = CompletableFuture<Unit>()
         keyring.later { failed.complete(Unit); throw IllegalStateException("made up") }
         failed.get(5, TimeUnit.SECONDS)
@@ -470,7 +475,7 @@ class KeyringTest {
         val asks = object : Secrets by MemorySecrets() {
             override val asksToRead = true
         }
-        val keyring = Keyring({ asks }, Duration.ofMillis(5)).apply { open() }
+        val keyring = Keyring({ asks }, Duration.ofMillis(5)).made().apply { open() }
         keyring.later { tried.incrementAndGet() }
         Thread.sleep(200)
         assertEquals(0, tried.get())
@@ -510,7 +515,7 @@ class KeyringTest {
         val list = AccountList(dir.resolve("accounts.json")).apply { save(listOf(AccountEntry(ada))) }
         val log = CopyOnWriteArrayList<String>()
         val accounts = Accounts(
-            store, Keyring({ asks }, Duration.ofMillis(5)).apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
+            store, Keyring({ asks }, Duration.ofMillis(5)).made().apply { open() }, list, org.liberationdata.mail.store.ContentFiles(dir), null,
             gmailFor = { throw IllegalStateException("not read") }, signIn = null, sync = false, log = { log += it },
         )
         store.use {
@@ -542,7 +547,7 @@ class KeyringTest {
         }
         val opened = java.util.concurrent.atomic.AtomicInteger()
         val tried = CopyOnWriteArrayList<KeyringState>()
-        val keyring = Keyring({ store }, Duration.ofMillis(300)).apply { open() }
+        val keyring = Keyring({ store }, Duration.ofMillis(300)).made().apply { open() }
         keyring.changed = { if (it == KeyringState.OPEN) opened.incrementAndGet() }
         keyring.later { tried += keyring.state }
         locked.set(true)
@@ -582,7 +587,7 @@ class KeyringTest {
             override fun state() = looks.incrementAndGet().let { if (locked.get()) KeyringState.LOCKED else KeyringState.OPEN }
         }
         val watched = java.util.concurrent.atomic.AtomicBoolean(false)
-        val keyring = Keyring({ counted }, Duration.ofMillis(20), Duration.ofMillis(100))
+        val keyring = Keyring({ counted }, Duration.ofMillis(20), Duration.ofMillis(100)).made()
         keyring.openSoon(wanted = { false }, watched = watched::get)
         until("not locked") { keyring.state == KeyringState.LOCKED }
         val before = looks.get()
@@ -591,6 +596,64 @@ class KeyringTest {
         watched.set(true)
         locked.set(false)
         until("not open") { keyring.state == KeyringState.OPEN }
+    }
+
+    @Test
+    fun `closed while its start waits for one to come up, it stops looking (#731)`() {
+        // A keyring slow to answer: the close's interrupt ends the start's call to it, not a pause between calls.
+        val looker = CompletableFuture<Thread>()
+        val keyring = Keyring({ looker.complete(Thread.currentThread()); Thread.sleep(10_000); null }, Duration.ofMillis(20), Duration.ofSeconds(60)).made()
+        keyring.openSoon(wanted = { false })
+        val thread = looker.get(5, TimeUnit.SECONDS)
+        keyring.close()
+        assertFalse(thread.isAlive, "still looking")
+    }
+
+    @Test
+    fun `closed as its start finds one, it doesn't look at it nor ask (#731)`() {
+        val looks = java.util.concurrent.atomic.AtomicInteger()
+        val counted = object : Secrets {
+            override fun get(name: String): String? = null
+            override fun put(name: String, value: String) {}
+            override fun delete(name: String, ask: Boolean) {}
+            override fun state() = looks.incrementAndGet().let { KeyringState.LOCKED }
+        }
+        // A keyring that comes up as it is closed: the close's interrupt doesn't end this call to it.
+        val looker = CompletableFuture<Thread>()
+        val found = java.util.concurrent.atomic.AtomicBoolean(false)
+        val keyring = Keyring({ looker.complete(Thread.currentThread()); while (!found.get()) Thread.onSpinWait(); counted }, Duration.ofMillis(20)).made()
+        keyring.openSoon(wanted = { true })
+        val thread = looker.get(5, TimeUnit.SECONDS)
+        val closing = thread { keyring.close() }
+        until("not closed") { thread.isInterrupted }
+        found.set(true)
+        closing.join(5_000)
+        assertFalse(thread.isAlive, "still looking")
+        assertEquals(0, looks.get())
+    }
+
+    @Test
+    fun `closed as its start looks at one, it finds it locked but doesn't ask (#731)`() {
+        // A look the close's interrupt doesn't end: it answers LOCKED once interrupted.
+        val looker = CompletableFuture<Thread>()
+        val unlocked = java.util.concurrent.CountDownLatch(1)
+        val slow = object : Secrets {
+            override fun get(name: String): String? = null
+            override fun put(name: String, value: String) {}
+            override fun delete(name: String, ask: Boolean) {}
+            override fun state(): KeyringState {
+                looker.complete(Thread.currentThread())
+                while (!Thread.currentThread().isInterrupted) Thread.onSpinWait()
+                return KeyringState.LOCKED
+            }
+            override fun unlock() = unlocked.countDown()
+        }
+        val keyring = Keyring({ slow }, Duration.ofMillis(20)).made()
+        keyring.openSoon(wanted = { true })
+        val thread = looker.get(5, TimeUnit.SECONDS)
+        keyring.close()
+        assertFalse(thread.isAlive, "still looking")
+        assertFalse(unlocked.await(500, TimeUnit.MILLISECONDS), "asked after it was closed")
     }
 
     @Test

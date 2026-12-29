@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Invite } from './invites'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /* New invitation on real mail's path, against a made-up service: who isn't a guest goes by the From account's aliases (#275). */
 
@@ -43,7 +45,7 @@ describe('New invitation, with the service', () => {
     })
     await waitFor(() => expect(document.querySelector('form.new-invite')).toBeTruthy())
     const form = () => document.querySelector<HTMLElement>('form.new-invite')!
-    const type = (label: string, value: string) => fireEvent.change(within(form()).getByLabelText(label), { target: { value } })
+    const type = (label: string, value: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? replaceAddresses(addressInput(form(), label), value) : fireEvent.change(within(form()).getByLabelText(label), { target: { value } }))
     const send = () => within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' })
     type('What', 'Planning')
     type('Guests', 'Ada <Ada.L@example.net>')
@@ -61,6 +63,23 @@ describe('New invitation, with the service', () => {
     expect(outbox.items).toHaveLength(0)
     type('Guests', 'Ada <Ada.L@example.net>, bo@example.net')
     fireEvent.click(send())
+    await waitFor(() => expect(outbox.items).toHaveLength(1))
+  })
+
+  it('one date of a repeating one (#567): sent, though its only guest is an alias of the account’s by now', async () => {
+    vi.resetModules()
+    const app = await import('./app')
+    const { outbox } = await import('./outbox')
+    const { changeInvite } = await import('./invites')
+    render(<app.App />)
+    await act(async () => answer())
+    const planned = { summary: 'Planning', date: '2099-12-22', start: '08:00', end: '09:00', repeat: { every: 'weekly' } }
+    act(() => changeInvite({ organised: 'e1', sequence: 1, cancelled: false, planned, organizer: { email: ADA, name: null }, guestAnswers: [{ email: 'ada.l@example.net', name: null, answer: null }], dates: [] } as unknown as Invite, '2099-12-29'))
+    await waitFor(() => expect(document.querySelector('form.new-invite')).toBeTruthy())
+    const form = () => document.querySelector<HTMLElement>('form.new-invite')!
+    fireEvent.change(within(form()).getByLabelText('Start'), { target: { value: '10:00' } })
+    await waitFor(() => expect(within(form()).getByRole<HTMLButtonElement>('button', { name: 'Send' }).disabled).toBe(false))
+    fireEvent.click(within(form()).getByRole('button', { name: 'Send' }))
     await waitFor(() => expect(outbox.items).toHaveLength(1))
   })
 })

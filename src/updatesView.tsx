@@ -56,11 +56,33 @@ function Restart({ update }: { readonly update: Update }) {
 
 const STUCK = 'Mail couldn’t install it.'
 
+/** A restart to update that opened this version again (#715). */
+const notUpdatedText = (version: string): string => `Mail couldn’t update to ${version}. Download it from the release page.`
+const openPage = (page: string): void => void window.open(page, '_blank', 'noopener,noreferrer')
+
+/** In place of the usual notice, once: the update didn't happen, and where to get it. */
+function NotUpdated({ version, page }: { readonly version: string; readonly page: string }) {
+  return (
+    <aside className="update-notice" aria-label="Update failed">
+      <div className="update-notice-words">
+        <p role="status">{notUpdatedText(version)}</p>
+        <button type="button" className="update-notice-close" aria-label="Put away" title="Put away" onClick={() => nativeUpdates()?.putAway()}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <Button size="small" onClick={() => openPage(page)}>
+        Download
+      </Button>
+    </aside>
+  )
+}
+
 /** At the foot of the mailboxes: a new version can be had. */
 export function UpdateNotice() {
   const state = useUpdates()
   const [open, setOpen] = useState(false)
   const update = state?.update
+  if (state?.notUpdated) return <NotUpdated {...state.notUpdated} />
   if (!state?.announce || !update) return null
   const restarts = update.how === 'restart'
   return (
@@ -92,16 +114,29 @@ export function UpdateNotice() {
 
 /** What is known, said first: the sentence, and what to do about it. */
 function Status({ state }: { readonly state: UpdatesState }) {
-  const { update } = state
-  const failed = state.error && <p className="signin-status bad" role="alert">Mail couldn’t reach GitHub to ask. Check that you’re online, then try again.</p>
+  const { update, notUpdated } = state
+  const failed = (state.error || notUpdated) && (
+    <>
+      {notUpdated && (
+        <p className="signin-status bad" role="alert">
+          {`Mail couldn’t update to ${notUpdated.version}. `}
+          <Link href={notUpdated.page}>Download it from the release page.</Link>
+        </p>
+      )}
+      {state.error && <p className="signin-status bad" role="alert">Mail couldn’t reach GitHub to ask. Check that you’re online, then try again.</p>}
+    </>
+  )
   if (!update) {
-    if (failed) return failed
+    if (state.error) return failed
     return (
-      <p role="status">
-        {state.checkedAt === null
-          ? `This is version ${state.version}.`
-          : `Version ${state.version} is the latest. Checked ${new Date(state.checkedAt).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' })}.`}
-      </p>
+      <>
+        {failed}
+        <p role="status">
+          {state.checkedAt === null
+            ? `This is version ${state.version}.`
+            : `Version ${state.version} is the latest. Checked ${new Date(state.checkedAt).toLocaleString([], { weekday: 'long', hour: 'numeric', minute: '2-digit' })}.`}
+        </p>
+      </>
     )
   }
   if (update.how !== 'restart') {
@@ -144,11 +179,27 @@ function Status({ state }: { readonly state: UpdatesState }) {
   )
 }
 
+/** Settings › Updates › Check for new versions every day; nothing where the app can't look for any. */
+export function AutomaticUpdates() {
+  const state = useUpdates()
+  if (!state) return null
+  const restarts = platform() === 'darwin' || platform() === 'win32'
+  return (
+    <Toggle
+      checked={state.automatic}
+      onChange={on => nativeUpdates()?.setAutomatic(on)}
+      label="Check for new versions every day"
+      description={`Mail asks GitHub for the latest version, and sends nothing about you or your mail. ${
+        restarts ? 'A new version is downloaded, then installed when you choose Restart to update.' : 'Nothing is downloaded or installed: Mail tells you how to update.'
+      }`}
+    />
+  )
+}
+
 /** Settings › Updates. */
 export function UpdatesSettings() {
   const state = useUpdates()
   if (!state) return null
-  const restarts = platform() === 'darwin' || platform() === 'win32'
   return (
     <div className="settings-rows">
       <Status state={state} />
@@ -158,14 +209,7 @@ export function UpdatesSettings() {
         </Button>
         {state.checking && <Spinner label="Checking" />}
       </div>
-      <Toggle
-        checked={state.automatic}
-        onChange={on => nativeUpdates()?.setAutomatic(on)}
-        label="Check for new versions every day"
-        description={`Mail asks GitHub for the latest version, and sends nothing about you or your mail. ${
-          restarts ? 'A new version is downloaded, then installed when you choose Restart to update.' : 'Nothing is downloaded or installed: Mail tells you how to update.'
-        }`}
-      />
+      <AutomaticUpdates />
     </div>
   )
 }

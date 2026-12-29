@@ -22,7 +22,7 @@ const listeners = new Set<() => void>()
 
 export const downloadChoice = (): DownloadChoice => choice
 
-/** The choice as the service last said it: told by Settings as it is changed, and once at start. */
+/** The choice as the service last said it: told as it is changed (app.tsx), and once at start. */
 export function setDownloadChoice(next: DownloadChoice): void {
   if (next === choice) return
   choice = next
@@ -54,15 +54,22 @@ export async function loadDownloadChoice(fetcher: typeof fetch = fetch): Promise
 
 /**
  * The picture that stands for a file in the list, Media and a message's files: its thumbnail when the service has one
- * (pictures, and a PDF's first page); for a picture without one, the picture itself, as before thumbnails, unless it
- * isn't on this computer and the files are fetched only when opened (showing it would fetch it); otherwise none, and
- * the file's kind is drawn instead.
+ * (pictures, and a PDF's first page); for a picture without one, a thumbnail made as it is asked for ([madeThumbUrl]),
+ * unless it isn't on this computer and the files are fetched only when opened (showing it would fetch it); otherwise
+ * none, and the file's kind is drawn instead.
  */
 export function pictureUrl(f: Attachment, download: DownloadChoice = choice): string | null {
   if (f.thumbUrl) return f.thumbUrl
   if (!f.url || f.kind !== 'photo') return null
-  return f.local === false && download === 'opened' ? null : f.url
+  return f.local === false && download === 'opened' ? null : madeThumbUrl(f.url)
 }
+
+/**
+ * Where the service makes the thumbnail of the picture at [url], downloading the file first if it has to: small, and
+ * behind whatever else it is asked for, never the whole picture (#658). A picture that isn't the service's own mail (one
+ * to send, which is here already) is itself.
+ */
+const madeThumbUrl = (url: string) => url.replace(/^(\/api\/attachments\/[^/]+)\/content$/, '$1/thumb?make=1')
 
 // ---- Quick Look -------------------------------------------------------------------------------------------------
 

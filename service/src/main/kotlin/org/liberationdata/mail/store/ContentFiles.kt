@@ -11,13 +11,13 @@ import java.util.zip.GZIPOutputStream
 
 /**
  * Message HTML and attachment files on disk, beside the database in its owner-only directory: `bodies/` (each HTML
- * body gzipped), `files/` (attachments as Gmail gives them) and `pictures/` (senders' logos, made safe). A file's name is a hash of its node id, never anything
+ * body gzipped), `files/` (attachments as Gmail gives them) and `pictures/` (senders' logos, made safe, and their pictures from the web). A file's name is a hash of its node id, never anything
  * from the mail, so no name a sender chose becomes a path. A file's thumbnail ([Thumbs]) sits beside it, its name and
  * `.thumb.jpg`. Directories are 0700 and files 0600 ([OwnerOnly]); a file is written to a
  * temp name and moved into place, so a reader never sees half of one. Paths kept in the graph are relative to [root].
  *
  * A file is put in its place and recorded in the store with nothing else written between ([MailStore.alone]), so none is
- * there that the store doesn't know, but for one a crash left ([FileSweep]). What takes long, writing the bytes and
+ * there that the store doesn't know, but for one a crash left, or whose message no longer has it (#600) ([FileSweep]). What takes long, writing the bytes and
  * drawing a thumbnail, is done before, under the temp name: [staging].
  */
 class ContentFiles(val root: Path) {
@@ -94,10 +94,19 @@ class ContentFiles(val root: Path) {
      */
     fun savePicture(account: String, domain: String, svg: ByteArray): String = write(picturePath(account, domain)) { it.write(svg) }
 
+    /** Where [saveWebPicture] puts a picture. */
+    fun webPicturePath(id: String) = "$PICTURES/${name(id)}.jpg"
+
+    /** A sender's picture from the web ([WebPictureNode], by its id), drawn again by Mail as a JPEG. */
+    fun saveWebPicture(id: String, jpeg: ByteArray): String = write(webPicturePath(id)) { it.write(jpeg) }
+
     /** Deletes kept files, by the paths the store gave (an account signed out). A path outside [root] is left. */
     fun delete(rels: Collection<String>) {
         for (rel in rels) resolve(rel)?.let(Files::deleteIfExists)
     }
+
+    /** The same, where one that can't be deleted keeps none of the others: how many are left, for [FileSweep] after the next start. */
+    fun deleteEach(rels: Collection<String>): Int = rels.count { runCatching { delete(listOf(it)) }.isFailure }
 
     /** The file at [rel], or null when it is gone (or [rel] points outside [root]). */
     fun file(rel: String): Path? = resolve(rel)?.takeIf { Files.isRegularFile(it) }

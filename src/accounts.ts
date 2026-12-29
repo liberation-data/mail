@@ -2,10 +2,12 @@
  * The accounts Mail is signed in to, as the service lists them (GET /api/accounts), and the changes the window can
  * make: signing in (in the browser, through the desktop app), naming an account, and signing out.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
+import { forgetSavedPeople } from './savedPeople'
+import { serviceSetting } from './serviceSetting'
 import { loadFromService, setAccountsTold, SOURCE } from './source'
-import { setChangePlace, setKeyringOpens } from './store'
+import { dropPhotos, setChangePlace, setKeyringOpens } from './store'
 import { forgetWhereLeft } from './whereLeft'
 
 export interface AccountJson {
@@ -96,6 +98,7 @@ export interface AccountsJson {
 }
 
 interface Native {
+  readonly platform?: unknown
   readonly startSignIn?: (contacts?: string | null, email?: string) => Promise<{ ok?: boolean; error?: string } | null>
   /** Opens Microsoft's sign-in page in the browser; [again], an account's address, to sign in to it again. */
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
@@ -114,6 +117,9 @@ const set = (next: AccountsJson) => {
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
 }
+
+/** The accounts as last known: null until the service has answered. */
+export const knownAccounts = (): AccountsJson | null => known
 
 /** Whether Mail can read the sign-ins now. */
 export const keyringOpen = (a: Pick<AccountsJson, 'keyring'> | null): boolean => (a?.keyring ?? 'open') === 'open'
@@ -300,6 +306,8 @@ export async function setAliases(id: string, aliases: readonly string[], fetcher
 export async function suggestContacts(id: string, on: boolean, fetcher: typeof fetch = fetch): Promise<string | null> {
   const res = await write(fetcher, 'PUT', accountPath(id), { contacts: on })
   if (typeof res === 'string') return res
+  forgetSavedPeople()
+  if (!on) dropPhotos()
   await refreshAccounts(fetcher)
   return null
 }
@@ -308,6 +316,54 @@ export async function suggestContacts(id: string, on: boolean, fetcher: typeof f
 export async function cancelContacts(id: string, fetcher: typeof fetch = fetch): Promise<void> {
   await write(fetcher, 'DELETE', `/api/accounts/sign-in?contacts=${encodeURIComponent(id)}`)
   await refreshAccounts(fetcher)
+}
+
+/** This computer's own address books (GET /api/contacts/computer): whether it has any Mail can read, whether it does, and whether it has failed to for a while. */
+export interface ComputerContacts {
+  readonly available: boolean
+  readonly on: boolean
+  readonly failing: boolean
+}
+
+/** Under "Suggest people from this computer's contacts": what is read, and that none of it is kept on disk. */
+export const COMPUTER_CONTACTS_HELP =
+  'Mail reads names, organisations, email addresses and photos from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.'
+
+/** A setting as the service keeps it; null from one from before it. Throws when the service is away or starting (the app answers 502 or 503 for it). */
+async function askSetting<T>(path: string): Promise<T | null> {
+  const res = await fetch(path)
+  if (res.ok) return (await res.json()) as T
+  if (res.status === 404) return null
+  throw new Error(`HTTP ${res.status}`)
+}
+
+/** This computer's contacts were turned on or off: what the page holds of them goes. */
+const contactsTurned = (on?: boolean) => {
+  forgetSavedPeople()
+  if (!on) dropPhotos()
+}
+
+const computerContacts = serviceSetting<ComputerContacts>(
+  async () => {
+    const contacts = await askSetting<ComputerContacts>('/api/contacts/computer')
+    return contacts?.available ? contacts : null
+  },
+  async ({ on }) => {
+    const res = await write(fetch, 'PUT', '/api/contacts/computer', { on })
+    if (typeof res === 'string') return res
+    contactsTurned(on)
+    const contacts = (await res.json().catch(() => 'Mail couldn’t reach its service.')) as ComputerContacts | string
+    return typeof contacts === 'string' || contacts.available ? contacts : null
+  },
+  // Turned, though the answer to that was lost (#561), or in another window.
+  (before, now) => {
+    if (before.on !== now.on) contactsTurned(now.on)
+  },
+)
+
+/** This computer's contacts, or null where there are none to read or while the service is asked; and the switch, giving an error in words. */
+export function useComputerContacts(): readonly [ComputerContacts | null, (on: boolean) => Promise<string | null>] {
+  return [computerContacts.use(), on => computerContacts.save({ on, failing: false })] as const
 }
 
 /** The accounts in GNOME's Settings that Mail can have; none on another desktop, or while GNOME doesn't say. */
@@ -364,6 +420,35 @@ export const draftsLost = (left: DraftsLeft | null): string => {
   return `${n === 1 ? '1 draft isn’t' : `${n} drafts aren’t`} in the account’s Drafts yet, and will be deleted. ${sent}`
 }
 
+/** What signing out could do to an account's Sent: messages that went and aren't in it, and ones still being sent. */
+export interface CopiesLeft {
+  readonly notInSent: number
+  readonly sending: number
+}
+
+/**
+ * Before signing out of an account: the copies in its Sent that Mail still has to make are made (an IMAP account's, #571), and how many
+ * still aren't is given, and how many messages are still being sent (#574). Null when that isn't known. Never rejects, nor waits longer than for the drafts.
+ */
+export async function copiesNotInSent(id: string, fetcher: typeof fetch = fetch): Promise<CopiesLeft | null> {
+  const ask = async () => {
+    const res = await write(fetcher, 'POST', `${accountPath(id)}/copies`)
+    if (typeof res === 'string') return null
+    const { notInSent, sending } = (await res.json()) as { notInSent?: unknown; sending?: unknown }
+    return typeof notInSent === 'number' ? { notInSent, sending: typeof sending === 'number' ? sending : 0 } : null
+  }
+  return Promise.race([ask().catch(() => null), new Promise<null>(done => setTimeout(() => done(null), DRAFTS_WAIT_MS))])
+}
+
+/** What signing out would do to the copies of sent messages not in the account's Sent yet ([left]; null: not known), to say before it is done; none when each is there. */
+export const copiesLost = (left: CopiesLeft | null): string => {
+  if (left === null) return 'Mail couldn’t check whether every message you sent is in the account’s Sent. Any copy that isn’t will be lost. '
+  const { notInSent: n, sending } = left
+  const going = sending === 0 ? '' : sending === 1 ? '1 message is still being sent. Its copy in Sent could be lost. ' : `${sending} messages are still being sent. Their copies in Sent could be lost. `
+  if (n === 0) return going
+  return (n === 1 ? '1 message you sent isn’t in the account’s Sent yet. It was sent, but its copy will be lost. ' : `${n} messages you sent aren’t in the account’s Sent yet. They were sent, but their copies will be lost. `) + going
+}
+
 /** Signs out of an account: its sign-in and its mail on this computer go, and Mail's access at Google ends. Gives an error in words, or a notice when that access couldn't be ended. */
 export async function signOut(id: string, fetcher: typeof fetch = fetch): Promise<{ readonly error: string | null; readonly notice: string | null }> {
   const res = await write(fetcher, 'DELETE', accountPath(id))
@@ -376,6 +461,8 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
+  forgetSavedPeople()
+  dropPhotos()
   await changed(fetcher)
   // The last account: whichever signs in next starts at its Inbox.
   if (known && !known.accounts.some(hasSignIn)) forgetWhereLeft()
@@ -384,11 +471,18 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   return { error: null, notice: notices.length ? notices.join(' ') : null }
 }
 
-/** Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there. */
+/**
+ * Said when signing out couldn't remove the sign-in from the keyring (locked, or not answering): [entry] is its name there.
+ * On Windows a long one is in several entries: that name, and others with # and more after it (#237).
+ */
 export const leftInKeyring = (entry: string): string => {
   const name = entry.slice(entry.indexOf('|') + 1)
   const email = name.replace(/^(imap|microsoft):/, '')
-  return `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
+  const what = `Signed out, but the ${name.startsWith('microsoft:') ? 'sign-in' : 'password'} for ${email} is still in`
+  if (native()?.platform === 'win32') {
+    return `${what} Credential Manager. Mail will remove it the next time it starts. To remove it yourself, open Credential Manager, choose Windows Credentials, and remove “${entry}”, and any with “#” after that name.`
+  }
+  return `${what} your keyring. Mail will remove it the next time your keyring is unlocked. To remove it yourself, open your keyring app (Passwords and Keys, KWalletManager or KeePassXC) and delete “${entry}”.`
 }
 
 /** Said when signing out couldn't withdraw Mail's access at Google (offline, Google refused, or no sign-in to revoke). */
@@ -412,6 +506,13 @@ export interface Preferences {
   readonly downloadAttachments?: DownloadChoice
   /** Settings › Privacy › Look up sender pictures: brands' logos (BIMI) looked up as mail syncs. A service from before gives none. */
   readonly pictureLookups?: boolean
+  /**
+   * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures: off until someone turns it on, and nothing is asked
+   * before. A service from before gives none.
+   */
+  readonly pictureServices?: boolean
+  /** Settings › On-device AI › Summarise long conversations, by a local model. A service from before gives none. */
+  readonly summaries?: boolean
 }
 
 /** A name field left: the name to save (empty for none), or null when it is what is kept already; [again] (an earlier save still going): never null. */
@@ -426,32 +527,18 @@ export function sentAs(a: Pick<AccountJson, 'provider'>, oneName: string | null 
   return a.provider === 'imap' || a.provider === 'microsoft' ? 'Sent with the address alone.' : 'Sent with Gmail’s name for you, or the address alone.'
 }
 
+const preferences = serviceSetting<Preferences>(
+  () => askSetting<Preferences>('/api/preferences'),
+  change => savePreferences(change),
+)
+
 /** The service's settings, or null while it is asked (or has none); and a setter that saves, giving an error in words. */
-export function usePreferences(fetcher: typeof fetch = fetch): readonly [Preferences | null, (p: Partial<Preferences>) => Promise<string | null>] {
-  const [prefs, setPrefs] = useState<Preferences | null>(null)
-  useEffect(() => {
-    let live = true
-    fetcher('/api/preferences')
-      .then(r => (r.ok ? (r.json() as Promise<Preferences>) : null))
-      .then(p => live && setPrefs(p))
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [fetcher])
-  const save = async (change: Partial<Preferences>): Promise<string | null> => {
-    const before = prefs
-    if (prefs) setPrefs({ ...prefs, ...change })
-    const saved = await savePreferences(change, fetcher)
-    if (typeof saved === 'string') {
-      setPrefs(before)
-      return saved
-    }
-    setPrefs(saved)
-    return null
-  }
-  return [prefs, save] as const
+export function usePreferences(): readonly [Preferences | null, (p: Partial<Preferences>) => Promise<string | null>] {
+  return [preferences.use(), preferences.save] as const
 }
+
+/** Tells [told] the service's settings as they are to be shown, each time they may have changed: a change refused after its switch has gone too. */
+export const watchPreferences = preferences.watch
 
 /** Changes the service's settings (PUT /api/preferences): all of them as they now are, or an error in words. */
 export async function savePreferences(change: Partial<Preferences>, fetcher: typeof fetch = fetch): Promise<Preferences | string> {
@@ -493,12 +580,17 @@ export function accountLabels(emails: readonly string[]): ReadonlyMap<string, st
 /** The IMAP accounts Mail can add: Zoho Mail and iCloud Mail with their servers filled in, or any other by its names. */
 export type ImapService = 'zoho' | 'icloud' | 'other'
 
-/** Zoho's data centres, by the ending of their server names (the account's own: zoho.eu for an account made in Europe). */
+/** Zoho's data centres, each by its domain (the account's own: zoho.eu for an account made in Europe), as the service has them (ImapSettings.kt). The country goes first, for a letter typed in the list to find it. */
 export const ZOHO_REGIONS = [
-  { value: 'com', label: 'zoho.com', description: 'United States and most countries' },
-  { value: 'eu', label: 'zoho.eu', description: 'Europe' },
-  { value: 'in', label: 'zoho.in', description: 'India' },
-  { value: 'com.au', label: 'zoho.com.au', description: 'Australia' },
+  { value: 'com', domain: 'zoho.com', label: 'United States and most countries (zoho.com)' },
+  { value: 'eu', domain: 'zoho.eu', label: 'Europe (zoho.eu)' },
+  { value: 'in', domain: 'zoho.in', label: 'India (zoho.in)' },
+  { value: 'com.au', domain: 'zoho.com.au', label: 'Australia (zoho.com.au)' },
+  { value: 'jp', domain: 'zoho.jp', label: 'Japan (zoho.jp)' },
+  { value: 'ca', domain: 'zohocloud.ca', label: 'Canada (zohocloud.ca)' },
+  { value: 'sa', domain: 'zoho.sa', label: 'Saudi Arabia (zoho.sa)' },
+  { value: 'ae', domain: 'zoho.ae', label: 'United Arab Emirates (zoho.ae)' },
+  { value: 'com.cn', domain: 'zoho.com.cn', label: 'China (zoho.com.cn)' },
 ] as const
 export type ZohoRegion = (typeof ZOHO_REGIONS)[number]['value']
 
@@ -586,7 +678,7 @@ export const IMAP_SERVICES: Record<
  * help (https://support.apple.com/102654) gives no address for Sign-In and Security › App-Specific Passwords.
  */
 export function appPasswordPage(service: ImapService, region: ZohoRegion): string | null {
-  if (service === 'zoho') return `https://accounts.zoho.${ZOHO_REGIONS.some(r => r.value === region) ? region : 'com'}/home#security/app_password`
+  if (service === 'zoho') return `https://accounts.${(ZOHO_REGIONS.find(r => r.value === region) ?? ZOHO_REGIONS[0]).domain}/home#security/app_password`
   if (service === 'icloud') return 'https://account.apple.com/'
   return null
 }
@@ -648,7 +740,7 @@ export const contactsPlace = (a: Pick<AccountJson, 'provider' | 'service'>) => (
 
 /** Under an account's "Suggest people" switch: what is read, and where it stays; where turning it on asks first, that. */
 export const contactsHelp = (a: Pick<AccountJson, 'provider' | 'service' | 'contacts'>): string =>
-  `Mail reads names, organisations and email addresses from ${contactsPlace(a)} and keeps them on this computer. It never changes them in ${contactsPlace(a)}. ${
+  `Mail reads names, organisations, email addresses and photos from ${contactsPlace(a)} and keeps them on this computer, for search and sender cards too. It never changes them in ${contactsPlace(a)}. ${
     a.contacts?.ask ? 'Turning it on asks for Google’s permission in your browser.' : a.provider === 'imap' ? 'Turning it off deletes the copy here.' : 'Turning it off deletes the copy here; Google’s permission lasts until you sign out.'
   }`
 

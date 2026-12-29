@@ -18,8 +18,17 @@ import java.util.zip.ZipFile
 class OrgDomains(private val list: Path? = runtimeList()) {
     private val rules = ConcurrentHashMap<String, Set<String>>()
 
+    /** What [of] found, "" for null: a big list's rules are gone through for each (.com has thousands). */
+    private val found = ConcurrentHashMap<String, String>()
+
     /** [domain]'s organisational domain, or null when [domain] is a public suffix itself (or there is no list). */
     fun of(domain: String): String? {
+        found[domain]?.let { return it.ifEmpty { null } }
+        if (found.size >= MOST_FOUND) found.clear()
+        return find(domain).also { found[domain] = it.orEmpty() }
+    }
+
+    private fun find(domain: String): String? {
         val list = list?.takeIf { Files.isRegularFile(it) } ?: return null
         val labels = runCatching { IDN.toUnicode(domain) }.getOrDefault(domain).lowercase().split('.')
         if (labels.size < 2) return null
@@ -56,6 +65,8 @@ class OrgDomains(private val list: Path? = runtimeList()) {
     }.getOrDefault(emptySet())
 
     companion object {
+        private const val MOST_FOUND = 20_000
+
         /** The runtime's own list. */
         fun runtimeList(): Path? = System.getProperty("java.home")?.let { Path.of(it, "lib", "security", "public_suffix_list.dat") }
     }

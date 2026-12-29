@@ -1,0 +1,23 @@
+{
+  "about": "How a meeting sent from Mail repeats (#242), as New invitation offers it and the banner says it (src/repeat.ts, repeat.test.ts), and as the service sends it (invites/Repeat.kt, RepeatTest.kt). first: the first day, all day; words: how it is said; rrule: the RRULE sent for an all-day meeting. Both tests read this table, so the two can't drift apart.",
+  "maxTimes": 999,
+  "cases": [
+    { "first": "2026-12-22", "repeat": { "every": "daily" }, "words": "Every day", "rrule": "FREQ=DAILY" },
+    { "first": "2026-12-22", "repeat": { "every": "daily", "times": 10 }, "words": "Every day, 10 times", "rrule": "FREQ=DAILY;COUNT=10" },
+    { "first": "2026-12-22", "repeat": { "every": "weekly" }, "words": "Every week on Tuesday", "rrule": "FREQ=WEEKLY;BYDAY=TU" },
+    { "first": "2026-12-22", "repeat": { "every": "weekly", "until": "2027-03-23" }, "words": "Every week on Tuesday, until Tue 23 Mar 2027", "rrule": "FREQ=WEEKLY;BYDAY=TU;UNTIL=20270323" },
+    { "first": "2026-12-27", "repeat": { "every": "weekly", "until": "2027-06-30" }, "words": "Every week on Sunday, until Wed 30 Jun 2027", "rrule": "FREQ=WEEKLY;BYDAY=SU;UNTIL=20270630" },
+    { "first": "2026-12-01", "repeat": { "every": "monthly" }, "words": "Every month on the 1st", "rrule": "FREQ=MONTHLY;BYMONTHDAY=1" },
+    { "first": "2026-12-22", "repeat": { "every": "monthly", "until": "2027-09-22" }, "words": "Every month on the 22nd, until Wed 22 Sep 2027", "rrule": "FREQ=MONTHLY;BYMONTHDAY=22;UNTIL=20270922" },
+    { "first": "2026-12-11", "repeat": { "every": "monthly" }, "words": "Every month on the 11th", "rrule": "FREQ=MONTHLY;BYMONTHDAY=11" },
+    { "first": "2026-12-23", "repeat": { "every": "monthly" }, "words": "Every month on the 23rd", "rrule": "FREQ=MONTHLY;BYMONTHDAY=23" },
+    { "first": "2026-12-31", "repeat": { "every": "monthly", "times": 3 }, "words": "Every month on the 31st, in months that have one, 3 times", "rrule": "FREQ=MONTHLY;BYMONTHDAY=31;COUNT=3" },
+    { "first": "2026-12-01", "repeat": { "every": "monthlyWeekday" }, "words": "Every month on the first Tuesday", "rrule": "FREQ=MONTHLY;BYDAY=1TU" },
+    { "first": "2026-12-22", "repeat": { "every": "monthlyWeekday" }, "words": "Every month on the fourth Tuesday", "rrule": "FREQ=MONTHLY;BYDAY=4TU" },
+    { "first": "2026-12-28", "repeat": { "every": "monthlyLast" }, "words": "Every month on the last Monday", "rrule": "FREQ=MONTHLY;BYDAY=-1MO" },
+    { "first": "2026-12-29", "repeat": { "every": "monthlyWeekday" }, "sent": { "every": "monthlyLast" }, "words": "Every month on the last Tuesday", "rrule": "FREQ=MONTHLY;BYDAY=-1TU" },
+    { "first": "2026-12-22", "repeat": { "every": "monthlyLast" }, "sent": { "every": "monthlyWeekday" }, "words": "Every month on the fourth Tuesday", "rrule": "FREQ=MONTHLY;BYDAY=4TU" },
+    { "first": "2026-12-22", "repeat": { "every": "yearly" }, "words": "Every year on 22 December", "rrule": "FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=22" },
+    { "first": "2028-02-29", "repeat": { "every": "yearly", "times": 2 }, "words": "Every year on 29 February, in leap years, 2 times", "rrule": "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=2" }
+  ]
+}

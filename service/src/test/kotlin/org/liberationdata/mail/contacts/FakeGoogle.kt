@@ -51,6 +51,7 @@ class FakeGoogle : AutoCloseable {
         createContext("/profile") { ex -> reply(ex, grants[bearer(ex)]?.let { Reply(200, """{"emailAddress":"${it.email}","historyId":"1"}""") } ?: Reply(401)) }
         createContext("/gmail") { ex -> reply(ex, gmail(ex)) }
         createContext("/people.googleapis.com") { ex -> reply(ex, people(ex)) }
+        createContext("/lh3.googleusercontent.com") { ex -> photo(ex) }
         start()
     }
     private val base = "http://127.0.0.1:${server.address.port}"
@@ -85,12 +86,37 @@ class FakeGoogle : AutoCloseable {
     /** An access token ended early. */
     fun end(access: String) { grants.remove(access) }
 
-    fun put(email: String, id: String, name: String?, vararg emails: String, organization: String? = null, before: String? = null) {
+    /** Contacts' photos on Google's photo host, by path; and each asked for, with its query and whether anything of the account came with it. */
+    val photos = ConcurrentHashMap<String, ByteArray>()
+    val photosAsked = CopyOnWriteArrayList<String>()
+    @Volatile var photoStatus = 200
+
+    private fun photo(ex: HttpExchange) {
+        val path = ex.requestURI.rawPath.removePrefix("/lh3.googleusercontent.com")
+        photosAsked += "$path?${ex.requestURI.rawQuery}" + if (ex.requestHeaders.containsKey("Authorization") || ex.requestHeaders.containsKey("Cookie")) " with the account's" else ""
+        val bytes = photos[path]
+        try {
+            if (bytes == null || photoStatus != 200) ex.sendResponseHeaders(if (bytes == null) 404 else photoStatus, -1)
+            else {
+                ex.sendResponseHeaders(200, bytes.size.toLong())
+                ex.responseBody.write(bytes)
+            }
+        } finally {
+            ex.close()
+        }
+    }
+
+    /** [photo]: the URL of the photo they saved; [initials]: of the picture Google makes of their initials when there is none (`default`). */
+    fun put(email: String, id: String, name: String?, vararg emails: String, organization: String? = null, before: String? = null, photo: String? = null, initials: String? = null) {
         val p = json.createObjectNode().put("resourceName", "people/$id").put("etag", "e$id")
         p.putObject("metadata").apply { if (before != null) putArray("previousResourceNames").add("people/$before") }
         if (name != null) p.putArray("names").apply { addObject().put("displayName", "Not $name"); addObject().put("displayName", name).putObject("metadata").put("primary", true) }
         if (emails.isNotEmpty()) p.putArray("emailAddresses").apply { emails.forEach { addObject().put("value", it) } }
         if (organization != null) p.putArray("organizations").addObject().put("name", organization)
+        if (photo != null || initials != null) p.putArray("photos").apply {
+            initials?.let { addObject().put("url", it).put("default", true).putObject("metadata").put("primary", true) }
+            photo?.let { addObject().put("url", it) }
+        }
         of(email) += "people/$id" to p
     }
 

@@ -261,17 +261,6 @@ class MailSearchTest {
     }
 
     @Test
-    fun `Drivine's own index, which ranks by the words alone, is paged and narrowed too, each find with the passage it gave`() {
-        for (i in 1..7) mail("v$i", "heron$i", 10_000L + i, bo, "Good day. The heron of day $i.")
-        val by = MailSearch(store, DrivineSearch(store), batch = 2)
-        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000)
-        assertEquals((1..7).map { Ids.thread(acct, "heron$it") }.toSet(), all.map { it.thread.id }.toSet())
-        for (f in all) assertEquals("The heron of day ${f.messageId.substringAfterLast('v')}.", f.passage)
-        assertEquals(all, (0..8 step 3).flatMap { by.find(setOf(acct), "heron", Narrow(), 3, offset = it, now = 20_000) })
-        assertEquals(setOf("heron6", "heron7"), found("heron", Narrow(since = 10_006), by = by).toSet())
-    }
-
-    @Test
     fun `passages are made for the threads given, each its best message's, and for none found by a file's name (#361)`() {
         for (i in 1..9) mail("p$i", "heron$i", 10_000L + i, bo, "The heron of day $i", "plan$i.pdf" to "application/pdf")
         mail("pn", "byname", 10_100, bo, "Nothing of it", "heron.pdf" to "application/pdf")
@@ -428,7 +417,7 @@ class MailSearchTest {
             Narrow.of(mapOf("from" to "ADA@example.org, $bo,", "since" to "2026-06-01T00:00:00.000Z", "until" to "2026-06-01T00:00:00.001Z", "unread" to "1", "flagged" to "1", "kind" to "photo")),
         )
         assertEquals(Narrow.NOTHING, Narrow.of(mapOf("q" to "kiwi", "from" to "")))
-        assertEquals(20, Narrow.of(mapOf("from" to (1..30).joinToString(",") { "p$it@example.org" })).from.size)
+        assertEquals(Narrow.MOST_SENDERS, Narrow.of(mapOf("from" to (1..130).joinToString(",") { "p$it@example.org" })).from.size)
         for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada")) {
             assertFailsWith<IllegalArgumentException>("$name=$value") { Narrow.of(mapOf(name to value)) }
         }
@@ -436,9 +425,8 @@ class MailSearchTest {
 
     @Test
     fun `with no words each read finds an account's nodes by index, never by a scan of every node of the label`() {
-        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "at" to 9000L, "id" to "", "n" to 10, "spans" to listOf(0L, 1L))
+        val params = mapOf("accounts" to listOf(acct, work), "from" to listOf(ada), "since" to 0L, "until" to 9000L, "before" to "", "n" to 10, "spans" to listOf(0L, 1L))
         val reads = listOf(
-            MailStore.LISTED_FILES to "Attachmentaccount",
             MailStore.NEWEST_FILES to "Attachmentaccount",
             MailStore.newestMessageIdsCypher(false) to "Messageaccount",
             MailStore.newestMessageIdsCypher(true) to "MessageaccountfromEmail",

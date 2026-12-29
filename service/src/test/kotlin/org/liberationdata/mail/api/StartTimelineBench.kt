@@ -144,7 +144,7 @@ class StartTimelineBench {
         }
     }
 
-    /** A content fetch's first look, no network: what is left to fetch, and the search index's check. */
+    /** A content fetch's first look, no network: what is left to fetch. */
     private fun contentRound(store: MailStore, index: SearchIndex, a: String) {
         repeat(2) { b ->
             val todo = pass("unbodied $a") { store.unbodied(a, 200) }
@@ -155,8 +155,5 @@ class StartTimelineBench {
             }
         }
         pass("filesToPreload $a") { store.filesToPreload(a, 0, 400) }
-        if (index.fileCount() == 0L) pass("reindexFiles scan") {
-            for (some in store.bodyIds().chunked(500)) store.attachmentsOf(store.bodies(some).keys)
-        }
     }
 }

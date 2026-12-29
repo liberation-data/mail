@@ -56,6 +56,8 @@ class OnlineAccountsTest {
         fun found(host: String, vararg more: Pair<String, Any>) = gnome.addImap("i1", "bo@example.net", "made-up", "ImapHost" to host, *more).let { Presets.found(imapOf("i1")!!) }
         assertEquals(listOf("icloud", null, 993), found("imap.mail.me.com").run { listOf(service, region, imapPort) })
         assertEquals(listOf("zoho", "com.au", 993), found("imappro.zoho.com.au:993").run { listOf(service, region, imapPort) })
+        assertEquals(listOf("zoho", "ca"), found("imap.zohocloud.ca").run { listOf(service, region) })
+        assertEquals(listOf("other", null), found("imap.zoho.ca").run { listOf(service, region) })
         assertEquals(listOf("other", 1143, "starttls"), found("imap.zoho.example:1143", "ImapUseSsl" to false, "ImapUseTls" to true).run { listOf(service, imapPort, imapSecurity) })
         assertThrows(ImapSettingsException::class.java) { found("imap.example.org", "ImapUseSsl" to false) }
     }

@@ -135,7 +135,7 @@ describe('the list draws', () => {
     act(() => addPeople([{ ...ada, name: 'Ada Lindqvist' }]))
     expect(rowsDrawn()).toEqual(['a', 'sent'])
     expect(option('a').querySelector('.row-from')!.textContent).toBe('Ada Lindqvist')
-    expect(option('a').querySelector('.avatar')!.textContent).toBe('AL')
+    expect(option('a').querySelector('.avatar [data-letters="2"]')!.textContent).toBe('AL')
     expect(option('sent').querySelector('.row-from')!.textContent).toBe('To Ada Lindqvist')
   })
 
@@ -170,17 +170,32 @@ describe('the list draws', () => {
     render(list([thread('a', {}, { picture: '/api/pictures/x', attachments: [photo] })], { extra: t => t.messages.flatMap(m => m.attachments ?? []) }))
     try {
       expect(option('a').querySelector('.avatar img')).toBeTruthy()
-      expect(option('a').querySelector('.row-files img')).toBeTruthy()
+      expect(option('a').querySelector('.row-files .photo-coming')).toBeTruthy()
       act(() => setPictureLookups(false))
       expect(option('a').querySelector('.avatar img')).toBeNull()
       act(() => setDownloadChoice('opened'))
-      expect(option('a').querySelector('.row-files img')).toBeNull()
+      expect(option('a').querySelector('.row-files .photo-coming')).toBeNull()
       expect(option('a').querySelector('.row-files')!.textContent).toBe('beach.jpg')
     } finally {
       act(() => {
         setPictureLookups(true)
         setDownloadChoice('recent')
       })
+    }
+  })
+
+  it('a picture that can’t be had shows as its name (#658)', () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
+    try {
+      const photo: Attachment = { id: 'gone', name: 'beach.jpg', kind: 'photo', size: '2 MB', url: '/api/attachments/gone/content', local: false, tags: [] }
+      render(list([thread('a', {}, { attachments: [photo] })], { extra: t => t.messages.flatMap(m => m.attachments ?? []) }))
+      const files = option('a').querySelector('.row-files')!
+      expect(files.querySelector('[role=img]')!.getAttribute('aria-label')).toBe('beach.jpg, loading')
+      fireEvent.error(files.querySelector('img')!)
+      expect(files.querySelector('.row-file')!.textContent).toBe('beach.jpg')
+      expect(files.querySelector('img')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
     }
   })
 

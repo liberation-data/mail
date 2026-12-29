@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOutbox, originalRoute, reopen, setComposeOpener, takenBack, tellCameBack, watchCameBack } from './outbox'
+import { createOutbox, originalRoute, reopen, setComposeOpener, storedMessages, takenBack, tellCameBack, watchCameBack } from './outbox'
 import { createDrafts, memoryBackend } from './drafts'
 import type { Draft } from './drafts'
 import type { OutboxEvent } from './outbox'
@@ -284,5 +284,167 @@ describe('after a page that died with messages in its Outbox', () => {
     expect(tell).toHaveBeenCalledExactlyOnceWith(1)
     watchCameBack(tell)()
     expect(tell).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a message that is no draft, kept in case Mail stops (#512)', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const storage = () => {
+    const held = new Map<string, string>()
+    return {
+      held,
+      get length() {
+        return held.size
+      },
+      key: (i: number) => [...held.keys()][i] ?? null,
+      getItem: (k: string) => held.get(k) ?? null,
+      setItem: (k: string, v: string) => void held.set(k, v),
+      removeItem: (k: string) => void held.delete(k),
+      clear: () => held.clear(),
+    }
+  }
+  const answer = (sendId = 'answer-000000000001') => ({ message: { to: 'tess@example.org', subject: 'Accepted: Planning', text: '', html: '', sendId, invite: { message: 'm1', answer: 'accepted' as const } }, route: '', toShown: 'Tess Calder', event: 'event-1' })
+  type Answer = SendResult | Promise<SendResult>
+  /** The page as it starts, on what [disk] holds: its Outbox, what it sent, and what was told. */
+  const start = (disk: Storage, ...answers: Answer[]) => {
+    const sent: Outgoing[] = []
+    const events: OutboxEvent[] = []
+    const box = createOutbox({ send: async m => (sent.push(m), answers.shift() ?? { sent: true, id: 'gm1' }), kept: storedMessages(() => disk) })
+    box.watch(e => events.push(e))
+    box.restore()
+    return { box, sent, events }
+  }
+  const never = new Promise<SendResult>(() => {})
+
+  it('is back as not sent at the next start, goes only when asked, once, and is kept no more', async () => {
+    const disk = storage()
+    start(disk).box.add(answer())
+    vi.clearAllTimers()
+    const { box, sent, events } = start(disk)
+    expect(events.map(e => [e.kind, e.restored])).toEqual([['failed', 'stopped']])
+    expect(box.items[0]).toMatchObject({ ...answer(), tries: 0, state: { k: 'failed', uncertain: false, error: 'Mail stopped before it went. Send again to send it.' } })
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(sent).toEqual([])
+    box.retry(answer().message.sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    // No try was made before, so none is looked for.
+    expect(sent).toEqual([answer().message])
+    expect(disk.held.size).toBe(0)
+    expect(start(disk).box.items).toEqual([])
+  })
+
+  it('stopped as it was going, may have been sent, and is looked for before it is sent again', async () => {
+    const disk = storage()
+    start(disk, never).box.add(answer())
+    await vi.advanceTimersByTimeAsync(10_000)
+    const { box, sent } = start(disk)
+    expect(box.items[0]).toMatchObject({ tries: 1, state: { k: 'failed', uncertain: true } })
+    box.retry(answer().message.sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([{ ...answer().message, retry: true }])
+  })
+
+  it('held for the keyring, or turned down, hasn’t gone', async () => {
+    for (const result of [{ sent: false, error: 'locked', uncertain: false, locked: 'locked' }, { sent: false, error: 'no', uncertain: false }] as const) {
+      const disk = storage()
+      start(disk, result).box.add(answer())
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(start(disk).box.items[0]!.state).toMatchObject({ k: 'failed', uncertain: false })
+    }
+  })
+
+  it('says again what was wrong with one that had failed, but not the offer to send one looked for all the same', async () => {
+    const disk = storage()
+    start(disk, { sent: false, error: 'This invitation has been changed since.', uncertain: false }).box.add(answer())
+    await vi.advanceTimersByTimeAsync(10_000)
+    for (let i = 0; i < 2; i++) {
+      const { box, events } = start(disk)
+      expect(box.items[0]).toMatchObject({ tries: 1, state: { k: 'failed', uncertain: false, error: 'This invitation has been changed since.' } })
+      expect(box.items[0]).not.toHaveProperty('why')
+      expect(events.at(-1)!.restored).toBe('failed')
+    }
+    const looked = storage()
+    start(looked, { sent: false, error: 'Send again sends it a second time if it did.', uncertain: true, looked: true }).box.add(answer())
+    await vi.advanceTimersByTimeAsync(10_000)
+    const { box, sent } = start(looked)
+    expect(box.items[0]!.state).toEqual({ k: 'failed', uncertain: true, error: "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." })
+    box.retry(answer().message.sendId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sent).toEqual([{ ...answer().message, retry: true }])
+  })
+
+  it('leaves nothing behind when the storage fills up after it was kept, and isn’t called safe', async () => {
+    for (const end of ['sent', 'taken'] as const) {
+      const disk = storage()
+      let full = false
+      const { box } = start({ ...disk, key: disk.key, get length() { return disk.length }, setItem: (k: string, v: string) => { if (full) throw new Error('full'); disk.setItem(k, v) } } as Storage)
+      const heard: boolean[] = []
+      box.subscribe(() => box.items[0] && heard.push(box.isSafe(box.items[0], () => false)))
+      box.add(answer())
+      full = true
+      if (end === 'sent') await vi.advanceTimersByTimeAsync(10_000)
+      else box.takeBack(answer().message.sendId)
+      expect(heard).toEqual(end === 'sent' ? [true, false] : [true])
+      expect(disk.held.size).toBe(0)
+    }
+  })
+
+  it('an invitation taken back into its window is kept until that closes, or it is sent from there', async () => {
+    const { invite: _, ...plain } = answer().message
+    const invitation = { ...answer(), message: { ...plain, event: { summary: 'Planning' } as never }, route: 'invite' }
+    const { sendId } = plain
+    const disk = storage()
+    const { box } = start(disk)
+    box.add(invitation)
+    const taken = box.takeBack(sendId)!
+    expect(box.items).toEqual([])
+    // Mail stops while its window is open.
+    expect(start(disk).box.items[0]).toMatchObject({ route: 'invite', state: { k: 'failed', uncertain: false } })
+    // Sent again from the window, which then closes.
+    box.add(taken)
+    box.letGo(sendId)
+    expect(disk.held.size).toBe(1)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(disk.held.size).toBe(0)
+    // Closed without sending.
+    box.add(invitation)
+    box.takeBack(sendId)
+    box.letGo(sendId)
+    expect(disk.held.size).toBe(0)
+  })
+
+  it('is kept no more once it is taken back', () => {
+    const disk = storage()
+    const { box } = start(disk)
+    box.add(answer())
+    expect(disk.held.size).toBe(1)
+    box.takeBack(answer().message.sendId)
+    expect(disk.held.size).toBe(0)
+  })
+
+  it('is safe only while it is kept; one with a draft, while there is that draft, and isn’t kept twice', () => {
+    const disk = storage()
+    const { box } = start(disk)
+    const heard: boolean[] = []
+    box.subscribe(() => heard.push(box.isSafe(box.items.at(-1)!, () => false)))
+    box.add(answer())
+    expect(heard).toEqual([true])
+    box.add({ ...item('with-draft'), message: { ...message('with-draft'), draft: 'd1' } })
+    expect([true, false].map(there => box.isSafe(box.items[1]!, () => there))).toEqual([true, false])
+    expect(disk.held.size).toBe(1)
+    const full = start({ ...storage(), setItem: () => { throw new Error('full') } } as Storage).box
+    full.add(answer())
+    expect(full.isSafe(full.items[0]!, () => true)).toBe(false)
+  })
+
+  it('leaves out, and lets go of, what it can’t read, and touches nothing else', () => {
+    const disk = storage()
+    disk.setItem('mail.outbox:x', '{')
+    disk.setItem('mail.outbox:y', JSON.stringify({ message: { sendId: 'z' } }))
+    disk.setItem('other', '1')
+    expect(start(disk).box.items).toEqual([])
+    expect([...disk.held.keys()]).toEqual(['other'])
   })
 })

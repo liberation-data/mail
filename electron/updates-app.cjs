@@ -9,7 +9,6 @@ const path = require('path');
 const { app, ipcMain, session } = require('electron');
 const { createChoices, createUpdates, installedAs } = require('./updates.cjs');
 const { NAME, platformInstaller } = require('./updater.cjs');
-const { restartToUpdate } = require('./quit.cjs');
 
 /**
  * The request for what is the latest: a session of its own, so no cookies, and a user agent that says Mail and no more
@@ -41,10 +40,9 @@ function parts(log) {
 }
 
 /**
- * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `guard`: the
- * Outbox's (outbox-guard.cjs). `quitting`: quit.cjs's. `updating()` while Mail stops for an install.
+ * Once the app is ready. `fromPage(event)`: it is Mail's page asking. `send(state)`: tells the page. `quitting`: quit.cjs's.
  */
-function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
+function connectUpdates({ fromPage, send, quitting, log }) {
   const own = parts(log);
   if (!own) {
     ipcMain.on('mail:updates', event => (event.returnValue = null));
@@ -52,21 +50,20 @@ function connectUpdates({ fromPage, send, guard, quitting, log, logError }) {
   }
   const choices = createChoices(path.join(app.getPath('userData'), 'updates.json'), { log });
   const updates = createUpdates({ version: app.getVersion(), choices, changed: send, log, ...own });
-  log(`Installed as: ${own.installed.kind}${own.installed.tool ? ` (${own.installed.tool})` : ''}; checks for new versions: ${choices.automatic ? 'daily' : 'off'}`);
+  log(`Installed as: ${own.installed.kind}${own.installed.tool ? ` (${own.installed.tool}${own.installed.packaged ? ', which updates it' : ''})` : ''}; checks for new versions: ${choices.automatic ? 'daily' : 'off'}`);
 
   async function restart() {
     if (!updates.ready) return;
+    const { version } = updates.state().update;
     updates.restarting();
-    const went = await restartToUpdate({
-      mayLeave: () => guard.mayLeave('quit'),
-      stay: () => guard.stay(),
+    const went = await quitting.restartToUpdate({
       stage: () => own.installer.stage(),
-      quitting,
       install: () => {
         log('Installing the new version');
+        // Before it hands over: the app may be gone the moment it has.
+        updates.installing(version);
         own.installer.install();
       },
-      logError,
     });
     if (went !== 'leaving') updates.restarting(went === 'failed' ? 'stuck' : 'ready');
   }

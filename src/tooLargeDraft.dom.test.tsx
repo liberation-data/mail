@@ -5,6 +5,7 @@ import { App, desk } from './app'
 import { drafts, MOST_DRAFT_BYTES } from './drafts'
 import { CLOSE_TOO_LARGE, TOO_LARGE, TOO_LARGE_TO_SEND } from './others'
 import { outbox } from './outbox'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /*
  * A draft too large to keep (#445), over the made-up mail, whose drafts keep to the service's limit: Compose says so
@@ -14,8 +15,11 @@ import { outbox } from './outbox'
 
 /** What quitting asks of the page: heard once, as the app starts. */
 const app = vi.hoisted(() => {
-  const heard: { flush?: () => Promise<string[]> } = {}
-  ;(globalThis as { mailNative?: unknown }).mailNative = { onFlushDrafts: (save: () => Promise<string[]>) => ((heard.flush = save), () => {}) }
+  const heard: { flush?: () => Promise<{ unsaved: string[]; saved: number }>; windows: number[] } = { windows: [] }
+  ;(globalThis as { mailNative?: unknown }).mailNative = {
+    onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((heard.flush = save), () => {}),
+    composeWindows: (count: number) => void heard.windows.push(count),
+  }
   return heard
 })
 delete (globalThis as { mailNative?: unknown }).mailNative
@@ -98,7 +102,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('closed anyway, the version saved before stays in Drafts, closed', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     await write(form(), 'The first part.')
     await waitFor(() => expect(drafts.items[0]?.html).toContain('The first part.'), { timeout: 5000 })
     await write(form(), TOO_MUCH)
@@ -127,7 +131,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('Send says it is too large to send and leaves the window, as nothing would take it (#454)', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
     await write(form(), TOO_MUCH)
     fireEvent.submit(form())
@@ -138,7 +142,7 @@ describe('Compose with a draft too large to keep (#445)', () => {
 
   it('Send refuses one that can still be saved, as its text goes twice; shortened, it goes', async () => {
     const { id, form } = open()
-    fireEvent.change(within(form()).getByLabelText('To'), { target: { value: 'tess@example.org' } })
+    replaceAddresses(addressInput(form(), 'To'), 'tess@example.org')
     fireEvent.change(within(form()).getByLabelText('Subject'), { target: { value: 'The long one' } })
     await write(form(), 'a'.repeat(MOST_DRAFT_BYTES / 2 + 1))
     fireEvent.submit(form())
@@ -185,22 +189,66 @@ describe('the desktop app, told what leaving Mail would lose (#454)', () => {
     const { form } = open()
     await write(form(), 'Hello Tess')
     await act(() => drafts.flushAll())
-    expect(told).toEqual([[0, 0]])
+    expect(told).toEqual([[0, 0, 0, 0]])
     await write(form(), TOO_MUCH)
-    await waitFor(() => expect(told.at(-1)).toEqual([0, 1]), { timeout: 5000 })
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 1, 0, 0]), { timeout: 5000 })
     await write(form(), 'Shorter now.')
-    await waitFor(() => expect(told.at(-1)).toEqual([0, 0]), { timeout: 5000 })
+    await waitFor(() => expect(told.at(-1)).toEqual([0, 0, 0, 0]), { timeout: 5000 })
   })
 
   it('has the count of one written just now before the drafts count as saved, so it is asked about', async () => {
     const { form } = open()
     await write(form(), TOO_MUCH)
-    expect(told.at(-1)).toEqual([0, 0])
+    expect(told.at(-1)).toEqual([0, 0, 0, 0])
     let at: number[] | undefined
     let unsaved: string[] | undefined
-    await act(() => app.flush!().then(ids => void ((unsaved = ids), (at = told.at(-1)))))
-    expect(at).toEqual([0, 1])
-    // Not in the log as kept in the page's storage: it is kept nowhere.
+    let saved: number | undefined
+    await act(() => app.flush!().then(answer => void ((unsaved = answer.unsaved), (saved = answer.saved), (at = told.at(-1)))))
+    expect(at).toEqual([0, 1, 0, 0])
+    // Not in the log as kept in the page's storage: it is kept nowhere. Nor as saved (#489).
     expect(unsaved).toEqual([])
+    expect(saved).toBe(0)
+  })
+
+  it('counts apart the messages in the Outbox kept nowhere (the made-up mail keeps none that is no draft): a quit from outside asks about those (#494)', async () => {
+    const { form } = open()
+    await write(form(), 'Hello Tess')
+    await act(() => drafts.flushAll())
+    const draft = drafts.items[0]!.id
+    const message = (sendId: string, more = {}) => ({ message: { to: 'tess@example.org', subject: '', text: '', html: '', sendId, ...more }, route: '', toShown: 'Tess' })
+    act(() => outbox.add(message('kept', { draft })))
+    expect(told.at(-1)).toEqual([1, 0, 0, 0])
+    act(() => outbox.add(message('answer', { invite: { message: 'imap:ada@example.org:m:1', answer: 'accepted' } })))
+    expect(told.at(-1)).toEqual([2, 0, 1, 0])
+    act(() => void outbox.takeBack('answer'))
+    expect(told.at(-1)).toEqual([1, 0, 0, 0])
+    // Its draft gone, as one the service turned down for good: kept no more.
+    await act(() => drafts.remove(draft))
+    expect(told.at(-1)).toEqual([1, 0, 1, 0])
+    act(() => void outbox.takeBack('kept'))
+  })
+})
+
+describe('the desktop app, told how many Compose windows are open and how many drafts were saved (#489)', () => {
+  beforeEach(() => void render(<App />))
+  afterEach(async () => {
+    act(() => {
+      for (const id of [...desk.getState().stack]) if (id.startsWith('compose')) desk.close(id)
+    })
+    await settle()
+    cleanup()
+    for (const d of [...drafts.items]) await drafts.remove(d.id)
+  })
+
+  it('says each Compose window opening and closing, and at a flush counts the draft written in one as saved', async () => {
+    expect(app.windows.at(-1)).toBe(0)
+    const { id, form } = open()
+    expect(app.windows.at(-1)).toBe(1)
+    await write(form(), 'Hello Tess')
+    let saved: number | undefined
+    await act(() => app.flush!().then(answer => void (saved = answer.saved)))
+    expect(saved).toBe(1)
+    act(() => desk.close(id))
+    expect(app.windows.at(-1)).toBe(0)
   })
 })

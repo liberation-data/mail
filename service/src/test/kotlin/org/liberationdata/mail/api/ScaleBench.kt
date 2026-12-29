@@ -494,7 +494,7 @@ class ScaleBench {
             pages("files, photos", "", "&kind=photo")
             pages("'${words[2]}', with a PDF", words[2], "&kind=pdf")
             pages("a word no message has", "zzzzzzzzq")
-            for (kind in listOf("all", "photo", "document")) runCatching {
+            for (kind in listOf("all", "photo", "document", "file")) runCatching {
                 val (first, page) = get("/api/media?kind=$kind&limit=60")
                 val next = page["next"] as String?
                 val second = next?.let { get("/api/media?kind=$kind&limit=60&before=${enc(it)}").first }
@@ -515,8 +515,8 @@ class ScaleBench {
             // Stoppable: stopped a second in, how long it takes to end.
             stopped("joinStoredConversations") { stop -> store.joinStoredConversations(big, stop = stop) }
             stopped("joinStoredSubjects") { stop -> store.joinStoredSubjects(big, stop = stop) }
-            // The search index built again with its dates: as the content fetch does (ContentFetcher.reindexIfEmpty), into
-            // a new index of its own, 100 bodies a page, each page read and indexed under the store's lock.
+            // The search index built again with its dates: as the content fetch does (ContentFetcher.reindex), into
+            // a new index of its own, 100 bodies a page, each page read and indexed under the store's lock (its files with it there, below here).
             val again = dir.resolve("search-again.db")
             SearchIndex(again).use { idx ->
                 var n = 0
@@ -529,7 +529,7 @@ class ScaleBench {
                 say("pass: search index built again, $n bodies in $took ms (slowest page, the store's lock held: $slowest ms)")
             }
             for (f in listOf("search-again.db", "search-again.db-wal", "search-again.db-shm")) Files.deleteIfExists(dir.resolve(f))
-            // The files' search built again (once, when it has none): as ContentFetcher.reindexFiles.
+            // The files' part of that, read alone: ContentFetcher.reindex does it with each page of bodies.
             run {
                 var slowest = 0L
                 var n = 0

@@ -18,12 +18,12 @@ const FAILED_AFTER_MS = 1000;
 
 /**
  * The question once the page keeps dying: dialog.showMessageBox options. `unsent`: how many messages waited in its
- * Outbox, which the Mail service keeps as drafts.
+ * Outbox: kept as drafts, or by the page (outbox.ts).
  */
 function pageQuestion({ unsent = 0, log }) {
   const kept = unsent === 0 ? '' : unsent === 1
-    ? ' A message you had sent may not have gone. It’s kept, and opens again with Mail.'
-    : ` ${unsent} messages you had sent may not have gone. They’re kept, and open again with Mail.`;
+    ? ' A message you had sent may not have gone. It’s kept, and comes back when Mail does.'
+    : ` ${unsent} messages you had sent may not have gone. They’re kept, and come back when Mail does.`;
   return {
     type: 'warning',
     message: 'Mail’s window stopped working',

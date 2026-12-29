@@ -7,6 +7,7 @@ import com.github.javakeyring.PasswordAccessException
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
 import org.liberationdata.mail.contacts.CardDavPlace
+import org.liberationdata.mail.contacts.ComputerContacts
 import org.liberationdata.mail.contacts.GoogleContacts
 import org.liberationdata.mail.contacts.PeopleHttp
 import org.liberationdata.mail.gmail.FileTokenStore
@@ -33,6 +34,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.gmail.ThreadChanges
 import org.liberationdata.mail.gmail.TokenStore
+import org.liberationdata.mail.imap.ImapAddressesAgain
 import org.liberationdata.mail.imap.ImapChanges
 import org.liberationdata.mail.imap.ImapDrafts
 import org.liberationdata.mail.imap.ImapConnection
@@ -50,8 +52,10 @@ import org.liberationdata.mail.pictures.CrlFetcher
 import org.liberationdata.mail.pictures.Crls
 import org.liberationdata.mail.pictures.MarkCertificates
 import org.liberationdata.mail.pictures.MarkFetcher
+import org.liberationdata.mail.pictures.PictureSource
 import org.liberationdata.mail.pictures.SenderPictures
 import org.liberationdata.mail.pictures.TxtResolver
+import org.liberationdata.mail.pictures.WebPictures
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.Changes
@@ -68,6 +72,8 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.HeadersAgain
+import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
 import org.liberationdata.mail.sync.SyncProblem
 import org.liberationdata.mail.sync.SyncStoppedException
@@ -76,6 +82,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.BlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.LinkedBlockingQueue
@@ -125,13 +132,20 @@ class AccountList(private val file: Path) {
     /** The list until there is one written: what [Accounts.migrate] found, while it waits for the keyring. */
     @Volatile internal var expected: List<AccountEntry> = emptyList()
 
+    /** The accounts' ids as last read or saved, for a log line, which may wait on nothing ([org.liberationdata.mail.LogNames]). */
+    @Volatile var known: List<String> = emptyList()
+        private set
+
     @Synchronized
-    fun all(): List<AccountEntry> = if (Files.isRegularFile(file)) json.readValue(file.toFile()) else expected
+    fun all(): List<AccountEntry> = (if (Files.isRegularFile(file)) json.readValue<List<AccountEntry>>(file.toFile()) else expected).also { them -> known = them.map { it.id } }
 
     fun exists() = Files.isRegularFile(file)
 
     @Synchronized
-    fun save(entries: List<AccountEntry>) = writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
+    fun save(entries: List<AccountEntry>) {
+        writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(entries))
+        known = entries.map { it.id }
+    }
 
     @Synchronized
     fun update(change: (List<AccountEntry>) -> List<AccountEntry>) = save(change(all()))
@@ -162,8 +176,10 @@ class AccountRun(
     private val syncNow: LinkedBlockingQueue<Unit>,
     private val everyMillis: Long,
     private val log: (String) -> Unit,
-    /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made. */
-    private val finish: (millis: Long) -> Unit = {},
+    /** Waited for as it stops, [millis] at most: an IMAP account's copies on their way to Sent made, those of messages still being sent too when it is [signedOut] of ([ImapOutbox.finish]). */
+    private val finish: (millis: Long, signedOut: Boolean) -> Unit = { _, _ -> },
+    /** Before signing out: an IMAP account's copies in Sent left unmade are made, [millis] at most ([ImapOutbox.fileBefore]). */
+    internal val fileCopies: (millis: Long) -> Unit = {},
     /** Run then: its connection closed, for good. */
     private val onStop: () -> Unit = {},
     /** Whether the provider turned its sign-in down: an IMAP server refusing the password Mail has. */
@@ -197,6 +213,8 @@ class AccountRun(
     private val waitForKeyring: (stop: () -> Boolean) -> Unit = {},
     /** Older mail's To and Cc read again for the names in them, on a thread of its own while the sync rests. */
     private val names: NamesAgain? = null,
+    /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
+    private val senders: HeadersAgain<*>? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -205,7 +223,7 @@ class AccountRun(
     /** Sync rounds begun and ended, a first sync's looks for new mail counted too: how [checked] knows the round asked for. Only the sync's thread writes them. */
     @Volatile private var begun = 0
     @Volatile private var ended = 0
-    /** Whether the sync waits for its next round, the last having worked, with nobody asking for one yet: what [names] goes by. */
+    /** Whether the sync waits for its next round, the last having worked, with nobody asking for one yet: what [names] and [senders] go by. */
     @Volatile private var resting = false
     /** Why the last round failed; null when it worked, and while one runs. */
     @Volatile private var problem: SyncProblem? = null
@@ -310,14 +328,14 @@ class AccountRun(
             startAfter { stopped }
             content.run({ if (stopped) null else id }, stop = { stopped })
         }
-        if (names != null) threads += worker("names") {
-            try {
-                names.run({ stopped }) {
-                    while (!resting && !stopped) Thread.sleep(REST_LOOK)
-                    if (stopped) throw SyncStoppedException()
-                }
-            } catch (_: SyncStoppedException) {
-            }
+        val rest = {
+            while (!resting && !stopped) Thread.sleep(REST_LOOK)
+            if (stopped) throw SyncStoppedException()
+        }
+        names?.let { threads += worker("names") { it.run({ stopped }, rest) } }
+        senders?.let {
+            threads += worker("senders") { it.run({ stopped }, rest) }
+            threads += worker("senders opened") { it.whenOpened { stopped } }
         }
         threads.forEach(Thread::start)
         idle?.start()
@@ -329,6 +347,8 @@ class AccountRun(
             work()
         } catch (e: InterruptedException) {
             // [stop], and nothing else, interrupts it.
+            if (!stopped) throw e
+        } catch (e: SyncStoppedException) {
             if (!stopped) throw e
         }
     }, "$name $email").apply { isDaemon = true }
@@ -384,9 +404,10 @@ class AccountRun(
      * answers or the connection closes, what it brings dropped; they are waited for [ENDING] at most, only to be gone.
      * Returns whether they are.
      *
-     * An IMAP account's copies on their way to Sent are made first, if they can be within [wait].
+     * An IMAP account's copies on their way to Sent are made first, if they can be within [wait]; when it is [signedOut] of,
+     * those of messages still being sent too (#574). Signed in to again, a round of the new work makes them.
      */
-    fun stop(wait: Long = 30_000): Boolean {
+    fun stop(wait: Long = 30_000, signedOut: Boolean = false): Boolean {
         stopped = true
         content.close()
         threads.forEach(Thread::interrupt)
@@ -397,7 +418,7 @@ class AccountRun(
         idle?.stop()
         fun waitFor(what: String, millis: Long, block: () -> Unit) =
             Thread({ runCatching(block) }, "$what $email").apply { isDaemon = true; start() }.join(maxOf(1, millis))
-        waitFor("finishing", wait) { finish(wait) }
+        waitFor("finishing", wait) { finish(wait, signedOut) }
         // On a thread of its own: a dead connection can keep it from closing for minutes.
         waitFor("closing", ENDING) { onStop() }
         val end = System.currentTimeMillis() + ENDING
@@ -414,7 +435,7 @@ class AccountRun(
         /** How long [stop] waits for the connection to close, and then for the threads to end: nothing depends on either. */
         const val ENDING = 2_000L
 
-        /** How often [names] looks whether the sync rests, in milliseconds. */
+        /** How often [names] and [senders] look whether the sync rests, in milliseconds. */
         const val REST_LOOK = 250L
 
         /** A running round's phases before its server has answered: Gmail's ([SyncEngine]), an IMAP server's ([ImapSync]). */
@@ -459,6 +480,9 @@ data class AccountView(
  * Mail's own sign-in, the one way Mail reads Gmail. `inMail`: Mail has it already.
  */
 data class GnomeAccountView(val id: String, val email: String, val kind: String, val service: String, val inMail: Boolean)
+
+/** GET /api/contacts/computer: whether this computer has contacts Mail can read, whether it does, and whether it has failed to for a while. */
+data class ComputerContactsView(val available: Boolean, val on: Boolean = false, val failing: Boolean = false)
 
 /**
  * An account's address books, where Mail can read them (Zoho's, iCloud's, Google's): `on`, whether their people are
@@ -511,6 +535,8 @@ class Accounts(
     private val pictureDns: TxtResolver? = null,
     private val pictureMarks: MarkFetcher? = null,
     private val pictureCrls: CrlFetcher? = null,
+    /** Who on the web is asked for the pictures of senders without a logo, the first to have one shown; none in tests that don't give one. */
+    val pictureSources: List<PictureSource> = emptyList(),
     /** What each account's sync and content fetch wait for before their first round: the window's first pages. */
     private val firstPages: FirstPages = FirstPages.opened(),
     /** The people in the accounts' address books, for Compose's suggestions; null: none read. */
@@ -532,8 +558,19 @@ class Accounts(
     private val gnome: OnlineAccounts? = null,
     /** The longest [draftsNotCopied] gives copying drafts, as the person waits to be asked; tests make it short. */
     private val copyDraftsWithin: Duration = Duration.ofSeconds(10),
+    /** The people in this computer's own address books, for Compose's suggestions; null: none on this system, or in tests. */
+    val computerContacts: ComputerContacts? = null,
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
+
+    /** By account, messages opened whose sender or addresses are to be read again: kept from before its work starts until that has read them. */
+    private val sendersOpened = ConcurrentHashMap<String, BlockingQueue<String>>()
+    private fun sendersOpened(id: String): BlockingQueue<String> = sendersOpened.computeIfAbsent(id) { LinkedBlockingQueue() }
+
+    /** [messages] of [id]'s are shown, their sender or addresses to be read again ([HeadersAgain.whenOpened]): soon, or once its work has started. */
+    fun openedToRead(id: String, messages: Collection<String>) {
+        if (sync && messages.isNotEmpty()) sendersOpened(id) += messages
+    }
     private val json = jacksonObjectMapper()
 
     /** Senders' pictures (BIMI logos), looked up after each sync round while Settings › Privacy allows: see [SenderPictures]. */
@@ -544,14 +581,41 @@ class Accounts(
         )
     } else null
 
+    /** Senders' pictures from the web, a source each, after [pictures] in a round. */
+    private val webPictures: List<WebPictures> = pictureSources.fold(emptyList()) { before, source ->
+        before + WebPictures(store, files, source, enabled = { preferences.get().asksPictureServices() }, own = ::ownAddresses, after = before.lastOrNull(), log = log)
+    }
+
     /** Turns picture lookups on or off; off forgets every picture kept. */
     fun setPictureLookups(on: Boolean): PreferenceValues {
         val next = preferences.update { it.copy(pictureLookups = on) }
         if (!on) {
-            pictures?.forgetAll() ?: files.delete(store.removePictures())
+            forgetPictures { pictures?.forgetAll() ?: files.deleteEach(store.removePictures()) }
+            for (web in webPictures) forgetPictures(web::forgetAll)
         } else {
             for (run in runs.values) run.syncSoon()
         }
+        return next
+    }
+
+    /** Pictures turned off go. They are off whether or not that works: what is left, no longer shown, goes after the next sync round. */
+    private fun forgetPictures(work: () -> Unit) {
+        try {
+            work()
+        } catch (e: Exception) {
+            log("Sender pictures turned off couldn't be removed (${e.javaClass.simpleName}): tried again after the next sync")
+        }
+    }
+
+    /** Whether sources of pictures on the web are asked; off forgets every picture they gave. */
+    fun setPictureServices(on: Boolean): PreferenceValues {
+        var before: Boolean? = null
+        val next = preferences.update {
+            before = it.pictureServices
+            it.copy(pictureServices = on)
+        }
+        // On again meanwhile, from another window: what came since stays.
+        if (!on) for (web in webPictures) forgetPictures { if (preferences.get().pictureServices == false) web.forgetAll() } else if (before != true) for (run in runs.values) run.syncSoon()
         return next
     }
 
@@ -559,7 +623,17 @@ class Accounts(
      * The account's pictures looked up after a sync round, on the sync's own thread. Whatever a lookup throws (an Error
      * from a library included) is logged and the sync carries on; only the JVM's own failing (out of memory) goes on up.
      */
-    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit = { stop -> afterSync("Sender pictures", id) { pictures?.refresh(id, stop) } }
+    private fun picturesAfterSync(id: String): (() -> Boolean) -> Unit {
+        webPictures.forEach { it.startsOver(id) }
+        return { stop ->
+            afterSync("Sender pictures", id) {
+                pictures?.refresh(id, stop)
+                // Not before the person's other addresses are known: those aren't asked about.
+                val known = ownAddressesKnown()
+                for (web in webPictures) if (known) web.refresh(id, stop) else web.tidy()
+            }
+        }
+    }
 
     private fun afterSync(what: String, id: String, work: () -> Unit) {
         try {
@@ -587,9 +661,21 @@ class Accounts(
                 list.update { now ->
                     now.map { e -> if (e.id != id) e else e.withAliases(found.own.sorted()).copy(sendsAs = found.sendsAs.sorted()).also { changed = it != e } }
                 }
+                // Not once it is signed out of: another sign-in to it reads them anew.
+                if (id !in preferences.get().aliasesRead) {
+                    val noted = preferences.update { if (stop()) it else it.copy(aliasesRead = it.aliasesRead + id) }
+                    // Not noted, as a sync was asked for meanwhile: read again after the next round, not in an hour, as pictures wait for it.
+                    if (id !in noted.aliasesRead) asked = null
+                }
                 if (changed) tellAccount(id)()
             }
         }
+    }
+
+    /** Whether the other addresses of every account signed in to have been read once, or are the person's to give. */
+    private fun ownAddressesKnown(): Boolean {
+        val read = preferences.get().aliasesRead
+        return list.all().none { runs.containsKey(it.id) && it.provider != "imap" && it.aliases.isEmpty() && it.id !in read }
     }
 
     /** [this] with [found] as its other addresses: lower case, each once, its own left out. */
@@ -626,7 +712,7 @@ class Accounts(
      */
     private val withdrawing = ConcurrentHashMap<String, CountDownLatch>()
 
-    /** The accounts whose sign-in [forgetAccount] is taking away, until they are off the list or that has failed: not in [all] meanwhile. */
+    /** The accounts [forgetAccount] is taking away, until they are off the list or that has failed: not in [all] once their sign-in has gone, nor asked by [checkNow]. */
     private val leaving: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val keyring = Keyring.of(secrets)
@@ -749,6 +835,8 @@ class Accounts(
      */
     @Synchronized
     fun startAll(idle: Boolean = false) {
+        // No account's, so it waits for no keyring.
+        readComputerContacts()
         // Watched for while an account is listed, or a sign-in signed out of is still to be removed from it ([removeLeft]).
         if (keyring.state == KeyringState.OPENING) return keyring.openSoon(watched = { list.all().isNotEmpty() || leftInKeyring().isNotEmpty() }) { list.all().isNotEmpty() }
         val before = unstarted.toSet()
@@ -787,7 +875,7 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log))
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
 
@@ -801,6 +889,7 @@ class Accounts(
             run.start(sync)
         }
         startContacts(entry)
+        readComputerContacts()
     }
 
     /** Tells the window (`GET /api/events`) that [id]'s [AccountRun.state], contacts or aliases changed. */
@@ -874,7 +963,7 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val password = passwordOf(entry) { run }
-        val connection = ImapConnection(settings, password, signInPlace = placeOf(entry))
+        val connection = ImapConnection(settings, password, signInPlace = placeOf(entry), log = log)
         // Push: a second connection of its own, waiting in IDLE on the Inbox, that wakes the sync when mail comes.
         val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
@@ -890,7 +979,7 @@ class Accounts(
         val idle = ImapIdle(idleConnection, wake = { syncNow.offer(Unit) }, log = log, renewMillis = idleRenewMillis, waitForKeyring = keyring::await)
         // Its drafts' copies in its Drafts folder (#43), over the same connection, but for one with files as it goes up (#157).
         val drafts = DraftUploader(id, store, ImapDrafts(connection, store, id, log), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log))
+        run = AccountRun(id, entry.email, engine, content, outbox, ImapChanges(connection, store, id, log, syncSoon = { syncNow.offer(Unit) }), syncNow, everyMillis, log, finish = imapOutbox::finish, fileCopies = imapOutbox::fileBefore, onStop = connection::end, refused = { connection.refused }, sendRefused = { imapOutbox.refused }, idle = idle, afterSync = imapOutbox::fileWaiting, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), waitForKeyring = keyring::await, names = NamesAgain(store, id, ImapNames(connection, store, id), log), senders = ImapAddressesAgain(store, id, ImapNames(connection, store, id), sendersOpened(id), log, searched = content::searchedBy))
         replaceWork(entry, run)
     }
 
@@ -907,7 +996,7 @@ class Accounts(
         val newMail = NewMail(store.changes, ::ownAddresses)
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
-        val content = ContentFetcher(GraphContent(graph), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
+        val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
         val graphOutbox = GraphOutbox(graph, store, id, nameFor = { nameOf(it, id) }, log = log, syncSoon = { syncNow.offer(Unit) }, within = sendWithin, outcomes = outcomes, filesOf = outgoing::forSending)
         val outbox = OnceOutbox(graphOutbox, graphOutbox::findSent, startWithin = startWithin, service = MICROSOFT, outcomes = outcomes)
         val aliases = learnAliases(id) { OtherAddresses(graph.aliases()) }
@@ -994,6 +1083,25 @@ class Accounts(
             if (entry.provider == "gmail") it.copy(contactsOn = if (on) it.contactsOn + id else it.contactsOn - id)
             else it.copy(contactsOff = if (on) it.contactsOff - id else it.contactsOff + id)
         }
+    }
+
+    /** Whether this computer has contacts to suggest people from, and does; asks the desktop, so it may take a moment. */
+    fun computerContactsView(): ComputerContactsView {
+        val contacts = computerContacts?.takeIf { it.available() } ?: return ComputerContactsView(available = false)
+        val on = preferences.get().wantsComputerContacts()
+        return ComputerContactsView(true, on, on && contacts.failing)
+    }
+
+    /** Suggests people from this computer's contacts, or no longer: off forgets those read. */
+    @Synchronized
+    fun setComputerContacts(on: Boolean) {
+        preferences.update { it.copy(computerContacts = on) }
+        readComputerContacts()
+    }
+
+    /** They are read while wanted and there is an account to write from; else none are kept. Asked again at each change to either. */
+    private fun readComputerContacts() {
+        if (sync && preferences.get().wantsComputerContacts() && list.all().isNotEmpty()) computerContacts?.start() else computerContacts?.stop()
     }
 
     /** [entry]'s sign-in, for showing: fails while the keyring doesn't say, with nothing more made of that. */
@@ -1097,12 +1205,14 @@ class Accounts(
      * first, once for all of them. Gives the accounts not checked, by address, and why; empty when all is well.
      */
     fun checkNow(within: Duration = Duration.ofSeconds(45)): Map<String, SyncProblem> {
-        val entries = list.all()
+        // Not one being signed out of: it has no work to start, which would wait for all of that, a minute or more (#678).
+        val entries = list.all().filter { it.id !in leaving }
         val until = System.nanoTime() + within.toNanos()
         // Left locked, an account at work that has its sign-in still is checked all the same.
         val open = keyring.state == KeyringState.OPEN || (entries.isNotEmpty() && keyring.ask() == KeyringState.OPEN)
-        // One whose sign-in couldn't be read before and can be now: nothing else would start it.
-        if (entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
+        // One whose sign-in couldn't be read before and can be now: nothing else would start it. Left to the next time while
+        // an account is signed out of, as that would be waited for too.
+        if (leaving.isEmpty() && entries.any { !runs.containsKey(it.id) }) startAll(idle = true)
         val asked = entries.mapNotNull { e -> runs[e.id]?.let { run -> run.checkNow(open)?.let { e.email to (run to it) } } }.toMap()
         while (asked.values.any { (run, round) -> !run.checked(round) } && System.nanoTime() < until) Thread.sleep(50)
         return entries.mapNotNull { e ->
@@ -1417,22 +1527,19 @@ class Accounts(
         return all().first { it.id == entry.id }
     }
 
-    /**
-     * Whether an earlier try of [request] may have gone, or did, so it can't be told as not sent, though [account] can't
-     * send now. A retry of which nothing is kept may have (signing out forgets); a first try surely hasn't, which is kept.
-     */
-    fun mayHaveGone(account: String, request: SendRequest): Boolean = try {
-        val known = outcomes.known(account, request.sendId.orEmpty())
-        if (known == null && !request.retry) outcomes.notGone(account, request)
-        if (known == null) request.retry else known.state != SendNode.BEGUN
-    } catch (_: Exception) {
-        true
-    }
+    /** [OnceOutbox.Outcomes.mayHaveGone]. */
+    fun mayHaveGone(account: String?, request: SendRequest): Boolean = outcomes.mayHaveGone(account, request)
 
     /** Signing out goes on whatever happens to the file. */
     private fun forgetContacts(id: String) {
         dropPeople(id)
-        if (preferences.get().run { id in contactsOff || id in contactsOn }) preferences.update { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id) }
+        forgetPreferences { it.copy(contactsOff = it.contactsOff - id, contactsOn = it.contactsOn - id) }
+    }
+
+    /** The settings [without] an account, if that changes anything. */
+    private fun forgetPreferences(without: (PreferenceValues) -> PreferenceValues) {
+        runCatching { if (preferences.get().let { without(it) != it }) preferences.update(without) }
+            .onFailure { log("What the settings say of an account couldn't be removed (${it.javaClass.simpleName})") }
     }
 
     private fun dropPeople(id: String) {
@@ -1440,27 +1547,34 @@ class Accounts(
     }
 
     /**
-     * Removes everything of [entry]'s on this computer. In one hold of the store's lock, the list last: nothing of it is
-     * written between, and a stop partway (the app killed) leaves it in the list, to sign out of again, rather than its mail
-     * hidden. Then its files, which nothing names by now: the lock isn't kept for those (tens of thousands, maybe). One that
-     * can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
+     * Removes everything of [entry]'s on this computer. Its messages first, some at a time, each with their files and their
+     * words in the search index, as other accounts' changes would wait for all of them (#678). What is left goes in one hold of
+     * the store's lock, the list last: nothing of it is written between. A stop partway (the app killed), in either, leaves
+     * it in the list, to sign out of again, rather than its mail hidden. Then the files of that last part, which nothing
+     * names by now: the lock isn't kept for those. One that can't be deleted keeps none of the others. Any that this or a stop there leaves are found by [sweepFiles] after the next
      * start: [SIGNING_OUT] names them, written before the store forgets them, so they may go, however many, and no others.
      */
     private fun forget(entry: AccountEntry) {
+        var left = 0
         var kept = emptyList<String>()
         try {
+            store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
+                left += files.deleteEach(paths)
+                // One that can't be written says so below, with the rest gone.
+                runCatching { index?.removeMessages(ids) }
+            }
             store.alone {
                 // A draft of no account outlasts this one: it goes now if its message went, as nothing knows that after.
                 store.writeUnwritten()
                 outcomes.forget(entry.id)
-                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { saveSignedOut(signedOutFiles() + gone) } } }
+                kept = store.transaction { store.removeAccount(entry.id).also { gone -> runCatching { nameSignedOut(gone) } } }
                 store.forgetUnwritten(entry.id)
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
-            val left = kept.count { runCatching { files.delete(listOf(it)) }.isFailure }
+            left += files.deleteEach(kept)
             if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
     }
@@ -1491,6 +1605,10 @@ class Accounts(
     private fun signedOutFiles(): Set<String> = files.root.resolve(SIGNING_OUT).let { mark ->
         if (Files.exists(mark)) Files.readAllLines(mark, Charsets.ISO_8859_1).filterTo(HashSet(), SIGNED_OUT::matches) else emptySet()
     }
+
+    /** Names [paths] too, about to be forgotten by the store, and those named before that are still there. */
+    private fun nameSignedOut(paths: Collection<String>) =
+        saveSignedOut(signedOutFiles().filter { Files.exists(files.root.resolve(it), LinkOption.NOFOLLOW_LINKS) } + paths)
 
     private fun saveSignedOut(paths: Collection<String>) {
         val mark = files.root.resolve(SIGNING_OUT)
@@ -1542,6 +1660,23 @@ class Accounts(
         // Changed or sent there since, the server's may not say what the one here does.
         val left = (not + copied.filter { seen[it] != CopyState.SAME } + unsaved).toSet()
         return DraftsLeft(left.size, left.count { seen[it] == CopyState.SENT || store.draft(it)?.sentAs != null })
+    }
+
+    /** What signing out could lose of an account's Sent ([copiesNotInSent]): the messages that went and aren't in it, and those still being sent, whose copies come after (#574). */
+    data class CopiesLeft(val notInSent: Int, val sending: Int)
+
+    /**
+     * Before signing out of [id]: the copies in its Sent that Mail still has to make (an IMAP account's: its server away as the
+     * message went, say) are made now, [copyDraftsWithin] at most, and how many still aren't, which signing out would lose
+     * for good (#571): the messages went, but Sent wouldn't have them. A message still being sent is waited for as long, then
+     * counted apart. Null: no such account.
+     */
+    fun copiesNotInSent(id: String): CopiesLeft? {
+        if (id !in ids()) return null
+        runs[id]?.fileCopies?.invoke(copyDraftsWithin.toMillis())
+        // In this order: one taken meanwhile is in both, never in neither.
+        val sending = outcomes.handing(id)
+        return CopiesLeft(outcomes.notFiled(id).size, sending)
     }
 
     /**
@@ -1615,8 +1750,8 @@ class Accounts(
      *     being written is in the store and nothing of the run's is written after, whichever of its threads still
      *     runs: a batch of headers being saved, a conversation being opened, a file fetched ahead.
      *  2. The sign-in goes: a run still in a call has none to go on with. One the keyring doesn't let go of now goes later ([removeLeft]).
-     *  3. Everything of the account goes ([forget]): with the store's lock held throughout, the store's nodes, the search
-     *     index, then the list; and after it the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
+     *  3. Everything of the account goes ([forget]): its messages some at a time; then, with the store's lock held throughout, the rest of
+     *     the store's nodes, the search index, then the list; and after each the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
      *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
      *  4. Files the store doesn't know are looked for ([signOut]).
      *
@@ -1633,15 +1768,20 @@ class Accounts(
         val token = if (entry.provider == "gmail") runCatching { signIns.get(entry.secretName) }.getOrNull() else null
         // Its people first, as nothing of them waits for the mail's work to end.
         forgetContacts(id)
-        runs.remove(id)?.stop()
-        // A refresh still in flight can't put the sign-in back after (SignIns). Left out of [all] meanwhile; listed again,
-        // signed out, should forget fail, so it can be signed out of again, or in to.
+        // Left out of [all] once its sign-in has gone, and of [checkNow]; listed again, signed out, should forget fail, so it
+        // can be signed out of again, or in to.
         leaving += id
         val left = try {
+            runs.remove(id)?.stop(signedOut = true)
+            sendersOpened.remove(id)
+            // Its work has been told to stop, so it isn't noted again ([learnAliases]).
+            forgetPreferences { it.copy(aliasesRead = it.aliasesRead - id) }
+            // A refresh still in flight can't put the sign-in back after (SignIns).
             removeSignIn(entry).also { forget(entry) }
         } finally {
             leaving -= id
         }
+        readComputerContacts()
         log("Signed out of ${entry.email}")
         // Marked last, still in the lock: a sign-out that failed above leaves no mark for signOut to clear, and so no
         // sign-in to the address waiting on it.

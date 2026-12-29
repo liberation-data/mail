@@ -35,18 +35,46 @@ data class PreferenceValues(
      */
     val pictureLookups: Boolean = true,
     /**
+     * Settings › Privacy › Ask Gravatar and DuckDuckGo for pictures ([org.liberationdata.mail.pictures.WebPictures]), while
+     * [pictureLookups] is on. Off until someone turns it on, which is their consent, as those learn who has written to
+     * them; null: never set.
+     */
+    val pictureServices: Boolean? = null,
+    /**
      * Settings › Accounts › Suggest people from this account's contacts, where it is off: the accounts' ids
      * ([org.liberationdata.mail.contacts.AddressBooks]). Here and not in accounts.json, which an older Mail couldn't read then.
      */
     val contactsOff: Set<String> = emptySet(),
     /** The same switch where it is off until someone turns it on, as it takes a permission of its own: the Google accounts it is on for. */
     val contactsOn: Set<String> = emptySet(),
+    /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
+    val computerContacts: Boolean? = null,
+    /** Settings › On-device AI › Summarise long conversations ([org.liberationdata.mail.summaries.Summaries]), as last set; null: never, so [SUMMARIES]. */
+    val summaries: Boolean? = null,
+    /** The accounts whose other addresses their provider has given once, none or some ([Accounts.learnAliases]). Not in accounts.json, for the reason above. */
+    val aliasesRead: Set<String> = emptySet(),
 ) {
+    /** Whether sources of pictures on the web are asked. */
+    fun asksPictureServices(): Boolean = pictureLookups && pictureServices == true
+
+    /** The same, with its default. */
+    fun wantsComputerContacts(): Boolean = computerContacts ?: COMPUTER_CONTACTS
+
+    /** The same, with its default. */
+    fun wantsSummaries(): Boolean = summaries ?: SUMMARIES
+
     /** What the API shows and the app sets: not the service's own bookkeeping. */
-    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups)
+    fun shown(): Map<String, Any?> = mapOf("ownRepliesRead" to ownRepliesRead, "name" to name, "downloadAttachments" to download().json, "pictureLookups" to pictureLookups, "pictureServices" to (pictureServices == true), "summaries" to wantsSummaries())
 
     /** The download choice, the default for a value this version doesn't know. */
     fun download(): Download = Download.of(downloadAttachments) ?: Download.DEFAULT
+
+    companion object {
+        /** Whether this computer's contacts are read before anyone has set it. */
+        const val COMPUTER_CONTACTS = true
+        /** Whether long conversations are summarised before anyone has set it: not until what a small model writes can be relied on (#663). */
+        const val SUMMARIES = false
+    }
 }
 
 /** [PreferenceValues] in a file beside accounts.json (null: kept in memory only, as in tests); a damaged file reads as defaults. */

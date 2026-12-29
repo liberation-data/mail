@@ -17,7 +17,7 @@ import java.security.MessageDigest
  * A domain's logo is shown only when its DMARC policy is enforced (quarantine or reject, for all its mail, at the
  * domain or else at its organisational domain), as BIMI asks; its record is `default._bimi.<domain>`, else
  * `default._bimi.<organisational domain>`; and, as the mailbox providers do, only when that record's `a=` names a
- * mark certificate (a Verified or Common Mark Certificate) that verifies for the record's domain ([MarkCertificates]):
+ * mark certificate (a Verified or Common Mark Certificate) that verifies for the record's domain and is in a public log ([MarkCertificates]):
  * without one a logo is only the domain's own claim, and a lookalike domain can publish anyone's. The certificate is
  * fetched over HTTPS ([HttpsMarkFetcher]), and checked not revoked by its CA's CRLs (when they can't be had: no
  * picture, asked again after [FAILED_MILLIS]); its own logo, never the record's `l=`, is made safe ([SvgSafety]) and kept
@@ -45,9 +45,16 @@ class SenderPictures(
         data object Failed : Outcome
     }
 
+    /** Whether what was kept while on is known to have gone. */
+    @Volatile private var emptied = false
+
     /** Looks up the pictures [account]'s mail needs that aren't kept (or have expired); how many were looked up. */
     fun refresh(account: String, stop: () -> Boolean = { false }): Int {
-        if (!enabled()) return 0
+        if (!enabled()) {
+            // Mail may have stopped, or the store failed, between its being turned off and the pictures' going.
+            tidy()
+            return 0
+        }
         val now = clock()
         val fresh = store.pictures(account).filter { it.expiresAt > now && (it.file == null || files.file(it.file) != null) }.mapTo(HashSet()) { it.domain }
         val todo = store.dmarcDomains(account).filter { it !in fresh }.sorted().take(perRound)
@@ -76,15 +83,24 @@ class SenderPictures(
         return done
     }
 
+    /** While it is off, removes what is left from before. */
+    @Synchronized
+    private fun tidy() {
+        if (!emptied && !enabled()) forgetAll()
+    }
+
     /** Turned off: every picture kept is forgotten, files and all. */
     @Synchronized
     fun forgetAll() {
-        files.delete(store.removePictures())
+        val left = files.deleteEach(store.removePictures())
+        if (left > 0) log("$left sender pictures couldn't be deleted: tried again after the next start")
+        emptied = true
     }
 
     /** Keeps [node], its logo ([svg]) put in its place with it; nothing once the account is signed out of. */
     private fun save(node: PictureNode, svg: ByteArray?): Unit = store.alone {
         if (store.account(node.account) == null) return@alone
+        emptied = false
         svg?.let { files.savePicture(node.account, node.domain, it) }
         store.savePicture(node)?.let { files.delete(listOf(it)) }
     }
@@ -94,13 +110,13 @@ class SenderPictures(
         val other = store.picturesOf(domain).firstOrNull { it.account != account && it.expiresAt > now } ?: return null
         val svg = other.file?.let { files.file(it) }?.let { runCatching { Files.readAllBytes(it) }.getOrNull() }
         if (other.file != null && svg == null) return null
-        return node(account, domain, svg, other.checkedAt, other.expiresAt) to svg
+        return node(account, domain, svg, other.checkedAt, other.expiresAt).copy(failed = other.failed) to svg
     }
 
     private fun keep(account: String, domain: String, outcome: Outcome, at: Long): PictureNode = when (outcome) {
         is Outcome.Logo -> node(account, domain, outcome.svg, at, at + LOGO_MILLIS)
         Outcome.None -> node(account, domain, null, at, at + NONE_MILLIS)
-        Outcome.Failed -> node(account, domain, null, at, at + FAILED_MILLIS)
+        Outcome.Failed -> node(account, domain, null, at, at + FAILED_MILLIS).copy(failed = true)
     }
 
     private fun node(account: String, domain: String, svg: ByteArray?, checkedAt: Long, expiresAt: Long): PictureNode {

@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
 
 /*
- * What Mail says a model did (#103): with real mail (a made-up service) no model does anything yet, so none is named,
- * and what would be its work, or a switch that changes nothing, isn't there. The made-up mailbox shows what is planned.
+ * What Mail says a model did (#103): with real mail (a made-up service) models only summarise so far (#12), so none is
+ * named for anything else, and what would be its work, or a switch that changes nothing, isn't there. The made-up mailbox shows what is planned.
  */
 
 const message = (id: string, name: string, snippet: string) => ({
@@ -128,6 +128,52 @@ describe('what Mail says a model did', () => {
     expect(within(reading).queryByText('Quiet')).toBeNull()
   })
 
+  it('real mail: Summarise long conversations is on On-device AI, beside its model, off until turned on, and not on Reading (#663, #719)', async () => {
+    let summaries = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/preferences') {
+        if (init?.method === 'PUT') summaries = (JSON.parse(String(init.body)) as { summaries: boolean }).summaries
+        return Response.json({ ownRepliesRead: true, summaries })
+      }
+      if (url.startsWith('/api/models')) return Response.json({ state: 'running', version: '0.4.5', checked: 1, roles: [{ role: 'summary', model: 'qwen3-4b', title: null, available: true, loaded: false }] })
+      return service(url)
+    }))
+    const { page } = await open('service')
+    const switchOn = (where: HTMLElement) => within(where).queryByRole<HTMLInputElement>('switch', { name: /Summarise long conversations/ })
+    const on = (t: HTMLInputElement) => t.getAttribute('aria-checked') ?? String(t.checked)
+    const reading = await page('reading')
+    expect(reading.textContent).toContain('Show the newest message first')
+    expect(switchOn(reading)).toBeNull()
+    expect(reading.textContent).not.toContain('Summarise')
+    const models = await page('models')
+    await waitFor(() => expect(switchOn(models)).not.toBeNull())
+    const toggle = switchOn(models)!
+    expect(on(toggle)).toBe('false')
+    // Said plainly what it costs: a model run here while a long conversation is open.
+    expect(models.textContent).toContain('Runs a model on this computer while a long conversation is open')
+    // Grouped with the model it runs: the switch comes right before the Summaries row.
+    expect(models.textContent).toMatch(/Turning it off deletes the summaries\.\s*Summaries\s*qwen3-4b/)
+    await act(async () => toggle.click())
+    await waitFor(() => expect(summaries).toBe(true))
+    await waitFor(() => expect(on(switchOn(models)!)).toBe('true'))
+    expect(switchOn(await page('reading'))).toBeNull()
+  })
+
+  it('real mail: On-device AI has no summaries switch with an older service, which has no such setting (#663)', async () => {
+    const asked = vi.fn(async (url: string) => {
+      if (url === '/api/preferences') return Response.json({ ownRepliesRead: true })
+      if (url.startsWith('/api/models')) return Response.json({ state: 'running', version: '0.4.5', checked: 1, roles: [] })
+      return service(url)
+    })
+    vi.stubGlobal('fetch', asked)
+    const { page } = await open('service')
+    const models = await page('models')
+    await waitFor(() => expect(models.textContent).toContain('is running on this computer'))
+    expect(asked.mock.calls.some(([url]) => url === '/api/preferences')).toBe(true)
+    await act(async () => {})
+    expect(within(models).queryByRole('switch', { name: /Summarise long conversations/ })).toBeNull()
+  })
+
   it('Load pictures from the web is in Privacy, nowhere else, and is as it was set before it moved there (#34)', async () => {
     localStorage.setItem('mail.loadImages', '1')
     try {
@@ -153,7 +199,9 @@ describe('what Mail says a model did', () => {
     expect(document.body.textContent).toContain('Understood by Qwen3 4B, on this computer')
     expect(within(compose('reply:t-ride')).getByRole('button', { name: 'Draft a reply' })).toBeTruthy()
     const reading = await page('reading')
-    expect(reading.textContent).toMatch(/Group messages into conversations.*Mark as read when shown.*Summarise long conversations/s)
+    expect(reading.textContent).toMatch(/Group messages into conversations.*Mark as read when shown/s)
+    expect(reading.textContent).not.toContain('Summarise long conversations')
+    expect((await page('models')).textContent).toContain('Summarise long conversations')
     expect((await page('quiet')).textContent).toContain('Move newsletters and notifications to Quiet')
   })
 })

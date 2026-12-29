@@ -3,6 +3,7 @@ import { StrictMode } from 'react'
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
+import { addressInput, addressValue } from './addressTesting'
 
 /*
  * A reply's draft kept before the text it quotes was here (#140), to a message older than the first pages Mail loads,
@@ -98,7 +99,7 @@ it('its conversation is asked for, and quoted below what was written; whom it go
   expect(body(form).textContent).toMatch(/^Yes, Friday.*Tess Calder wrote:/)
   expect(body(form).textContent).toContain(words)
   expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
-  expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
+  expect(addressValue(addressInput(form, 'To'))).toBe('tess@example.org')
   expect(draft).toMatchObject({ route: `reply:${THREAD}`, inReplyTo: LEASE, account: ADA })
   expect(draft.html).toContain(words)
 })
@@ -149,7 +150,7 @@ it.each([
   expect(body(form).textContent).toMatch(/^Yes, Friday.*Tess Calder wrote:/)
   expect(body(form).textContent).toContain(words)
   expect(body(form).querySelectorAll('blockquote')).toHaveLength(1)
-  expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
+  expect(addressValue(addressInput(form, 'To'))).toBe('tess@example.org')
   expect(draft).toMatchObject({ route: `reply${by}:${THREAD}`, threadId: FIRST, inReplyTo: LEASE, account: ADA, to: 'tess@example.org', cc: '', subject: 'Re: Lease' })
   expect(draft.html).toContain(words)
 })
@@ -173,7 +174,7 @@ it('its conversation gone: it opens as it was kept, still to quote it', async ()
   thread = null
   const form = await start()
   expect(body(form).textContent).toBe('Yes, Friday')
-  expect(within(form).getByLabelText<HTMLInputElement>('To').value).toBe('tess@example.org')
+  expect(addressValue(addressInput(form, 'To'))).toBe('tess@example.org')
   expect(draft).toMatchObject({ html: '<p>Yes, Friday</p>', inReplyTo: LEASE })
 })
 

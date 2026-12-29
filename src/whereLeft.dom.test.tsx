@@ -20,14 +20,16 @@ describe('Mail opens where it was left', () => {
   /** The furthest down a first page reaches for a message (`through`); null: a service from before it. */
   let most: number | null
   /** Requests whose address starts so wait until let go. */
-  let held: { prefix: string; go: () => void; wait: Promise<void> }[]
+  let held: { prefix: string; go: () => void; wait: Promise<void>; over?: boolean }[]
   const scrolled: string[] = []
 
   const hold = (prefix: string) => {
     let go = () => {}
     const wait = new Promise<void>(r => (go = r))
-    held.push({ prefix, go, wait })
+    const one: (typeof held)[number] = { prefix, go, wait }
+    held.push(one)
     return async () => {
+      one.over = true
       await act(async () => {
         go()
         await new Promise(r => setTimeout(r, 20))
@@ -63,6 +65,7 @@ describe('Mail opens where it was left', () => {
 
   beforeEach(() => {
     localStorage.clear()
+    localStorage.setItem('mail.firstLook', 'seen 2')
     // More of it than a page in the Inbox, each conversation read unless it says not.
     mail = [...Array.from({ length: 6 }, (_, i) => ({ id: `gmail:${ADA}:t:in${i}`, place: 'inbox', minute: 100 - i })), ...['a', 'b', 'c'].map((x, i) => ({ id: `gmail:${ADA}:t:ar${x}`, place: 'archive', minute: 50 - i }))]
     accounts = [ADA]
@@ -76,7 +79,7 @@ describe('Mail opens where it was left', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
       asked.push(`${init?.method ?? 'GET'} ${url}`)
-      await held.find(h => url.startsWith(h.prefix))?.wait
+      await held.find(h => !h.over && url.startsWith(h.prefix))?.wait
       if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a}`, email: a, name: null, state: 'signed-in' })), canSignIn: true, signIn: null })
       if (init?.method === 'DELETE') {
         accounts = accounts.filter(a => !url.endsWith(a))
@@ -274,19 +277,24 @@ describe('Mail opens where it was left', () => {
     await start()
     const real = vi.mocked(fetch).getMockImplementation()!
     const hits = [0, 1, 3].map(i => ({ thread: made(mail[i]!), score: 9 - i, passage: 'Hello', from: null, at: null }))
-    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? Response.json({ hits }) : real(url, init)))
+    const letGo = hold('the answer')
+    const { wait } = held.at(-1)!
+    vi.mocked(fetch).mockImplementation(async (url, init) => (String(url).startsWith('/api/search') ? wait.then(() => Response.json({ hits })) : real(url, init)))
     screen.getByRole('listbox').scrollTop = 500
     scrolled.length = 0
     // None of the words are in the mail here, so the list is empty until the service answers.
     fireEvent.change(screen.getByLabelText('Search mail'), { target: { value: 'elsewhere' } })
     await settle()
     expect(rows()).toHaveLength(0)
+    await letGo()
     await waitFor(() => expect(selected()).toEqual(['in3']))
     expect([screen.getByRole('listbox').scrollTop, scrolled]).toEqual([0, []])
   })
 
   it('a search from an ordinary mailbox, scrolled far: at its top, each new one too; leaving it, the mailbox where it was', async () => {
     await start()
+    // The page's own rows are what is looked at: the service's answer, that it found none, would take them away.
+    hold('/api/search')
     const list = () => screen.getByRole('listbox')
     const scrollTo = (top: number) => {
       fireEvent.wheel(list(), { deltaY: 40 })
@@ -340,6 +348,8 @@ describe('Mail opens where it was left', () => {
 
   it('Next message and Archive in a search not moved in: the row gone on to is scrolled to, and stays so', async () => {
     await start()
+    // As above: the page's own rows, with no answer to take them away.
+    hold('/api/search')
     const { refreshThreads } = await import('./source')
     const key = async (k: string, mods: object) => {
       scrolled.length = 0
@@ -468,6 +478,7 @@ describe('Mail opens where it was left', () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => (inSight ? { top: 0, bottom: 10 } : { top: 0, bottom: 0 }) as DOMRect)
     const chosen = async () => {
       localStorage.clear()
+      localStorage.setItem('mail.firstLook', 'seen 2')
       await start()
       await searchFor('elsewhere')
       await waitFor(() => expect(rows()).toHaveLength(1))
@@ -569,15 +580,19 @@ describe('Mail opens where it was left', () => {
     await waitFor(() => expect(searches()).toHaveLength(1))
     await searchFor('elsewhere now')
     await searchFor('elsewhere')
-    await waitFor(() => expect(searches()).toHaveLength(2))
+    // Three where the words between were there long enough to be asked for, as on a slow computer.
+    await waitFor(() => expect(searches().length).toBeGreaterThan(1))
     expect(said()).not.toContain('Nothing matches')
     await letGo()
     await waitFor(() => expect(said()).toBe('Nothing matches. Try fewer words.'))
     await searchFor('')
+    const before = searches().length
+    const letGoAgain = hold('/api/search')
     await searchFor('elsewhere')
     expect(said()).toBe('')
+    await letGoAgain()
     await waitFor(() => expect(said()).toBe('Nothing matches. Try fewer words.'))
-    expect(searches()).toHaveLength(3)
+    expect(searches()).toHaveLength(before + 1)
   })
 
   it('Media in a search: the grid says nothing matches only once the service has answered, and the wait is said once (issue #135)', async () => {
@@ -1090,6 +1105,7 @@ describe('Mail opens where it was left', () => {
   it('with nothing kept, or nothing readable, it opens as the first time', async () => {
     for (const kept of [null, 'not JSON', '{"place":3}']) {
       localStorage.clear()
+      localStorage.setItem('mail.firstLook', 'seen 2')
       if (kept) localStorage.setItem(KEY, kept)
       await start()
       expect([heading(), selected()]).toEqual(['Inbox', ['in0']])

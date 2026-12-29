@@ -19,6 +19,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.Place
+import org.liberationdata.mail.store.conversationOf
 import java.net.InetSocketAddress
 import java.net.URLDecoder
 import java.nio.file.Files
@@ -481,6 +482,54 @@ class SyncEngineTest {
     }
 
     @Test
+    fun `labels Gmail's history changed, more than one write sets, are all changed whatever sets some between two`() {
+        for (i in 24..2 * SHORT_WRITE) mailbox["m$i"] = Triple("t$i", listOf("INBOX"), i * 1000L)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            val changed = (8..2 * SHORT_WRITE).map { "m$it" }
+            val last = Ids.message(acct, changed.last())
+            // Set here once the first of them are written, from labels that don't have Gmail's change yet.
+            var between = false
+            store.changes.listen { kind, _ ->
+                if (kind == Changes.Kind.MAIL && !between) {
+                    between = true
+                    store.setLabels(acct, mapOf(last to store.labelsOf(listOf(last)).getValue(last) + "UNREAD"))
+                }
+            }
+            history = listOf(mapOf("id" to "501", "labelsAdded" to changed.map { mapOf("message" to mapOf("id" to it, "threadId" to mailbox[it]!!.first), "labelIds" to listOf("STARRED")) }))
+            historyId = 501
+            engine(store).run()
+            assertTrue(between)
+            assertEquals("501", store.account(acct)!!.historyId)
+            val now = store.labelsOf(changed.map { Ids.message(acct, it) })
+            assertEquals(changed.size, now.size)
+            assertEquals(emptySet(), now.filterValues { "STARRED" !in it }.keys)
+            assertEquals(setOf("INBOX", "UNREAD", "STARRED"), now[last])
+        }
+    }
+
+    @Test
+    fun `new mail stored before a stop between two writes is told as arrived, and the rest by the next run`() {
+        MailStore(dir.resolve("mail.db")).use { store ->
+            engine(store).run()
+            val new = (101..100 + SHORT_WRITE + 10).map { "m$it" }
+            for (id in new) mailbox[id] = Triple("t$id", listOf("INBOX", "UNREAD"), id.drop(1).toLong() * 1000)
+            history = listOf(mapOf("id" to "501", "messagesAdded" to new.map { mapOf("message" to mapOf("id" to it, "threadId" to "t$it")) }))
+            historyId = 501
+            var stopped = false
+            val told = ArrayList<List<String>>()
+            fun run() = SyncEngine(client(), store, stop = { stopped }, arrived = { _, ms -> told += ms.map { it.node.providerId } }, log = {}).run()
+            store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL && told.isEmpty()) stopped = true }
+            assertFailsWith<SyncStoppedException> { run() }
+            assertEquals(listOf(SHORT_WRITE), told.map { it.size })
+            stopped = false
+            run()
+            assertEquals(listOf(SHORT_WRITE, 10), told.map { it.size })
+            assertEquals(new.toSet(), told.flatten().toSet())
+        }
+    }
+
+    @Test
     fun `names read again aren't stored on a message that has moved meanwhile`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             engine(store).run()
@@ -545,6 +594,47 @@ class SyncEngineTest {
             failing = 1
             read()
             assertEquals(0, store.unnamed(acct, 1000).size)
+        }
+    }
+
+    @Test
+    fun `signing out that stopped partway, wherever, and signed in to again, ends with exactly Gmail's mail (#678)`() {
+        // Stopped with how far the sync had got forgotten and nothing deleted yet; then after one part, and after three.
+        for (parts in listOf(0, 1, 3)) MailStore(dir.resolve("mail-$parts.db")).use { store ->
+            engine(store).run()
+            store.splitOff(Ids.message(acct, "m4"))
+            store.splitOff(Ids.message(acct, "m22"))
+            var n = 0
+            assertFailsWith<IllegalStateException> {
+                store.removeMessages(acct, batch = 4, named = { if (parts == 0) error("stopped") }) { _, _ -> if (++n == parts) error("stopped") }
+            }
+            val before = mailbox.toMap()
+            // Meanwhile, in no history Mail asks for: one read, one deleted, one come.
+            mailbox["m3"] = mailbox["m3"]!!.copy(second = listOf("INBOX"))
+            mailbox.remove("m10")
+            mailbox["m24"] = Triple("t9", listOf("INBOX", "UNREAD"), 24_000L)
+            historyId++
+            try {
+                engine(store).run()
+                // In the same run, its sums not put right yet, the pages and the sync's own reads are.
+                assertEquals(store.threadsScanned(acct, Place.INBOX, 100, null).map { it.id }, store.threads(acct, Place.INBOX, 100, null).map { it.id })
+                assertEquals(store.unbodiedScanned(acct, 100).map { it.id }, store.unbodied(acct, 100).map { it.id })
+                store.correspondents(acct)
+                store.keepListings(); store.keepPeople(); store.keepReads()
+                assertEquals((mailbox.keys - "m7").sorted(), store.labelsOf(store.held(acct).map { it.id }).keys.map { it.substringAfterLast(':') }.sorted())
+                for ((id, m) in mailbox) if (id != "m7") assertEquals(m.second.toSet(), store.labelsOf(listOf(Ids.message(acct, id))).values.single(), "$parts: $id")
+                assertEquals(store.placeCountScanned(acct, Place.INBOX), store.placeCount(acct, Place.INBOX))
+                assertEquals(store.threadsScanned(acct, Place.INBOX, 100, null).size.toLong(), store.placeCount(acct, Place.INBOX))
+                assertEquals(mailbox.size - 1L, store.correspondents(acct).first.sumOf { it.count }.toLong())
+                // What the person split off is apart still.
+                for ((a, b) in listOf("m3" to "m4", "m21" to "m22")) {
+                    val (x, y) = listOf(a, b).map { store.messages(listOf(Ids.message(acct, it))).single().threadId }
+                    assertTrue(x != y && store.thread(x)!!.conversationOf != store.thread(y)!!.conversationOf, "$parts: $a and $b")
+                }
+            } finally {
+                mailbox.clear()
+                mailbox += before
+            }
         }
     }
 }

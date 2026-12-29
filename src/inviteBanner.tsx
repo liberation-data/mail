@@ -7,17 +7,20 @@
  * app hands the event to the person's calendar app, which asks them (#289, invites.ts handOverAnswer), and the banner
  * offers Add to calendar again. A cancellation of an event handed over says to remove it there.
  *
- * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, and Add to
+ * An invitation sent from Mail (#238) shows, on its copy in Sent, who has answered what and who hasn't, how it repeats
+ * (#242), an answer for one date alone under its guest's, and Add to
  * calendar (the desktop app's: the person's calendar app is handed the event, and asks them). A guest's reply to it
  * shows one line: who answered what, no buttons. Replies are counted by the service as they arrive (#244); one passed on
  * to someone else (a delegate) isn't counted, and its banner says so. Change… opens it in New invitation's window as it
  * is, and Cancel event puts its cancellation in the Outbox, where it waits for Undo (#241); while either is in the Outbox
- * both are held. Once cancelled, every copy of it says so.
+ * both are held. Once cancelled, every copy of it says so. On a repeating one either asks first: all its dates, or one (#567), or
+ * one and all after it (#617, #618).
  */
-import { Button, useToast } from '@liberation-data/desk/react'
+import { useState } from 'react'
+import { Button, PopUpButton, RadioGroup, Sheet, useToast } from '@liberation-data/desk/react'
 import type { Message } from './data'
 import { Icon } from './icons'
-import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, guestSays, inviteWhen, pendingAnswer, pendingChange, replyNote, replyWords, useInvite } from './invites'
+import { ADD_TO_CALENDAR_HELP, addToCalendar, ANSWERS, answerInvite, answerOf, answersLine, CANCELLED_IN_CALENDAR, canAddToCalendar, cancelEvent, changeable, changeInvite, changeWords, dateSaid, datesOf, datesSaid, guestSays, inviteRepeats, inviteWhen, notTold, notToldWords, ownDates, pendingAnswer, pendingChange, replyNote, replyWords, useInvite, splitWords } from './invites'
 import type { GuestAnswer, Invite } from './invites'
 import { useOutbox } from './outbox'
 import type { Queued } from './outbox'
@@ -49,12 +52,14 @@ export const answeredYes = (invite: Invite, pending: Queued | undefined, can: bo
 export function ReplyBanner({ m, invite }: { readonly m: Message; readonly invite: Invite }) {
   const titleId = `invite-${m.id}-title`
   const note = replyNote(invite)
+  const dates = invite.reply ? datesSaid(invite.reply) : null
   return (
     <section className="invite reply" aria-labelledby={titleId}>
       <Icon name="calendar" size={20} className="invite-icon" />
       <div className="invite-main">
         <p className="invite-kind">Answer to your invitation</p>
         <p id={titleId} className="invite-reply">{replyWords(invite)}</p>
+        {dates && <p className="invite-reply-dates">{dates}</p>}
         {note && <p className="invite-why">{note}</p>}
       </div>
     </section>
@@ -86,9 +91,93 @@ function GuestList({ guests, label }: { readonly guests: readonly GuestAnswer[];
           <li key={g.email} data-answer={g.answer ?? 'none'}>
             <span className="invite-guest">{g.name ?? g.email}</span>
             <span className="invite-guest-answer">{guestSays(g)}</span>
+            {g.dates?.length ? <span className="invite-guest-dates">{datesSaid(g)}</span> : null}
           </li>
         ))}
       </ul>
+    </>
+  )
+}
+
+/**
+ * Change… and Cancel event on one sent from Mail; on a repeating one each asks first whether it is for all its dates or
+ * one (#567; or one and all after it, #617, #618), that one chosen already on the copy of one date's own change. Cancel event says first which guests it can't
+ * be sent to, and why, with a way to correct their addresses (#599).
+ */
+function ChangeButtons({ invite, title, held }: { readonly invite: Invite; readonly title: string; readonly held: boolean }) {
+  const dates = datesOf(invite)
+  const [asking, setAsking] = useState<'change' | 'cancel' | null>(null)
+  // Kept as the sheet goes, so its words don't change on the way out.
+  const [verb, setVerb] = useState<'change' | 'cancel'>('change')
+  const [which, setWhich] = useState<'all' | 'one' | 'after'>('all')
+  const [day, setDay] = useState<string | null>(null)
+  const untold = notToldWords(invite)
+  const warned = verb === 'cancel' || which === 'after' ? notToldWords(invite, which === 'after', verb) : null
+  const press = (what: 'change' | 'cancel') => {
+    if (!dates.length && !(what === 'cancel' && untold)) return what === 'change' ? changeInvite(invite) : cancelEvent(invite)
+    const own = dates.find(d => d.day === invite.day)
+    setWhich(own ? 'one' : 'all')
+    // The next to come: one changed on its own may be past.
+    setDay((own ?? dates.find(d => Date.parse(d.end) > Date.now()) ?? dates[0])?.day ?? null)
+    setVerb(what)
+    setAsking(what)
+  }
+  const go = () => {
+    setAsking(null)
+    const only = which === 'all' ? undefined : day!
+    if (verb === 'change') changeInvite(invite, only, which === 'after')
+    else cancelEvent(invite, only, which === 'after')
+  }
+  return (
+    <>
+      <div className="invite-buttons" role="group" aria-label={`Your invitation to ${title}`}>
+        {/* One at a time: what is in the Outbox goes, or is undone, first. */}
+        <Button size="small" disabled={held} onClick={() => press('change')}>Change…</Button>
+        <Button size="small" disabled={held} onClick={() => press('cancel')}>{dates.length || untold ? 'Cancel event…' : 'Cancel event'}</Button>
+      </div>
+      <Sheet
+        open={asking !== null}
+        onDismiss={() => setAsking(null)}
+        title={verb === 'change' ? 'Change which dates?' : dates.length ? 'Cancel which dates?' : notTold(invite).all ? 'No guest can be told' : 'Cancel without telling everyone?'}
+        description={warned ?? undefined}
+        actions={
+          <>
+            <Button onClick={() => setAsking(null)}>{verb === 'change' ? 'Cancel' : 'Don’t cancel'}</Button>
+            {warned && (
+              <Button
+                disabled={held}
+                onClick={() => {
+                  setAsking(null)
+                  changeInvite(invite)
+                }}
+              >
+                Change guests…
+              </Button>
+            )}
+            {/* A cancellation goes to everyone: Return doesn't press it (HIG §6). */}
+            <Button intent={verb === 'change' ? 'default' : undefined} disabled={held || (warned !== null && (which === 'after' || notTold(invite).all))} onClick={go}>
+              {verb === 'change' ? 'Change…' : !dates.length ? 'Cancel event' : which === 'one' ? 'Cancel this date' : which === 'after' ? 'Cancel these dates' : 'Cancel all dates'}
+            </Button>
+          </>
+        }
+      >
+        <div className="invite-which">
+          {dates.length > 0 && (
+            <RadioGroup
+              label="Which dates"
+              labelHidden
+              value={which}
+              onChange={setWhich}
+              options={[
+                { value: 'all', label: 'All dates' },
+                { value: 'one', label: 'One date', description: 'The others stay as they are.' },
+                { value: 'after', label: 'One date and all after it', description: verb === 'cancel' ? 'Those before it stay as they are.' : 'They go out as a new invitation. Those before them stay as they are.' },
+              ]}
+            />
+          )}
+          {which !== 'all' && <PopUpButton label={which === 'one' ? 'Date' : 'From'} value={day} onChange={setDay} options={dates.map(d => ({ value: d.day, label: dateSaid(invite, d) }))} />}
+        </div>
+      </Sheet>
     </>
   )
 }
@@ -97,6 +186,8 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
   if (invite.method === 'reply') return <ReplyBanner m={m} invite={invite} />
   const pending = pendingAnswer(items, m.id, invite.event)
   const { here, there } = inviteWhen(invite)
+  const repeats = inviteRepeats(invite)
+  const own = ownDates(invite)
   const title = invite.summary ?? '(no title)'
   const said = answerWords(invite, pending)
   const change = invite.organised ? pendingChange(items, invite.organised) : undefined
@@ -106,12 +197,19 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
     <section className={invite.cancelled ? 'invite cancelled' : 'invite'} aria-labelledby={titleId}>
       <Icon name="calendar" size={20} className="invite-icon" />
       <div className="invite-main">
-        <p className="invite-kind">{invite.cancelled ? 'Cancelled' : invite.organised ? 'Your invitation' : invite.recurring ? 'Invitation to a repeating event' : 'Invitation'}</p>
+        <p className="invite-kind">{invite.cancelled ? 'Cancelled' : invite.organised ? (invite.day ? 'One date of your invitation' : 'Your invitation') : invite.recurring ? 'Invitation to a repeating event' : 'Invitation'}</p>
         <h2 id={titleId} className="invite-title">{title}</h2>
         <p className="invite-when">
           {here}
           {there && <span className="invite-there">{there}</span>}
         </p>
+        {repeats && <p className="invite-repeats">{repeats}</p>}
+        {splitWords(invite).map(words => <p key={words} className="invite-repeats">{words}</p>)}
+        {own.length > 0 && (
+          <ul className="invite-own-dates" aria-label="Dates changed on their own">
+            {own.map(words => <li key={words}>{words}</li>)}
+          </ul>
+        )}
         {where && <p className="invite-where">{where}</p>}
         {invite.link && (
           <p className="invite-where">
@@ -129,13 +227,7 @@ export function InviteBanner({ m, invite, items }: { readonly m: Message; readon
       </div>
       {invite.organised && !invite.cancelled && (changeable(invite) || canAddToCalendar()) && (
         <div className="invite-answer">
-          {changeable(invite) && (
-            <div className="invite-buttons" role="group" aria-label={`Your invitation to ${title}`}>
-              {/* One at a time: what is in the Outbox goes, or is undone, first. */}
-              <Button size="small" disabled={Boolean(change)} onClick={() => changeInvite(invite)}>Change…</Button>
-              <Button size="small" disabled={Boolean(change)} onClick={() => cancelEvent(invite)}>Cancel event</Button>
-            </div>
-          )}
+          {changeable(invite) && <ChangeButtons invite={invite} title={title} held={Boolean(change)} />}
           {change && <p className="invite-said" role="status">{changeWords(change)}</p>}
           {canAddToCalendar() && (
             <div className={changeable(invite) ? 'invite-add' : 'invite-answer'}>
@@ -191,10 +283,11 @@ export function meetingName(link: string): string {
       return ''
     }
   })()
+  const of = (domain: string) => host === domain || host.endsWith(`.${domain}`)
   if (host === 'meet.google.com') return 'Join with Google Meet'
-  if (host.endsWith('zoom.us')) return 'Join with Zoom'
+  if (of('zoom.us')) return 'Join with Zoom'
   if (host === 'teams.microsoft.com' || host === 'teams.live.com') return 'Join with Microsoft Teams'
-  if (host.endsWith('webex.com')) return 'Join with Webex'
+  if (of('webex.com')) return 'Join with Webex'
   return `Join at ${host || 'the meeting link'}`
 }
 

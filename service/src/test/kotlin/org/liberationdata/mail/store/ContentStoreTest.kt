@@ -3,7 +3,6 @@ package org.liberationdata.mail.store
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
-import org.liberationdata.mail.search.DrivineSearch
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.Preload
@@ -143,12 +142,6 @@ class ContentStoreTest {
             assertTrue(idx.search("kiwi", 10).isEmpty())
             assertEquals(3, idx.count())
         }
-        // Drivine's own full-text index finds the same, by loadMatching.
-        store.saveFetched(acct, listOf(Mapping.parse(acct, gm("m1", "t1", 1000, listOf("INBOX")))))
-        store.saveContent(listOf(MailStore.Content(mid("m1"), tid("t1"), BodyNode(mid("m1"), tid("t1"), acct, 1000, "Lunch", "Ada", "Kiwi smoothies by the river.", true), emptyList())))
-        val hit = DrivineSearch(store).search("kiwi", 10).single()
-        assertEquals(mid("m1"), hit.messageId)
-        assertEquals("Kiwi smoothies by the river.", hit.passage)
     }
 
     @Test

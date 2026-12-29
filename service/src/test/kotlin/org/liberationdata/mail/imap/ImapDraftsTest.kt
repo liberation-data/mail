@@ -8,6 +8,7 @@ import jakarta.mail.Message
 import jakarta.mail.Session
 import jakarta.mail.internet.InternetAddress
 import jakarta.mail.internet.MimeMessage
+import org.liberationdata.mail.drafts.CopyHandle
 import org.liberationdata.mail.drafts.DraftUploader
 import org.liberationdata.mail.drafts.readForTest
 import org.liberationdata.mail.gmail.Address
@@ -16,6 +17,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.withThreading
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.SendRequest
+import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
@@ -27,6 +29,7 @@ import java.util.Properties
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -340,6 +343,135 @@ class ImapDraftsTest {
     }
 
     @Test
+    fun `a copy gone while an older message with its Message-ID is still there isn't changed elsewhere, so the draft is kept (#605)`() {
+        save(1, to = "tess@example.com")
+        val up = uploader()
+        up.round()
+        elsewhere("An older one", copy()!!.messageId!!)
+        save(2, to = "tess@example.com")
+        up.round()
+        expunge(ImapFolders.parse(copy()!!.serverId!!)!!.third)
+        up.round()
+        assertNotNull(store.draft(id))
+        assertNull(copy()!!.serverId)
+        assertEquals(listOf("An older one"), drafts().map { it.mimeMessage.subject })
+    }
+
+    @Test
+    fun `a draft made elsewhere with a Message-ID outside ASCII is taken over, its copy keeping that, and stays the draft's (#605)`() {
+        for ((n, theirId) in listOf("phone@exämple.org", "voilà@example.org", "田中@example.org").withIndex()) {
+            val m = MimeMessage(Session.getInstance(Properties()), ("From: $email\r\nTo: tess@example.com\r\nSubject: Plans\r\n" +
+                "Message-ID: <$theirId>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream())
+            folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+            sync()
+            val theirs = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single().also { store.readForTest(it, acct) }
+            // Without UIDPLUS too, where a copy made is found by its Message-ID.
+            val up = uploader(if (n == 1) setOf("UIDPLUS") else emptySet())
+            val draft = "$id-$n"
+            for (rev in 1L..2L) {
+                store.saveDraftIfNewer(DraftNode(id = draft, rev = rev, account = acct, kind = "new", route = "new", to = "tess@example.com", subject = "Edited $rev", html = "<p>edited</p>", open = false, modifiedAt = 0, adopt = theirs.id))
+                repeat(2) { up.round() }
+                assertNotNull(store.draft(draft), theirId)
+                assertNotNull(copy(draft)?.serverId, "known for Mail's own: $theirId")
+                val there = drafts().single().mimeMessage
+                assertEquals("Edited $rev", there.subject)
+                assertContains(java.io.ByteArrayOutputStream().also(there::writeTo).toString(Charsets.UTF_8), "Message-ID: <$theirId>\r\n")
+            }
+            store.removeDraft(draft, "discarded")
+            up.round()
+            assertEquals(0, drafts().size, theirId)
+            sync()
+        }
+    }
+
+    @Test
+    fun `a draft made elsewhere, deleted there with an older version left beside it, is gone, not changed (#611)`() {
+        fun put(words: String) = folder("Drafts").appendMessage(
+            MimeMessage(null, "From: $email\r\nTo: tess@example.com\r\nSubject: Edited on the phone\r\nMessage-ID: <phone@example.com>\r\n\r\n$words\r\n".byteInputStream()),
+            Flags(Flags.Flag.DRAFT), Date(),
+        )
+        fun stored(uid: Long) = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).single { it.providerId.endsWith(".$uid") }
+        put("Hi")
+        put("Hi, again")
+        sync()
+        val (older, newer) = drafts().map { it.uid }.sorted()
+        val opened = stored(newer)
+        assertTrue(uploader().asOpened(id, opened.id, opened.messageId).same)
+        expunge(newer)
+        // Before the sync has seen it go, and after.
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+        sync()
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+        // One made since is the newer version, the older one still there.
+        put("Hi, once more")
+        sync()
+        val latest = stored(drafts().maxOf { it.uid })
+        assertEquals(DraftUploader.Opened(false, true, latest.id), uploader().asOpened(id, opened.id, opened.messageId))
+        assertTrue(drafts().any { it.uid == older })
+    }
+
+    @Test
+    fun `a draft made elsewhere, moved to Trash in Mail with an older version left in Drafts, is gone, not changed (#611)`() {
+        // Of another UIDVALIDITY than Drafts.
+        nextSecond()
+        folder("Trash")
+        for (words in listOf("Hi", "Hi, again")) elsewhere(words, "<phone@example.com>")
+        sync()
+        val opened = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).maxBy { ImapFolders.parse(it.providerId)!!.third }
+        ImapChanges(connection, store, acct).apply(opened.threadId, ThreadChange(mailbox = "trash"))
+        // Its own id says where it was as it was opened.
+        assertEquals(FolderRole.TRASH, ImapFolders.parse(store.messages(listOf(opened.id)).single().providerId)!!.first)
+        assertEquals(listOf("Hi"), drafts().map { it.mimeMessage.subject })
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
+    fun `a draft made elsewhere, put back from Trash in Mail after an older version was, is gone, not changed (#611)`() {
+        folder("Trash")
+        for (words in listOf("Hi", "Hi, again")) elsewhere(words, "<phone@example.com>")
+        sync()
+        val (older, opened) = store.messagesOf(store.threads(acct, Place.DRAFTS, 10, null).map { it.id }).sortedBy { ImapFolders.parse(it.providerId)!!.third }
+        for (m in listOf(older, opened)) for (to in listOf("trash", "archive")) ImapChanges(connection, store, acct).apply(m.threadId, ThreadChange(mailbox = to))
+        // The older one's UID is now above the one in the opened one's own id, and below where that is.
+        val (first, second) = listOf(older, opened).map { ImapFolders.parse(store.messages(listOf(it.id)).single().providerId)!! }
+        assertEquals(listOf(FolderRole.DRAFTS, FolderRole.DRAFTS), listOf(first.first, second.first))
+        assertTrue(first.third > ImapFolders.parse(opened.providerId)!!.third && second.third > first.third)
+        assertTrue(uploader().asOpened(id, opened.id, opened.messageId).same)
+        expunge(second.third)
+        assertEquals(DraftUploader.Opened(false), uploader().asOpened(id, opened.id, opened.messageId))
+    }
+
+    @Test
+    fun `a UID says which version is newer only in the same folder, under the same UIDVALIDITY (#611)`() {
+        val server = ImapDrafts(connection, store, acct)
+        fun after(than: String) = server.after(CopyHandle("drafts.7.10", null, "<phone@example.com>"), than)
+        assertTrue(after("drafts.7.9"))
+        assertFalse(after("drafts.7.10"))
+        assertFalse(after("drafts.7.50"))
+        assertTrue(after("drafts.6.50"))
+        // Folders made in the same second can share a UIDVALIDITY.
+        assertTrue(after("trash.7.50"))
+    }
+
+    @Test
+    fun `a draft made elsewhere and changed there is found by the Message-ID it was read with, ending in any letter (#605)`() {
+        for (theirId in listOf("phone@exämple", "phone@voilà")) for (reads in listOf("true", "false")) {
+            // As Mail reads it, a character for each byte: the last of à is a no-break space.
+            val read = String(theirId.toByteArray(), Charsets.ISO_8859_1)
+            // The test server reads it as UTF-8, so that its search matches it as it is; or as Mail does.
+            val utf8 = Session.getInstance(Properties().apply { setProperty("mail.mime.allowutf8", reads) })
+            val m = MimeMessage(utf8, "From: $email\r\nTo: tess@example.com\r\nSubject: Edited on the phone\r\nMessage-ID: <$theirId>\r\n\r\nHi\r\n".byteInputStream())
+            folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+            sync()
+            val latest = store.messagesOf(listOf(store.threads(acct, Place.DRAFTS, 10, null).single().id)).single()
+            assertEquals(read, latest.messageId)
+            assertEquals(DraftUploader.Opened(false, true, latest.id), uploader().asOpened(id, Ids.message(acct, "gone"), read), theirId)
+            expunge(drafts().single().uid)
+            sync()
+        }
+    }
+
+    @Test
     fun `an open draft whose copy went elsewhere is kept, and uploaded again only once it changes`() {
         save(1, open = true)
         val up = uploader()
@@ -373,6 +505,17 @@ class ImapDraftsTest {
             drafts().map { it.mimeMessage.subject }.toSet(),
         )
         assertEquals(3, store.threads(acct, Place.DRAFTS, 10, null).size)
+    }
+
+    @Test
+    fun `a draft made elsewhere to addresses with letters outside ASCII is read as it says (#595)`() {
+        val m = MimeMessage(Session.getInstance(Properties()), ("From: $email\r\nTo: zoë@example.org\r\nBcc: 田中@example.net\r\nSubject: Plans\r\n" +
+            "Message-ID: <phone-utf8@exämple.org>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain\r\n\r\nHi\r\n").byteInputStream())
+        folder("Drafts").appendMessage(m, Flags(Flags.Flag.DRAFT), Date())
+        sync()
+        val got = store.threads(acct, Place.DRAFTS, 10, null).single().let { store.messagesOf(listOf(it.id)) }.single()
+        assertEquals(listOf("zoë@example.org"), got.toEmails)
+        assertEquals(listOf(Address("田中@example.net", null)), uploader().bccOf(got))
     }
 
     @Test

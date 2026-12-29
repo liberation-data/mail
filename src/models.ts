@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { SOURCE } from './source'
 
 /*
- * Mail's local models, as the Mail service finds them (GET /api/models): whether Fornax4j runs on this computer, and
+ * Mail's local models, as the Mail service finds them (GET /api/models; POST /api/models/check for Start Fornax4j and Check again): whether Fornax4j runs on this computer, and
  * each role's model. The service finds the server itself and never gives the app its address or key.
  */
 
@@ -10,10 +10,10 @@ import { SOURCE } from './source'
 export type ModelJob = 'understand' | 'answer' | 'quiet' | 'summary' | 'draft' | 'embed' | 'vision'
 
 /**
- * What the models do with real mail: nothing yet. Each job is added here by the work that makes it real, and its
- * labels, buttons and settings come with it; until then real mail shows none of them, and names no model (#103).
+ * What the models do with real mail: summaries of long conversations (#12). Each other job is added here by the work that makes it real, and its
+ * labels, buttons and settings come with it; until then real mail shows nothing of it, and names no model for it (#103).
  */
-export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>([])
+export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>(['summary'])
 
 /** Whether a model does this in what is shown: the made-up mailbox shows all that is planned, as if it did. */
 export const modelDoes = (job: ModelJob): boolean => SOURCE === 'fake' || JOBS_WITH_REAL_MAIL.has(job)
@@ -29,6 +29,12 @@ export interface RoleStatus {
   /** On this computer for Fornax4j to run; null when not known (no server running). */
   readonly available: boolean | null
   readonly loaded: boolean
+  /** What it is to download, where known. The three are absent from a service from before Mail could have it downloaded (#687). */
+  readonly bytes?: number | null
+  /** Being downloaded now, and how far it is, where known. */
+  readonly download?: { readonly done: number | null; readonly total: number | null } | null
+  /** Why its last download failed. */
+  readonly problem?: 'network' | 'no-space' | 'not-genuine' | 'off' | 'failed' | null
 }
 
 export interface ModelsStatus {
@@ -36,6 +42,12 @@ export interface ModelsStatus {
   readonly version: string | null
   readonly roles: readonly RoleStatus[]
   readonly checked: number
+  /** Not running, and why, as far as someone can do something about it (absent from a service from before). */
+  readonly stuck?: 'not-installed' | 'too-old' | 'not-started' | 'not-here' | null
+  /** Too old: the oldest Fornax4j that will do. */
+  readonly needs?: string | null
+  /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
+  readonly startedByMail?: boolean
 }
 
 /** What each role does, in Settings' words, in the order shown. */
@@ -49,8 +61,13 @@ export const ROLE_LABELS: readonly (readonly [ModelJob, string])[] = [
 
 /** The status, or null when the service can't say (not reachable, or a service from before models). */
 export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch): Promise<ModelsStatus | null> {
+  // Start Fornax4j is a write, as is Check again: it may start Fornax4j, so the app's secret goes with it (app-protocol.cjs).
+  return statusOf(check ? fetcher('/api/models/check', { method: 'POST' }) : fetcher('/api/models'))
+}
+
+async function statusOf(asked: Promise<Response>): Promise<ModelsStatus | null> {
   try {
-    const res = await fetcher(check ? '/api/models?check=1' : '/api/models')
+    const res = await asked
     if (!res.ok) return null
     return (await res.json()) as ModelsStatus
   } catch {
@@ -58,48 +75,82 @@ export async function fetchModels(check: boolean, fetcher: typeof fetch = fetch)
   }
 }
 
+/** Whether a model is being downloaded. */
+const downloads = (s: ModelsStatus | null) => s?.roles.some(r => r.download) ?? false
+
+/** What Settings shows of the models, and does. */
+export interface Models {
+  readonly status: ModelsStatus | null
+  readonly loaded: boolean
+  readonly checking: boolean
+  readonly check: () => void
+  /** Has [role]'s model downloaded, or stops that; done once Fornax4j has answered, which may take some seconds. */
+  readonly download: (role: ModelJob, cancel?: boolean) => Promise<void>
+}
+
 /**
- * The status while shown, asked again every [everyMs] (the service looks for Fornax4j every 30 s), and a check that
- * looks again now. `loaded` is false until the first answer.
+ * The status while shown, asked again every [everyMs] (the service looks for Fornax4j every 30 s), or every
+ * [downloadMs], Fornax4j asked anew, while a model downloads; and a check that looks again now, and starts Fornax4j when
+ * it is installed and not running. `loaded` is false until the first answer.
  */
 export function useModelsStatus(
   fetcher: typeof fetch = fetch,
   everyMs = 10_000,
-): { readonly status: ModelsStatus | null; readonly loaded: boolean; readonly checking: boolean; readonly check: () => void } {
+  downloadMs = 1_000,
+): Models {
   const [status, setStatus] = useState<ModelsStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [checking, setChecking] = useState(false)
+  // Counts what was pressed: an answer to a question from before that, come late, is let go.
+  const pressed = useRef(0)
+  const downloading = downloads(status)
   useEffect(() => {
     let live = true
-    const ask = () =>
-      void fetchModels(false, fetcher).then(s => {
-        if (!live) return
+    // One at a time: a service slow to answer isn't asked again each second meanwhile.
+    let asking = false
+    const ask = () => {
+      if (asking) return
+      asking = true
+      const then = pressed.current
+      void statusOf(fetcher(downloading ? '/api/models?check=1' : '/api/models')).then(s => {
+        asking = false
+        if (!live || then !== pressed.current) return
         setStatus(s)
         setLoaded(true)
       })
-    ask()
-    const timer = setInterval(ask, everyMs)
+    }
+    // While one downloads the status was just had.
+    if (!downloading) ask()
+    const timer = setInterval(ask, downloading ? downloadMs : everyMs)
     return () => {
       live = false
       clearInterval(timer)
     }
-  }, [fetcher, everyMs])
+  }, [fetcher, everyMs, downloadMs, downloading])
+  const press = useCallback(async (asked: Promise<ModelsStatus | null>) => {
+    const mine = ++pressed.current
+    const s = await asked
+    if (mine !== pressed.current) return
+    setStatus(s)
+    setLoaded(true)
+  }, [])
   const check = useCallback(() => {
     setChecking(true)
-    void fetchModels(true, fetcher).then(s => {
-      setStatus(s)
-      setLoaded(true)
-      setChecking(false)
-    })
-  }, [fetcher])
-  return { status, loaded, checking, check }
+    void press(fetchModels(true, fetcher)).then(() => setChecking(false))
+  }, [press, fetcher])
+  const download = useCallback(
+    (role: ModelJob, cancel = false) => press(statusOf(fetcher(`/api/models/download/${role}`, { method: cancel ? 'DELETE' : 'POST' }))),
+    [press, fetcher],
+  )
+  return { status, loaded, checking, check, download }
 }
 
 /** A role's model as Settings names it: Fornax4j's name for it, else its id. */
 export const modelName = (r: Pick<RoleStatus, 'model' | 'title'>): string => r.title ?? r.model
 
 /** A role's model's state in words, or null when not known. */
-export function roleState(r: Pick<RoleStatus, 'available' | 'loaded'>): string | null {
+export function roleState(r: Pick<RoleStatus, 'available' | 'loaded' | 'download'>): string | null {
+  if (r.download) return 'Downloading'
   if (r.available === null) return null
   if (!r.available) return 'Not downloaded'
   return r.loaded ? 'Loaded' : 'Ready'

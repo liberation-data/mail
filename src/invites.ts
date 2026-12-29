@@ -9,6 +9,9 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { Attachment, Message } from './data'
 import { outbox } from './outbox'
 import type { Outbox, OutboxEvent, Queued } from './outbox'
+import { sameAddress } from './addresses'
+import { dayFrom, dayWords, repeatWords } from './repeat'
+import type { Repeat } from './repeat'
 import { addressText, suggested } from './people'
 import { setAnswersTold, SOURCE } from './source'
 import type { EventVersion, NewEvent } from './source'
@@ -25,16 +28,24 @@ export interface GuestAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
   /** Who they passed the invitation on to, if they did (#244): that one's answer isn't counted. */
   readonly passedTo?: InviteParty | null
+  /** What they said of single dates of a repeating event (#242): `date` an ISO instant, or a day for an all-day one. */
+  readonly dates?: readonly { readonly date: string; readonly answer: InviteAnswer }[]
+  /** Mail read the letters of their address wrongly (#599): nothing is sent to it, so a cancellation leaves them out. */
+  readonly misread?: boolean
 }
 
 /**
  * A reply to an event sent from Mail: who answered, and what. A guest passing it on: `passedTo`, no answer. Someone
  * answering for a guest who passed it to them: their own address and answer, `answeredFor` the guest; not counted (#244).
+ * `date`: the one date of a repeating event it is about (#242), as [GuestAnswer.dates]; none, all of it.
+ * `dates`: what the same reply answers of other single dates (#576).
  */
 export interface ReplyAnswer extends InviteParty {
   readonly answer: InviteAnswer | null
   readonly passedTo?: InviteParty | null
   readonly answeredFor?: InviteParty | null
+  readonly date?: string | null
+  readonly dates?: GuestAnswer['dates']
 }
 
 /** An invitation as the service reads it. Times are ISO instants, or dates for an all-day event (`end` the day after). */
@@ -83,6 +94,37 @@ export interface Invite {
   readonly planned?: NewEvent | null
   /** A later version of it may have gone (#301): its guests may have that one. */
   readonly unsure?: boolean
+  /** How one sent from Mail repeats (#242), on its copy in Sent; null for any other. */
+  readonly repeat?: Repeat | null
+  /** Of a repeating one sent from Mail: its dates to come, and every one changed or cancelled on its own (#567). */
+  readonly dates?: readonly SeriesDate[] | null
+  /** On the copy of one date's own change: the day of the series it is about. */
+  readonly day?: string | null
+  /** Changed from a date on (#618): that day, on the invitation that goes on from an earlier one, and on the one that ends before it. */
+  readonly goesOnFrom?: string | null
+  readonly goesOnIn?: string | null
+  /** The day it ends before, when the new invitation from then on, which its guests were told of, hasn't gone. */
+  readonly goesOnUnsent?: string | null
+  /** On the copy of one date's own change: the guests of the whole event, which that date's may not be (#619). */
+  readonly seriesGuests?: readonly InviteParty[] | null
+}
+
+/** A date of a repeating event sent from Mail (#567): its `day` in the series, when it is now, and `event`, as it was changed on its own, or `cancelled`. */
+export interface SeriesDate {
+  readonly day: string
+  readonly date: string
+  readonly start: string
+  readonly end: string
+  readonly event?: NewEvent | null
+  readonly cancelled?: boolean
+  /** Of a series that ends after a number of times: how many are left from this one on, itself counted (#618). */
+  readonly times?: number
+  /** None before it is still on: from it on is all of them (#618). */
+  readonly first?: boolean
+  /** The last there is. */
+  readonly last?: boolean
+  /** Who is invited to it, when that isn't just the series' guests (#619). */
+  readonly guests?: readonly InviteParty[]
 }
 
 /** The three answers, as the buttons, the subject and the banner say them. */
@@ -156,7 +198,7 @@ export function watchAnswers(box: Outbox = outbox) {
     if (kind === 'failed' && version) return answersCounted([version.event])
     if (kind !== 'sent') return
     if (version) {
-      if (item.message.cancel) cancelledHere.add(version.event)
+      if (item.message.cancel && !version.date) cancelledHere.add(version.event)
       // Every copy of the event asks again: what it is now, or that it was cancelled (#241). An older one, or the
       // cancellation of those taken off, says no `organised`: known by the event it shares with one that does.
       const same = new Set([...organisedOf].filter(([, event]) => event === version.event).map(([id]) => eventOf.get(id)))
@@ -259,11 +301,15 @@ function span(start: Date, end: Date, timeZone: string | undefined) {
   return `${day(start)}, ${time(start)} – ${day(end)}, ${time(end)}`
 }
 
+/** A zone's name, for a person: `Etc/GMT+10`, ten hours behind UTC for all its sign says, is "UTC-10:00" (#589). */
+export const zoneSaid = (zone: string) =>
+  zone.replace(/^Etc\/GMT([+-])([1-9]\d?)$/, (_, sign, hours) => `UTC${sign === '+' ? '-' : '+'}${hours.padStart(2, '0')}:00`).replace(/_/g, ' ')
+
 /**
  * When, in the reader's own zone ([timeZone], for tests), and in the event's when its clock says otherwise ("8:00 pm –
  * 9:00 pm W. Europe Standard Time"). An all-day event is its days, the same everywhere.
  */
-export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: string; readonly there: string | null } {
+export function inviteWhen(invite: Pick<Invite, 'allDay' | 'start' | 'end' | 'startLocal' | 'endLocal' | 'zone'>, timeZone?: string): { readonly here: string; readonly there: string | null } {
   if (invite.allDay) {
     const start = dateOf(invite.start)
     const last = new Date(dateOf(invite.end).getTime() - 86_400_000)
@@ -275,7 +321,13 @@ export function inviteWhen(invite: Invite, timeZone?: string): { readonly here: 
   const here = span(start, end, timeZone)
   if (!invite.startLocal || wallIn(start, timeZone) === invite.startLocal.slice(0, 16)) return { here, there: null }
   const there = span(wallOf(invite.startLocal), wallOf(invite.endLocal ?? invite.startLocal), 'UTC')
-  return { here, there: invite.zone ? `${there} ${invite.zone.replace(/_/g, ' ')}` : there }
+  return { here, there: invite.zone ? `${there} ${zoneSaid(invite.zone)}` : there }
+}
+
+/** How an event sent from Mail repeats (#242), in words: "Every week on Tuesday, until Tue 23 Mar 2027". Null when it doesn't, or isn't Mail's. */
+export function inviteRepeats(invite: Invite): string | null {
+  const first = dayFrom((invite.startLocal ?? invite.start).slice(0, 10))
+  return invite.repeat && first ? repeatWords(invite.repeat, first) : null
 }
 
 // ---- invitations sent from Mail (#238) --------------------------------------------------------------------------------
@@ -287,17 +339,21 @@ const named = (p: InviteParty) => p.name ?? p.email
 
 /**
  * "Sushila Rao accepted: Planning, Tue 22 Dec 8:00", in the reader's zone ([timeZone], for tests); "Bo passed it on to
- * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244).
+ * Kai: …" and "Kai accepted for Bo: …" when it was passed on (#244); "Bo declined one date: Planning, Tue 5 Jan 2027 8:00"
+ * for a single date of a repeating event (#242).
  */
 export function replyWords(invite: Invite, timeZone?: string): string {
   const reply = invite.reply
   const who = reply ? named(reply) : 'A guest'
   const what = invite.summary ?? '(no title)'
-  const start = invite.allDay ? dateOf(invite.start) : new Date(invite.start)
-  const zone = invite.allDay ? 'UTC' : timeZone
+  const at = reply?.date ?? invite.start
+  const allDay = at.length === 10
+  const start = allDay ? dateOf(at) : new Date(at)
+  const zone = allDay ? 'UTC' : timeZone
   const part = (type: string) => new Intl.DateTimeFormat('en-AU', { hour: 'numeric', minute: '2-digit', hourCycle: 'h23', timeZone: zone }).formatToParts(start).find(p => p.type === type)?.value ?? ''
-  const when = invite.allDay ? dayOf(start, zone) : `${dayOf(start, zone)} ${Number(part('hour'))}:${part('minute')}`
-  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}`
+  const day = reply?.date ? dateWords(at, zone) : dayOf(start, zone)
+  const when = allDay ? day : `${day} ${Number(part('hour'))}:${part('minute')}`
+  const said = reply?.passedTo ? `passed it on to ${named(reply.passedTo)}` : `${reply?.answer ? answeredWords[reply.answer] : 'answered'}${reply?.answeredFor ? ` for ${named(reply.answeredFor)}` : ''}${reply?.date ? (reply.answer === 'tentative' ? ' to one date' : ' one date') : ''}`
   return `${who} ${said}: ${what}, ${when}`
 }
 
@@ -314,6 +370,13 @@ export function guestSays(g: GuestAnswer): string {
   const said = g.answer ? answerOf(g.answer).subject : 'No answer yet'
   return g.passedTo ? `${said} · passed on to ${named(g.passedTo)}` : said
 }
+
+/** The day of one date of a repeating event, "Tue 5 Jan 2027", in the reader's zone ([timeZone], for tests). */
+const dateWords = (date: string, timeZone?: string) => dayWords(dayFrom(date.length === 10 ? date : wallIn(new Date(date), timeZone).slice(0, 10))!)
+
+/** What a guest, or one reply of theirs, said of single dates of a repeating event (#242): "Tue 5 Jan 2027: declined, Tue 12 Jan 2027: said maybe". Null for none. */
+export const datesSaid = (g: GuestAnswer | ReplyAnswer, timeZone?: string): string | null =>
+  g.dates?.length ? g.dates.map(d => `${dateWords(d.date, timeZone)}: ${answeredWords[d.answer]}`).join(', ') : null
 
 /** "2 accepted, 1 declined, 1 hasn’t answered": the guests' answers in a line, for the banner's summary. */
 export function answersLine(guests: readonly GuestAnswer[]): string {
@@ -338,35 +401,130 @@ export interface ChangeStart {
   readonly account: string | undefined
   /** Its guests may have a later version (#301), so it is sent even if nothing here is changed. */
   readonly unsure: boolean
+  /** All of a repeating one, or a date and all after it (#618): those of its dates changed or cancelled on their own (#567), which another time undoes. A number: how many, in one an older Mail kept (#512). */
+  readonly own?: readonly OwnDate[] | number
+  /** A date and all after it (#618): the day of the one after it, where the service lists one; ended before that, it is one date alone, as the window shows it (#625). */
+  readonly next?: string | undefined
 }
-/** By event, for the window opened to change it (`invite:change:<event>`). */
+/** One of those: its day in the series, which one of the dates changed it is (the first is 1), and those invited to it and not the whole (#619): not kept, it is cancelled for them. */
+export interface OwnDate {
+  readonly day: string
+  readonly nth: number
+  readonly alone: readonly InviteParty[]
+}
+/** What a Change window is known by: its event, and the day when it is for one date alone (#567), `+` after it with all after it (#618). */
+export const changeKey = ({ event, date, after }: EventVersion): string => (date ? `${date}${after ? '+' : ''}/${event}` : event)
+/** By [changeKey], for the window opened to change it (`invite:change:<key>`). */
 export const changing = new Map<string, ChangeStart>()
 
-let openChange: (event: string) => void = () => {}
+let openChange: (key: string) => void = () => {}
 /** How the app opens the window that changes an invitation, given once at start (app.tsx). */
-export const setChangeOpener = (open: (event: string) => void) => {
+export const setChangeOpener = (open: (key: string) => void) => {
   openChange = open
 }
 
 /** Whether [invite], a copy in Sent, can be changed or cancelled: the newest of an event sent from Mail, still on. */
 export const changeable = (invite: Invite): boolean => Boolean(invite.organised && invite.planned && typeof invite.sequence === 'number' && !invite.cancelled)
 
-const guestsText = (invite: Invite) => (invite.guestAnswers ?? []).map(g => addressText(suggested(g.name, g.email))).join(', ')
+/** Who is invited to all of [invite], on the copy of one date's change too (#619). */
+const seriesGuests = (invite: Invite): readonly InviteParty[] => invite.seriesGuests ?? invite.guestAnswers ?? []
+/** Who is invited to its date on [day] (#619). */
+const dayGuests = (invite: Invite, day: string): readonly InviteParty[] => invite.dates?.find(d => d.day === day)?.guests ?? seriesGuests(invite)
 
-/** Change…: the invitation's own window, filled in as it is now. */
-export function changeInvite(invite: Invite) {
-  if (!changeable(invite)) return
-  const event = invite.organised!
-  changing.set(event, { version: { event, sequence: invite.sequence! }, event: invite.planned!, guests: guestsText(invite), account: invite.organizer?.email, unsure: Boolean(invite.unsure) })
-  openChange(event)
+const guestsText = (guests: readonly InviteParty[]) => guests.map(g => addressText(suggested(g.name, g.email))).join(', ')
+
+/** The dates of [invite] that can be changed or cancelled on their own (#567): none for a single meeting. */
+export const datesOf = (invite: Invite): readonly SeriesDate[] => (changeable(invite) ? (invite.dates ?? []).filter(d => !d.cancelled) : [])
+
+/** "Tue 5 Jan 2027", and when that date is now if it was moved. */
+export function dateSaid(invite: Invite, d: SeriesDate, timeZone?: string): string {
+  const day = dayWords(dayFrom(d.day)!)
+  if (d.cancelled) return `${day}: cancelled`
+  if (!d.event) return day
+  // Only its guests are others (#619).
+  if (d.guests && invite.planned && sameWords(dateEvent(invite.planned, d.day), d.event)) return `${day}: other guests`
+  return invite.planned && whenOf(dateEvent(invite.planned, d.day)) === whenOf(d.event) ? `${day}: changed` : `${day}: now ${inviteWhen({ allDay: d.start.length === 10, start: d.start, end: d.end, startLocal: null, endLocal: null, zone: null }, timeZone).here}`
 }
 
-/** Cancel event: its cancellation goes into the Outbox, a send of its own, and waits there for Undo. */
-export function cancelEvent(invite: Invite, box: Outbox = outbox, sendId: string = newSendId()) {
+/** Whether two say the same meeting, its guests aside. */
+export const sameWords = (a: NewEvent, b: NewEvent): boolean => {
+  const words = (e: NewEvent) => JSON.stringify([whenOf(e), e.summary, e.location ?? '', e.note ?? ''])
+  return words(a) === words(b)
+}
+
+/** When [e] is and how it repeats, to compare. */
+export const whenOf = (e: NewEvent): string =>
+  JSON.stringify([e.date, e.start?.slice(0, 5), e.end?.slice(0, 5), e.endDate && e.endDate !== e.date ? e.endDate : null, Boolean(e.allDay), e.repeat ? [e.repeat.every, e.repeat.until ?? null, e.repeat.times ?? null] : null])
+
+/** What was changed or cancelled on its own, for the banner of the whole event; empty for none. */
+export const ownDates = (invite: Invite): readonly string[] => (invite.day ? [] : (invite.dates ?? []).filter(d => d.event || d.cancelled).map(d => dateSaid(invite, d)))
+
+/** The date of [series] on [day], as a meeting of its own. */
+export function dateEvent(series: NewEvent, day: string): NewEvent {
+  const { repeat: _, endDate, ...rest } = series
+  if (!endDate) return { ...rest, date: day }
+  const at = (d: string) => Date.parse(`${d}T00:00:00Z`)
+  return { ...rest, date: day, endDate: new Date(at(day) + at(endDate) - at(series.date)).toISOString().slice(0, 10) }
+}
+
+/** [invite]'s series from [day] on, as a series of its own (#618): with those left, when it ends after a number of times. The last alone is that date as it is now. */
+function restOf(invite: Invite, day: string): NewEvent {
+  const { repeat } = invite.planned!
+  const date = invite.dates?.find(d => d.day === day)
+  const left = repeat?.times ? date?.times : undefined
+  const rest = dateEvent(invite.planned!, day)
+  // The last of them alone doesn't repeat.
+  return !repeat || left === 1 || repeat.until === day || date?.last ? (date?.event ?? rest) : { ...rest, repeat: left ? { ...repeat, times: left } : repeat }
+}
+
+/** What the banner says of an event changed from a date on (#618): on the invitation that goes on, and on the one that ends; none for any other. */
+export function splitWords(invite: Invite): readonly string[] {
+  const day = (d: string) => dayWords(dayFrom(d)!)
+  return [
+    ...(invite.goesOnFrom ? [`Goes on from an earlier invitation, which ends before ${day(invite.goesOnFrom)}.`] : []),
+    ...(invite.goesOnIn ? [`From ${day(invite.goesOnIn)}, it goes on in another invitation.`] : []),
+    ...(invite.goesOnUnsent ? [`It ends before ${day(invite.goesOnUnsent)}. Guests were told that a new invitation follows, and as far as Mail knows it hasn’t gone. If it isn’t in the Outbox or in Sent, send one with New invitation.`] : []),
+  ]
+}
+
+/** Change…: the invitation's own window, filled in as it is now; for the one date of it on [day] (#567), [after] with all after it (#618), or all of it. */
+export function changeInvite(invite: Invite, day?: string, after = false) {
+  if (!changeable(invite)) return
+  // From the first still on is all of it.
+  if (after && invite.dates?.find(d => d.day === day)?.first) return changeInvite(invite)
+  const version = { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }
+  const series = seriesGuests(invite)
+  const own = (invite.dates ?? []).filter(d => !day || d.day >= day).flatMap((d, i): OwnDate[] => (d.event || d.cancelled ? [{ day: d.day, nth: i + 1, alone: (d.guests ?? []).filter(g => !series.some(s => sameAddress(s.email) === sameAddress(g.email))) }] : []))
+  const event = day && after ? restOf(invite, day) : day ? (invite.dates?.find(d => d.day === day)?.event ?? dateEvent(invite.planned!, day)) : invite.planned!
+  // Of one date alone, or a series cut to its last, those invited to that date (#619).
+  const guests = day && !event.repeat ? dayGuests(invite, day) : series
+  changing.set(changeKey(version), { version, event, guests: guestsText(guests), account: invite.organizer?.email, unsure: Boolean(invite.unsure), ...((!day || after) && event.repeat && own.length ? { own, ...(after ? { next: invite.dates?.find(d => d.day > day!)?.day } : {}) } : {}) })
+  openChange(changeKey(version))
+}
+
+/** Whom a cancellation of [invite] can't be sent to (#599), and whether that is everyone. */
+export function notTold(invite: Invite): { readonly guests: readonly GuestAnswer[]; readonly all: boolean } {
+  const guests = (invite.guestAnswers ?? []).filter(g => g.misread)
+  return { guests, all: guests.length > 0 && guests.length === invite.guestAnswers!.length }
+}
+
+/** What Cancel event says of them, before anything is sent; null for none. [after]: cancelling or changing ([what]) a date and all after it (#617, #618), which is sent to every guest. */
+export function notToldWords(invite: Invite, after = false, what: 'cancel' | 'change' = 'cancel'): string | null {
+  const { guests, all } = notTold(invite)
+  if (!guests.length) return null
+  const [these, it] = guests.length === 1 ? ['this address', 'it'] : ['these addresses', 'them']
+  const who = guests.map(g => (g.name ? `${g.name} (${g.email})` : g.email)).join(', ')
+  if (after) return `Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}: ${who}. To ${what} from a date on, choose Change guests, type ${it} again and send that first.`
+  return `${who} won’t be told. Mail read the letters of ${these} wrongly, so nothing can be sent to ${it}. ${all ? 'There is no one else to tell, so' : 'To tell them too,'} choose Change guests, type ${it} again and send that first.`
+}
+
+/** Cancel event: its cancellation, or that of the one date of it on [day] (#567), and with [after] all after it (#617), goes into the Outbox, a send of its own, and waits there for Undo. */
+export function cancelEvent(invite: Invite, day?: string, after = false, box: Outbox = outbox, sendId: string = newSendId()) {
   if (!changeable(invite) || pendingChange(box.items, invite.organised!)) return
-  const guests = invite.guestAnswers ?? []
+  const misread = new Set((invite.guestAnswers ?? []).filter(g => g.misread).map(g => g.email))
+  const guests = (day && !after ? dayGuests(invite, day) : seriesGuests(invite)).filter(g => !misread.has(g.email))
   box.add({
-    message: { to: guestsText(invite), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence! }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
+    message: { to: guestsText(guests), subject: `Cancelled: ${invite.summary ?? '(no title)'}`, text: '', html: '', sendId, cancel: { event: invite.organised!, sequence: invite.sequence!, ...(day ? { date: day } : {}), ...(day && after ? { after } : {}) }, ...(invite.organizer ? { account: invite.organizer.email } : {}) },
     route: '',
     toShown: guests.map(named).join(', '),
   })

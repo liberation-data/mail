@@ -138,16 +138,16 @@ class MicrosoftSignIn(
  * Where Mail's Microsoft client may be, in the order they are tried, as Google's ([oauthClientFiles]):
  *
  *   MAIL_MICROSOFT_CLIENT                   when set, that file alone (a test's, or one person's choice)
- *   ~/.config/mail/microsoft-client.json    a person's own registration: theirs wins
+ *   ~/.config/mail/microsoft-client.json    a person's own registration: theirs wins; then the one in the [account]'s own home
  *   MAIL_BUNDLED_MICROSOFT_CLIENT           the client the installer carries (resources/service/microsoft-client.json),
  *                                           which the desktop app passes (electron/service.cjs)
  *
  * None there: Microsoft accounts can't be added.
  */
-fun microsoftClientFiles(env: (String) -> String?, home: Path): List<Path> {
+fun microsoftClientFiles(env: (String) -> String?, home: Path, account: Path = home): List<Path> {
     env("MAIL_MICROSOFT_CLIENT")?.takeIf { it.isNotEmpty() }?.let { return listOf(Path.of(it)) }
     return listOfNotNull(
-        home.resolve(".config/mail/microsoft-client.json"),
+        *ownFiles("microsoft-client.json", home, account),
         env("MAIL_BUNDLED_MICROSOFT_CLIENT")?.takeIf { it.isNotEmpty() }?.let(Path::of),
     )
 }

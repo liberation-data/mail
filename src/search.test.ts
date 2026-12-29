@@ -57,6 +57,75 @@ describe('understand', () => {
     expect(search(THREADS, understand('from:tess@harbourside.example')).map(h => h.thread.id)).toContain('t-banksia')
   })
 
+  describe('with who is in the person’s address books (#499)', () => {
+    const saved = [
+      { name: 'Teresa Calder', also: ['Mum'], addresses: ['tess@harbourside.example', 'tess@home.example'] },
+      { name: 'Zoë Ångström', also: ['Fjord Tools'], addresses: ['zoe@example.org'] },
+      { name: 'Zoltan Berg', also: ['Fjord Tools'], addresses: ['zoltan@example.org'] },
+    ]
+    const from = (q: string) => understand(q, saved).from
+
+    it('finds all of someone’s addresses, by their name in the mail or in the address book, or what else they are called', () => {
+      for (const q of ['from tess', 'from teresa', 'from teresa calder', 'from mum', 'from my mum']) expect(from(q)).toEqual({ label: 'Teresa Calder', ids: ['tess', 'tess@home.example'] })
+      expect(understand('from mum about rent', saved).topic).toEqual(['rent'])
+      expect(search(THREADS, understand('from mum', saved)).map(h => h.thread.id)).toContain('t-banksia')
+    })
+
+    it('finds a name with or without its accents, by the start of a word of it', () => {
+      for (const q of ['from zoë', 'from zoe', 'from ZOË Ångström', 'from angstrom', 'from zo\u0065\u0308']) expect(from(q)).toEqual({ label: 'Zoë Ångström', ids: ['zoe@example.org'] })
+      expect(from('from strom')).toBeUndefined()
+    })
+
+    const only = (q: string, ...people: [name: string, ...also: string[]][]) => understand(q, people.map(([name, ...also], i) => ({ name, also, addresses: [`p${i}@example.org`] })))
+
+    it('leaves a day, a week or a month to the date, whoever’s name starts so', () => {
+      expect(only('invoices from march', ['Ann Marchetti'])).toMatchObject({ since: { label: 'March' }, topic: ['invoices'] })
+      for (const [q, name] of [['from may', 'Maya Lin'], ['from last week', 'LastPass'], ['from this week', 'Thistle'], ['from today', 'Today Show'], ['from yesterday', 'Yesterday Ltd']] as const) expect(only(q, [name]).from).toBeUndefined()
+      expect(only('from last week', ['LastPass']).since?.label).toBe('Last 7 days')
+      expect(only('from april', ['April Jones']).from?.label).toBe('April Jones')
+    })
+
+    it('finds a name as Compose does: each word starts a word of it, in any order, whatever stands between', () => {
+      for (const [q, name] of [["from st. mary's", 'St. Mary’s Clinic'], ['from dr hopper', 'Dr. Hopper'], ['from anne marie', 'Anne-Marie Dubois'], ['from marie', 'Anne-Marie Dubois'], ['from ada lindgren', 'Lindgren, Ada'], ['from grace hopper', 'Grace B. Hopper'], ['from soren', 'Søren Berg'], ['from lukasz', 'Łukasz'], ["from o'brien", 'O’Brien'], ['from o’brien', "O'Brien"], ['from 김민준', '김민준']] as const)
+        expect([q, only(q, ['Steve Ng', 'Annika'], ['Zelda'], [name])]).toEqual([q, { from: { label: name, ids: ['p2@example.org'] }, topic: [] }])
+    })
+
+    it('keeps one person’s mail apart from another’s who shares an address', () => {
+      const family = [{ name: 'Mum', also: [], addresses: ['tess@harbourside.example', 'mum@work.example'] }, { name: 'Dad', also: [], addresses: ['tess@harbourside.example', 'dad@work.example'] }]
+      expect(understand('from tess', family).from).toEqual({ label: 'Mum', ids: ['tess', 'mum@work.example'] })
+      expect(understand('from dad', family).from).toEqual({ label: 'Dad', ids: ['tess', 'dad@work.example'] })
+    })
+
+    it('puts those not met in the mail last, as a search takes only so many', () => {
+      expect(understand('from northwind', [{ name: 'Northwind Bakery', also: [], addresses: ['bread@example.org', 'kai@trailclub.example'] }]).from?.ids).toEqual(['kai', 'noah', 'priya', 'bread@example.org'])
+    })
+
+    it('takes a small word after a name for the rest of the search, not a surname', () => {
+      for (const [q, other] of [['from zelda in may', 'Zelda Ingram'], ['from zelda with photos', 'Zelda Withers'], ['from zelda on holiday', 'Zelda Onslow'], ['from zelda new photos', 'Zelda Newton']] as const) expect([q, only(q, ['Zelda Kay'], [other]).from?.ids]).toEqual([q, ['p0@example.org', 'p1@example.org']])
+      expect(only('from zelda in may', ['Zelda Kay']).since?.label).toBe('May')
+      expect(only('from will', ['Will Berg'], ['Willow']).from?.label).toBe('Will Berg')
+    })
+
+    it('writes the words typed with capitals, accents or not', () => {
+      expect(only('from müller', ['Ann Müller'], ['Bo Müller']).from?.label).toBe('Müller')
+      expect(only("from o'neil", ['Ann O’Neil'], ['Bo O’Neil']).from?.label).toBe("O'Neil")
+      expect(only("from mary's", ['St. Mary’s Clinic'], ['Mary’s Bakery']).from?.label).toBe("Mary's")
+    })
+
+    it('keeps a curly apostrophe in the words looked for, as the mail has it', () => {
+      expect(understand('Ada’s invoice', saved).topic).toEqual(['ada’s', 'invoice'])
+      expect(understand('haven’t read from mum', saved)).toMatchObject({ unread: true, from: { label: 'Teresa Calder' }, topic: [] })
+    })
+
+    it('says several by the word typed', () => {
+      expect(from('from fjord tools')).toEqual({ label: 'Fjord Tools', ids: ['zoe@example.org', 'zoltan@example.org'] })
+    })
+
+    it('keeps to the one address when that is what is asked for', () => {
+      expect(from('from:tess@harbourside.example')?.ids).toEqual(['tess'])
+    })
+  })
+
   it('puts back an unknown sender as topic words', () => {
     expect(understand('from zebra').from).toBeUndefined()
     expect(understand('from zebra').topic).toEqual(['zebra'])

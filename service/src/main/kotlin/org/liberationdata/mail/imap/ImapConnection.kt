@@ -9,6 +9,7 @@ import jakarta.mail.StoreClosedException
 import org.eclipse.angus.mail.imap.IMAPFolder
 import org.eclipse.angus.mail.imap.IMAPStore
 import org.eclipse.angus.mail.util.MailConnectException
+import org.liberationdata.mail.store.FolderRole
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -67,6 +68,7 @@ class ImapConnection(
     private val slept: () -> Long = SLEPT,
     /** Where the account is signed in to again, in words. */
     internal val signInPlace: String = "in Settings › Accounts",
+    private val log: (String) -> Unit = ::println,
 ) : AutoCloseable {
     private var store: IMAPStore? = null
     /**
@@ -103,6 +105,8 @@ class ImapConnection(
     /** The [epoch] each of [open] was opened in. */
     private val openedIn = java.util.WeakHashMap<IMAPFolder, Int>()
     private val uses = java.util.IdentityHashMap<IMAPFolder, Int>()
+    /** Whose turn it is in each folder kept open ([withFolder]): under its own lock, never held for long. */
+    private val turns = java.util.WeakHashMap<IMAPFolder, FolderTurns>()
 
     private val protocol = if (settings.imapSecurity == Security.SSL) "imaps" else "imap"
 
@@ -262,39 +266,71 @@ class ImapConnection(
     fun offers(extension: String): Boolean = store().hasCapability(extension)
 
     /**
-     * [block] on [name] kept open between calls (one at a time on it); a folder dropped by the server is opened
-     * again and [block] tried once more. So is one another thread closed ([shut]) before [block] had its turn on it.
-     * [messages]: how many [block] reads, for [used].
+     * [block] on [name] kept open between calls (one at a time on it, [FolderTurns]); a folder dropped by the server is opened
+     * again and [block] tried once more. So is one another thread closed ([shut]) before [block] had its turn on it, or
+     * while it gave way ([giveWay]). [messages]: how many [block] reads, for [used].
+     *
+     * [urgent]: whether someone waits for it, asked as it waits, since they may come to: such a read goes before the
+     * background's in that folder (#672). [what] and [role]: what it is and where, by kind, for the log of one that waited
+     * long ([SLOW_TURN_MILLIS]); never the folder's own name, which may be the person's.
+     *
+     * Nothing of the store is taken in [block], nor while a turn is waited for ([org.liberationdata.mail.store.MailStore.alone]: an IMAP connection's lock
+     * is taken before the store's, never inside).
      */
-    fun <T> withFolder(name: String, messages: Int = 1, block: (IMAPFolder) -> T): T {
+    fun <T> withFolder(
+        name: String,
+        messages: Int = 1,
+        what: String = "read",
+        role: FolderRole? = null,
+        urgent: () -> Boolean = NOT_URGENT,
+        block: (IMAPFolder) -> T,
+    ): T {
         var tries = 0
         for (attempt in 0..3) {
-            val f = openFolder(name)
+            val f = openFolder(name, urgent)
             try {
-                return synchronized(f) {
+                return turnsOf(f).run(what, urgent, waited = { millis, behind -> if (millis >= SLOW_TURN_MILLIS) slowTurn(what, role, millis, behind) }) {
                     // Looked at only here: isOpen waits for what is being read in the folder, which nothing may do under
                     // this connection's lock ([shut]).
                     if (!f.isOpen) throw FolderClosedException(f, "closed before its turn")
                     tries++
                     block(f)
-                }.also { used(name, f, messages) }
+                }.also { used(name, f, messages, urgent) }
             } catch (e: MessagingException) {
                 if (attempt == 3 || tries == 2 || !(e is FolderClosedException || e is StoreClosedException || !f.isOpen)) throw e
                 synchronized(this) {
                     uses.remove(f)
                     if (open[name] === f) open.remove(name)
                 }
-                shut(f)
+                shut(f, urgent)
             }
         }
         error("unreachable")
     }
 
     /**
-     * Counts the [messages] read in a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
-     * it, so one opened again now and then holds no more than that.
+     * Inside [withFolder]'s block on [f], between the parts of a long read (a large file): a read that isn't urgent lets an
+     * urgent one waiting for [f] go first, then goes on. [f] closed meanwhile, a [FolderClosedException]: [withFolder]
+     * tries the read again in [f] opened afresh.
      */
-    private fun used(name: String, f: IMAPFolder, messages: Int) {
+    fun giveWay(f: IMAPFolder) {
+        if (turnsOf(f).giveWay() && !f.isOpen) throw FolderClosedException(f, "closed while it gave way")
+    }
+
+    private fun turnsOf(f: IMAPFolder): FolderTurns = synchronized(turns) { turns.getOrPut(f) { FolderTurns() } }
+
+    /** An urgent read waited long for its turn: what, where by role, how long and behind what, by kind; no address, no folder's name. */
+    private fun slowTurn(what: String, role: FolderRole?, millis: Long, behind: Map<String, Int>) {
+        val place = role?.let { ROLE_WORDS[it] } ?: "a folder"
+        val before = behind.entries.joinToString(", ") { (kind, n) -> "$kind ×$n" }.ifEmpty { "nothing" }
+        log("IMAP: an urgent $what waited $millis ms for its turn in $place, behind $before")
+    }
+
+    /**
+     * Counts the [messages] read in a kept folder, and closes it after [REOPEN_AFTER]: an open folder keeps every message read in
+     * it, so one opened again now and then holds no more than that. Closed urgent as [urgent] says, as in [shut].
+     */
+    private fun used(name: String, f: IMAPFolder, messages: Int, urgent: () -> Boolean) {
         synchronized(this) {
             // Kept no longer: who took it out closes it.
             if (open[name] !== f) return
@@ -306,26 +342,29 @@ class ImapConnection(
             uses.remove(f)
             open.remove(name)
         }
-        shut(f)
+        shut(f, urgent)
     }
 
     /**
-     * Closes a folder kept open no longer, and its store, once what is being read in it is. Never under this connection's lock,
-     * which a sync round takes: new mail would wait for a long file (#376).
+     * Closes a folder kept open no longer, and its store, once what is being read in it is, or gives way ([giveWay]). In its
+     * turn, urgent as [urgent] says: a read someone waits for that closes one to open it afresh, or to make way for another,
+     * doesn't wait for all of a large file the background reads there (which is read again in the folder opened afresh).
+     * Never under this connection's lock, which a sync round takes: new mail would wait for a long file (#376).
      */
-    private fun shut(f: IMAPFolder) {
-        runCatching { synchronized(f) { f.close(false) } }
+    private fun shut(f: IMAPFolder, urgent: () -> Boolean = NOT_URGENT) {
+        // Interrupted as it waits its turn (its thread told to stop), it still closes the store, and its thread is told again.
+        runCatching { turnsOf(f).run("close", urgent) { f.close(false) } }.onFailure { if (it is InterruptedException) Thread.currentThread().interrupt() }
         runCatching { f.store.close() }
     }
 
-    /** [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. */
-    fun reopen(name: String) {
-        synchronized(this) { open.remove(name)?.also { uses.remove(it) } }?.let(::shut)
+    /** [name], if kept open, closed: the next [withFolder] opens it afresh, with what the server holds now. [urgent]: as [withFolder]'s. */
+    fun reopen(name: String, urgent: () -> Boolean = NOT_URGENT) {
+        synchronized(this) { open.remove(name)?.also { uses.remove(it) } }?.let { shut(it, urgent) }
     }
 
-    private fun openFolder(name: String): IMAPFolder {
+    private fun openFolder(name: String, urgent: () -> Boolean): IMAPFolder {
         val old = ArrayList<IMAPFolder>()
-        return openFolder(name, old).also { old.forEach(::shut) }
+        return openFolder(name, old).also { old.forEach { shut(it, urgent) } }
     }
 
     /** [name], opened unless it is kept (the server may have dropped it since), and in [old] those it takes the place of, to be closed. */
@@ -388,6 +427,14 @@ class ImapConnection(
 
     companion object {
         const val REOPEN_AFTER = 500
+        /** An urgent read that waits this long for its turn in a folder is logged ([withFolder]). */
+        const val SLOW_TURN_MILLIS = 1_000L
+        val NOT_URGENT: () -> Boolean = { false }
+        /** A folder in the log by its role only. */
+        private val ROLE_WORDS = mapOf(
+            FolderRole.INBOX to "Inbox", FolderRole.SENT to "Sent", FolderRole.DRAFTS to "Drafts",
+            FolderRole.ARCHIVE to "Archive", FolderRole.TRASH to "Trash", FolderRole.JUNK to "Junk",
+        )
         /** Closes a connection whose write takes too long. One for all: Angus would otherwise keep a thread for each connection. */
         private val WRITE_LIMIT = ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("imap write limit").factory())
             .apply { removeOnCancelPolicy = true }
@@ -439,7 +486,7 @@ class ImapConnection(
                 e is AuthenticationFailedException -> ImapSignInException(
                     when (s.service) {
                         Presets.ICLOUD -> "iCloud Mail turned down the address and password. Use an app-specific password made at account.apple.com (Sign-In and Security › App-Specific Passwords), not your Apple Account password, and check the address."
-                        Presets.ZOHO -> "Zoho Mail turned down the address and password. Check that IMAP access is on in Zoho Mail's settings (Mail Accounts › IMAP), and with two-factor authentication use an app password from accounts.zoho.${s.region ?: "com"} (Security › App Passwords). Check the address and data centre too."
+                        Presets.ZOHO -> "Zoho Mail turned down the address and password. Check that IMAP access is on in Zoho Mail's settings (Mail Accounts › IMAP), and with two-factor authentication use an app password from accounts.${Presets.zoho(s.region)} (Security › App Passwords). Check the address and data centre too."
                         else -> "$who turned down the username and password. Check them; if the account uses two-factor authentication, make an app password for Mail."
                     },
                     refused = true,

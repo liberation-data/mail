@@ -50,6 +50,8 @@ data class GmailMessage(
      * (any lower down came with it). See [org.liberationdata.mail.pictures.AuthResults].
      */
     val authResults: String? = null,
+    /** Whether it has exactly one From header, as every message should: several are in [headers] as one list. */
+    val oneFrom: Boolean = true,
 )
 
 /** Gmail said the history id is too old to list from: a full sync is needed. */
@@ -287,6 +289,9 @@ class GmailClient(
 
     /** A message's To and Cc only, for messages stored before Mail kept the names in them; as [threadingHeaders], but given up after a few tries, for its caller to put off: they would go on into a sync's round. */
     fun recipientHeaders(id: String): GmailMessage? = headersLater(id, "To,Cc", putsOff = true)
+
+    /** A message's From and Authentication-Results only, for messages stored before From was read strictly (#551); put off as [recipientHeaders]. */
+    fun senderHeaders(id: String): GmailMessage? = headersLater(id, "From,Authentication-Results", putsOff = true)
 
     private fun headersLater(id: String, headers: String, putsOff: Boolean = false): GmailMessage? {
         val q = query("format" to "metadata", "metadataHeaders" to headers, "fields" to "id,threadId,payload(headers)")
@@ -803,6 +808,7 @@ class GmailClient(
         fun parseMessage(n: JsonNode): GmailMessage {
             val headers = LinkedHashMap<String, String>()
             var authResults: String? = null
+            var froms = 0
             for (h in n.path("payload").path("headers")) {
                 val name = h.path("name").asText().lowercase()
                 // Gmail gives headers in the message's order, so the first is the topmost: Gmail's own.
@@ -810,6 +816,7 @@ class GmailClient(
                     if (authResults == null) authResults = h.path("value").asText()
                     continue
                 }
+                if (name == "from") froms++
                 // A repeated header (two To lines) is one list.
                 headers.merge(name, h.path("value").asText()) { a, b -> "$a, $b" }
             }
@@ -823,6 +830,7 @@ class GmailClient(
                 mimeType = n.path("payload").path("mimeType").asText(null),
                 headers = headers,
                 authResults = authResults,
+                oneFrom = froms == 1,
             )
         }
 

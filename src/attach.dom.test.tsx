@@ -11,6 +11,7 @@ import { fileBackend, NotAttached } from './sendFiles'
 import type { Kept } from './sendFiles'
 import { mergeThreads } from './store'
 import { attachKey } from './ui'
+import { addressInput, replaceAddresses } from './addressTesting'
 
 /* Attaching files in Compose (#137) and forwarding a message's (#94): a person in a window of the app, over made-up mail. */
 
@@ -24,7 +25,7 @@ const open = (route = 'new') => {
   return { id, form: () => document.querySelector<HTMLElement>(`[data-desk-window="${id}"] form.compose`)! }
 }
 const close = (id: string) => act(() => desk.close(id))
-const type = (form: HTMLElement, label: string, value: string) => fireEvent.change(within(form).getByLabelText(label), { target: { value } })
+const type = (form: HTMLElement, label: string, value: string) => (['To', 'Cc', 'Bcc', 'Guests'].includes(label) ? replaceAddresses(addressInput(form, label), value) : fireEvent.change(within(form).getByLabelText(label), { target: { value } }))
 const press = (inside: HTMLElement, name: string | RegExp) => fireEvent.click(within(inside).getByRole('button', { name }))
 const settle = (ms = 20) => act(() => new Promise(r => setTimeout(r, ms)))
 const write = (form: HTMLElement, text: string) =>
@@ -344,10 +345,10 @@ describe('dropping and pasting', () => {
     return dataTransfer
   }
 
-  it('a received file’s picture dragged onto a message attaches that file, once (#158)', async () => {
+  it.each(['thumb', 'thumb?make=1'])('a received file’s picture dragged onto a message attaches that file, once (#158): %s', async picture => {
     const theirs = THREADS.flatMap(t => t.messages.flatMap(m => m.attachments ?? []))[0]!
     const { form } = open()
-    const data = pictureDragged(`/api/attachments/${encodeURIComponent(theirs.id)}/thumb`)
+    const data = pictureDragged(`/api/attachments/${encodeURIComponent(theirs.id)}/${picture}`)
     expect(fireEvent.dragOver(form(), { dataTransfer: data })).toBe(false)
     expect(within(form()).getByText('Drop to attach')).toBeTruthy()
     const keep = vi.spyOn(fileBackend, 'keepReceived')

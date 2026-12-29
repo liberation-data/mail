@@ -1,5 +1,7 @@
 package org.liberationdata.mail
 
+import org.liberationdata.mail.pictures.DomainIcons
+import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.HttpCrlFetcher
 import org.liberationdata.mail.pictures.HttpsMarkFetcher
 import org.liberationdata.mail.pictures.SystemTxtResolver
@@ -26,6 +28,8 @@ import org.liberationdata.mail.accounts.GoogleRevoke
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
+import org.liberationdata.mail.contacts.ComputerContacts
+import org.liberationdata.mail.contacts.GnomeContacts
 import org.liberationdata.mail.models.FornaxModels
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Models
@@ -38,8 +42,6 @@ import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailOutbox
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.OAuthToken
-import org.liberationdata.mail.search.DrivineSearch
-import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SearchIndex
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
@@ -48,6 +50,9 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.StoreInUseException
+import org.liberationdata.mail.store.StoreLock
+import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
@@ -67,31 +72,41 @@ import kotlin.system.exitProcess
  *   mail-service serve [--port 5198]      the API on 127.0.0.1, syncing at start and every --every seconds (120),
  *                                         fetching bodies and files in the background
  *                      [--no-sync]        the API alone, over what is stored
+ *                                         One at a time on a store (store/StoreLock.kt): a second waits 10 s, then exits with 75
  *   mail-service status                   counts in the store
  *   mail-service models [--try]           whether Fornax4j runs on this computer, and each role's model; --try asks
  *                                         the chat and embedding models one small thing each
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
- * bodies and files are beside it (bodies/, files/), and the search index (search.db). The OAuth token is
+ * bodies and files are beside it (bodies/, files/), and the search index (search.db) and serve's lock (mail.db.lock). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
- * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls; MAIL_SEARCH=drivine searches with
- * Drivine's own full-text index instead of the FTS5 one (see search/SearchIndex.kt). The models run in a separate
- * Fornax4j server on this computer, found by its discovery file (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
+ * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls. ~ is the
+ * home folder of the user's account, whatever HOME says, or the one the app gives (-Duser.home, electron/service.cjs). The models run in a separate
+ * Fornax4j server this user's apps share on this computer, found by fornax-api (models/ServerDiscovery.kt; FORNAX_DATA_DIR moves it).
  */
 
 private val home: Path = Path.of(System.getProperty("user.home"))
-private val dbFile: Path = System.getenv("MAIL_DB")?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
-private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.let(Path::of) ?: home.resolve(".config/mail/token.json")
+private val dbFile: Path = System.getenv("MAIL_DB")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".local/share/mail/mail.db")
+private val tokenFile: Path = System.getenv("MAIL_TOKEN")?.takeIf { it.isNotEmpty() }?.let(Path::of) ?: home.resolve(".config/mail/token.json")
+/**
+ * The account's own home folder, [home] unless the app gave another: a person's own OAuth clients may be there (#646). [home]
+ * too where its name is no path: Windows gives Java a "?" for each letter its code page doesn't have.
+ */
+private val accountHome: Path = runCatching { Path.of(accountHome()) }.getOrDefault(home)
 /** Where Mail's OAuth client with Google may be, for signing in from the app (oauthClientFiles: the order they're tried). */
-private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home)
+private val clientFiles: List<Path> = oauthClientFiles(System::getenv, home, accountHome)
 /** Where Mail's Microsoft client may be (microsoftClientFiles): with none, Microsoft accounts can't be added. */
-private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home)
+private val microsoftFiles: List<Path> = microsoftClientFiles(System::getenv, home, accountHome)
 
 private val dataDir: Path get() = dbFile.toAbsolutePath().parent
 private val concurrency: Int get() = System.getenv("MAIL_GMAIL_CONCURRENCY")?.toInt() ?: 4
 
-private fun say(msg: String) = println("${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} $msg")
+/** The accounts, once they are known: what [say] names them by. */
+@Volatile private var logNames = LogNames { emptyList() }
+
+/** A line in the log, with no mail address in it ([LogNames]). */
+private fun say(msg: String) = println("${LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"))} ${logNames.without(msg)}")
 
 fun main(args: Array<String>) {
     val command = args.firstOrNull() ?: "serve"
@@ -121,14 +136,20 @@ fun main(args: Array<String>) {
             printCounts(store, account)
         }
         "serve" -> {
+            OwnerOnly.dir(dataDir)
+            storeLock = try {
+                StoreLock.take(dbFile, ::say)
+            } catch (e: StoreInUseException) {
+                System.err.println(e.message)
+                exitProcess(STORE_IN_USE)
+            }
             val store = openStore()
             val port = opt("--port")?.toInt() ?: 5198
             val every = (opt("--every")?.toLong() ?: 120L) * 1000
             val files = ContentFiles(dataDir)
             val index = SearchIndex(dataDir.resolve("search.db"))
-            val search: Search = if (System.getenv("MAIL_SEARCH") == "drivine") DrivineSearch(store) else index
             val preferences = Preferences(dataDir.resolve("preferences.json"))
-            // The local models, on a Fornax4j server found on this computer (never started by Mail), and the
+            // The local models, on a Fornax4j server found on this computer (started by Mail only with the launcher Fornax4j's install names: ModelsWatch, Start Fornax4j and Check again), and the
             // background queue for model work nobody waits for.
             val models = models(preferences)
             val modelWork = ModelWork(models, log = ::say).start()
@@ -137,11 +158,14 @@ fun main(args: Array<String>) {
             val firstPages = FirstPages()
             // Each account's sign-in in the system keyring; the accounts and their names beside the store.
             val list = AccountList(dataDir.resolve("accounts.json"))
+            logNames = LogNames { list.known }
             // A file only when the sign-ins Mail lists aren't in a keyring: while they are, a sign-in waits for that keyring too.
             val keyring = Keyring({ openSecrets(dataDir.resolve("sign-ins.json"), ::say) { list.elsewhere(it) } })
             // On Linux it may wait for the person, so it is opened once the service answers (startAll, below). Elsewhere, and
             // where a file is asked for, it answers at once.
             if (System.getProperty("os.name") != "Linux" || System.getenv("MAIL_SECRETS") == "file") keyring.open()
+            // GNOME's accounts and address books. Never where a file is asked for: tests, which don't reach the person's own.
+            val desktopAsked = System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file"
             val accounts = Accounts(
                 store = store,
                 secrets = keyring,
@@ -153,6 +177,7 @@ fun main(args: Array<String>) {
                 pictureDns = SystemTxtResolver(),
                 pictureMarks = HttpsMarkFetcher(),
                 pictureCrls = HttpCrlFetcher(),
+                pictureSources = listOf(Gravatar(), DomainIcons()),
                 files = files,
                 index = index,
                 gmailFor = { GmailClient(OAuthToken(it), log = ::say) },
@@ -166,8 +191,8 @@ fun main(args: Array<String>) {
                 firstPages = firstPages,
                 // iCloud's, Zoho's and Google's address books, read only, once the window's first pages are out (#163, #178).
                 addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
-                // Never where a file is asked for: tests, which don't reach the person's own accounts.
-                gnome = if (System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file") OnlineAccounts() else null,
+                gnome = if (desktopAsked) OnlineAccounts() else null,
+                computerContacts = if (desktopAsked) ComputerContacts(GnomeContacts(), log = ::say, startAfter = { firstPages.await(it) }) else null,
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -176,7 +201,10 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            val api = ApiServer(store, null, port, files = files, search = search, secret = secret, accounts = accounts, models = models, firstPages = firstPages, log = ::say,
+            // Written only when a long conversation is opened, and only with a Fornax4j running (#12).
+            val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
+            runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
+            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
@@ -233,6 +261,13 @@ fun main(args: Array<String>) {
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
             }
+            // Summaries of conversations or messages no longer here.
+            Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.sweepSummaries().takeIf { it > 0 }?.let { say("Removed $it summaries of mail no longer here") }
+                }.onFailure { say("Removing summaries of mail no longer here stopped: ${it.javaClass.simpleName}") }
+            }
             // Thumbnails for the files kept before they were made: once, newest first, in small batches, a minute after
             // the start so the first sync goes first.
             Thread.ofPlatform().daemon().name("thumbnail-backlog").priority(Thread.MIN_PRIORITY).start {
@@ -256,7 +291,8 @@ fun main(args: Array<String>) {
                 Thread.sleep(FileSweep.AGE.plusMinutes(5).toMillis())
                 accounts.sweepFiles(atStart = true)
             }
-            // Fornax4j looked for again every 30 s: work held back for want of it goes on once it is found.
+            // Fornax4j looked for now (started if none runs and its install names a launcher), then every 30 s: work held
+            // back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             Runtime.getRuntime().addShutdownHook(Thread {
                 // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
@@ -271,7 +307,8 @@ fun main(args: Array<String>) {
             say(when (status.state) {
                 ModelsStatus.RUNNING -> "Fornax4j ${status.version ?: ""} is running on this computer"
                 ModelsStatus.NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-                else -> "No Fornax4j running on this computer: open Fornax4j Studio (Settings › Other apps), or run fornax server"
+                else -> if (status.version != null) "Fornax4j ${status.version} is running on this computer, and Mail needs ${status.needs} or newer"
+                    else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
             })
             status.roles.forEach { r ->
                 say("  ${r.role}: ${r.title ?: r.model} (${r.model})${when (r.available) { true -> if (r.loaded) ", loaded" else ", on this computer"; false -> ", not downloaded: fornax pull ${r.model}"; null -> "" }}")
@@ -286,10 +323,17 @@ fun main(args: Array<String>) {
     }
 }
 
+/** The service's own, until it ends: kept here, as a lock nothing refers to is closed by the garbage collector. */
+@Suppress("unused")
+private var storeLock: StoreLock? = null
+
+/** What the service exits with when another has the store; the app tells it by this (STORE_IN_USE in electron/service.cjs). */
+private const val STORE_IN_USE = 75
+
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
     OwnerOnly.dir(dir)
-    return MailStore(dbFile)
+    return MailStore(dbFile, ::say)
 }
 
 /** The models on the Fornax4j server found on this computer, each role's model as preferences.json says, else the default. */

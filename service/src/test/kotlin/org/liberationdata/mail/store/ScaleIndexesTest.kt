@@ -1,5 +1,10 @@
 package org.liberationdata.mail.store
 
+import org.drivine.connection.ConnectionProperties
+import org.drivine.connection.DataSourceMap
+import org.drivine.connection.DatabaseType
+import org.drivine.Drivine
+import org.drivine.schema.FullTextIndexSpec
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
@@ -18,7 +23,7 @@ import kotlin.test.assertTrue
 /**
  * What a mailbox ten times a heavy user's showed slow (#298, ScaleBench): reads that went through every message of an
  * account where an index finds the few they want, and the passes over the whole store, which read every row for each
- * batch. On SQLite, Drivine's SQL finds rows by an index for an equality only; SQLite's plan says SEARCH … USING INDEX
+ * batch. On SQLite, Drivine's SQL found rows by an index for an equality only (up to drivine4j 12.1); SQLite's plan says SEARCH … USING INDEX
  * for that, and SCAN for a read of every row (but of an UNWIND's list, a VIRTUAL TABLE, and of a co-routine's rows).
  */
 class ScaleIndexesTest {
@@ -42,6 +47,7 @@ class ScaleIndexesTest {
     @Test
     fun `a sender's mail is found by the index on account and sender, never by every message of the account`() {
         MailStore(dir.resolve("mail.db")).use { store ->
+            store.searchesBy("MessagedmarcDomain", MailStore.THREADS_PASSING, mapOf("ds" to listOf("example.net")), equalities = 2)
             store.searchesBy("MessageaccountfromEmail", MailStore.SENT_BEFORE, mapOf("a" to acct, "e" to "ada@example.org", "b" to 5L), equalities = 4)
             store.searchesBy("MessageaccountfromEmail", MailStore.newestMessageIdsCypher(bySender = true),
                 mapOf("accounts" to listOf(acct), "from" to listOf("ada@example.org", "bo@example.org"), "since" to 0L, "until" to 9L, "n" to 10), equalities = 4)
@@ -51,8 +57,10 @@ class ScaleIndexesTest {
     @Test
     fun `the newest mail and files, the unread and the flagged are found by indexes, never by all of an account's (#361)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
-            val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L)
+            val within = mapOf("accounts" to listOf(acct, "gmail:work@example.com"), "spans" to listOf(3L, 2L), "since" to 0L, "until" to 9L, "before" to "")
             store.searchesBy("MessageaccounttimeSpan", MailStore.MESSAGES_IN_SPANS, within, equalities = 4)
+            store.searchesBy("MessageaccounttimeSpan", MailStore.SENDERS_PROVEN_IN_SPANS, mapOf("a" to acct, "spans" to within["spans"], "since" to 0L), equalities = 4)
+            store.searchesBy("MessageaccounttimeSpan", MailStore.TEXTS_IN_SPANS, mapOf("a" to acct, "spans" to within["spans"], "since" to 0L), equalities = 4)
             store.searchesBy("AttachmentaccounttimeSpan", MailStore.FILES_IN_SPANS, within, equalities = 4)
             store.searchesBy("MessageaccounttimeSpan", MailStore.SENT_IN_SPANS, within, equalities = 4)
             store.searchesBy("Threadaccountunread", MailStore.markedThreadsCypher(unread = true, flagged = false), within, equalities = 4)
@@ -96,6 +104,48 @@ class ScaleIndexesTest {
             assertEquals(4, store.count("MATCH (m:Message) WHERE m.idsRead = true RETURN count(m)", emptyMap()))
             store.setSnippets(mapOf(held()[0].id to null, held()[1].id to "made again"))
             assertEquals(listOf(null, "made again", "snippet 3", "snippet 4"), held().map { it.snippet })
+        }
+    }
+
+    @Test
+    fun `an older Mail's indexes that are none of the schema's now go as the store opens, and only those`() {
+        val file = dir.resolve("mail.db")
+        fun made(): Set<String> = DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                st.executeQuery("SELECT type || ' ' || name FROM sqlite_master").use { rs -> generateSequence { if (rs.next()) rs.getString(1) else null }.toSet() }
+            }
+        }
+        MailStore(file).close()
+        val now = made()
+        assertTrue(now.none { "Attachmentat_" in it || "Bodysubject" in it }, "$now")
+        Drivine(DataSourceMap(mapOf("mail" to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = "$file")))).use { drivine ->
+            val pm = drivine.persistenceManager("mail")
+            pm.indexes.ensureRange("Attachment", "at")
+            pm.indexes.ensure(FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
+            assertTrue(made().containsAll(now) && (made() - now).any { "Attachmentat_" in it } && (made() - now).any { "Bodysubject" in it }, "${made() - now}")
+            assertEquals(2, RetiredIndexes.drop(pm))
+            assertEquals(0, RetiredIndexes.drop(pm))
+            pm.indexes.ensureRange("Attachment", "at")
+            pm.indexes.ensure(FullTextIndexSpec("Body", listOf("subject", "sender", "text")))
+        }
+        val log = mutableListOf<String>()
+        MailStore(file, log::add).close()
+        assertEquals(listOf("Old indexes dropped: 2 (attachment time, body text)"), log)
+        MailStore(file, log::add).close()
+        assertEquals(1, log.size, "$log")
+        assertEquals(now, made().filterNot { "drivine_ft_stats" in it }.toSet())
+        // As drivine4j 12.1 left the bodies' text index: a record of it, and nothing made.
+        DriverManager.getConnection("jdbc:sqlite:$file").use { c ->
+            c.createStatement().use { st ->
+                fun records() = st.executeQuery("SELECT count(*) FROM drivine_schema WHERE kind = 'FULLTEXT_INDEX'").use { rs -> rs.next(); rs.getInt(1) }
+                assertEquals(0, records())
+                st.execute("DROP TABLE drivine_ft_stats")
+                st.execute("""INSERT INTO drivine_schema (kind, label, properties, name, details) VALUES ('FULLTEXT_INDEX', 'Body', '["subject","sender","text"]', 'Body_subject_sender_text_fulltext', '{}')""")
+                assertEquals(1, records())
+                MailStore(file, log::add).close()
+                assertEquals("Old indexes dropped: 1 (body text)", log.last())
+                assertEquals(0, records())
+            }
         }
     }
 
@@ -218,6 +268,7 @@ class ScaleIndexesTest {
     fun `messages without the names of those they went to are found by the index on account, and one that went to nobody is done too (#104)`() {
         MailStore(dir.resolve("mail.db")).use { store ->
             store.searchesBy("Messageaccount", MailStore.UNNAMED, mapOf("a" to acct, "limit" to 10), equalities = 2)
+            store.searchesBy("Messageaccount", MailStore.SENDERS_TO_READ, mapOf("a" to acct, "since" to 0L, "limit" to 10), equalities = 2)
             store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
             store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage("m1", "t1", listOf("SENT"), null, 1000, 100, "text/plain", mapOf("from" to "Me <me@example.com>", "to" to "undisclosed-recipients:;")))))
             assertEquals(emptyList(), store.unnamed(acct, 10), "fetched with no recipients: nothing to read again")

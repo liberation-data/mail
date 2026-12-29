@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 describe('a field in Settings goes with the focus in it', () => {
   let openAccounts: () => void
-  let flush: () => Promise<string[]>
+  let flush: () => Promise<{ unsaved: string[]; saved: number }>
   let puts: { url: string; body: unknown }[]
   let refuse: boolean
   let slow: Promise<void> | null
@@ -28,7 +28,7 @@ describe('a field in Settings goes with the focus in it', () => {
       platform: 'linux',
       accountsChanged: () => {},
       onOpenAccounts: (l: () => void) => ((openAccounts = l), () => {}),
-      onFlushDrafts: (save: () => Promise<string[]>) => ((flush = save), () => {}),
+      onFlushDrafts: (save: () => Promise<{ unsaved: string[]; saved: number }>) => ((flush = save), () => {}),
     })
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
@@ -125,6 +125,25 @@ describe('a field in Settings goes with the focus in it', () => {
       box.remove()
       environment.IS_REACT_ACT_ENVIRONMENT = was
     }
+  })
+
+  it('Your name, opened again while it is being saved, then refused: shows the name kept, and saves nothing as it is left', async () => {
+    one = 'Grace'
+    await open()
+    refuse = true
+    let answer = () => {}
+    slow = new Promise(done => (answer = done))
+    type('Your name', 'Ada')
+    await close()
+    await gone()
+    await waitFor(() => expect(puts).toHaveLength(1))
+    act(() => openAccounts())
+    const field = await screen.findByLabelText<HTMLInputElement>('Your name')
+    expect(field.value).toBe('Ada')
+    await act(async () => answer())
+    await waitFor(() => expect(field.value).toBe('Grace'))
+    fireEvent.blur(field)
+    expect(puts).toHaveLength(1)
   })
 
   it('as it was, or left first: nothing more is saved', async () => {
@@ -237,7 +256,7 @@ describe('a field in Settings goes with the focus in it', () => {
     const done = flush()
     await waitFor(() => expect(settled).toHaveBeenCalled())
     await answer()
-    expect(await done).toEqual([])
+    expect(await done).toEqual({ unsaved: [], saved: 0 })
   })
 
   it.each([
@@ -255,8 +274,9 @@ describe('a field in Settings goes with the focus in it', () => {
     type(label, before)
     await close()
     await gone()
-    expect(puts.map(p => p.body)).toEqual([expect.anything(), body])
+    // At once, or, for one of the service's settings, once the save going is answered (serviceSetting.ts).
     await answer()
+    await waitFor(() => expect(puts.map(p => p.body)).toEqual([expect.anything(), body]))
   })
 
   it('a save another has since replaced says nothing of how it went', async () => {

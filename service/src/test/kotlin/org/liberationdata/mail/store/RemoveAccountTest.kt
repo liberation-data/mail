@@ -5,14 +5,18 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.search.FileDoc
 import org.liberationdata.mail.search.SearchIndex
+import org.liberationdata.mail.sync.SyncState
 import org.liberationdata.mail.sync.deleteMessages
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -75,6 +79,60 @@ class RemoveAccountTest {
     }
 
     @Test
+    fun `its messages go first, whole conversations at a time, with others' writes between, and it is synced from the start if that is all (#678)`() {
+        val m = { n: Int -> Ids.message(gone, "m$n") }
+        // m1 and m2 are of one conversation, m3 to m5 of others.
+        store.saveFetched(gone, (2..5).map { n ->
+            Mapping.parse(gone, GmailMessage("m$n", if (n == 2) "t1" else "t$n", listOf("INBOX"), "kiwi", 1000L * n, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "gone@example.com", "subject" to "Kiwi $n")))
+        })
+        store.saveAccount(store.account(gone)!!.copy(phase = "ready", historyId = "7", notYet = listOf("x"), lastSyncAt = 5, subjectsJoined = true))
+        store.saveFolder(FolderNode(id = "$gone:f:inbox", account = gone, role = "inbox", name = "INBOX", uidValidity = 9, lastUid = 3, complete = true, delta = "next"))
+        val before = store.bodies(listOf(m(1))).values.single().htmlFile!!
+        val told = mutableListOf<List<String>>()
+        val named = mutableListOf<List<String>>()
+        store.removeMessages(gone, batch = 2, named = { paths ->
+            // In the write that forgets them: not committed yet, so read by nobody else.
+            if (paths.isNotEmpty()) assertTrue(CompletableFuture.supplyAsync { store.messages(listOf(m(1))) }.get(30, TimeUnit.SECONDS).isNotEmpty())
+            named += paths
+        }) { ids, paths ->
+            assertEquals(named.last(), paths)
+            assertTrue(store.messages(ids).isEmpty())
+            // Another account's change isn't kept waiting.
+            CompletableFuture.runAsync { store.saveAccount(store.account(kept)!!.copy(messagesTotal = told.size.toLong())) }.get(30, TimeUnit.SECONDS)
+            told += ids
+        }
+        assertEquals((1..5).map(m), told.flatten().sorted())
+        assertEquals(setOf(m(1), m(2)), told.single { m(1) in it }.toSet())
+        assertTrue(told.all { it.size <= 2 }, "$told")
+        assertTrue(before in named.flatten())
+        // As far as it got, the account is there, with nothing that says its mail is.
+        val left = store.account(gone)!!
+        assertEquals(SyncState.New, SyncState.of(left.phase, left.startHistoryId, left.listPageToken, left.listed, left.historyId, left.relabel))
+        assertEquals(listOf(null, null, "gone@example.com", true), listOf(left.notYet, left.lastSyncAt, left.email, left.subjectsJoined))
+        assertEquals(FolderNode(id = "$gone:f:inbox", account = gone, role = "inbox", name = "INBOX", uidValidity = 9), store.folders(gone).single())
+        assertNull(store.thread(Ids.thread(gone, "t1")))
+        assertNotNull(store.thread(Ids.thread(kept, "t1")))
+        store.removeAccount(gone)
+        assertEquals(listOf(kept), store.accounts().map { it.id })
+    }
+
+    @Test
+    fun `stopped partway, what is counted of the account is put right by the next start's checks, and another's stays right (#678)`() {
+        store.saveFetched(gone, (2..5).map { n ->
+            Mapping.parse(gone, GmailMessage("m$n", "t$n", listOf("INBOX"), "kiwi", 1000L * n, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "gone@example.com", "subject" to "Kiwi $n")))
+        })
+        fun counted(account: String) = store.placeCount(account, Place.INBOX) to store.correspondents(account).first.sumOf { it.count }
+        assertEquals(5L to 5, counted(gone))
+        var parts = 0
+        assertFailsWith<IllegalStateException> { store.removeMessages(gone, batch = 2, named = {}) { _, _ -> if (++parts == 2) error("stopped") } }
+        assertEquals(1L to 1, counted(kept))
+        store.keepListings(); store.keepPeople(); store.keepReads()
+        assertEquals(1L to 1, counted(gone))
+        assertEquals(1L to 1, counted(kept))
+        assertEquals(1, store.threads(gone, Place.INBOX, 10, null).size)
+    }
+
+    @Test
     fun `a deleted message's body, files' records, files and index entries go, and another message's stay`() {
         val m = Ids.message(gone, "m1")
         val other = Ids.message(kept, "m1")
@@ -106,5 +164,32 @@ class RemoveAccountTest {
         } finally {
             Files.deleteIfExists(outside)
         }
+    }
+
+    @Test
+    fun `a reply being written keeps what it says of the message it answers, should its account stay after all (#678)`() {
+        store.saveFetched(gone, listOf(Mapping.parse(gone, GmailMessage("m2", "t2", listOf("INBOX"), "kiwi", 2000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "to" to "gone@example.com", "subject" to "Pears", "message-id" to "<pears@example.org>", "references" to "<first@example.org>")))))
+        val m = Ids.message(gone, "m2")
+        store.saveDraftIfNewer(DraftNode(id = "d", rev = 1, account = gone, kind = "reply", route = "reply", inReplyTo = m, modifiedAt = 1))
+        val said = store.answered(gone, m, store.draft("d"))!!
+        assertEquals("pears@example.org", said.messageId)
+        assertFailsWith<IllegalStateException> { store.removeMessages(gone, named = {}) { _, _ -> error("stopped") } }
+        assertTrue(store.messages(listOf(m)).isEmpty())
+        val kept = store.answered(gone, m, store.draft("d"))
+        assertEquals(said.messageId to said.references, kept?.let { it.messageId to it.references })
+    }
+
+    @Test
+    fun `the start's check of an account signed out of as it ran writes nothing of it (#184)`() {
+        store.removeAccount(kept)
+        // Its mail waits for its bodies in spans the check read, and would note; signed out of before it does.
+        store.saveFetched(gone, listOf(Mapping.parse(gone, GmailMessage("m2", "t2", listOf("INBOX"), "kiwi", 2000, 100, "text/plain", mapOf("from" to "Ada <ada@example.org>", "subject" to "Pears")))))
+        var asked = 0
+        val spans = { store.rowsForTest("MATCH (s:UnbodiedSpan {account: \$a}) RETURN {id: s.id}", mapOf("a" to gone)) }
+        assertEquals(1, spans().size)
+        // Asked before each account, and again before its sums.
+        store.keepReads { if (++asked == 2) store.removeAccount(gone); false }
+        assertNull(store.account(gone))
+        assertEquals(emptyList(), spans())
     }
 }
