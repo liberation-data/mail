@@ -142,7 +142,7 @@ class Keyring(
      * Stops the thread that looks, and waits for it to end: for tests, whose keyrings would otherwise go on looking beside
      * the next (#731). The service's one keyring looks until the service stops. Nothing is looked at after by that thread;
      * a question already put ("keyring question") isn't stopped, and ends as it would ([Secrets.unlock]). Once is enough:
-     * called again, or before it ever looked, it does nothing more.
+     * called again it does nothing more; called before it ever looked, nothing will look.
      */
     internal fun close() {
         val thread = lock.withLock {
@@ -170,7 +170,7 @@ class Keyring(
         val work = lock.withLock {
             var left = every.toNanos() * minOf(1L shl minOf(tries, 10), LONGEST)
             while (state == KeyringState.OPEN && left > 0) left = moved.awaitNanos(left)
-            val work = again.takeIf { state == KeyringState.OPEN }
+            val work = again.takeIf { state == KeyringState.OPEN && !closed }
             again = null
             work
         }
@@ -194,9 +194,9 @@ class Keyring(
         return next
     }
 
-    /** Puts the question to the person, unless it is there already. */
+    /** Puts the question to the person, unless it is there already or this is [close]d (as a look it didn't end found it locked). */
     private fun question(): Unit = lock.withLock {
-        if (asking) return@withLock
+        if (asking || closed) return@withLock
         asking = true
         Thread.ofPlatform().daemon().name("keyring question").start {
             try {
