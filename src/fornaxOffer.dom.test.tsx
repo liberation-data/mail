@@ -145,7 +145,7 @@ describe('the offer to install Fornax4j', () => {
   })
 
   it('says that summaries are off, where they are', async () => {
-    const line = 'Summaries are off until you turn them on in Settings › Reading.'
+    const line = 'Summaries are off until you turn them on in Settings › On-device AI.'
     render(<FornaxOffer fetcher={fetcher} />)
     await settle(OFFER_AFTER_MS)
     expect(screen.queryByText(line)).toBeNull()

@@ -56,7 +56,7 @@ import { setNewestFirst, useNewestFirst } from './readingPrefs'
 import { playSound } from './sounds'
 import { FirstLook, sizeWindow, useFirstLook } from './firstLook'
 import { FornaxOffer } from './fornaxOffer'
-import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups, ServiceSummaries } from './settingsRows'
+import { LoadPictures, MailSounds, PICTURE_LOOKUPS_HELP, PictureServices, ServicePictureLookups } from './settingsRows'
 import { askingFirst } from './closeGuard'
 import { flushAnswer, tellComposeWindows } from './draftLog'
 import appIcon from './app-icon.png'
@@ -515,7 +515,6 @@ function ReadingSettings() {
   const demo = SOURCE === 'fake'
   const [threads, setThreads] = useState(true)
   const [markRead, setMarkRead] = useState(true)
-  const [summaries, setSummaries] = useState(true)
   const [demoDownload, setDemoDownload] = useState<DownloadChoice>('recent')
   return (
     <div className="settings-rows">
@@ -527,8 +526,6 @@ function ReadingSettings() {
         description="The latest message in a conversation comes right under the subject. When this is off, messages read from the first, and the reader scrolls to what’s new."
       />
       {demo && <Toggle checked={markRead} onChange={setMarkRead} label="Mark as read when shown" />}
-      {SOURCE === 'service' && modelDoes('summary') && <ServiceSummaries />}
-      {demo && <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Written by ${MODELS.summary}, on this computer.`} />}
       {SOURCE === 'service' ? <ServiceDownloads /> : <Downloads value={demoDownload} onChange={setDemoDownload} error={null} />}
     </div>
   )
@@ -600,7 +597,9 @@ function SoundsSettings() {
   )
 }
 
+/** Settings › On-device AI in the made-up mailbox: Summarise long conversations is here, beside its model, as with real mail (#719). */
 function ModelsSettings() {
+  const [summaries, setSummaries] = useState(true)
   const rows: [string, string][] = [
     ['Understanding searches', MODELS.understand],
     ['Matching by meaning', MODELS.embed],
@@ -613,6 +612,7 @@ function ModelsSettings() {
         Every model runs on this computer through Fornax4j. Your mail is never sent anywhere to be read. In this prototype the models are
         simulated.
       </p>
+      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Runs ${MODELS.summary} on this computer while a long conversation is open.`} />
       <dl className="models">
         {rows.map(([what, model]) => (
           <div key={what}>

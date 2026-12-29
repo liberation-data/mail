@@ -3,18 +3,24 @@ import { size } from './source'
 import { useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { usePreferences } from './accounts'
-import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelName, roleState, useModelsStatus } from './models'
+import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelDoes, modelName, roleState, useModelsStatus } from './models'
 import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
 import { useFornaxInstall } from './fornaxInstall'
 import type { Install } from './fornaxInstall'
 import { FornaxInstallView, offeredModel, showsInstall } from './fornaxInstallView'
+import { ServiceSummaries } from './settingsRows'
 
-/** Settings › On-device AI with real mail: what the Mail service found of Fornax4j, and each role's model. */
+/**
+ * Settings › On-device AI with real mail: what the Mail service found of Fornax4j, each role's model, and Summarise long
+ * conversations, the switch for the one job a model does so far (#719): its home, beside the model it runs.
+ */
 export function ServiceModelsSettings() {
   const { status, loaded, checking, check, download } = useModelsStatus()
   const install = useFornaxInstall(status?.stuck === 'not-installed')
+  // A service from before the setting has no switch to show.
   const [prefs] = usePreferences()
-  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} install={install} summariesOff={prefs?.summaries === false} />
+  const switches = modelDoes('summary') && prefs?.summaries !== undefined ? <ServiceSummaries /> : undefined
+  return <ModelsStatusView status={status} loaded={loaded} checking={checking} onCheck={check} onDownload={download} install={install} {...(switches ? { switches } : {})} />
 }
 
 /** The page itself, for any status (the tests render it directly). */
@@ -26,7 +32,7 @@ export function ModelsStatusView({
   onDownload = async () => {},
   jobs = JOBS_WITH_REAL_MAIL,
   install,
-  summariesOff = false,
+  switches,
 }: {
   readonly status: ModelsStatus | null
   readonly loaded: boolean
@@ -37,8 +43,8 @@ export function ModelsStatusView({
   readonly jobs?: ReadonlySet<ModelJob>
   /** The offer to install Fornax4j, where none runs. */
   readonly install?: Install
-  /** Summarise long conversations is off, as it is until turned on (#663): said here, or the page reads as if they are written. */
-  readonly summariesOff?: boolean
+  /** The switches for what the models do (Summarise long conversations), shown above the models they use. */
+  readonly switches?: ReactNode
 }) {
   if (!loaded) return <p className="desk-text-muted">Asking the Mail service…</p>
   const missing = status?.state === 'running' ? status.roles.filter(r => r.available === false && jobs.has(r.role)) : []
@@ -56,9 +62,9 @@ export function ModelsStatusView({
           </Button>
         </div>
       )}
-      {status && (summariesOff || working.length > 0) && (
+      {status && (switches || working.length > 0) && (
         <div className="models-absent">
-          {summariesOff && <p className="desk-text-small desk-text-muted">Summaries of long conversations are off. You can turn them on in Settings › Reading.</p>}
+          {switches}
           {working.length > 0 && <RoleRows roles={working} />}
         </div>
       )}
