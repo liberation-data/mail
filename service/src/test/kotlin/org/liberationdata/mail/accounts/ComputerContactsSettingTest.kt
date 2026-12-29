@@ -132,9 +132,14 @@ class ComputerContactsSettingTest {
         service(sync = false).startAll()
         Thread.sleep(100)
         assertEquals(0, reads.get())
-        // One that never answers.
-        service(Keyring({ null }, Duration.ofMillis(20))).startAll()
-        until("read") { contacts.people(emptySet()).isNotEmpty() }
+        // One that never answers: stopped looking after, as the service's would be as it stops (#731).
+        val missing = Keyring({ null }, Duration.ofMillis(20))
+        try {
+            service(missing).startAll()
+            until("read") { contacts.people(emptySet()).isNotEmpty() }
+        } finally {
+            missing.close()
+        }
     }
 
     @Test

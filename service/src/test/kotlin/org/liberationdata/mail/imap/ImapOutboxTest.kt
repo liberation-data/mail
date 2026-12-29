@@ -82,6 +82,8 @@ class ImapOutboxTest {
     private val hosts get() = green.managers.imapHostManager
     private val logged = mutableListOf<String>()
     private var syncAsked = 0
+    /** The keyring of each Accounts made, as it would make one itself ([Keyring.of]): stopped looking after each test (#731). */
+    private val keyrings = java.util.concurrent.CopyOnWriteArrayList<org.liberationdata.mail.accounts.Keyring>()
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
@@ -92,6 +94,7 @@ class ImapOutboxTest {
         for (t in Thread.getAllStackTraces().keys.filter { it.name.startsWith("sent cop") }) t.join(maxOf(1, until - System.currentTimeMillis()))
         assertEquals(emptyList(), Thread.getAllStackTraces().keys.filter { it.isAlive && it.name.startsWith("sent cop") }.map { it.name }, "copies still on their way to Sent")
         connections.forEach { it.close() }
+        keyrings.forEach { it.close() }
         green.stop()
         store.close()
         // SQLite removes these as the store's last connection closes: one still there, something held a connection.
@@ -108,7 +111,7 @@ class ImapOutboxTest {
      * the test's own SMTP server is slow to take a message, which a send then took for a server too slow (#310).
      */
     private fun accounts(secrets: Secrets = MemorySecrets()) = Accounts(
-        store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        store, org.liberationdata.mail.accounts.Keyring.of(secrets).also { keyrings += it }, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         sendWithin = Duration.ofMinutes(10), startWithin = Duration.ofMinutes(10),
     )

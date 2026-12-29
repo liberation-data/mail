@@ -34,9 +34,12 @@ class AccountsTest {
     private val secrets = MemorySecrets()
     private val json = jacksonObjectMapper()
     private val logged = mutableListOf<String>()
+    /** The keyring of each Accounts made, as it would make one itself ([Keyring.of]): stopped looking after each test (#731). */
+    private val keyrings = java.util.concurrent.CopyOnWriteArrayList<Keyring>()
+    private fun keyringOf(secrets: Secrets) = Keyring.of(secrets).also { keyrings += it }
 
     private fun accounts() = Accounts(
-        store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+        store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
     )
 
@@ -45,6 +48,7 @@ class AccountsTest {
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun close() {
+        keyrings.forEach { it.close() }
         store.close()
         dir.deleteRecursively()
     }
@@ -80,7 +84,7 @@ class AccountsTest {
         val files = ContentFiles(dir)
         val list = AccountList(dir.resolve("accounts.json"))
         val accounts = Accounts(
-            store, secrets, list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, sync = false, log = {},
+            store, keyringOf(secrets), list, files, null, gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1/gmail") }, signIn = null, sync = false, log = {},
             pictureDns = { org.liberationdata.mail.pictures.TxtAnswer.None }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") }, pictureSources = listOf(source),
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -149,7 +153,7 @@ class AccountsTest {
             override fun fetch(key: String): org.liberationdata.mail.pictures.Fetched = error("never fetched")
         }
         val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
             pictureDns = { error("never asked") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") }, pictureSources = listOf(source("one"), source("two")),
         )
         accounts.setPictureServices(true)
@@ -164,7 +168,7 @@ class AccountsTest {
     @Test
     fun `a sender-picture lookup that throws, an Error included, is logged and never ends the sync round`() {
         val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
             pictureDns = { throw NoClassDefFoundError("made up") }, pictureMarks = { error("never fetched") }, pictureCrls = { error("never fetched") },
         )
@@ -183,7 +187,7 @@ class AccountsTest {
         val names = mutableListOf<(String) -> String?>()
         val list = AccountList(dir.resolve("accounts.json"))
         val accounts = Accounts(
-            store, secrets, list, ContentFiles(dir), null,
+            store, keyringOf(secrets), list, ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:1") }, signIn = null, sync = false, log = { logged += it },
             outboxFor = { _, _, nameFor -> names += nameFor; org.liberationdata.mail.gmail.Outbox { _, _ -> "sent" } },
         )
@@ -220,7 +224,7 @@ class AccountsTest {
         server.start()
         try {
             fun service() = Accounts(
-                store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+                store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
                 gmailFor = { GmailClient(OAuthToken(it), base = "http://127.0.0.1:${server.address.port}") }, signIn = null, sync = false, log = { logged += it },
             )
             val accounts = service()
@@ -343,7 +347,7 @@ class AccountsTest {
     fun `an account sends as its own name, else the one name, else none`() {
         val prefs = Preferences(null)
         val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = prefs,
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -366,7 +370,7 @@ class AccountsTest {
         AccountList(dir.resolve("accounts.json")).save(names.mapIndexed { i, n -> AccountEntry("a$i@example.org", n) })
         val prefs = Preferences(dir.resolve("preferences.json"))
         return Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, preferences = prefs,
         ) to prefs
     }
@@ -439,7 +443,7 @@ class AccountsTest {
     @Test
     fun `signing out that stops partway leaves the account listed, its files gone or named, and what is left goes the next time (#678)`() {
         val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db"))
-        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        val accounts = Accounts(store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
         accounts.migrate(dir.resolve("no-token.json"))
         val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
         val messages = (1..120).map { n -> Mapping.parse(ada, GmailMessage("m$n", "t$n", listOf("INBOX"), "", 1000L * n, 100, "text/plain", mapOf("from" to "Bo <bo@example.org>", "subject" to "Kiwi"))) }
@@ -507,7 +511,7 @@ class AccountsTest {
     @Test
     fun `a search index that can't be written keeps none of an account's files on the disk`() {
         val index = org.liberationdata.mail.search.SearchIndex(dir.resolve("search.db")).also { it.close() }
-        val accounts = Accounts(store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
+        val accounts = Accounts(store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), index, gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {})
         accounts.migrate(dir.resolve("no-token.json"))
         val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
         val adas = bodiesOf(ada, 3)
@@ -672,7 +676,7 @@ class AccountsTest {
         val refresher = "refresh-test"
         val held = HeldSecrets { it == "get" && Thread.currentThread().name == refresher }
         val accounts = Accounts(
-            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(held), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -699,7 +703,7 @@ class AccountsTest {
     fun `a sign-in the keyring doesn't keep fails with what to do, and the account's work goes on with the one before`() {
         val keyring = LockedSecrets()
         val accounts = Accounts(
-            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(keyring), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -742,7 +746,7 @@ class AccountsTest {
         val file = dir.resolve("token.json")
         Files.writeString(file, token("ada@example.org").toString())
         val accounts = Accounts(
-            store, LockedSecrets().apply { locked = true }, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(LockedSecrets().apply { locked = true }), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(file)
@@ -758,7 +762,7 @@ class AccountsTest {
             override fun get(name: String) = if (name in locked) throw PasswordAccessException("The keyring didn't give the entry") else secrets.get(name)
         }
         val made = { Accounts(
-            store, keyring, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(keyring), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         ) }
         made().apply { migrate(dir.resolve("no-token.json")) }.add(SignedIn("ada@example.org", token("ada@example.org")))
@@ -786,7 +790,7 @@ class AccountsTest {
             val list = AccountList(dir.resolve("accounts.json")).apply { save((names + "gone@example.org").map { AccountEntry(it) }) }
             names.forEach { fake.add(mapOf("service" to "Mail (test)", "account" to it), token(it).toString()) }
             val accounts = Accounts(
-                store, KeyringSecrets("Mail (test)", null) { SecretService(fake.connect(), Duration.ofSeconds(1)) }, list, ContentFiles(dir), null,
+                store, keyringOf(KeyringSecrets("Mail (test)", null) { SecretService(fake.connect(), Duration.ofSeconds(1)) }), list, ContentFiles(dir), null,
                 gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
             )
             // Opened, and unlocked then.
@@ -819,7 +823,7 @@ class AccountsTest {
         val refresher = "refresh-test"
         val held = HeldSecrets { it == "get" && Thread.currentThread().name == refresher }
         val accounts = Accounts(
-            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(held), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -841,7 +845,7 @@ class AccountsTest {
     fun `signing in again while the account is being signed out leaves it signed in`() {
         val held = HeldSecrets { it == "delete" }
         val accounts = Accounts(
-            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(held), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -863,7 +867,7 @@ class AccountsTest {
         val starter = "start-all-test"
         val held = HeldSecrets { it == "get" && Thread.currentThread().name == starter }
         val accounts = Accounts(
-            store, held, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(held), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
         )
         accounts.migrate(dir.resolve("no-token.json"))
@@ -934,7 +938,7 @@ class AccountsTest {
     fun `a sign-in that replaces an earlier one is waiting, not failed by the one it ended`() {
         val google = GoogleSignIn(OAuthClient("client-1", "secret-1", authUri = "http://127.0.0.1:1/auth", tokenUri = "http://127.0.0.1:1/token"))
         val accounts = Accounts(
-            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            store, keyringOf(secrets), AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
             gmailFor = { GmailClient(OAuthToken(it)) }, signIn = google, sync = false, log = { logged += it },
         )
         val ended = mutableListOf<Result<AccountView>>()

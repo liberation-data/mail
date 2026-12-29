@@ -72,6 +72,9 @@ class Keyring(
     @Volatile private var watched: () -> Boolean = { true }
     /** The start is over: its question is put, or there is none to put. */
     private val started = CountDownLatch(1)
+    /** The thread that looks ([startLooking]), and whether it is to stop ([close]). */
+    private var looker: Thread? = null
+    @Volatile private var closed = false
 
     /** Told of each new state, on the thread that found it. OPEN is told with no lock held but the caller's own ([ask]). */
     internal var changed: (KeyringState) -> Unit = {}
@@ -117,17 +120,35 @@ class Keyring(
 
     /** The one thread that looks, from the first time there is need to. */
     private fun startLooking(first: () -> Unit = {}) {
-        if (looking) return
+        if (looking || closed) return
         looking = true
         // Whatever fails in one turn, the next comes: nothing else sees that it was unlocked.
-        Thread.ofPlatform().daemon().name("keyring").start {
+        looker = Thread.ofPlatform().daemon().name("keyring").start {
             runCatching(first)
             started.countDown()
-            while (true) {
-                lock.withLock { while (state == KeyringState.OPEN && again == null) moved.await() }
-                runCatching { if (state == KeyringState.OPEN) tryAgain() else { pause(); if (watched()) look() } }
+            try {
+                while (!closed) {
+                    lock.withLock { while (!closed && state == KeyringState.OPEN && again == null) moved.await() }
+                    runCatching { if (state == KeyringState.OPEN) tryAgain() else { pause(); if (watched()) look() } }
+                }
+            } catch (_: InterruptedException) {
+                // Closed.
             }
         }
+    }
+
+    /**
+     * Stops the thread that looks, and waits for it to end: for tests, whose keyrings would otherwise go on looking beside
+     * the next (#731). The service's one keyring looks until the service stops. Nothing is looked at after.
+     */
+    internal fun close() {
+        val thread = lock.withLock {
+            closed = true
+            moved.signalAll()
+            looker
+        }?.takeIf { it !== Thread.currentThread() } ?: return
+        thread.interrupt()
+        thread.join(5_000)
     }
 
     /**
