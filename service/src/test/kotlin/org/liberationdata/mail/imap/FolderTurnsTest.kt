@@ -7,6 +7,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -17,6 +18,13 @@ class FolderTurnsTest {
     private val order: MutableList<String> = Collections.synchronizedList(ArrayList())
     private val notUrgent = { false }
     private val urgent = { true }
+    /** Latches opened after each test, so that one that fails part way leaves no thread waiting on them. */
+    private val gates = ArrayList<CountDownLatch>()
+
+    private fun gate() = CountDownLatch(1).also { gates += it }
+
+    @AfterTest
+    fun openGates() = gates.forEach { it.countDown() }
 
     private fun until(what: String, test: () -> Boolean) {
         val end = System.nanoTime() + 10_000_000_000
@@ -155,6 +163,95 @@ class FolderTurnsTest {
         (first + second + download).forEach { it.join(10_000) }
         assertEquals(parts * MimeParts.PIECE, got)
         assertEquals(listOf("part 1", "part 2", "part 3", "urgent 1", "part 4", "part 5", "part 6", "urgent 2", "part 7", "part 8", "background"), order)
+    }
+
+    @Test
+    fun `a download that gave way is back in its place before it asks again, so the background can't slip in (#728)`() {
+        val stop = gate()
+        val reached = CountDownLatch(1)
+        val file = object : InputStream() {
+            var part = 0
+            override fun read(): Int = throw UnsupportedOperationException()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (part == 2) return -1
+                part++
+                order += "part $part"
+                if (part == 1) {
+                    reached.countDown()
+                    stop.await()
+                }
+                return minOf(len, MimeParts.PIECE)
+            }
+        }
+        // The download is asked whether it is urgent as it first comes (1), as it would give way (2), and as it comes
+        // back (3): there it is held until the urgent read has gone and the background has looked at the turn since.
+        val downloadAsked = AtomicInteger()
+        val backgroundAsked = AtomicInteger()
+        val urgentGone = gate()
+        val looked = gate()
+        val download = thread {
+            turns.run("file", {
+                if (downloadAsked.incrementAndGet() == 3) {
+                    urgentGone.await()
+                    looked.await()
+                }
+                false
+            }) { MimeParts.read(file) { turns.giveWay() } }
+        }
+        reached.await()
+        val background = comes("background") { backgroundAsked.incrementAndGet(); false }
+        val u = comes("urgent", urgent)
+        stop.countDown()
+        u.join(10_000)
+        urgentGone.countDown()
+        // Asked twice more since the urgent read let go, the first of those looks has seen the turn free and decided; or
+        // it has taken the turn already (the slip this guards against), and asks no more.
+        val since = backgroundAsked.get()
+        until("the background looks again") { backgroundAsked.get() >= since + 2 || "background" in order }
+        looked.countDown()
+        listOf(download, background).forEach { it.join(10_000) }
+        assertEquals(listOf("part 1", "urgent", "part 2", "background"), order)
+    }
+
+    @Test
+    fun `a download interrupted after it gave way gives up its place, and leaves the turn with who has it`() {
+        val reached = CountDownLatch(1)
+        val stop = gate()
+        val download = thread {
+            runCatching {
+                turns.run("file", notUrgent) {
+                    reached.countDown()
+                    stop.await()
+                    turns.giveWay()
+                    order += "went on"
+                }
+            }
+        }
+        reached.await()
+        val has = CountDownLatch(1)
+        val let = gate()
+        val u = thread {
+            turns.run("u", urgent) {
+                has.countDown()
+                let.await()
+                order += "urgent"
+            }
+        }
+        until("u waits") { turns.waitingCount == 1 }
+        stop.countDown()
+        has.await()
+        val backgroundAsked = AtomicInteger()
+        val background = comes("background") { backgroundAsked.incrementAndGet(); false }
+        download.interrupt()
+        download.join(10_000)
+        val waiting = turns.waitingCount
+        // As above: asked twice more, the background has seen the turn since, and was let in if it was free.
+        val since = backgroundAsked.get()
+        until("the background looks again") { backgroundAsked.get() >= since + 2 || "background" in order }
+        let.countDown()
+        listOf(u, background).forEach { it.join(10_000) }
+        assertEquals(listOf("urgent", "background"), order)
+        assertEquals(1, waiting)
     }
 
     @Test
