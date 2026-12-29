@@ -47,7 +47,7 @@ class GraphSyncTest {
     }
 
     private val kept = Kept(
-        json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email),
+        json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email),
     )
     private val token = OAuthToken(kept, keepAccess = false)
     private val logged = mutableListOf<String>()
@@ -472,12 +472,31 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a client of another made-up Microsoft, such as one a test left running, is turned away here and reads nothing (#722)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        // Another test's Microsoft, and this test's client asking it, as one left running would once its own was gone.
+        FakeMicrosoft().use { other ->
+            other.deliver(msg("m1"))
+            val read = java.util.concurrent.atomic.AtomicInteger()
+            other.afterRead = { read.incrementAndGet() }
+            val stray = GraphClient(token, base = other.base, log = {}, maxAttempts = 1)
+            assertEquals(401, assertFailsWith<GraphException> { stray.message("m1") }.status)
+            assertEquals(0, read.get())
+            // Nor does this one take a refresh token the other gave.
+            val theirs = OAuthToken(Kept(json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${other.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)), keepAccess = false)
+            assertFailsWith<SignInEndedException> { theirs.accessToken() }
+        }
+        assertEquals(setOf("m1"), held())
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
         val first = kept.node!!.path("refresh_token").asText()
-        assertTrue(first != "rt-0" && first in ms.refreshTokens)
-        assertFalse("rt-0" in ms.refreshTokens)
+        assertTrue(first != ms.firstRefreshToken && first in ms.refreshTokens)
+        assertFalse(ms.firstRefreshToken in ms.refreshTokens)
         ms.expireAccess()
         ms.deliver(msg("m2"))
         sync()

@@ -55,7 +55,7 @@ class GraphOutboxTest {
     }
 
     private val token = OAuthToken(
-        Kept(json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
+        Kept(json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
         keepAccess = false,
     )
     private val logged = mutableListOf<String>()

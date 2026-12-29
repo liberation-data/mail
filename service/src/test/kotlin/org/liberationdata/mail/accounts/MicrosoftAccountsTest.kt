@@ -42,15 +42,19 @@ class MicrosoftAccountsTest {
     private val http = HttpClient.newHttpClient()
     private val client = MicrosoftClient("00000000-0000-0000-0000-000000000001", authority = ms.root)
 
+    /** Every Accounts a test makes: their runs are stopped before the fake goes, so none goes on asking for it (#722). */
+    private val made = mutableListOf<Accounts>()
+
     private fun accounts(microsoft: MicrosoftSignIn? = MicrosoftSignIn(client, graph = ms.base), sync: Boolean = true) = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = sync, everyMillis = 600_000, log = { logged += it },
         microsoft = microsoft, graphFor = { GraphClient(OAuthToken(it, keepAccess = false), base = ms.base) },
-    )
+    ).also { made += it }
 
     @OptIn(kotlin.io.path.ExperimentalPathApi::class)
     @AfterTest
     fun close() {
+        for (accounts in made) accounts.runs().toList().forEach { it.stop() }
         ms.close()
         store.close()
         dir.deleteRecursively()
