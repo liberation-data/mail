@@ -14,6 +14,9 @@ import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.SyncProblem
 import java.nio.file.Files
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.io.path.deleteRecursively
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -44,7 +47,7 @@ class GraphSyncTest {
     }
 
     private val kept = Kept(
-        json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email),
+        json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email),
     )
     private val token = OAuthToken(kept, keepAccess = false)
     private val logged = mutableListOf<String>()
@@ -184,9 +187,9 @@ class GraphSyncTest {
         }
         ms.expireDeltas()
         // Stopped during the Inbox's listing: Archive is known by its new id, never listed.
-        var stopped = false
-        ms.onLaterPage = { stopped = true }
-        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        val stopped = AtomicBoolean()
+        ms.onLaterPage = { stopped.set(true) }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped.get() }).run() }
         val known = store.folders(acct).single { it.role == "archive" }
         assertEquals("F-ARCHIVE2", known.name)
         assertNull(known.delta)
@@ -274,10 +277,10 @@ class GraphSyncTest {
     @Test
     fun `a first listing stopped part way writes nothing after, and the next round carries on from where it got to`() {
         for (i in 1..8) ms.deliver(msg("m$i"))
-        var stopped = false
+        val stopped = AtomicBoolean()
         // Signed out (or Mail quit) as the second page is on its way: that page isn't stored.
-        ms.onLaterPage = { stopped = true }
-        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        ms.onLaterPage = { stopped.set(true) }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped.get() }).run() }
         assertEquals(setOf("m8", "m7", "m6"), held())
         val saved = store.folders(acct).single { it.role == "inbox" }
         assertTrue(saved.delta!!.contains("skiptoken"), "the next link kept, not the start")
@@ -295,9 +298,9 @@ class GraphSyncTest {
     @Test
     fun `a first listing whose next link has expired meanwhile is listed again, nothing lost and nothing deleted (#209)`() {
         for (i in 1..8) ms.deliver(msg("m$i"))
-        var stopped = false
-        ms.onLaterPage = { stopped = true }
-        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }
+        val stopped = AtomicBoolean()
+        ms.onLaterPage = { stopped.set(true) }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(graph, store, email, log = {}, stop = { stopped.get() }).run() }
         ms.onLaterPage = {}
         ms.expireNextLinks()
         ms.delete("m7")
@@ -315,12 +318,12 @@ class GraphSyncTest {
         sync()
         ms.expireDeltas()
         ms.freshGone = true
-        var stopped = false
+        val stopped = AtomicBoolean()
         var failed: Throwable? = null
-        val round = Thread { failed = runCatching { GraphSync(graph, store, email, log = {}, stop = { stopped }).run() }.exceptionOrNull() }
+        val round = Thread { failed = runCatching { GraphSync(graph, store, email, log = {}, stop = { stopped.get() }).run() }.exceptionOrNull() }
         round.start()
         round.join(20_000)
-        stopped = true
+        stopped.set(true)
         round.join(5_000)
         assertTrue(failed is GraphException, "the round failed by itself, with Graph's answer: $failed")
         assertEquals(setOf("m1"), held())
@@ -351,16 +354,22 @@ class GraphSyncTest {
         assertEquals(101, held().size)
         // All moved to a folder Mail doesn't sync; signed out (or Mail quit) as the last of them is asked for.
         for (i in 1..101) ms.move("m$i", "F-ELSEWHERE")
-        var asked = 0
-        var stopped = false
-        ms.afterRead = { if (++asked == 101) stopped = true }
-        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(quick, store, email, log = {}, stop = { stopped }).run() }
-        assertEquals(1, held().size)
+        // Counted on the fake's threads and looked at on the round's: atomics, so each read counts and the stop is seen (#722).
+        val asked = AtomicInteger()
+        val stopped = AtomicBoolean()
+        val read = CopyOnWriteArrayList<String>()
+        ms.requests.clear()
+        ms.afterRead = { read += it; if (asked.incrementAndGet() == 101) stopped.set(true) }
+        assertFailsWith<org.liberationdata.mail.sync.SyncStoppedException> { GraphSync(quick, store, email, log = { logged += it }, stop = { stopped.get() }).run() }
+        // Should it fail again (#722): whether a message was read twice, how many lookups came in, and what the round logged.
+        val twice = read.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val lookups = ms.requests.count { it.startsWith("GET /me/messages/") }
+        assertEquals(1, held().size, "${read.size} read (twice: $twice), $lookups asked for, ${held().size} held; $logged")
         // The page is given again to the next round, which asks only for the one left.
-        ms.afterRead = { asked++ }
+        ms.afterRead = { asked.incrementAndGet() }
         GraphSync(quick, store, email, log = {}).run()
         assertEquals(emptySet(), held())
-        assertEquals(102, asked)
+        assertEquals(102, asked.get())
     }
 
     @Test
@@ -463,12 +472,33 @@ class GraphSyncTest {
     }
 
     @Test
+    fun `a client of another made-up Microsoft, such as one a test left running, is turned away here and reads nothing (#722)`() {
+        ms.deliver(msg("m1"))
+        sync()
+        // Another test's Microsoft, and this test's client asking it, as one left running would once its own was gone.
+        FakeMicrosoft().use { other ->
+            other.deliver(msg("m1"))
+            val read = AtomicInteger()
+            other.afterRead = { read.incrementAndGet() }
+            fun atOther(refresh: String) = OAuthToken(Kept(json.createObjectNode().put("refresh_token", refresh).put("token_uri", "${other.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)), keepAccess = false)
+            // Nor does it take a refresh token this one gave.
+            assertFailsWith<SignInEndedException> { atOther(ms.firstRefreshToken).accessToken() }
+            // It has handed out an access token of its own, as many as this one has: tokens merely numbered would match.
+            atOther(other.firstRefreshToken).accessToken()
+            val stray = GraphClient(token, base = other.base, log = {}, maxAttempts = 1)
+            assertEquals(401, assertFailsWith<GraphException> { stray.message("m1") }.status)
+            assertEquals(0, read.get())
+        }
+        assertEquals(setOf("m1"), held())
+    }
+
+    @Test
     fun `an access token that stops working is renewed once, and Microsoft's new refresh token replaces the old`() {
         ms.deliver(msg("m1"))
         sync()
         val first = kept.node!!.path("refresh_token").asText()
-        assertTrue(first != "rt-0" && first in ms.refreshTokens)
-        assertFalse("rt-0" in ms.refreshTokens)
+        assertTrue(first != ms.firstRefreshToken && first in ms.refreshTokens)
+        assertFalse(ms.firstRefreshToken in ms.refreshTokens)
         ms.expireAccess()
         ms.deliver(msg("m2"))
         sync()

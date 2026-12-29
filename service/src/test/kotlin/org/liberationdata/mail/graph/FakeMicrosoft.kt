@@ -159,8 +159,18 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
     // ---- the identity platform -----------------------------------------------------------------------------------
 
     val tokenRequests = CopyOnWriteArrayList<Map<String, String>>()
+    /**
+     * This fake's own, in every token it hands out: one another fake gave is turned away here, as Microsoft would. A
+     * client a test left running, its fake gone, that reaches this one on the same port is refused, and no read of it
+     * reaches this test's callbacks or counts (#722).
+     */
+    private val own = java.util.UUID.randomUUID().toString().substring(0, 8)
+    /** The [n]th refresh token this fake hands out. */
+    fun refreshToken(n: Int) = "rt-$own-$n"
+    /** The refresh token a test's kept token starts with: taken once, as any other is. */
+    val firstRefreshToken = refreshToken(0)
     /** Refresh tokens it takes; one used is replaced, as Microsoft's are. */
-    val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { add("rt-0") }
+    val refreshTokens: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().apply { add(firstRefreshToken) }
     val accessTokens: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val issued = AtomicInteger()
     @Volatile var grantedScope = "openid profile offline_access https://graph.microsoft.com/User.Read https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send"
@@ -202,8 +212,8 @@ class FakeMicrosoft(val email: String = "ada@example.org", val name: String? = "
         }
         if (!ok) return send(ex, 400, mapOf("error" to (if (q["grant_type"] == "refresh_token") refreshError ?: "invalid_grant" else codeError ?: "invalid_grant")))
         val n = issued.incrementAndGet()
-        val access = "at-$n"
-        val refresh = "rt-$n"
+        val access = "at-$own-$n"
+        val refresh = refreshToken(n)
         accessTokens += access
         refreshTokens += refresh
         send(ex, 200, mapOf("access_token" to access, "refresh_token" to refresh, "expires_in" to 3599, "scope" to grantedScope, "token_type" to "Bearer"))

@@ -74,7 +74,7 @@ class MicrosoftSignInTest {
         val signed = done.get(5, TimeUnit.SECONDS).getOrThrow()
         assertEquals("ada@example.org", signed.email)
         // Only what renewing needs is kept: the refresh token, never the access token.
-        assertEquals("rt-1", signed.token.path("refresh_token").asText())
+        assertEquals(ms.refreshToken(1), signed.token.path("refresh_token").asText())
         assertFalse(signed.token.has("token"))
         assertFalse(signed.token.has("client_secret"))
         assertEquals("Ada Lovelace", signed.token.path("name").asText())
