@@ -418,6 +418,27 @@ class AccountsTest {
         assertFalse(accounts.remove(ada))
     }
 
+    /** What isn't in the store (the AI's passages) is told to go, once the account is off the list; one that fails is logged, and the sign-out stands. */
+    @Test
+    fun `signing out tells what else keeps an account's mail, once it is off the list`() {
+        val told = mutableListOf<Pair<String, List<String>>>()
+        lateinit var accounts: Accounts
+        accounts = Accounts(
+            store, secrets, AccountList(dir.resolve("accounts.json")), ContentFiles(dir), null,
+            gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = { logged += it },
+            signedOut = { told += it to accounts.ids(); if (it.startsWith("gmail:bob")) error("a damaged file") },
+        )
+        accounts.migrate(dir.resolve("no-token.json"))
+        val ada = accounts.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        val bob = accounts.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        assertTrue(accounts.remove(ada))
+        assertEquals(listOf(ada to listOf(bob)), told)
+        assertTrue(accounts.remove(bob))
+        assertEquals(bob to emptyList<String>(), told.last())
+        assertTrue(accounts.ids().isEmpty())
+        assertTrue(logged.any { "What Mail's AI kept of an account couldn't be removed (IllegalStateException)" in it }, "$logged")
+    }
+
     @Test
     fun `a file that can't be deleted doesn't stop signing out, nor keep the others`() {
         val accounts = accounts()

@@ -23,6 +23,8 @@ class Ai(
     private val load: (Models) -> AiPlatform = AiPlatform::load,
     /** Opens the passages' graph ([Passages]), once the platform is loaded: null for none (they can't be kept then). */
     private val openPassages: () -> Passages? = { null },
+    /** The accounts Mail has: as the passages are opened, those of any other (signed out of meanwhile) are forgotten first. */
+    private val accounts: () -> Collection<String> = { emptyList() },
 ) : AutoCloseable {
     /** How it is: not started, loading, ready, or failed (with why, in plain words). */
     sealed class State(val name: String) {
@@ -42,6 +44,8 @@ class Ai(
     val loaded = CompletableFuture<Unit>()
 
     @Volatile private var closed = false
+    /** Held to write passages, and as they are made ready: an account signed out of is forgotten by them, or by [forgetAccount]. */
+    private val writing = Any()
     private var thread: Thread? = null
 
     val ready: Boolean get() = state is State.Ready
@@ -75,8 +79,18 @@ class Ai(
                     platform.close()
                     throw e
                 }
-                if (closed) return@start platform.close().also { passages?.close() }
-                state = State.Ready(platform, passages)
+                // Before anything else is written or read: a sign-out before this reads the accounts after its own is gone, and one after waits.
+                synchronized(writing) {
+                    try {
+                        if (!closed) passages?.keepAccounts(accounts())
+                    } catch (e: Throwable) {
+                        passages?.close()
+                        platform.close()
+                        throw e
+                    }
+                    if (closed) return@start platform.close().also { passages?.close() }
+                    state = State.Ready(platform, passages)
+                }
                 log("Mail’s AI is ready (${(System.nanoTime() - started) / 1_000_000} ms to load)")
             }
             outcome.onSuccess { if (state is State.Ready) loaded.complete(Unit) }
@@ -111,11 +125,19 @@ class Ai(
     /**
      * Keeps conversation [threadId]'s messages as its passages ([Passages.keep]), in place of what was kept of it; forgets
      * them when it isn't one Mail would show ([messagesOf] null). One write, no model yet. Throws [NotReady] until ready.
-     * Not called yet but by tests: nothing takes an account's passages away as it is signed out of, which its first caller adds.
+     * Not called yet but by tests. An account's go as it is signed out of ([forgetAccount]).
      */
-    fun keepPassages(threadId: String) {
+    fun keepPassages(threadId: String) = synchronized(writing) {
         val passages = passages()
         messagesOf(threadId)?.let { passages.keep(threadId, it) } ?: passages.forget(threadId)
+    }
+
+    /**
+     * Forgets [account]'s passages, as it is signed out of, once it is off Mail's list ([accounts]): at once when they are
+     * open, else as they are ([start]). How many messages'.
+     */
+    fun forgetAccount(account: String): Int = synchronized(writing) {
+        (state as? State.Ready)?.passages?.forgetAccount(account) ?: 0
     }
 
     /** The passages kept that hold [words], the best [most] first ([Passages.search]). Throws [NotReady] until ready. */

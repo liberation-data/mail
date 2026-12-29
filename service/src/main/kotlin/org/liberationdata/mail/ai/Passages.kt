@@ -20,6 +20,7 @@ import org.drivine.manager.StatelessGraphObjectManager
 import org.drivine.mapper.Neo4jObjectMapper
 import org.drivine.schema.RangeIndexSpec
 import org.drivine.query.QuerySpecification
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.search.queryWords
 import org.liberationdata.mail.summaries.OwnMessage
 import java.nio.file.Path
@@ -92,6 +93,27 @@ class Passages internal constructor(
 
     /** Forgets conversation [thread]'s passages. */
     fun forget(thread: String) = keep(thread, emptyList())
+
+    /** Forgets every passage of [account]'s conversations, as it is signed out of: those whose ids are its ([Ids.accountOf]). How many messages'. */
+    fun forgetAccount(account: String): Int = forgetWhere { it != null && Ids.accountOf(it) == account }
+
+    /**
+     * Forgets the passages of any account but [accounts] (Mail's own, as it opens them): those of an account signed out
+     * of while they weren't open, which [forgetAccount] never saw. How many messages'.
+     */
+    fun keepAccounts(accounts: Collection<String>): Int {
+        val mine = accounts.toSet()
+        return forgetWhere { it == null || Ids.accountOf(it) !in mine }
+    }
+
+    /** Forgets the passages of each conversation that is [gone] (null: of none), in one write: how many messages'. */
+    private fun forgetWhere(gone: (thread: String?) -> Boolean): Int = drivine.transaction {
+        val uris = pm.query(
+            QuerySpecification.withStatement("MATCH (d:Document) RETURN {uri: d.uri, thread: d.`metadata.$THREAD`}").transform(Map::class.java),
+        ).filter { gone(it["thread"] as? String) }.map { it["uri"] as String }
+        uris.forEach(store::deleteRootAndDescendants)
+        uris.size
+    }
 
     /**
      * Passages holding [words], the best [most] first. As words, not a query language: Drivine reads a full-text query as

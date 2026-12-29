@@ -4,6 +4,7 @@ import org.drivine.manager.PersistenceManager
 import org.drivine.query.QueryLanguage
 import org.drivine.query.QuerySpecification
 import org.drivine.query.Statement
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.summaries.OwnMessage
 import java.nio.file.Files
 import java.nio.file.Path
@@ -76,6 +77,51 @@ class PassagesTest {
             assertEquals(listOf("t2" to "m3"), p.search("picnic").map { it.thread to it.message })
             p.keep("t2", listOf(OwnMessage("m3", "Grace", 1_760_000_200_000, "  ")))
             assertEquals(emptyList(), p.search("picnic"), "a conversation with no words of its own left is forgotten")
+        }
+    }
+
+    private val ada = "gmail:ada@example.org"
+    private val bob = "imap:bob@example.com"
+
+    @Test
+    fun `an account's passages go as it is signed out of, and those of accounts Mail no longer has as they are opened`() {
+        Passages(file).use { p ->
+            p.keep("$ada:t:1", plumbing)
+            p.keep("$bob:t:2", picnic)
+            p.keep("t3", listOf(OwnMessage("m5", "Ada", 1_760_000_400_000, "The boiler is fixed.")))
+            assertEquals(2, p.forgetAccount(ada))
+            assertEquals(listOf("t3"), p.search("boiler").map { it.thread }, "of no account named, not of Ada's")
+            assertEquals(listOf("$bob:t:2"), p.search("river").map { it.thread })
+            assertEquals(0, p.forgetAccount("gmail:bob@example.com"), "another provider's account at that address")
+            p.keep("$ada:t:1", plumbing)
+        }
+        Passages(file).use { p ->
+            assertEquals(3, p.keepAccounts(listOf(bob)), "Ada's, and one of no account")
+            assertEquals(emptyList(), p.search("boiler"))
+            assertEquals(listOf("$bob:t:2"), p.search("river").map { it.thread })
+            assertEquals(0, p.keepAccounts(listOf(bob)))
+        }
+    }
+
+    @Test
+    fun `Mail's AI forgets an account's passages as it is signed out of, and those signed out of while it wasn't open as it opens them`() {
+        Passages(file).use { p ->
+            p.keep("$ada:t:1", plumbing)
+            p.keep("$bob:t:2", picnic)
+        }
+        val accounts = mutableListOf(bob)
+        val ai = Ai(FakeModels(), messagesOf = { if (Ids.accountOf(it) in accounts) picnic else null }, openPassages = { Passages(file) }, accounts = { accounts.toList() })
+        assertEquals(0, ai.forgetAccount(bob), "not open yet: nothing to forget")
+        ai.start {}
+        try {
+            ai.loaded.get(60, TimeUnit.SECONDS)
+            assertEquals(emptyList(), ai.searchPassages("boiler"), "Ada's, signed out of before, gone as they opened")
+            assertEquals(listOf("$bob:t:2"), ai.searchPassages("river").map { it.thread })
+            accounts.clear()
+            assertEquals(1, ai.forgetAccount(bob))
+            assertEquals(emptyList(), ai.searchPassages("river"))
+        } finally {
+            ai.close()
         }
     }
 

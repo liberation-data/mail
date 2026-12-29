@@ -64,6 +64,7 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 
 /*
@@ -169,6 +170,7 @@ fun main(args: Array<String>) {
             if (System.getProperty("os.name") != "Linux" || System.getenv("MAIL_SECRETS") == "file") keyring.open()
             // GNOME's accounts and address books. Never where a file is asked for: tests, which don't reach the person's own.
             val desktopAsked = System.getProperty("os.name") == "Linux" && System.getenv("MAIL_SECRETS") != "file"
+            val aiMade = AtomicReference<Ai>()
             val accounts = Accounts(
                 store = store,
                 secrets = keyring,
@@ -196,6 +198,8 @@ fun main(args: Array<String>) {
                 addressBooks = AddressBooks(dataDir.resolve("contacts"), log = ::say, startAfter = { firstPages.await(it) }),
                 gnome = if (desktopAsked) OnlineAccounts() else null,
                 computerContacts = if (desktopAsked) ComputerContacts(GnomeContacts(), log = ::say, startAfter = { firstPages.await(it) }) else null,
+                // The AI's passages of it, once the AI is made (below); till they are open, their opening forgets them.
+                signedOut = { aiMade.get()?.forgetAccount(it) },
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -221,7 +225,7 @@ fun main(args: Array<String>) {
                 val shown = accounts.ids().toSet()
                 val mine = (shown.map(Ids::emailOf) + shown.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() }
                 store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine) }
-            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }).start { firstPages.await() }
+            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::ids).also(aiMade::set).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
