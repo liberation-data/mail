@@ -43,7 +43,6 @@ import org.liberationdata.mail.models.smokeTest
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.GmailOutbox
-import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.search.SearchIndex
