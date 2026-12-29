@@ -87,6 +87,47 @@ class SummariesTest {
         return assertNotNull(read(thread).summary)
     }
 
+    @Test
+    fun `those another model wrote, or an older Mail, are gone as Mail starts, and written again (#739)`() {
+        for (n in 1..3) put(n)
+        written()
+        assertEquals(0, summaries.dropOld(), "this model's stay")
+        val kept = store.summary(node().conversationOf)!!
+        store.saveSummary(kept.copy(writtenWith = null))
+        assertEquals(1, summaries.dropOld(), "from before it was kept")
+        assertNull(read().summary)
+        written()
+        preferences.update { it.copy(models = mapOf("summary" to "gemma4-e4b-q4")) }
+        assertEquals(1, summaries.dropOld(), "another model's")
+        assertTrue(read().due)
+        written()
+        assertEquals(0, summaries.dropOld())
+    }
+
+    @Test
+    fun `all written again when asked, unless none could be (#739)`() {
+        for (n in 1..3) put(n)
+        written()
+        models.state = ModelsStatus.NOT_RUNNING
+        assertFalse(summaries.again())
+        assertNotNull(read().summary, "kept while no model could write it again")
+        models.state = ModelsStatus.RUNNING
+        // One being written then is from before: it isn't kept.
+        val gate = java.util.concurrent.CountDownLatch(1)
+        models.answer = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); "old" to "Old." }
+        val before = models.asked.size
+        summaries.ask(node(), setOf(ada, bob), setOf("ada@example.org"), again = true)
+        await("begun") { models.asked.size > before }
+        assertTrue(summaries.again())
+        models.answer = { "new" to "New." }
+        gate.countDown()
+        await("idle") { summaries.idle() }
+        assertNull(read().summary)
+        assertEquals("New.", written().text)
+        summaries.set(false)
+        assertFalse(summaries.again())
+    }
+
     /** As a Mail with these [was] set starts on the store: what it is then, and whether it is on. */
     private fun started(was: Boolean?): Pair<Boolean?, Boolean> {
         val preferences = Preferences(dir.resolve("started.json")).apply { update { it.copy(summaries = was) } }

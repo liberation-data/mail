@@ -139,6 +139,9 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         /** A message shorter than this isn't cut any more. */
         private const val SMALLEST = 400
 
+        /** Of what a model is told and gives: raised with a change to them that is to have the summaries kept so far written again (#739). */
+        const val VERSION = 1
+
         val FRAME = """
             You write the summary an email app shows above a long conversation, for the person reading it.
             The next message is JSON. "messages" are emails of the conversation, oldest first; "notes" are notes on its earlier emails, in order.

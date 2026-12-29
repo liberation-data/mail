@@ -420,6 +420,8 @@ data class SummaryNode(
     val writtenAt: Long,
     /** How often it was added to since the whole conversation was read. */
     val updates: Long = 0,
+    /** What it was written with: the model Mail asked for, and the version of what it was told. Null: from before this was kept. */
+    val writtenWith: String? = null,
 )
 
 /** That every message and thread has its reads kept, by the rules of [id] ([Reads.KEPT]): a store from before them has none till [MailStore.keepReads] has run. */

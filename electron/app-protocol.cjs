@@ -80,6 +80,7 @@ function assetPath(root, pathname, exists = fs.existsSync) {
  */
 function pageWrite(method, pathname) {
   if (method === 'POST' && (pathname === '/api/send' || pathname === '/api/threads/change' || pathname === '/api/conversations/split' || pathname === '/api/conversations/rejoin' || pathname === '/api/accounts/imap' || pathname === '/api/accounts/gnome' || pathname === '/api/sync' || pathname === '/api/models/check' || pathname === '/api/models/install' || pathname === '/api/keyring/unlock' || pathname === '/api/outgoing' || /^\/api\/accounts\/[^/]+\/(drafts|copies)$/.test(pathname) || /^\/api\/threads\/[^/]+\/summary$/.test(pathname))) return true;
+  if (method === 'POST' && pathname === '/api/summaries/again') return true;
   if ((method === 'POST' || method === 'DELETE') && /^\/api\/models\/download\/[a-z]+$/.test(pathname)) return true;
   if (method === 'PUT' && (pathname === '/api/preferences' || pathname === '/api/contacts/computer')) return true;
   if (method === 'DELETE' && pathname === '/api/models/install') return true;

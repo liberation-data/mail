@@ -206,6 +206,8 @@ fun main(args: Array<String>) {
             // Written as a long conversation is opened (#12), or ahead of that (below), and only with a Fornax4j running.
             val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
             runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
+            runCatching { summaries.dropOld() }.onSuccess { if (it > 0) say("Removed $it summaries another model wrote, or an older Mail: they are written again") }
+                .onFailure { say("Summaries of another model stay until the next start: ${it.javaClass.simpleName}") }
             val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })

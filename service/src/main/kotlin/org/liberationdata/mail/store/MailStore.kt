@@ -271,8 +271,8 @@ class MailStore(
     /** Whether any is kept. */
     fun hasSummaries(): Boolean = pm.query(QuerySpecification.withStatement("MATCH (s:Summary) RETURN s.id LIMIT 1").transform(String::class.java)).isNotEmpty()
 
-    /** All of them gone: how many there were. */
-    fun removeSummaries(): Int = transaction { summaries().also(::removeSummaries).size }
+    /** All of them gone, but those [writtenWith] this where it is given: how many. */
+    fun removeSummaries(writtenWith: String? = null): Int = transaction { summaries().filter { writtenWith == null || it.writtenWith != writtenWith }.also(::removeSummaries).size }
 
     private fun removeSummaries(gone: List<SummaryNode>) {
         for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (s:Summary {id: id}) DETACH DELETE s", mapOf("ids" to batch.map { it.id }))

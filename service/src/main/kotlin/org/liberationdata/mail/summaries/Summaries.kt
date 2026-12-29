@@ -8,6 +8,7 @@ import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.models.ModelWork
 import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.models.Role
+import org.liberationdata.mail.models.RoleModels
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.Gmail
@@ -79,7 +80,7 @@ class Summaries(
     /** The last one prepared found no server or model for it, or a busy one. */
     @Volatile var refused = false
         private set
-    /** Raised as summaries are turned off: one being written then isn't kept. */
+    /** Raised as summaries are turned off, or are all to be written again: one being written then isn't kept. */
     @Volatile var run = 0
         private set
     /** What a model failed at, as a hash of the words it was from: not tried again by itself until they are others (a body can change, or come late, under the same messages). */
@@ -131,10 +132,27 @@ class Summaries(
         if (preferences.get().summaries == null && store.hasSummaries()) preferences.update { it.copy(summaries = it.summaries ?: true) }
     }
 
+    /** As Mail starts, after [keepOn]: those another model wrote, or this one when it was told something else, are gone, to be written again as any are (#739). How many. */
+    fun dropOld(): Int = store.removeSummaries(writtenWith())
+
+    /** The model that is to write them, and the version of what it is told ([SummaryNode.writtenWith]). */
+    private fun writtenWith() = "${RoleModels.withOverrides(preferences.get().models)[Role.SUMMARY]} ${Summariser.VERSION}"
+
     /** Settings › On-device AI › Summarise long conversations. Off: those kept are gone, and so is one being written. */
     fun set(on: Boolean) {
         preferences.update { it.copy(summaries = on) }
-        if (on) return
+        if (!on) forget()
+    }
+
+    /** Settings › On-device AI › Write summaries again: those kept are gone, to be written again as any are (#739). False, and nothing done, while none could be written. */
+    fun again(): Boolean {
+        if (!preferences.get().wantsSummaries() || !ready()) return false
+        forget()
+        return true
+    }
+
+    /** All of them gone, and so is one being written. */
+    private fun forget() {
         val passed = synchronized(lock) {
             run++
             settled.clear()
@@ -196,7 +214,7 @@ class Summaries(
         if (!again && synchronized(lock) { settled[asked.id] == read }) return null
         val node = SummaryNode(
             id = asked.id, conversation = thread.conversationOf, account = thread.account, threadId = thread.id, accounts = messages.map { it.account }.distinct(),
-            covers = covers, coversTo = messages.last().at ?: 0, text = "", notes = "", model = "", writtenAt = 0,
+            covers = covers, coversTo = messages.last().at ?: 0, text = "", notes = "", model = "", writtenAt = 0, writtenWith = writtenWith(),
         )
         if (kept != null && !again && kept.node.updates < UPDATES && kept.newer.all { (it.at ?: 0) >= kept.node.coversTo }) {
             val newer = kept.newer.mapTo(HashSet(), ::keyOf)
