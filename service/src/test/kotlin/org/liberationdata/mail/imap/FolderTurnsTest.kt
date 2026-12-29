@@ -158,6 +158,54 @@ class FolderTurnsTest {
     }
 
     @Test
+    fun `a download that gave way is back in its place before it asks again, so the background can't slip in (#728)`() {
+        val stop = CountDownLatch(1)
+        val reached = CountDownLatch(1)
+        val file = object : InputStream() {
+            var part = 0
+            override fun read(): Int = throw UnsupportedOperationException()
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (part == 2) return -1
+                part++
+                order += "part $part"
+                if (part == 1) {
+                    reached.countDown()
+                    stop.await()
+                }
+                return minOf(len, MimeParts.PIECE)
+            }
+        }
+        // The download is asked whether it is urgent as it first comes (1), as it would give way (2), and as it comes
+        // back (3): there it is held until the urgent read has gone and the background has looked at the turn since.
+        val downloadAsked = AtomicInteger()
+        val backgroundAsked = AtomicInteger()
+        val urgentGone = CountDownLatch(1)
+        val looked = CountDownLatch(1)
+        val download = thread {
+            turns.run("file", {
+                if (downloadAsked.incrementAndGet() == 3) {
+                    urgentGone.await()
+                    looked.await()
+                }
+                false
+            }) { MimeParts.read(file) { turns.giveWay() } }
+        }
+        reached.await()
+        val background = comes("background") { backgroundAsked.incrementAndGet(); false }
+        val u = comes("urgent", urgent)
+        stop.countDown()
+        u.join(10_000)
+        urgentGone.countDown()
+        // Asked twice more since the urgent read let go, the first of those looks has seen the turn free and decided; or
+        // it has taken the turn already (the slip this guards against), and asks no more.
+        val since = backgroundAsked.get()
+        until("the background looks again") { backgroundAsked.get() >= since + 2 || "background" in order }
+        looked.countDown()
+        listOf(download, background).forEach { it.join(10_000) }
+        assertEquals(listOf("part 1", "urgent", "part 2", "background"), order)
+    }
+
+    @Test
     fun `an urgent read never gives way, nor one inside another`() {
         var other: Thread? = null
         turns.run("file", urgent) {
