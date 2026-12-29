@@ -87,14 +87,18 @@ class Ai(
      * before: only the rest are read), at [priority] (BACKGROUND to prepare ahead, INTERACTIVE when it is opened). Blocks
      * its thread; interrupting it cancels the model's work. Throws [NotReady] until it is ready, at once, never waiting.
      */
-    fun propositions(threadId: String, done: Set<String> = emptySet(), priority: Priority = Priority.BACKGROUND): Found =
-        propositions(messagesOf(threadId).orEmpty(), done, priority)
+    fun propositions(threadId: String, done: Set<String> = emptySet(), priority: Priority = Priority.BACKGROUND): Found {
+        // Refused before the store is read.
+        platform()
+        return propositions(messagesOf(threadId).orEmpty(), done, priority)
+    }
 
     /** The same, of [messages] given (oldest first, their own words: [OwnMessage]). */
     fun propositions(messages: List<OwnMessage>, done: Set<String> = emptySet(), priority: Priority = Priority.BACKGROUND): Found {
-        val platform = (state as? State.Ready)?.platform ?: throw NotReady(reason ?: "Mail’s AI isn’t ready.")
-        return Propositions(platform).of(messages, done, priority)
+        return Propositions(platform()).of(messages, done, priority)
     }
+
+    private fun platform(): AiPlatform = (state as? State.Ready)?.platform ?: throw NotReady(reason ?: "Mail’s AI isn’t ready.")
 
     override fun close() {
         closed = true

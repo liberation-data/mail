@@ -152,7 +152,8 @@ class PropositionsTest {
 
     @Test
     fun `not ready, refused at once, with why`() {
-        val notYet = Ai(models)
+        val notYet = Ai(models, messagesOf = { error("the store is read only once it is ready") })
+        assertFailsWith<Ai.NotReady> { notYet.propositions("t1") }
         val e = assertFailsWith<Ai.NotReady> { notYet.propositions(thread) }
         assertEquals("Mail’s AI starts once the mail is on screen.", e.message)
         assertEquals(0, models.asked.size)
