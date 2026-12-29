@@ -23,6 +23,11 @@ const PACKAGES_HOST = 'packages.liberation-data.com';
 const FIRST_MS = 60_000;
 const DAY_MS = 24 * 3600_000;
 const HOUR_MS = 3600_000;
+/**
+ * How long Windows' installer may still be at work after Mail quit for it. Mail opened again by hand in that time is the
+ * old one, and not yet a failed update: the installer closes it and opens the new one.
+ */
+const INSTALLER_MS = 3 * 60_000;
 
 /** 'v1.2.3' or '1.2.3' as '1.2.3'; null for anything else, so nothing else is ever put in a command or a link. */
 function parseVersion(text) {
@@ -192,13 +197,14 @@ function readRelease(body) {
 
 /**
  * What is kept between runs, in a file of its own: the choices { automatic, putAway }, and `installing`, the version a
- * restart to update was to install (#715), so the next start can tell whether it did. Anything else in it is ignored.
+ * restart to update was to install (#715), with `installingAt`, when it quit for that, so the next start can tell whether
+ * it did. Anything else in it is ignored.
  */
 function createChoices(file, { log = () => {} } = {}) {
-  let kept = { automatic: true, putAway: null, installing: null };
+  let kept = { automatic: true, putAway: null, installing: null, installingAt: null };
   try {
     const read = JSON.parse(readText(file) ?? '{}');
-    kept = { automatic: read?.automatic !== false, putAway: parseVersion(read?.putAway), installing: parseVersion(read?.installing) };
+    kept = { automatic: read?.automatic !== false, putAway: parseVersion(read?.putAway), installing: parseVersion(read?.installing), installingAt: Number.isSafeInteger(read?.installingAt) ? read.installingAt : null };
   } catch {
     log('The choices about updates could not be read; starting from the usual ones');
   }
@@ -211,6 +217,9 @@ function createChoices(file, { log = () => {} } = {}) {
     },
     get installing() {
       return kept.installing;
+    },
+    get installingAt() {
+      return kept.installingAt;
     },
     set(next) {
       kept = { ...kept, ...next };
@@ -240,18 +249,41 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   const running = [];
   // Mail quit to install a version, and started again older than it (#715): the update failed (on a Mac, Squirrel gives
   // up and the old version opens again). Said once, so the same restart isn't offered as though nothing happened. Kept
-  // until this start alone: the next one says nothing of it.
+  // until this start alone: the next one says nothing of it. A newer version that can be had takes its place (settle).
   let notUpdated = null; // { version, page }
   // That version, linked to rather than restarted into for the rest of this run, the notice put away or not.
   let didntInstall = null;
+  // The same while Windows' installer may still be at work (INSTALLER_MS): nothing is said of it yet, and it stays kept.
+  let waitingFor = null;
+  const failedToInstall = () => {
+    log(`Mail quit to install version ${didntInstall}, but this is still ${version}: the update failed`);
+    notUpdated = { version: didntInstall, page: releasePage(didntInstall) };
+    waitingFor = null;
+    choices.set({ installing: null, installingAt: null });
+  };
+  /** How much longer that may be; 0 for a time not kept, or one still to come (the clock was changed). */
+  const installerLeft = () => {
+    const since = installed.kind === 'win' && choices.installingAt !== null ? now() - choices.installingAt : -1;
+    return since >= 0 ? Math.max(0, INSTALLER_MS - since) : 0;
+  };
   if (choices.installing) {
-    if (newer(choices.installing, version)) {
-      log(`Mail quit to install version ${choices.installing}, but this is still ${version}: the update failed`);
-      notUpdated = { version: choices.installing, page: releasePage(choices.installing) };
+    if (!newer(choices.installing, version)) choices.set({ installing: null, installingAt: null });
+    else {
       didntInstall = choices.installing;
+      if (installerLeft() > 0) {
+        waitingFor = didntInstall;
+        log(`Mail quit to install version ${didntInstall} a moment ago, and this is still ${version}: the installer may still be at work`);
+      } else failedToInstall();
     }
-    choices.set({ installing: null });
   }
+
+  /** Whether what was found can be had now: a download under way shows in Settings only. */
+  const toBeHad = () => found !== null && found.version !== waitingFor && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage));
+  const offered = () => toBeHad() && choices.putAway !== found.version;
+  /** A failed update's notice gives way to a newer version, once that can be had; one put away too, or it would be announced again. */
+  const settle = () => {
+    if (notUpdated && toBeHad() && newer(found.version, notUpdated.version)) notUpdated = null;
+  };
 
   const state = () => ({
     version,
@@ -261,10 +293,13 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     error,
     update: found && { ...found },
     notUpdated: notUpdated && { ...notUpdated },
-    // Once it can be had: a download under way shows in Settings only. A failed update is said in its place.
-    announce: notUpdated !== null || (found !== null && choices.putAway !== found.version && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage))),
+    // A failed update is said in its place.
+    announce: notUpdated !== null || offered(),
   });
-  const tell = () => changed(state());
+  const tell = () => {
+    settle();
+    changed(state());
+  };
   const stage = (of, next) => {
     if (found !== of) return;
     Object.assign(found, next);
@@ -291,6 +326,12 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   async function look() {
     const release = readRelease(JSON.parse((await get(LATEST)).toString('utf8')));
     if (!release) throw new Error('The latest release is not one Mail can read');
+    // The version that failed to install was withdrawn: its page is gone, and what is the latest now is offered as any is.
+    if ((notUpdated || waitingFor) && newer(didntInstall, release.version)) {
+      log(`Version ${didntInstall} is no longer the latest: ${release.version} is`);
+      if (waitingFor) choices.set({ installing: null, installingAt: null });
+      notUpdated = waitingFor = null;
+    }
     if (!newer(release.version, version)) {
       log(`No newer version: the latest is ${release.version}`);
       found = null;
@@ -350,6 +391,13 @@ function createUpdates({ version, installed, get, choices, installer = null, set
         running.at(-1)?.unref?.();
       }, FIRST_MS));
       running[0]?.unref?.();
+      if (waitingFor === null) return;
+      running.push(timers.setTimeout(() => {
+        if (waitingFor === null) return;
+        failedToInstall();
+        tell();
+      }, installerLeft()));
+      running.at(-1)?.unref?.();
     },
     stop() {
       for (const timer of running.splice(0)) {
@@ -372,7 +420,9 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     },
     /** Restart to update is quitting to install this version (installer.install): kept, for the next start to check. */
     installing(next) {
-      if (parseVersion(next)) choices.set({ installing: next });
+      if (!parseVersion(next)) return;
+      waitingFor = null;
+      choices.set({ installing: next, installingAt: now() });
     },
     /** Restart to update was chosen, or not gone through with ('ready'), or couldn't be done ('stuck'). */
     restarting(next = 'restarting') {
@@ -388,4 +438,4 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   return api;
 }
 
-module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
+module.exports = { DAY_MS, FILES, FIRST_MS, HOUR_MS, INSTALLER_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp };
