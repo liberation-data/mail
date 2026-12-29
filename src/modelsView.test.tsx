@@ -145,11 +145,20 @@ describe('Settings › On-device AI', () => {
   })
 
   it('is the only home Mail names for the summaries switch: nothing says it is in Reading (#719)', () => {
-    const dir = new URL('.', import.meta.url)
-    const copy = readdirSync(dir).filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f)).map(f => [f, readFileSync(new URL(f, dir), 'utf8')] as const)
-    for (const [f, text] of [...copy, ['README.md', readFileSync(new URL('../README.md', dir), 'utf8')] as const]) {
-      for (const line of text.split('\n').filter(l => /summar/i.test(l))) expect(line, f).not.toMatch(/Settings › Reading/)
+    // The app, the docs, the service's KDoc and log lines, and the desktop shell: everything but tests and what is built.
+    const root = new URL('..', import.meta.url)
+    const files = ['src', 'docs', 'service/src/main', 'electron'].flatMap(d =>
+      (readdirSync(new URL(d, root), { recursive: true }) as string[])
+        .filter(f => /\.(tsx?|[cm]?js|kt|md)$/.test(f) && !/(^|\/)(build|resources|ui|node_modules)\//.test(f) && !/\.test\.|(^|\/)e2e/.test(f))
+        .map(f => `${d}/${f}`),
+    )
+    for (const f of [...files, 'README.md']) {
+      // A sentence about summaries naming Reading as their home; Settings › Reading › Download attachments is another setting.
+      const sentences = readFileSync(new URL(f, root), 'utf8').split(/\n|(?<=\.)\s+/).filter(s => /summar/i.test(s))
+      for (const s of sentences) expect(s, f).not.toMatch(/Settings › Reading(?! › (?!Summar))/)
     }
+    expect(files).toContain('service/src/main/kotlin/org/liberationdata/mail/summaries/Summaries.kt')
+    expect(files).toContain('docs/ARCHITECTURE.md')
   })
 
   it('says when Mail needs an update, and when its service can’t be reached', () => {
