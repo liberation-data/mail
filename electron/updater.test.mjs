@@ -264,7 +264,7 @@ describe('what a release carries', () => {
       expect(problems(join(dir, 'latest-mac.yml'), '0.2.0')).toEqual([`${join(dir, 'latest-mac.yml')} isn't a folder, so nothing was checked`])
       expect(problems(dir, undefined)).toEqual(['no version was given to check the lists against'])
       expect(problems(dir, '0.2.0')).toContain('latest-mac.yml: names 0 files, not one')
-      for (const args of [[], [dir], [dir, '']]) expect(run(...args).status).toBe(2)
+      for (const args of [[], [dir], [dir, ''], ['', '0.2.0']]) expect(run(...args).status).toBe(2)
       const missing = run(join(dir, 'release'), '0.2.0')
       expect(missing.status).toBe(1)
       expect(missing.stderr).toContain("isn't there, so nothing was checked")

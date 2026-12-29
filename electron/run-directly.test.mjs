@@ -35,6 +35,8 @@ describe.skipIf(process.platform === 'win32')('whether a script was run directly
   it('is true through a link to the script', () => {
     symlinkSync(script, join(dir, 'linked.mjs'))
     expect(node(join(dir, 'linked.mjs'))).toBe('true true\n')
+    // Here node keeps the link's path as the module's own.
+    expect(node('--preserve-symlinks-main', join(dir, 'linked.mjs'))).toBe('true true\n')
   })
 
   it('is true through a link to its folder', () => {
