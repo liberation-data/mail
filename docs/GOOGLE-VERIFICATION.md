@@ -47,8 +47,7 @@ Center); older guides call it the OAuth consent screen.
    Record the video ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)) with two test Google accounts and
    upload it to YouTube as **Unlisted**.
 7. **Pages**: check that both pages load without signing in, name the app exactly as the consent screen does, and that
-   the privacy policy has the Limited Use statement and the corrections in [section 7](#7-privacy-policy-what-must-change)
-   (they go live before submitting: #40's decision).
+   the privacy policy has the Limited Use statement and says what [section 7](#7-privacy-policy-what-it-says) lists.
 8. **Verification Center**: submit, with [section 1](#1-app-description) as the description, sections 2 and 3 as the
    justifications, the video link, and [section 4](#4-data-handling-and-the-security-assessment) where the form asks
    about data handling and the security assessment. Answer Google's emails from the developer contact address; they
@@ -58,10 +57,9 @@ Center); older guides call it the OAuth consent screen.
 ### What remains, and who does it (#40)
 
 - [ ] **Publish the app** (step 0, #738): the maintainer, in Google Cloud Console. First, and on its own.
-- [ ] **Privacy policy** on liberation-data.com: live, but needs the edits in
-  [section 7](#7-privacy-policy-what-must-change) before submitting: the website's repository (`src/pages/mail/privacy.astro`),
-  checked against this page by whoever writes the change, and live before step 8.
-- [ ] **Homepage** on liberation-data.com (`/mail/`): live; before submitting, check that it names the app exactly
+- [x] **Privacy policy** on liberation-data.com: updated for 0.1.6 and live (30 December 2026,
+  [section 7](#7-privacy-policy-what-it-says)); read it again against the code just before step 8.
+- [ ] **Homepage** on liberation-data.com (`/mail/`): live, summaries lines updated for 0.1.6 (30 December 2026); before submitting, check that it names the app exactly
   `Liberation Mail`, links the privacy policy, and says what Mail does with Google data in a line (on the computer, no
   server), as Google's reviewers read it. Same owner as the policy. The site offers downloads only after approval (#40's
   decision).
@@ -363,34 +361,27 @@ conversations, and open a conversation of three or more messages.
 
 See [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 
-## 7. Privacy policy: what must change
+## 7. Privacy policy: what it says
 
 The policy at https://liberation-data.com/mail/privacy/ (`src/pages/mail/privacy.astro` in the site's repository) was
-read again on 2026-12-30 (its "last updated" date: 26 December 2026) and checked against the code on `main`. The
-corrections listed here on 2026-12-24 are in it now: Google contacts and their photos (#178, #481), iCloud's and Zoho's
-contacts (#163), Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts
-under what Mail reads, the Primary tab, contacts deleted at sign-out, "never used to train AI models", and Gravatar and
-DuckDuckGo only once turned on (#482, #560).
+updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59) and checked against the code on `main`:
 
-Since then Mail 0.1.6 has shipped summaries by a local model (#12), so the policy has to say these before submitting;
-each is a change for the site's repository, with a new "last updated" date:
+- **AI**: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with), a long conversation
+  you open goes, as each message's sender name, date and its own words (what it quotes from earlier messages in the
+  conversation, and its signature, are left out), to a model on the same computer through Fornax4j; the summary stays
+  on the computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off.
+- **Everything stays on your computer** and the data folder include summaries.
+- **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
+  meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.
+- **Signing out** deletes the account's mail, files, search index, summaries, contacts and sender pictures.
+- Earlier corrections, kept: Google contacts and their photos (#178, #481), iCloud's and Zoho's contacts (#163),
+  Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts under what
+  Mail reads, the Primary tab, "never used to train AI models", Gravatar and DuckDuckGo only once turned on (#482,
+  #560), and Google's Limited Use statement.
 
-1. **AI** says "This version of Liberation Mail sends your mail to no AI model. Its AI features come later". That is no
-   longer so. Say instead: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with),
-   Liberation Mail sends a long conversation you open (each message's sender name, date and own text) to a model that
-   runs on your computer in Fornax4j, and keeps the summary on your computer; it goes to no
-   cloud model and trains no model; turning it off deletes the summaries. Keep the rest (later features off until you
-   turn them on, on your computer unless you choose a cloud model, never training models), and name the cloud case
-   properly when it ships.
-2. **"Everything stays on your computer"** and **"Your mail goes nowhere else"**: say that summaries go to Fornax4j on
-   the same computer, which is not a transfer off it.
-3. **"How Liberation Mail uses your Gmail data"**: "only to show, search, send and organise your own mail" leaves out
-   summaries and meeting invitations (#238; sent and their replies counted). Add both.
-4. **Signing out** "deletes that account's mail, files, search index, contacts and sender pictures": add its summaries.
-5. **Embabel Worlds (#416)** is not mentioned, rightly as it hasn't shipped: add it when it does (shares search, mail and
-   people with Embabel Worlds on the same computer, only when turned on).
+Still to add when it ships: **Embabel Worlds (#416)** (shares search, mail and people with Embabel Worlds on the same
+computer, only when turned on), and any cloud model, named with what goes to it and to whom.
 
-The homepage (https://liberation-data.com/mail/) says conversation summaries "follow in later releases" and "The
-intelligent features come in a later release": since 0.1.6 summaries are there, off until turned on, so those lines
-need the same update (the other features it lists, asking your inbox, search by meaning, finding pictures and drafting
-replies, are still to come).
+The homepage (https://liberation-data.com/mail/) says summaries are in, off until turned on in Settings › On-device
+AI, and that intelligent search and AI-assisted writing follow in later releases. Read both pages again against the
+code just before submitting.
