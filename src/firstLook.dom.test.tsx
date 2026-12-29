@@ -67,6 +67,8 @@ describe('the first look at what Mail does by default', () => {
     await start()
     const summarise = await screen.findByRole('switch', { name: /Summarise long conversations/ })
     expect(on(summarise)).toBe('true')
+    // What it costs, said plainly, as on its home in Settings › On-device AI (#719).
+    expect(document.body.textContent).toContain('Runs a model on this computer while a long conversation is open')
     fireEvent.click(summarise)
     expect(on(summarise)).toBe('false')
     await screen.findByText('The disk is full.')

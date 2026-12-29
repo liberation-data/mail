@@ -49,7 +49,7 @@ data class PreferenceValues(
     val contactsOn: Set<String> = emptySet(),
     /** Settings › Accounts › Suggest people from this computer's contacts, as last set; null: never, so [COMPUTER_CONTACTS]. */
     val computerContacts: Boolean? = null,
-    /** Settings › Reading › Summarise long conversations ([org.liberationdata.mail.summaries.Summaries]), as last set; null: never, so [SUMMARIES]. */
+    /** Settings › On-device AI › Summarise long conversations ([org.liberationdata.mail.summaries.Summaries]), as last set; null: never, so [SUMMARIES]. */
     val summaries: Boolean? = null,
     /** The accounts whose other addresses their provider has given once, none or some ([Accounts.learnAliases]). Not in accounts.json, for the reason above. */
     val aliasesRead: Set<String> = emptySet(),

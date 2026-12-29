@@ -1,4 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ModelsStatusView } from './modelsView'
 import { fetchModels, modelName, roleState } from './models'
@@ -26,8 +28,8 @@ const notRunning: ModelsStatus = {
 }
 
 /** The page as HTML, its text with tags dropped. */
-const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; summariesOff?: boolean } = {}) => {
-  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} summariesOff={opts.summariesOff ?? false} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
+const render = (status: ModelsStatus | null, opts: { loaded?: boolean; checking?: boolean; jobs?: readonly ModelJob[]; switches?: ReactNode } = {}) => {
+  const html = renderToStaticMarkup(<ModelsStatusView status={status} loaded={opts.loaded ?? true} checking={opts.checking ?? false} onCheck={() => {}} {...(opts.switches ? { switches: opts.switches } : {})} {...(opts.jobs ? { jobs: new Set(opts.jobs) } : {})} />)
   return { html, text: html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ') }
 }
 
@@ -132,10 +134,21 @@ describe('Settings › On-device AI', () => {
     expect(windows.html).toContain('Check again</button>')
   })
 
-  it('says summaries are off while they are, whether or not Fornax4j is running (#663)', () => {
+  it('shows the switches for what the models do just above the models, whether or not Fornax4j is running (#719)', () => {
+    const switches = <p>The summaries switch</p>
     for (const s of [running, notRunning]) {
-      expect(render(s, { summariesOff: true }).text).toContain('Summaries of long conversations are off. You can turn them on in Settings › Reading.')
-      expect(render(s).text).not.toContain('are off')
+      expect(render(s, { switches }).text).toContain('The summaries switch Summaries Qwen3 4B Instruct 2507')
+      expect(render(s).text).not.toContain('The summaries switch')
+    }
+    // Nothing found of the service: no switch.
+    expect(render(null, { switches }).text).not.toContain('The summaries switch')
+  })
+
+  it('is the only home Mail names for the summaries switch: nothing says it is in Reading (#719)', () => {
+    const dir = new URL('.', import.meta.url)
+    const copy = readdirSync(dir).filter(f => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f)).map(f => [f, readFileSync(new URL(f, dir), 'utf8')] as const)
+    for (const [f, text] of [...copy, ['README.md', readFileSync(new URL('../README.md', dir), 'utf8')] as const]) {
+      for (const line of text.split('\n').filter(l => /summar/i.test(l))) expect(line, f).not.toMatch(/Settings › Reading/)
     }
   })
 
