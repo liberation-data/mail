@@ -191,6 +191,24 @@ describe('the summary above a long conversation', () => {
     expect(posts()).toHaveLength(2)
   })
 
+  it('all to be written again while it is being written: it is asked for again (#739)', async () => {
+    await open()
+    await pass(2000)
+    expect(posts()).toHaveLength(1)
+    has = answer({ due: true })
+    await told(null)
+    // The one stopped is told of too.
+    await told(['c:1'])
+    expect(box()!.textContent).toContain('Summarising')
+    await pass(2000)
+    expect(posts()).toHaveLength(2)
+    // One that fails then isn't asked for over and over.
+    has = answer({ due: true })
+    await told(['c:1'])
+    await pass(10_000)
+    expect(posts()).toHaveLength(2)
+  })
+
   it('in an account’s own mailbox, asks for that account’s, and stays as it is while another mailbox’s is drawn', async () => {
     has = answer({ summary: kept() })
     const show = await open(long, { account: ADA })

@@ -130,7 +130,11 @@ describe('what Mail says a model did', () => {
 
   it('real mail: Summarise long conversations is on On-device AI, beside its model, off until turned on, and not on Reading (#663, #719)', async () => {
     let summaries = false
+    let again = 0
+    let held: Promise<void> | undefined
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/summaries/again' && init?.method === 'POST') await held
+      if (url === '/api/summaries/again' && init?.method === 'POST') return again++ ? Response.json({ ok: true }) : Response.json({ error: 'Fornax4j isn’t running.' }, { status: 409 })
       if (url === '/api/preferences') {
         if (init?.method === 'PUT') summaries = (JSON.parse(String(init.body)) as { summaries: boolean }).summaries
         return Response.json({ ownRepliesRead: true, summaries })
@@ -149,6 +153,7 @@ describe('what Mail says a model did', () => {
     await waitFor(() => expect(switchOn(models)).not.toBeNull())
     const toggle = switchOn(models)!
     expect(on(toggle)).toBe('false')
+    expect(within(models).queryByRole('button', { name: 'Write summaries again' })).toBeNull()
     // Said plainly what it costs: a model run here, for recent conversations before they are opened.
     expect(models.textContent).toContain('Runs a model on this computer while Fornax4j is running')
     // Grouped with the model it runs: the switch comes right before the Summaries row.
@@ -156,6 +161,23 @@ describe('what Mail says a model did', () => {
     await act(async () => toggle.click())
     await waitFor(() => expect(summaries).toBe(true))
     await waitFor(() => expect(on(switchOn(models)!)).toBe('true'))
+    // Write summaries again (#739): only while they are on; why not, when it can't be, and then what happens.
+    const all = () => within(models).getByRole<HTMLButtonElement>('button', { name: 'Write summaries again' })
+    await act(async () => all().click())
+    await waitFor(() => expect(within(models).getByRole('alert').textContent).toBe('Fornax4j isn’t running.'))
+    expect(models.textContent).not.toContain('The old summaries were deleted')
+    await act(async () => all().click())
+    await waitFor(() => expect(models.textContent).toContain('The old summaries were deleted. Recent conversations get new ones in the background'))
+    expect(within(models).queryByRole('alert')).toBeNull()
+    // Turned off before the answer came: no new ones are promised.
+    let answered = () => {}
+    held = new Promise(done => { answered = done })
+    await act(async () => all().click())
+    expect(all().disabled).toBe(true)
+    await act(async () => switchOn(models)!.click())
+    await waitFor(() => expect(summaries).toBe(false))
+    await act(async () => answered())
+    expect(models.textContent).not.toContain('The old summaries were deleted')
     expect(switchOn(await page('reading'))).toBeNull()
   })
 

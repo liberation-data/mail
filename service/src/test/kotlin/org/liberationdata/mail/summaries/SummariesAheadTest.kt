@@ -316,6 +316,10 @@ class SummariesAheadTest {
         summaries.set(false); summaries.set(true)
         all()
         assertEquals(listOf("a", "a"), about())
+        // And all to be written again (#739).
+        assertTrue(summaries.again())
+        all()
+        assertEquals(listOf("a", "a", "a"), about())
     }
 
     @Test

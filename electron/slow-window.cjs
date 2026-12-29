@@ -12,8 +12,8 @@ const QUIET = 10_000;
 const ASLEEP = 90_000;
 
 /** The parts of the API's paths that are the code's words. Any other part is an id, or an account's address. */
-const WORDS = new Set(('accounts answered attachments bcc bodies calendar change check computer contacts content conversations copies drafts events files gnome imap ' +
-  'invites keyring limit media messages models opened organised outgoing pages people pictures preferences ready rejoin search send sender sent split status stop summary sync threads thumb unlock').split(' '));
+const WORDS = new Set(('accounts again answered attachments bcc bodies calendar change check computer contacts content conversations copies drafts events files gnome imap ' +
+  'invites keyring limit media messages models opened organised outgoing pages people pictures preferences ready rejoin search send sender sent split status stop summaries summary sync threads thumb unlock').split(' '));
 
 /** `threads/…/summary` for /api/threads/<id>/summary. */
 const route = pathname => pathname.replace(/^\/api\/?/, '').split('/').map(part => (WORDS.has(part) ? part : '…')).join('/');

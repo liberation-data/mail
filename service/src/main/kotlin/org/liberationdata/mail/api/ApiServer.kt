@@ -171,6 +171,7 @@ import java.util.concurrent.TimeUnit
  *                                       needs, the version that will do) and each role's model (id, title, available,
  *                                       loaded); check=1 looks again first, never starting one. Never the server's token
  *                                       or URL.
+ *   POST /api/summaries/again           every summary is deleted, to be written again (#739); 409 while none could be
  *   POST /api/models/check              Start Fornax4j, or Check again: as check=1, and Fornax4j started when none runs
  *                                       and its install names a launcher. Needs the secret.
  *   POST /api/models/download/<role>    has Fornax4j download that role's model ({summary}, say); DELETE stops it. Both
@@ -551,6 +552,7 @@ class ApiServer(
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
         if (ex.requestURI.rawPath == "/api/outgoing" || ex.requestURI.rawPath.startsWith("/api/outgoing/")) return outgoing(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath.startsWith("/api/threads/") && ex.requestURI.rawPath.endsWith("/summary")) return askSummary(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/summaries/again") return summariesAgain(ex)
         if (ex.requestURI.rawPath == "/api/models/install" && ex.requestMethod in setOf("POST", "DELETE")) return installFornax(ex)
         if (ex.requestMethod != "GET") return send(ex, 405, mapOf("error" to "GET only"))
         // The raw path, decoded once a segment: an id may hold '+' or '@' (an account's address).
@@ -893,6 +895,14 @@ class ApiServer(
         val shown = shown()
         val t = segments.takeIf { it.size == 4 }?.let { shownThread(it[2], shown) } ?: return send(ex, 404, mapOf("error" to "no such thread"))
         send(ex, 200, summaries.ask(t, shown, ownAddresses(shown), only = params(ex.requestURI)["account"]?.let(::accountByAddress), again = body.path("again").asBoolean(false)))
+    }
+
+    /** POST /api/summaries/again: every summary kept is gone, to be written again; 409 while none could be, and then they stay. The secret, as for one. */
+    private fun summariesAgain(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can have summaries written again."))
+        val summaries = summaries ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        if (!summaries.again()) return send(ex, 409, mapOf("error" to "Fornax4j isn’t running with the model for summaries, so those you have were kept."))
+        send(ex, 200, mapOf("ok" to true))
     }
 
     /** The reader's own addresses, as summaries know them. */

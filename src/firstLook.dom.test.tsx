@@ -66,6 +66,8 @@ describe('the first look at what Mail does by default', () => {
     changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
     await start()
     const summarise = await screen.findByRole('switch', { name: /Summarise long conversations/ })
+    // Settings' alone (#739).
+    expect(screen.queryByRole('button', { name: 'Write summaries again' })).toBeNull()
     expect(on(summarise)).toBe('true')
     // What it costs, said plainly, as on its home in Settings › On-device AI (#719).
     expect(document.body.textContent).toContain('Runs a model on this computer while Fornax4j is running')

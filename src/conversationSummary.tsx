@@ -97,7 +97,11 @@ function ServiceSummary({ path, content, count, leaving }: { readonly path: stri
     void call()
     return () => void latest.current++
   }, [call, content])
-  useEffect(() => onSummaries(ids => (!ids || !id.current || ids.includes(id.current)) && void call()), [call])
+  useEffect(() => onSummaries(ids => {
+    // Any may have gone, and one being written been stopped, as with Write summaries again (#739): one due is asked for again.
+    if (!ids) setAsked(null)
+    if (!ids || !id.current || ids.includes(id.current)) void call()
+  }), [call])
 
   const due = Boolean(view?.due) && asked !== content
   useEffect(() => {

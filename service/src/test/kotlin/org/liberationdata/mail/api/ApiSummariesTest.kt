@@ -12,6 +12,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.models.ModelWork
+import org.liberationdata.mail.models.ModelsStatus
 import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
@@ -117,6 +118,22 @@ class ApiSummariesTest {
         val without = serve(null)
         for (method in listOf("GET", "POST")) assertEquals(404, call(method, path(ada), if (method == "POST") "{}" else null, at = without).first)
         assertTrue(models.asked.isEmpty())
+    }
+
+    @Test
+    fun `all written again when the app asks, and kept while none could be (#739)`() {
+        assertEquals(403, call("POST", "/api/summaries/again", withSecret = false).first)
+        assertEquals(404, call("POST", "/api/summaries/again", at = serve(null)).first)
+        call("POST", path(ada), "{}")
+        val until = System.currentTimeMillis() + 10_000
+        while (call("GET", path(ada)).second.path("summary").isNull) { assertTrue(System.currentTimeMillis() < until); Thread.sleep(5) }
+        models.state = ModelsStatus.NOT_RUNNING
+        val (status, said) = call("POST", "/api/summaries/again")
+        assertEquals(409 to true, status to ("were kept" in said.path("error").asText()))
+        assertFalse(call("GET", path(ada)).second.path("summary").isNull)
+        models.state = ModelsStatus.RUNNING
+        assertEquals(200, call("POST", "/api/summaries/again").first)
+        assertTrue(call("GET", path(ada)).second.path("summary").isNull)
     }
 
     @Test

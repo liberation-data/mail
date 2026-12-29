@@ -9,7 +9,7 @@ import org.liberationdata.mail.store.conversationOf
 
 /**
  * Has long conversations summarised before they are opened (#659): the newest first, one at a time, of the last [DAYS]
- * days, and only while [Summaries.idle]. A conversation is looked at once, and again when it has changed or summaries were turned off since. Nothing in the
+ * days, and only while [Summaries.idle]. A conversation is looked at once, and again when it has changed, or summaries were turned off or all to be written again since. Nothing in the
  * first minutes after Mail starts. Fornax4j doesn't say yet whether something else uses the GPU, or that the computer
  * runs on its battery (fornax4j#975): until it does, there is only the priority these go at, and a pause after each.
  */

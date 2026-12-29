@@ -3,8 +3,8 @@
  * run (firstLook.tsx). One component each, so both say and do the same.
  */
 import { useState } from 'react'
-import { SoundsToggle, Toggle } from '@liberation-data/desk/react'
-import { usePreferences, watchPreferences } from './accounts'
+import { Button, SoundsToggle, Toggle } from '@liberation-data/desk/react'
+import { summariesAgain, usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
 import { sounds } from './sounds'
 import { summariesChanged } from './summaryEvents'
@@ -70,26 +70,46 @@ export function ServicePictureLookups() {
 }
 
 /** Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
-export function ServiceSummaries() {
+export function ServiceSummaries({ firstLook = false }: { readonly firstLook?: boolean }) {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.summaries
+  const [again, setAgain] = useState<'asking' | 'done' | null>(null)
   // A service from before the setting has none to change.
   if (!prefs || kept === undefined) return null
   return (
     <>
       <Toggle
         checked={kept}
-        onChange={(on: boolean) =>
+        onChange={(on: boolean) => {
+          setAgain(null)
           void save({ summaries: on }).then(said => {
             setError(said)
             // The conversation open shows its summary, or none, from now.
             summariesChanged(null)
           })
-        }
+        }}
         label="Summarise long conversations"
         description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
       />
+      {kept && !firstLook && (
+        <div className="models-check">
+          <Button
+            disabled={again === 'asking'}
+            onClick={() => {
+              setAgain('asking')
+              void summariesAgain().then(said => {
+                setError(said)
+                setAgain(said ? null : 'done')
+                summariesChanged(null)
+              })
+            }}
+          >
+            Write summaries again
+          </Button>
+        </div>
+      )}
+      {kept && again === 'done' && <p className="desk-text-small desk-text-muted" role="status">The old summaries were deleted. Recent conversations get new ones in the background, and others when you open them.</p>}
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>
   )

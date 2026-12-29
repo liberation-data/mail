@@ -540,6 +540,12 @@ export function usePreferences(): readonly [Preferences | null, (p: Partial<Pref
 /** Tells [told] the service's settings as they are to be shown, each time they may have changed: a change refused after its switch has gone too. */
 export const watchPreferences = preferences.watch
 
+/** Has every summary deleted and written again (POST /api/summaries/again): an error in words, or null. */
+export async function summariesAgain(fetcher: typeof fetch = fetch): Promise<string | null> {
+  const res = await write(fetcher, 'POST', '/api/summaries/again')
+  return typeof res === 'string' ? res : null
+}
+
 /** Changes the service's settings (PUT /api/preferences): all of them as they now are, or an error in words. */
 export async function savePreferences(change: Partial<Preferences>, fetcher: typeof fetch = fetch): Promise<Preferences | string> {
   const res = await write(fetcher, 'PUT', '/api/preferences', change)
