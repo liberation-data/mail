@@ -439,6 +439,41 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `an older launcher recorded that fornax-api wouldn't run doesn't stop the one it runs instead (#663)`() {
+        val unusable = mapOf<String, (Path) -> Unit>(
+            "gone" to { Files.delete(it) },
+            "not executable" to { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rw-------")) },
+            "a folder" to { Files.delete(it); Files.createDirectory(it) },
+            "others could change it" to { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwxrwxr-x")) },
+        )
+        for ((why, spoil) in unusable) {
+            val recorded = installLauncher(recorded = "0.4.10")
+            val other = Files.createDirectories(home.resolve(".local/bin")).resolve("fornax")
+            Files.copy(recorded, other, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
+            spoil(recorded)
+            assertTrue(assertIs<Found.Running>(discovery().find(Start.ALLOWED), why).startedByMail, why)
+            assertEquals(1, runs().size, why)
+            Files.delete(launched)
+            Files.delete(file)
+            home.resolve(".local").toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `of two install records, the version of the first counts, as fornax-api goes by it (#663)`() {
+        // One where FORNAX_HOME points, beside the account's own, which comes first.
+        val launcher = installLauncher(recorded = "0.4.10")
+        val elsewhere = Files.createDirectories(home.resolve(".local/elsewhere"))
+        Files.move(install.resolve("install.json"), elsewhere.resolve("install.json"))
+        val env = mapOf("FORNAX_HOME" to elsewhere.toString())
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(discovery(env).find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+        assertEquals(launcher, installLauncher())
+        assertIs<Found.Running>(discovery(env).find(Start.ALLOWED))
+        assertEquals(1, runs().size)
+    }
+
+    @Test
     fun `a server of a newer line needs an update of Mail, one older isn't used, and the server is left running`() {
         write()
         version = "0.5.0"
