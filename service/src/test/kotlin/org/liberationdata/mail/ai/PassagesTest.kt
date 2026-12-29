@@ -164,6 +164,16 @@ class PassagesTest {
         } finally {
             broken.close()
         }
+        // Mail's accounts not read as they open: the AI fails, and nothing kept is forgotten.
+        Passages(file).use { it.keep("t2", picnic) }
+        val unread = Ai(FakeModels(), openPassages = { Passages(file) }, accounts = { error("the list couldn't be read") }).start {}
+        try {
+            assertIs<Ai.NotReady>(assertFailsWith<ExecutionException> { unread.loaded.get(60, TimeUnit.SECONDS) }.cause)
+            assertIs<Ai.State.Failed>(unread.state)
+        } finally {
+            unread.close()
+        }
+        Passages(file).use { p -> assertEquals(listOf("t2" to "m3"), p.search("river").map { it.thread to it.message }) }
     }
 
     /** Every read the store makes, through [Passages]' own persistence manager. */
