@@ -40,6 +40,7 @@ import org.liberationdata.mail.models.ServerDiscovery
 import org.liberationdata.mail.models.smokeTest
 import org.liberationdata.mail.gmail.GmailClient
 import org.liberationdata.mail.gmail.GmailOutbox
+import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.OnceOutbox
 import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.search.SearchIndex
@@ -53,6 +54,7 @@ import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
 import org.liberationdata.mail.summaries.Summaries
+import org.liberationdata.mail.summaries.SummariesAhead
 import org.liberationdata.mail.sync.ContentFetcher
 import org.liberationdata.mail.sync.SyncEngine
 import java.nio.file.Files
@@ -201,7 +203,7 @@ fun main(args: Array<String>) {
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
-            // Written only when a long conversation is opened, and only with a Fornax4j running (#12).
+            // Written as a long conversation is opened (#12), or ahead of that (below), and only with a Fornax4j running.
             val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
             runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
             val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, firstPages = firstPages, log = ::say,
@@ -294,10 +296,14 @@ fun main(args: Array<String>) {
             // Fornax4j looked for now (started if none runs and its install names a launcher), then every 30 s: work held
             // back for want of it goes on once it is found.
             val watch = ModelsWatch(models, found = modelWork::wake).start()
+            // Recent long conversations summarised before they are opened, from five minutes after the start (#659).
+            val ahead = SummariesAhead(store, summaries, shown = { accounts.ids().toSet() },
+                mine = { ids -> (ids.map(Ids::emailOf) + ids.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() } }, log = ::say).start()
             Runtime.getRuntime().addShutdownHook(Thread {
                 // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
                 runCatching { accounts.flushDrafts(3_000) }
                 watch.close()
+                ahead.close()
                 modelWork.close()
             })
         }

@@ -35,11 +35,11 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
     var calls = 0
         private set
 
-    /** The summary, or null once [goOn], asked before each call after the first (but one asked again for its language or its notes), says it isn't wanted any more. */
+    /** The summary, or null once [goOn], asked before each call after the first, says it isn't wanted any more. */
     fun write(models: Models, goOn: () -> Boolean = { true }): Written? {
         if (done.isEmpty() && parts.size == 1 && fits(notes, parts.first())) {
             try {
-                return ask(models, listOfNotNull(notes), parts.first())
+                return ask(models, listOfNotNull(notes), parts.first(), goOn)
             } catch (e: ModelsException.TooLong) {
                 halve(e)
             }
@@ -47,7 +47,7 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         while (parts.isNotEmpty()) {
             if (!goOn()) return null
             try {
-                done += ask(models, emptyList(), parts.first()).notes
+                done += (ask(models, emptyList(), parts.first(), goOn) ?: return null).notes
                 parts.removeFirst()
             } catch (e: ModelsException.TooLong) {
                 halve(e)
@@ -63,13 +63,13 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
             if (at > done.size - 2) at = 0
             var n = 2
             while (at + n < done.size && done.subList(at, at + n + 1).sumOf(::tokens) <= PART) n++
-            val fewer = ask(models, done.subList(at, at + n).toList(), emptyList()).notes
+            val fewer = (ask(models, done.subList(at, at + n).toList(), emptyList(), goOn) ?: return null).notes
             repeat(n) { done.removeAt(at) }
             done.add(at++, fewer)
         }
         while (goOn()) {
             try {
-                return ask(models, done, newest)
+                return ask(models, done, newest, goOn)
             } catch (e: ModelsException.TooLong) {
                 if (newest.isEmpty()) throw e
                 newest = newest.drop((newest.size + 1) / 2)
@@ -94,9 +94,9 @@ class Summariser(private val notes: String?, messages: List<OwnMessage>, private
         halves.asReversed().forEach(parts::addFirst)
     }
 
-    /** Asked again, once, for an answer in another language or without notes. */
-    private fun ask(models: Models, notes: List<String>, part: List<OwnMessage>): Written =
-        askOnce(models, notes, part) ?: askOnce(models, notes, part, again = true) ?: throw ModelsException.Failed("The summary wasn't in the conversation's language.")
+    /** Asked again, once, for an answer in another language or without notes; null when [goOn] says no before that. */
+    private fun ask(models: Models, notes: List<String>, part: List<OwnMessage>, goOn: () -> Boolean): Written? =
+        askOnce(models, notes, part) ?: if (!goOn()) null else askOnce(models, notes, part, again = true) ?: throw ModelsException.Failed("The summary wasn't in the conversation's language.")
 
     /** Null: it was in another language than the conversation is, or had no notes. Asked [again], the [notes] it was given and the summary stand for those it hasn't. */
     private fun askOnce(models: Models, notes: List<String>, part: List<OwnMessage>, again: Boolean = false): Written? {

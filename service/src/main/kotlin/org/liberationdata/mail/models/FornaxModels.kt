@@ -39,7 +39,7 @@ class FornaxModels(
     private val discovery: ServerDiscovery,
     /** The model for each role, read on every call (preferences.json may change it). */
     private val roles: () -> RoleModels = { RoleModels.DEFAULT },
-    /** How long a call may take, by priority: a first call may wait for its model to load. */
+    /** How long a call may take, by priority (a summary has the longer at either: nobody looks at a spinner for it): a first call may wait for its model to load. */
     private val interactiveWithin: Duration = Duration.ofMinutes(3),
     private val backgroundWithin: Duration = Duration.ofMinutes(15),
     private val clock: () -> Long = System::currentTimeMillis,
@@ -91,7 +91,7 @@ class FornaxModels(
         body.putObject("response_format").put("type", "json_schema").putObject("json_schema")
             .put("name", name).put("strict", true).set<JsonNode>("schema", schema)
         maxTokens?.let { body.put("max_tokens", it) }
-        val res = post("/v1/chat/completions", body, model, priority)
+        val res = post("/v1/chat/completions", body, model, priority, long = role == Role.SUMMARY)
         val choice = res.path("choices").path(0)
         if (choice.path("finish_reason").asText() == "length") throw ModelsException.Failed("The answer from $model was cut off before it was complete.")
         val content = choice.path("message").path("content").takeIf { it.isTextual }?.asText()
@@ -211,12 +211,12 @@ class FornaxModels(
         return all
     }
 
-    private fun post(path: String, body: ObjectNode, model: String, priority: Priority): JsonNode {
+    private fun post(path: String, body: ObjectNode, model: String, priority: Priority, long: Boolean = false): JsonNode {
         val server = server()
         val req = HttpRequest.newBuilder(server.url.resolve(path))
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)))
-        return send(server, req, model, priority, if (priority == Priority.BACKGROUND) backgroundWithin else interactiveWithin)
+        return send(server, req, model, priority, if (long || priority == Priority.BACKGROUND) backgroundWithin else interactiveWithin)
     }
 
     /** Sends [req] to [server] with its token and [priority], within [within]; interrupting the thread cancels it. */

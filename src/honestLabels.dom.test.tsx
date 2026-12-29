@@ -149,8 +149,8 @@ describe('what Mail says a model did', () => {
     await waitFor(() => expect(switchOn(models)).not.toBeNull())
     const toggle = switchOn(models)!
     expect(on(toggle)).toBe('false')
-    // Said plainly what it costs: a model run here while a long conversation is open.
-    expect(models.textContent).toContain('Runs a model on this computer while a long conversation is open')
+    // Said plainly what it costs: a model run here, for recent conversations before they are opened.
+    expect(models.textContent).toContain('Runs a model on this computer while Fornax4j is running')
     // Grouped with the model it runs: the switch comes right before the Summaries row.
     expect(models.textContent).toMatch(/Turning it off deletes the summaries\.\s*Summaries\s*qwen3-4b/)
     await act(async () => toggle.click())
