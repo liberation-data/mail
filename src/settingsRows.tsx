@@ -97,7 +97,13 @@ export function ServiceSummaries({ offer }: { /** On first run's screen only: wh
           label="Summarise long conversations"
           description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
         />
-        {offer?.line && <p className="desk-text-small desk-text-muted" role="status">{offer.line}</p>}
+        {/* There from the start, empty, as a screen reader speaks only what changes in it: the switch may go on by itself, late. */}
+        {offer && (
+          <p className="desk-text-small desk-text-muted" role="status">
+            {offer.on && <span className="visually-hidden">Summarise long conversations is on. </span>}
+            {offer.line}
+          </p>
+        )}
       </div>
       {kept && !offer && (
         <div className="models-check">

@@ -211,7 +211,8 @@ class FornaxModels(
         return try {
             // Each attested first, as every request with the key is.
             fun get(path: String) = server().let { send(it, HttpRequest.newBuilder(it.url.resolve(path)).GET(), model, Priority.INTERACTIVE, Duration.ofSeconds(10)) }
-            val devices = get("/health").path("devices").map { it.path("type").asText() }
+            val health = get("/health")
+            val devices = health.path("devices").map { it.path("type").asText() }
             val at = get("${URI(null, null, "/v1/models/$model/estimate", null).rawPath}?context_length=$CAN_RUN_CONTEXT").path(0)
             val memory = at.path("memory_bytes").bytes()
             val budget = at.path("budget_bytes").bytes()
@@ -224,6 +225,8 @@ class FornaxModels(
                 memory > budget -> said.copy(answer = CanRun.NO, why = "memory")
                 !at.path("disk_fits").isBoolean -> said
                 !at.path("disk_fits").asBoolean() -> said.copy(answer = CanRun.NO, why = "disk")
+                // It downloads for nobody (`--no-download-route`), and the model isn't here: not to be promised.
+                health.path("downloads").let { it.isBoolean && !it.asBoolean() } && said.download != 0L -> said
                 else -> said.copy(answer = CanRun.YES)
             }.also { sayCanRun("Models: whether this computer can run $model: ${it.answer}${it.why?.let { w -> " ($w)" } ?: ""}; sized ${at.path("sized").asText("not said")}, $memory of $budget bytes") }
         } catch (e: ModelsException) {

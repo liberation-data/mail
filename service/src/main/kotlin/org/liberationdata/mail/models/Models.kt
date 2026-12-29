@@ -125,7 +125,7 @@ data class RoleStatus(
 
 /**
  * Whether this computer can run a role's model, by what Fornax4j says of it (#706), never a guess of Mail's: `yes`, `no`
- * and why, or `unknown` (no Fornax4j running, or one that can't tell before the model is downloaded).
+ * and why, or `unknown` (no Fornax4j running, one that can't tell before the model is downloaded, or one that downloads nothing).
  */
 data class CanRun(
     val answer: String,

@@ -2090,7 +2090,7 @@ button.attached-open:focus-visible {
 }
 
 /* A line that is this setting's: nearer to it than to the next (HIG §2). */
-.setting-with-note { display: flex; flex-direction: column; }
+.setting-with-note { position: relative; display: flex; flex-direction: column; }
 
 .models {
   margin: 0;

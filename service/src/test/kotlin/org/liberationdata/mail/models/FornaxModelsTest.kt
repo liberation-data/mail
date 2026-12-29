@@ -344,9 +344,9 @@ class FornaxModelsTest {
     fun `whether this computer can run a model is what Fornax4j says, and unknown when it doesn't (#706)`() {
         writeServerJson()
         val m = models()
-        fun said(devices: String, estimate: String): CanRun {
+        fun said(devices: String, estimate: String, health: String = ""): CanRun {
             answer = { _, a -> when {
-                a.path == "/health" -> 200 to """{"status": "ok", "devices": [$devices]}"""
+                a.path == "/health" -> 200 to """{"status": "ok"$health, "devices": [$devices]}"""
                 a.path.startsWith("/v1/models/gemma4-e4b-q4/estimate") -> 200 to "[{$estimate}]"
                 else -> null
             } }
@@ -364,6 +364,10 @@ class FornaxModelsTest {
         assertEquals("no" to "disk", said(gpu, size(disk = false)).let { it.answer to it.why })
         for (unknown in listOf(said("", size()), said(gpu, size(sized = "estimated")), said(gpu, size(memory = -1)),
             said(gpu, """"memory_bytes": 7000796692, "budget_bytes": 25769803776"""))) assertEquals("unknown" to null, unknown.answer to unknown.why)
+        // One that downloads nothing can't be given the model, unless it is here.
+        val off = """, "downloads": false"""
+        assertEquals("unknown" to null, said(gpu, size(), off).let { it.answer to it.why })
+        assertEquals("yes", said(gpu, size(sized = "files").replace("4590807392", "0"), off).answer)
         assertTrue(asked.none { it.method != "GET" }, "nothing loaded or downloaded")
         assertEquals(1, logs.count { "whether this computer can run" in it && ": yes; sized measured" in it }, logs.toString())
         Files.delete(serverJson)

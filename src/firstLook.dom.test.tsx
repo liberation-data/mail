@@ -193,13 +193,43 @@ describe('the first look at what Mail does by default', () => {
         expect(on(await summarise())).toBe('false')
         await act(() => vi.advanceTimersByTimeAsync(5_000))
         expect([asked, on(await summarise())]).toEqual([2, 'false'])
+        // There before it has anything to say, or a screen reader wouldn't say it.
+        const spoken = (await summarise()).closest('.setting-with-note')!.querySelector('[role="status"]')!
+        expect(spoken.textContent).toBe('')
         await act(() => vi.advanceTimersByTimeAsync(5_000))
         expect([asked, on(await summarise())]).toEqual([3, 'true'])
+        expect(spoken.textContent).toMatch(/^Summarise long conversations is on\. Continue downloads Gemma 4 E4B/)
         await act(() => vi.advanceTimersByTimeAsync(20_000))
         expect(asked).toBe(3)
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    it('asks a service from before it could be asked only once', async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      try {
+        await start()
+        expect(on(await summarise())).toBe('false')
+        await act(() => vi.advanceTimersByTimeAsync(20_000))
+        expect(asked).toBe(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('turned off and on again there, keeps them at once, and Continue downloads the model', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      fireEvent.click(await summarise())
+      fireEvent.click(await summarise())
+      await waitFor(() => expect(puts.map(p => p.body)).toEqual([{ summaries: true }]))
+      await screen.findByText(/Continue downloads/)
+      expect(downloads).toEqual([])
+      go()
+      await mail()
+      expect([puts.length, downloads]).toEqual([1, ['/api/models/download/summary']])
     })
 
     it('stops asking once the screen has gone', async () => {

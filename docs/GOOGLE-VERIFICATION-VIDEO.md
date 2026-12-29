@@ -43,7 +43,8 @@ Test account B: a second Gmail account to reply from and to invite, also signed 
 steps 17 and 18).
 
 On the computer: Fornax4j installed (https://fornax4j.org/) and running, with the model for summaries downloaded
-(Settings › On-device AI), and Summarise long conversations still off. Mail asks no Google scope for it, but reviewers
+(Settings › On-device AI), and Summarise long conversations never set. Mail's first-run
+screen then shows it on, as this computer can run the model: step 4 turns it off, so that step 23 can turn it on. Mail asks no Google scope for it, but reviewers
 check every use of the data, so the video shows it.
 
 ## Script
@@ -55,7 +56,7 @@ check every use of the data, so the video shows it.
 | 1 | Liberation Mail's first window; **Sign in with Google** | "This is Liberation Mail, an open-source desktop mail app. I'm signing in with a test Google account." |
 | 2 | The browser opening Google's account chooser. **Zoom or point to the address bar: `client_id=` is visible**; choose test account A | "Google's own sign-in page, in the browser. The address shows Liberation Mail's OAuth client ID." |
 | 3 | The consent screen: **Liberation Mail**, its logo, and the one Gmail permission (Google's wording for gmail.modify); language English. Pause, then **Continue/Allow** | "Mail asks for one permission at sign-in: gmail.modify, to read, send and organise this account's mail. It does not ask for permission to delete mail for good. Contacts come later, only if I turn them on." |
-| 4 | The browser tab saying the sign-in finished; Liberation Mail filling with the mailbox | "Mail now copies the mailbox to this computer: the message list, labels and history. The mail stays on this computer; there is no Liberation Mail server." |
+| 4 | The browser tab saying the sign-in finished; **What Mail does by default**, where Summarise long conversations shows on: turn it off, then **Continue**; Liberation Mail filling with the mailbox | "Mail shows what it does by default. This computer can run the model for summaries, so they are offered on, and nothing is kept until I continue. I'll turn them off for now, and show them later. Mail now copies the mailbox to this computer: the message list, labels and history. The mail stays on this computer; there is no Liberation Mail server." |
 
 ### Part 2: using gmail.modify
 
@@ -89,7 +90,7 @@ check every use of the data, so the video shows it.
 
 | # | Show | Say |
 |---|------|-----|
-| 23 | Settings › On-device AI: Fornax4j running, the model's name; **Summarise long conversations**, off; read its description; turn it on | "One feature uses a language model: summaries of long conversations. It's off until I turn it on, and the model runs on this computer, in Fornax4j. My mail isn't sent anywhere." |
+| 23 | Settings › On-device AI: Fornax4j running, the model's name; **Summarise long conversations**, off; read its description; turn it on | "One feature uses a language model: summaries of long conversations. I left it off at first run, so it's off until I turn it on, and the model runs on this computer, in Fornax4j. My mail isn't sent anywhere." |
 | 24 | Open the long conversation; its summary at the top, naming the model that wrote it. Turn the switch off; the summary is gone | "The summary is written here, from the copy on this computer, and kept here. No cloud model is involved. Turning it off deletes the summaries." |
 
 ### Part 5: other settings, and signing out
