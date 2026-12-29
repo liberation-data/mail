@@ -101,7 +101,8 @@ class Keyring(
         this.watched = watched ?: wanted
         startLooking {
             val since = System.nanoTime()
-            while (!runCatching { chosen() }.getOrDefault(false)) {
+            // Closed ([close]): its interrupt may have ended a call to the keyring here, which says only that none answered.
+            while (!closed && !runCatching { chosen() }.getOrDefault(false)) {
                 if (System.nanoTime() - since >= patience.toNanos()) {
                     to(KeyringState.MISSING)
                     started.countDown()

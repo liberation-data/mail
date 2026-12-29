@@ -599,6 +599,17 @@ class KeyringTest {
     }
 
     @Test
+    fun `closed while its start waits for one to come up, it stops looking (#731)`() {
+        // A keyring slow to answer: the close's interrupt ends the start's call to it, not a pause between calls.
+        val looker = CompletableFuture<Thread>()
+        val keyring = Keyring({ looker.complete(Thread.currentThread()); Thread.sleep(10_000); null }, Duration.ofMillis(20), Duration.ofSeconds(60)).made()
+        keyring.openSoon(wanted = { false })
+        val thread = looker.get(5, TimeUnit.SECONDS)
+        keyring.close()
+        assertFalse(thread.isAlive, "still looking")
+    }
+
+    @Test
     fun `the file is used where there is no keyring and Mail has no sign-ins, or has them in it`() {
         fake.leave()
         val list = AccountList(dir.resolve("accounts.json"))
