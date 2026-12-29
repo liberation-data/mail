@@ -377,7 +377,7 @@ each is a change for the site's repository, with a new "last updated" date:
 1. **AI** says "This version of Liberation Mail sends your mail to no AI model. Its AI features come later". That is no
    longer so. Say instead: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with),
    Liberation Mail sends a long conversation you open (each message's sender name, date and own text) to a model that
-   runs on your computer in Fornax4j, which you install yourself, and keeps the summary on your computer; it goes to no
+   runs on your computer in Fornax4j, and keeps the summary on your computer; it goes to no
    cloud model and trains no model; turning it off deletes the summaries. Keep the rest (later features off until you
    turn them on, on your computer unless you choose a cloud model, never training models), and name the cloud case
    properly when it ships.
