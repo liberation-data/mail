@@ -6,6 +6,8 @@ name: Release
 #
 # - On a tag vX.Y.Z (on main): plan, build every platform, check, then the draft release.
 # - By hand (workflow_dispatch), on any branch: the same builds and checks, kept as the run's artifacts, and no release.
+# - On a pull request that changes this file, or a check it runs on Linux: the Linux x64 leg alone, less the service's
+#   tests, which test.yml runs; nothing is uploaded (#724). A change to the Mac or Windows legs still wants a run by hand.
 #
 # Each build stamps the tag's version into package.json first, so the app, its About and the file metadata all say it.
 # The service and its jlinked Java runtime are built on each platform (electron/build-service.sh, under bash, Git Bash
@@ -33,15 +35,20 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - electron/check-writable.mjs
+      - electron/build/linux/check-*.sh
 
 # Read-only by default. Only the release job, which runs no build code and installs nothing, may write to the repo.
 permissions:
   contents: read
 
-# One run per tag or branch at a time; a release run is never cancelled part way.
+# One run per tag or branch at a time; a release run is never cancelled part way, but a pull request's is by a newer push.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -65,8 +72,8 @@ jobs:
       # service/gradle/wrapper/gradle-wrapper.properties.
       - name: Validate the Gradle wrapper
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand
-      # builds package.json's version and releases nothing.
+      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand,
+      # or a pull request's, builds package.json's version and releases nothing.
       - name: Plan
         id: plan
         run: |
@@ -94,6 +101,7 @@ jobs:
   build:
     name: Build (${{ matrix.name }})
     needs: plan
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     # Notarization waits on Apple, twice (the app, then the dmg): usually minutes, at times much longer.
     timeout-minutes: 90
@@ -105,7 +113,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: linux-x64
+          - &linux-x64
+            name: linux-x64
             runner: ubuntu-24.04
             builder: --linux --x64
             app: release/linux-unpacked/liberation-mail
@@ -147,7 +156,7 @@ jobs:
             tests: false
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-    steps:
+    steps: &build-steps
       # No token left in .git/config for the build's own code, or its dependencies', to read.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -194,7 +203,7 @@ jobs:
           echo "::notice title=Unsigned Mac build (${{ matrix.name }})::Not signed or notarized: $why. A dry run only; ad-hoc signed, so Gatekeeper asks before the first open."
 
       # A tag build restores no cache (and so saves none), so nothing a dry run's dependencies or build wrote to a cache
-      # can reach a release; a dry run by hand caches as usual.
+      # can reach a release; a dry run caches as usual.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No .nvmrc or engines field: the current LTS, as Desk's release does.
@@ -253,7 +262,7 @@ jobs:
         run: npm version --no-git-tag-version --allow-same-version "$VERSION"
 
       - name: Test the service
-        if: matrix.tests
+        if: matrix.tests && github.event_name != 'pull_request'
         working-directory: service
         run: ./gradlew --no-daemon test
 
@@ -746,6 +755,7 @@ jobs:
         run: node electron/check-update-files.mjs release "$VERSION"
 
       - name: Upload the installers
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # installers-*, never liberation-mail-*: the checksums job gathers installers-*, and its own artifact is
@@ -757,6 +767,21 @@ jobs:
           overwrite: true
           # A release keeps its own copy as assets.
           retention-days: 14
+
+  # A pull request's dry run (#724): the very steps above, on Linux x64 alone. No environment, so no signing secrets.
+  dry-run:
+    name: Dry run (${{ matrix.name }})
+    needs: plan
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - *linux-x64
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps: *build-steps
 
   # Every installer in one place, each with its .sha256 and all in SHA256SUMS: for a dry run too, so the run's
   # artifacts are what a release would carry.
