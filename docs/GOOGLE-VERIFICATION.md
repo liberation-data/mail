@@ -5,8 +5,9 @@ verification before anyone outside the test users can sign in without the "Googl
 before the 100-user cap is lifted (issue #40). This page holds the text to paste into Google Cloud Console, the steps
 around it, and the checks behind it. The demo video's script is in [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 
-Everything this page says about the code was checked against `main` on 2026-12-24. When the code changes what Mail asks
-Google for, change this page, the video script and the privacy policy too.
+Everything this page says about the code was checked against `main` on 2026-12-30 (release 0.1.6). When the code
+changes what Mail asks Google for, or what it does with what Google gives it, change this page, the video script and the
+privacy policy too.
 
 ## Checklist
 
@@ -15,6 +16,12 @@ Google for, change this page, the video script and the privacy policy too.
 Google Cloud Console calls this area **Google Auth Platform** (Branding, Audience, Clients, Data Access, Verification
 Center); older guides call it the OAuth consent screen.
 
+0. **Publish now, alone (#738)**: Audience › **Publish app** (Testing → In production). It doesn't wait for anything
+   below. While the app is in Testing, Google ends every Gmail sign-in after 7 days, so each Google account in Mail has
+   to sign in again each week. Published but not yet verified, sign-in still shows the unverified-app screen and the
+   100-user cap holds, but sign-ins no longer lapse. Each Google account signs in once more afterwards (tokens from
+   Testing keep their 7 days). A week or more later, check that none has had to sign in again (Mail's log says when
+   Google withdrew a sign-in: `invalid_grant`). Test users stay listed for the video either way.
 1. **APIs**: in APIs & Services › Library, check that the **Gmail API** and the **People API** are both enabled on the
    project. Without the People API, the contacts switch says "Google Contacts isn't set up for this copy of Mail yet".
 2. **Domain**: in [Google Search Console](https://search.google.com/search-console), verify `liberation-data.com` (a DNS
@@ -36,10 +43,9 @@ Center); older guides call it the OAuth consent screen.
    - `https://www.googleapis.com/auth/contacts.readonly`: paste [section 3](#3-scope-justification-contactsreadonly)
 
    Check the category the console shows for `contacts.readonly` (expected: sensitive) and note it in the table below.
-6. **Audience**: user type **External**. While the status is **Testing**, add the test Google account(s) used for the
-   video under Test users. Record the video ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)) and upload it
-   to YouTube as **Unlisted**. Then press **Publish app** (status **In production**): verification is for apps in
-   production.
+6. **Audience**: user type **External**, status **In production** (step 0): verification is for apps in production.
+   Record the video ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)) with two test Google accounts and
+   upload it to YouTube as **Unlisted**.
 7. **Pages**: check that both pages load without signing in, name the app exactly as the consent screen does, and that
    the privacy policy has the Limited Use statement and the corrections in [section 7](#7-privacy-policy-what-must-change)
    (they go live before submitting: #40's decision).
@@ -49,14 +55,26 @@ Center); older guides call it the OAuth consent screen.
    often ask for a changed video or wording. Expect about six weeks for the restricted scope
    ([Google's FAQ](https://support.google.com/cloud/answer/13463817)), and reverification every 12 months.
 
-### On Mail's side (#40)
+### What remains, and who does it (#40)
 
-- [x] App homepage on liberation-data.com (`/mail/`)
-- [ ] Privacy policy on liberation-data.com: live, but needs the edits in [section 7](#7-privacy-policy-what-must-change) before submitting
-- [x] Scope justification text: sections 2 and 3, updated for drafts (#43) and Google contacts (#178)
-- [ ] Demo video: script done ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)); recording to do
+- [ ] **Publish the app** (step 0, #738): the maintainer, in Google Cloud Console. First, and on its own.
+- [ ] **Privacy policy** on liberation-data.com: live, but needs the edits in
+  [section 7](#7-privacy-policy-what-must-change) before submitting: the website's repository (`src/pages/mail/privacy.astro`),
+  checked against this page by whoever writes the change, and live before step 8.
+- [ ] **Homepage** on liberation-data.com (`/mail/`): live; before submitting, check that it names the app exactly
+  `Liberation Mail`, links the privacy policy, and says what Mail does with Google data in a line (on the computer, no
+  server), as Google's reviewers read it. Same owner as the policy. The site offers downloads only after approval (#40's
+  decision).
+- [ ] **Domain verification** (step 2): the maintainer, in Google Search Console (a DNS TXT record on
+  `liberation-data.com`, from whoever holds its DNS).
+- [x] Scope justification text: sections 2 and 3, checked against `main` on 2026-12-30 (drafts #43, Google contacts
+  #178, contact photos #481, sending invitations #238, summaries by a local model #12).
+- [ ] **Demo video**: script done ([GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md)); recording to do, by
+  the maintainer or someone they choose, with test accounts only, from a release build.
 - [x] Ship the client in the installers: the release workflow bundles `MAIL_OAUTH_CLIENT_JSON` (set on the repository)
   in tag and `main` builds; sign-in uses PKCE. Check that the client in the secret is the one being submitted.
+- [ ] **Submission** (step 8): the maintainer, in Verification Center, once the policy edits are live and the video is
+  up; then answering Google's emails from the developer contact address.
 
 ## Facts for the form
 
@@ -102,10 +120,12 @@ Paste into the verification form's "What does your app do?":
 >
 > The user signs in with Google from the app. Liberation Mail then reads their mail to show and search it, keeps Gmail in
 > step with what they do in the app (read and unread, flags, Inbox, Archive, Trash, the Promotions and Updates tabs),
-> keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail they
-> write. If the user turns it on for an account, it also reads that account's Google contacts (names, organisations and
-> email addresses, read only) to suggest people as they address a message. It never deletes mail permanently (only its
-> own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
+> keeps the draft they are writing in their Gmail Drafts so it shows on their other devices, and sends the mail and
+> meeting invitations they write. If the user turns it on for an account, it also reads that account's Google contacts
+> (names, organisations, email addresses and photos, read only) to suggest people as they address a message and to show
+> who wrote to them. If the user turns it on (Settings › On-device AI, off by default), a language model on their own
+> computer summarises a long conversation they open; nothing is sent to a cloud model. It never deletes mail permanently
+> (only its own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
 
@@ -127,7 +147,9 @@ Paste into the justification box for `gmail.modify`:
 >   last sync, and `users.messages.get` with `format=full`, `users.threads.get` with `format=full` and
 >   `users.messages.attachments.get` for message bodies and attachments (recent attachments are fetched ahead, as
 >   Settings › Reading › Download attachments says; the rest when opened). `users.settings.sendAs.list` (read only) gives
->   the user's own addresses and aliases, so their own mail is told from others'.
+>   the user's own addresses and aliases, so their own mail is told from others'. For mail stored by an older version
+>   of Mail, a few headers it didn't keep then (From and Authentication-Results, To and Cc, Message-ID, In-Reply-To and
+>   References) are read again with `users.messages.get`, `format=metadata`.
 > - **Reading a conversation**: `users.messages.get` (`format=full`) and `users.messages.attachments.get` when a message
 >   or file isn't on the computer yet.
 > - **Send, Reply, Reply all, Forward, and answering a meeting invitation**: `users.messages.send`. A reply reads the
@@ -135,13 +157,18 @@ Paste into the justification box for `gmail.modify`:
 >   thread. The sender name comes from `users.settings.sendAs.list`. If the connection drops while sending, Mail looks
 >   for the message in Sent (`users.messages.list` with `labelIds=SENT`, then its headers with `users.messages.get`,
 >   `format=metadata`) instead of sending it twice.
+> - **Sending a meeting invitation** (Message › New invitation), and its changes and cancellations: `users.messages.send`
+>   (or `users.drafts.send`, below), a message with a calendar part. To count the guests' answers, the calendar parts
+>   (`.ics` files of a few KB) of mail that comes after the user sent an invitation are fetched with
+>   `users.messages.attachments.get`. Mail calls no Calendar API: Gmail puts invitations in Google Calendar itself.
 > - **Drafts**: as the user writes, the draft is kept in their Gmail Drafts so it shows on their other devices:
 >   `users.drafts.create`, then `users.drafts.update` as they type; `users.drafts.send` to send it (Gmail removes the
 >   draft); `users.drafts.delete` when they discard or delete it. Mail only ever updates or deletes a draft it keeps for
 >   the user (one it made, or one made elsewhere that the user opened and changed in Mail), and only while that draft still
 >   holds Mail's last version; one changed elsewhere since is left alone. To find its drafts again it reads
->   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID). Drafts made on other devices arrive
->   with the sync, as messages labelled `DRAFT`.
+>   `users.drafts.get` (`format=minimal`) and `users.drafts.list` (by Message-ID); to tell whether a draft it keeps was
+>   sent from another app, it searches Sent for its Message-ID (`users.messages.list` with `q=rfc822msgid:` and
+>   `labelIds=SENT`). Drafts made on other devices arrive with the sync, as messages labelled `DRAFT`.
 > - **Mark as read / Mark as unread**: `users.threads.modify` removing `UNREAD`; Mark as unread adds `UNREAD` to the
 >   latest message with `users.messages.modify`, as Gmail's own button does.
 > - **Flag / Unflag** (Gmail's star): `users.messages.modify` adding `STARRED` to the latest message;
@@ -160,6 +187,9 @@ Paste into the justification box for `gmail.modify`:
 >   that arrives there is marked read (`users.messages.modify` removing `UNREAD`). It never moves or deletes anything.
 > - **After each change** Mail reads the thread's labels back (`users.threads.get`, `format=minimal`) so it shows what
 >   Gmail holds.
+> - **Summaries of long conversations** (Settings › On-device AI › Summarise long conversations, off by default) make no
+>   Gmail call of their own: they read the copy already on the computer, and the model runs on the same computer
+>   (section 4).
 >
 > **Why narrower scopes don't do:**
 >
@@ -191,10 +221,12 @@ Paste into the justification box for `contacts.readonly`:
 >
 > Mail calls one method: `people.connections.list` on `people/me`, with `personFields=metadata,names,emailAddresses,organizations,photos`,
 > `sources=READ_SOURCE_TYPE_CONTACT` and a sync token, so later reads fetch only changes. It reads names, organisations,
-> email addresses and photos, and nothing else (no phone numbers, addresses, birthdays or notes). A photo is fetched
-> once from Google's own photo host, made small and kept on the user's computer, to show beside that person's mail and in
-> suggestions; it is deleted when the contacts are turned off or the account is signed out. It never creates, changes or
-> deletes a contact.
+> email addresses and photos of the contacts the user saved, and nothing else (no phone numbers, addresses, birthdays or
+> notes, and not the "Other contacts" Google collects by itself). A photo is fetched from Google's own photo host
+> (`lh3.googleusercontent.com` and its numbered siblings, nowhere else, with no sign-in token or anything else of the
+> account sent), made small and kept on the user's computer, to show beside that person's mail and in suggestions; it is
+> deleted when the contacts are turned off or the account is signed out. It never creates, changes or deletes a contact.
+> The contacts are also used to find people in search and to show on a sender's card the name the user gave them.
 >
 > **Why narrower scopes don't do:** `contacts.readonly` is the narrowest scope that reads the user's own contacts.
 > `contacts.other.readonly` covers only "Other contacts" (people Gmail added automatically), not the contacts the user
@@ -210,9 +242,11 @@ Paste where the verification form asks how the app stores, transmits and protect
 
 > Liberation Mail has no server. Google user data (Gmail and, if the user turns it on, Google contacts) travels only from
 > Google's APIs (`gmail.googleapis.com`, `people.googleapis.com`, over HTTPS) to the user's own computer. It is never sent
-> to the developer, who runs no server that stores, receives or relays it. Third parties are sent only
-> what finding senders' pictures takes: what the first feature below sends, which is off until the user turns it on, and
-> the sender domains looked up for verified logos (under Other network requests).
+> to the developer, who runs no server that stores, receives or relays it. If the user turns on summaries, a
+> conversation's text also goes to the model runtime on the same computer (AI on the user's computer, below), and
+> leaves the computer no more than before. Third parties are sent only what finding senders' pictures takes: what the
+> first feature below sends, which is off until the user turns it on, and the sender domains looked up for verified
+> logos (under Other network requests).
 >
 > - **Ask Gravatar and DuckDuckGo for pictures** (on the settings screen of the first run, and in Settings › Privacy;
 >   off by default) shows pictures for senders who have no verified logo. Beside the switch it says: "Shows more
@@ -230,9 +264,20 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   on macOS, Credential Manager on Windows). Only where there is no keyring (a machine without a desktop keyring
 >   service) is it kept instead in a file in the same owner-only folder, mode 0600, and the app's log says so. Tokens are
 >   never logged.
-> - **Signing out** deletes the account's mail, files, contacts and search index from the computer and revokes the
->   refresh token at Google (`oauth2.googleapis.com/revoke`).
-> - **AI**: this release sends no Google user data to any AI model, local or remote. AI features are planned; see below.
+> - **Signing out** deletes the account's mail, files, contacts, summaries and search index from the computer and
+>   revokes the refresh token at Google (`oauth2.googleapis.com/revoke`).
+> - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
+>   On-device AI; off until the user turns it on, with the description "Runs a model on this computer while a long
+>   conversation is open, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the
+>   summaries."). The model (by default `qwen3-4b`) runs in Fornax4j, an open-source model runtime the user
+>   installs themselves on the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
+>   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
+>   When the user opens a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or
+>   Trash), Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
+>   text without the parts it quotes. The summary is kept on the computer with the mail, named with the model that wrote
+>   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
+>   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
+>   Downloading the model (from Settings › On-device AI) is done by Fornax4j and sends nothing of the user's mail.
 > - **Other network requests**, none of which carry the content of the user's Google mail or anyone's address from it
 >   (but for whatever its sender put in the web address of a picture or link the user loads or clicks):
 >   - Mail servers of non-Google accounts the user adds themselves (Outlook through Microsoft's API, Zoho Mail, iCloud
@@ -250,12 +295,13 @@ Paste where the verification form asks how the app stores, transmits and protect
 >     Load pictures from the web in Settings › Privacy).
 >   - Links the user clicks open in their own browser.
 >
-> **Planned, not shipped yet.** AI features (search by meaning, asking about one's inbox, using contacts for it) and a
-> connector that shares search and mail with Embabel Worlds, the user's own workspace app on the same computer, are being
-> built. Each will be off until the user turns it on. The AI will run on models on the user's own computer (through the
-> open-source Fornax4j runtime, a local program the app talks to on `127.0.0.1` only) unless the user picks a cloud model
-> themselves. Google user data will not be used to train any model. Before any of these ships, the privacy policy will
-> name it, and if it changes how Google user data is used or where it goes, we will update this verification first.
+> **Planned, not shipped yet.** More AI features (search by meaning, asking about one's inbox, drafting a reply,
+> describing pictures, using contacts for these) and a connector that shares search, mail and people with Embabel
+> Worlds, the user's own workspace app on the same computer, are being built. Each will be off until the user turns it
+> on. The AI will run on models on the user's own computer, through Fornax4j as summaries do, unless the user picks a
+> cloud model themselves; then what that feature needs of the mail would go to the provider the user chose. Google user
+> data will not be used to train any model. Before any of these ships, the privacy policy will name it, and if it changes
+> how Google user data is used or where it goes (a cloud model would), we will update this verification first.
 
 ### Does the security assessment (CASA) apply?
 
@@ -270,8 +316,8 @@ It shouldn't, and the submission should say why. Google's pages tie the assessme
 
 Mail has no server: Google user data goes from Google's API to the user's computer and stays there, but for the sender
 domains looked up in DNS for verified logos (on by default), and the hashed sender addresses and the sender domains that go
-to Gravatar and DuckDuckGo if the user turns that on. So by those pages we
-read the assessment as not triggered.
+to Gravatar and DuckDuckGo if the user turns that on. Summaries don't change this: the model runs on the user's computer,
+in a program of theirs, not on a server. So by those pages we read the assessment as not triggered.
 
 Three cautions:
 
@@ -285,9 +331,9 @@ Three cautions:
   assessment"), and none of Google's pages states an exemption for client-only apps. Google's reviewers decide. If they
   ask for one, the answer is the data flow above; if they still require it, it is CASA at the tier they assign
   (AL1 or AL2, by user count).
-- **A cloud AI model would change this.** Once a user can send Google user data to a cloud model, that data is
-  transmitted to a third-party server, which is the condition above. That release needs this verification updated, and
-  may need the assessment.
+- **A cloud AI model would change this.** Mail has none today. Once a user can send Google user data to a cloud model,
+  that data is transmitted to a third-party server, which is the condition above. That release needs this verification
+  updated, and may need the assessment.
 
 ### Google's Limited Use rules, and how Mail meets them
 
@@ -296,19 +342,21 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 
 | Rule | Mail |
 |---|---|
-| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail; nothing else. |
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on) summarising a long conversation they open; nothing else. |
 | Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
 | No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
-| No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. The planned AI uses models as they are, to answer the user; it trains nothing. |
+| No use to create, train or improve AI or ML models (beyond that user's personalised model for the feature) | None. Summaries use a model as it is, on the user's computer, to answer the user; it trains nothing, and nor will the planned AI. |
 
 The privacy policy carries Google's Limited Use statement.
 
 ## 5. Reviewer access
 
 Reviewers install the latest release of Liberation Mail from https://github.com/liberation-data/mail/releases and sign in
-with a Google account of their own: the installers carry the submitted client. Contacts: Settings › Accounts › Suggest
-people from this account's contacts.
+with a Google account of their own: the installers carry the submitted client (0.1.6 or later; GitHub's "Latest" is
+never a pre-release). Contacts: Settings › Accounts › Suggest people from this account's contacts. Summaries: install
+Fornax4j (https://fornax4j.org/), then Settings › On-device AI › download the model and turn on Summarise long
+conversations, and open a conversation of three or more messages.
 
 ## 6. Demo video
 
@@ -317,35 +365,31 @@ See [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 ## 7. Privacy policy: what must change
 
 The policy at https://liberation-data.com/mail/privacy/ (`src/pages/mail/privacy.astro` in the site's repository) was
-checked against the code on 2026-12-24. It has to say these before submitting; each is a change for the site's
-repository, with a new "last updated" date:
+read again on 2026-12-30 (its "last updated" date: 26 December 2026) and checked against the code on `main`. The
+corrections listed here on 2026-12-24 are in it now: Google contacts and their photos (#178, #481), iCloud's and Zoho's
+contacts (#163), Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts
+under what Mail reads, the Primary tab, contacts deleted at sign-out, "never used to train AI models", and Gravatar and
+DuckDuckGo only once turned on (#482, #560).
 
-1. **Google contacts (#178)** are missing. Add: if you turn on Suggest people from this account's contacts (Settings ›
-   Accounts) for a Google account, Mail asks Google for permission to read that account's contacts, and reads their
-   names, organisations, email addresses and photos (never phone numbers, addresses or notes), keeps them on your
-   computer to suggest people as you write and to show beside their mail, and never changes them. Turning it off deletes the copy; signing out deletes
-   it and ends the permission.
-2. **iCloud's and Zoho's contacts (#163)** are missing: the same, for those accounts, over CardDAV with the app password
-   you gave Mail.
-3. **Outlook accounts** are missing from "talks to Gmail and to the other mail servers you add (Zoho Mail, iCloud Mail or
-   any IMAP server)": release builds can add Microsoft accounts (through Microsoft's API). Add Outlook, that its
-   sign-in is kept in the keyring, and that signing out forgets it but leaves Mail's access at Microsoft until the person
-   removes it in their Microsoft account (Mail doesn't revoke it there, as it does at Google).
-4. **The update check (#20)** is missing: once a day Mail asks GitHub for the latest version, and on macOS and Windows
-   downloads it from GitHub; it sends nothing about you or your mail; off in Settings › Updates › Check for new versions
-   every day.
-5. **AI** says "run on your computer ... Your mail is never sent to AI models anywhere else." That holds for now, but the
-   planned AI lets the user pick a cloud model (#412–#415). For now say: this version sends your mail to no AI model;
-   AI features, when they come, are off until you turn them on, run on your computer unless you choose a cloud model,
-   and never train models. Name the cloud case properly when it ships.
-6. **Embabel Worlds (#416)** is not mentioned: add it when it ships (shares search, mail and people with Embabel Worlds
-   on the same computer, only when turned on).
-7. **"What Mail reads"** omits drafts and contacts: it also reads your Gmail Drafts (to keep the draft you're writing in
-   step) and, if turned on, your Google contacts.
-8. **"moves mail in or out of Gmail's Promotions and Updates tabs"**: moving out puts it in Gmail's Primary tab; say so.
-9. **"Signing out deletes that account's mail, files and search index"**: add its contacts.
-10. **"never read by people"** is right; add "never used to train AI models". "Never transferred to anyone", which
-    Limited Use asks about, isn't quite so: sender domains are looked up in DNS for verified logos, unless you turn off Look
-    up sender pictures. From the release with Gravatar and DuckDuckGo (#482) on, say too that only if you turn on Ask
-    Gravatar and DuckDuckGo for pictures, Gravatar gets the hash of a sender's address and DuckDuckGo a sender's domain.
-    Nothing else is transferred. "Your mail goes nowhere else" needs the same.
+Since then Mail 0.1.6 has shipped summaries by a local model (#12), so the policy has to say these before submitting;
+each is a change for the site's repository, with a new "last updated" date:
+
+1. **AI** says "This version of Liberation Mail sends your mail to no AI model. Its AI features come later". That is no
+   longer so. Say instead: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with),
+   Liberation Mail sends a long conversation you open (each message's sender name, date and own text) to a model that
+   runs on your computer in Fornax4j, which you install yourself, and keeps the summary on your computer; it goes to no
+   cloud model and trains no model; turning it off deletes the summaries. Keep the rest (later features off until you
+   turn them on, on your computer unless you choose a cloud model, never training models), and name the cloud case
+   properly when it ships.
+2. **"Everything stays on your computer"** and **"Your mail goes nowhere else"**: say that summaries go to Fornax4j on
+   the same computer, which is not a transfer off it.
+3. **"How Liberation Mail uses your Gmail data"**: "only to show, search, send and organise your own mail" leaves out
+   summaries and meeting invitations (#238; sent and their replies counted). Add both.
+4. **Signing out** "deletes that account's mail, files, search index, contacts and sender pictures": add its summaries.
+5. **Embabel Worlds (#416)** is not mentioned, rightly as it hasn't shipped: add it when it does (shares search, mail and
+   people with Embabel Worlds on the same computer, only when turned on).
+
+The homepage (https://liberation-data.com/mail/) says conversation summaries "follow in later releases" and "The
+intelligent features come in a later release": since 0.1.6 summaries are there, off until turned on, so those lines
+need the same update (the other features it lists, asking your inbox, search by meaning, finding pictures and drafting
+replies, are still to come).
