@@ -1,0 +1,107 @@
+package org.liberationdata.mail.ai
+
+import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.Priority
+import org.liberationdata.mail.summaries.OwnMessage
+import java.util.concurrent.CompletableFuture
+
+/**
+ * Mail's AI over the mail (#714): Embabel's agent platform and Dice, in the service, loaded on a low-priority thread of
+ * its own once Mail answers and the window's first pages are out ([start]'s `after`: FirstPages.await). Loaded at once,
+ * it delayed the first page by about 0.35 s (#412). Nothing in Mail waits for it: [state] says how it is, [reason] why it
+ * can't be used, and [loaded] completes when it can.
+ *
+ * Its one use yet is [propositions], for #713: never over a whole mailbox, only the conversation asked for. Models are
+ * only Mail's own ([Models], through [MailChatModel]).
+ */
+class Ai(
+    private val models: Models,
+    /** A conversation's messages as Mail would summarise them ([org.liberationdata.mail.summaries.Summaries.ownMessages]): null for none such. */
+    private val messagesOf: (threadId: String) -> List<OwnMessage>? = { null },
+    private val log: (String) -> Unit = {},
+    private val load: (Models) -> AiPlatform = AiPlatform::load,
+) : AutoCloseable {
+    /** How it is: not started, loading, ready, or failed (with why, in plain words). */
+    sealed class State(val name: String) {
+        data object NotStarted : State("not-started")
+        data object Loading : State("loading")
+        class Ready(val platform: AiPlatform) : State("ready")
+        class Failed(val reason: String) : State("failed")
+    }
+
+    /** Asked before it is ready, or once it failed: [message] says which, in plain words. */
+    class NotReady(message: String) : IllegalStateException(message)
+
+    @Volatile var state: State = State.NotStarted
+        private set
+
+    /** Completes once it is ready; fails, with [NotReady], if it can't be loaded. Never waited for by Mail's own start. */
+    val loaded = CompletableFuture<Unit>()
+
+    @Volatile private var closed = false
+    private var thread: Thread? = null
+
+    val ready: Boolean get() = state is State.Ready
+
+    /** Why it can't be used now, in plain words; null once it is ready. */
+    val reason: String? get() = when (val s = state) {
+        State.NotStarted -> "Mail’s AI starts once the mail is on screen."
+        State.Loading -> "Mail’s AI is still starting."
+        is State.Ready -> null
+        is State.Failed -> s.reason
+    }
+
+    /**
+     * Loads it on a thread of its own, at the lowest priority, after [after] returns (the window's first pages out). Returns
+     * at once. Once only.
+     */
+    @Synchronized
+    fun start(after: () -> Unit): Ai {
+        check(thread == null) { "started already" }
+        thread = Thread.ofPlatform().daemon().name("ai").priority(Thread.MIN_PRIORITY).start {
+            val outcome = runCatching {
+                after()
+                if (closed) return@start
+                state = State.Loading
+                val started = System.nanoTime()
+                val platform = load(models)
+                if (closed) return@start platform.close()
+                state = State.Ready(platform)
+                log("Mail’s AI is ready (${(System.nanoTime() - started) / 1_000_000} ms to load)")
+            }
+            outcome.onSuccess { if (state is State.Ready) loaded.complete(Unit) }
+            outcome.onFailure { e ->
+                if (closed) return@onFailure
+                // Once, in plain words: the class of what stopped it, never a message that could hold mail.
+                val reason = "Mail’s AI couldn’t start (${e.javaClass.simpleName}). Mail works as before without it."
+                state = State.Failed(reason)
+                log(reason)
+                loaded.completeExceptionally(NotReady(reason))
+            }
+        }
+        return this
+    }
+
+    /**
+     * What conversation [threadId]'s messages say ([Propositions]), but for those whose keys are in [done] (asked about
+     * before: only the rest are read), at [priority] (BACKGROUND to prepare ahead, INTERACTIVE when it is opened). Blocks
+     * its thread; interrupting it cancels the model's work. Throws [NotReady] until it is ready, at once, never waiting.
+     */
+    fun propositions(threadId: String, done: Set<String> = emptySet(), priority: Priority = Priority.BACKGROUND): Found {
+        // Refused before the store is read.
+        platform()
+        return propositions(messagesOf(threadId).orEmpty(), done, priority)
+    }
+
+    /** The same, of [messages] given (oldest first, their own words: [OwnMessage]). */
+    fun propositions(messages: List<OwnMessage>, done: Set<String> = emptySet(), priority: Priority = Priority.BACKGROUND): Found {
+        return Propositions(platform()).of(messages, done, priority)
+    }
+
+    private fun platform(): AiPlatform = (state as? State.Ready)?.platform ?: throw NotReady(reason ?: "Mail’s AI isn’t ready.")
+
+    override fun close() {
+        closed = true
+        (state as? State.Ready)?.platform?.let { runCatching { it.close() } }
+    }
+}
