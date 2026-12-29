@@ -23,8 +23,11 @@ class Ai(
     private val load: (Models) -> AiPlatform = AiPlatform::load,
     /** Opens the passages' graph ([Passages]), once the platform is loaded: null for none (they can't be kept then). */
     private val openPassages: () -> Passages? = { null },
-    /** The accounts Mail has: as the passages are opened, those of any other (signed out of meanwhile) are forgotten first. */
-    private val accounts: () -> Collection<String> = { emptyList() },
+    /**
+     * The accounts Mail has: as the passages are opened, those of any other (signed out of meanwhile) are forgotten first.
+     * No default: one left out would read as no accounts, and every passage would go at each open.
+     */
+    private val accounts: () -> Collection<String>,
 ) : AutoCloseable {
     /** How it is: not started, loading, ready, or failed (with why, in plain words). */
     sealed class State(val name: String) {

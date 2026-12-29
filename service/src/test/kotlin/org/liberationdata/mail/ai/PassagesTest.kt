@@ -134,7 +134,7 @@ class PassagesTest {
     @Test
     fun `Mail's AI opens them once loaded, keeps a conversation's as Mail shows it, and forgets one it no longer shows`() {
         var shown = true
-        val ai = Ai(FakeModels(), messagesOf = { if (it == "t1" && shown) plumbing else null }, openPassages = { Passages(file) }).start {}
+        val ai = Ai(FakeModels(), messagesOf = { if (it == "t1" && shown) plumbing else null }, openPassages = { Passages(file) }, accounts = { emptyList() }).start {}
         try {
             ai.loaded.get(60, TimeUnit.SECONDS)
             ai.keepPassages("t1")
@@ -149,14 +149,14 @@ class PassagesTest {
 
     @Test
     fun `with none opened, or none opening, there are no passages, and why is said`() {
-        val none = Ai(FakeModels()).start {}
+        val none = Ai(FakeModels(), accounts = { emptyList() }).start {}
         try {
             none.loaded.get(60, TimeUnit.SECONDS)
             assertEquals("Mail’s AI keeps no passages here.", assertFailsWith<Ai.NotReady> { none.searchPassages("boiler") }.message)
         } finally {
             none.close()
         }
-        val broken = Ai(FakeModels(), openPassages = { error("a damaged file") }).start {}
+        val broken = Ai(FakeModels(), openPassages = { error("a damaged file") }, accounts = { emptyList() }).start {}
         try {
             assertIs<Ai.NotReady>(assertFailsWith<ExecutionException> { broken.loaded.get(60, TimeUnit.SECONDS) }.cause)
             assertIs<Ai.State.Failed>(broken.state)
