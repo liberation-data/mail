@@ -58,7 +58,7 @@ data class RoleModels(val ids: Map<Role, String>) {
         )
 
         /** What each default model Mail uses is to download, as Fornax4j's catalogue has it: its server says only once it downloads. */
-        val KNOWN_BYTES = mapOf("gemma4-e4b-q4" to 4_590_807_392L)
+        val KNOWN_BYTES = mapOf("gemma4-e4b-q4" to 4_590_807_392L, "qwen3-4b" to 2_497_281_120L)
 
         /** The defaults, with each role named in [overrides] (by its json name, a non-blank id) replaced. */
         fun withOverrides(overrides: Map<String, String>): RoleModels =

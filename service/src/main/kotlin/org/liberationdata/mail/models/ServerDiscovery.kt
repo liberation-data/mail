@@ -77,7 +77,7 @@ sealed interface Found {
 /** Why Mail has no server though it tried to start one, as far as someone can do something about it ([json], for the app). */
 enum class Stuck(val json: String) {
     NOT_INSTALLED("not-installed"),
-    /** The launcher installed is from before one could start a shared server, or the server running is older than Mail uses. */
+    /** What is installed, or the server running, is older than Mail uses. */
     TOO_OLD("too-old"),
     /** Installed, and it didn't start, or hasn't yet. */
     NOT_STARTED("not-started"),
@@ -139,7 +139,7 @@ class ServerDiscovery(
             startedPid = found.server.pid
             log("Models: started the Fornax4j server with the launcher Fornax4j's install names")
         } else if (startedPid != found.server.pid) startedPid = null
-        // One running already, or just started by an older launcher.
+        // One running already, or just started by a launcher whose version no record gave.
         if (older(found.server.version)) return tooOld(found.server.version)
         return found.copy(startedByMail = startedPid == found.server.pid)
     }
@@ -182,6 +182,11 @@ class ServerDiscovery(
         // One that fails in none of the ways below isn't tried again until someone asks.
         failed = null
         fun failure(why: String, stuck: Stuck) = Found.NotRunning(why, stuck).also { failed = Failed(it, before) }
+        // Known to be too old before it runs: started, it would only be refused, and left running for someone to stop
+        // before an update is any use.
+        recorded()?.takeIf { it.version() != null && older(it.version()) && Files.isExecutable(it.launcher()) }?.let {
+            return failure("Fornax4j ${it.version()} is installed, older than Mail uses ($STARTS_FROM): update Fornax4j", Stuck.TOO_OLD)
+        }
         return try {
             Found.Running(server(SharedServer.connect(options(true))), startedByMail = true)
         } catch (e: SharedServerException.NotInstalled) {
@@ -209,9 +214,8 @@ class ServerDiscovery(
     private fun installed(): Map<Path, String?> = runCatching {
         val home = AccountHome.home()
         val os = System.getProperty("os.name")
-        val records = InstallRecord.recordHomes(env, os, home).map { it.resolve(InstallRecord.FILE) }
-        val named = records.firstOrNull { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
-            ?.let { runCatching { InstallRecord.read(it).orElse(null)?.launcher() }.getOrNull() }
+        val records = records()
+        val named = recorded()?.launcher()
         val bin = InstallRecord.absolute(env("FORNAX_BIN_DIR")) ?: Path.of(home, ".local", "bin")
         (records + listOfNotNull(named) + InstallRecord.homes(env, os, home).map { it.resolve("current/bin/fornax") } + listOf(bin.resolve("fornax"))).associateWith { p ->
             runCatching {
@@ -220,6 +224,15 @@ class ServerDiscovery(
             }.getOrNull()
         }
     }.getOrDefault(emptyMap())
+
+    /** Where fornax-api looks for the install record, in its order. */
+    private fun records(): List<Path> =
+        InstallRecord.recordHomes(env, System.getProperty("os.name"), AccountHome.home()).map { it.resolve(InstallRecord.FILE) }
+
+    /** The install record fornax-api goes by, the first there is; null for none, or one it can't read. */
+    private fun recorded(): InstallRecord? = runCatching {
+        records().firstOrNull { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }?.let { InstallRecord.read(it).orElse(null) }
+    }.getOrNull()
 
     private fun server(s: RunningServer) = FornaxServer(s.url(), s.port(), s.pid(), s.version(), FornaxKey(s.token().reveal()), s.pidStarted())
 
