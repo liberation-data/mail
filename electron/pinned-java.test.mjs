@@ -78,7 +78,8 @@ describe('the pinned JDK (#558)', () => {
   it.each([['release', 'build'], ['test', 'service']])('is the only one %s.yml sets up, never one from a cache', (name, job) => {
     const { jobs } = workflow(name)
     const { steps } = jobs[job]
-    const java = Object.values(jobs).flatMap(j => j.steps ?? []).filter(s => s.uses?.startsWith('actions/setup-java@'))
+    // A Set: release.yml's dry run is the build's own steps by a YAML alias (#724), so the very same step, counted once.
+    const java = [...new Set(Object.values(jobs).flatMap(j => j.steps ?? []))].filter(s => s.uses?.startsWith('actions/setup-java@'))
     expect(java).toHaveLength(1)
     // Without force-download it looks in the runner's tool cache first, then in Actions' cache, which cache-jdk: false keeps off when Gradle's is on.
     expect(java[0].with).toMatchObject({ distribution: 'jdkfile', 'jdk-file': '${{ steps.jdk.outputs.file }}', 'force-download': true, 'cache-jdk': false })

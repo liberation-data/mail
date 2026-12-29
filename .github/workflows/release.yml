@@ -72,8 +72,8 @@ jobs:
       # service/gradle/wrapper/gradle-wrapper.properties.
       - name: Validate the Gradle wrapper
         uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand
-      # builds package.json's version and releases nothing.
+      # A tag must be vX.Y.Z (patch numbers only go up: no v1.2.3.1, no suffixes) on a commit main has. A run by hand,
+      # or a pull request's, builds package.json's version and releases nothing.
       - name: Plan
         id: plan
         run: |
@@ -203,7 +203,7 @@ jobs:
           echo "::notice title=Unsigned Mac build (${{ matrix.name }})::Not signed or notarized: $why. A dry run only; ad-hoc signed, so Gatekeeper asks before the first open."
 
       # A tag build restores no cache (and so saves none), so nothing a dry run's dependencies or build wrote to a cache
-      # can reach a release; a dry run by hand caches as usual.
+      # can reach a release; a dry run caches as usual.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # No .nvmrc or engines field: the current LTS, as Desk's release does.

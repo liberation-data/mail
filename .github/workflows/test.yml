@@ -32,7 +32,7 @@ jobs:
         id: changed
         if: github.event_name == 'pull_request'
         run: |
-          files="$(git diff --name-only HEAD^1 HEAD)"
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
           if grep -E '^(electron/(updat[^/]*|quit|e2e-updates|e2e-page-dies|e2e-service|check-[^/]*)\.[cm]js|src/updates[^/]*|\.github/workflows/release\.yml)$' <<< "$files"; then
             echo "updates=true" >> "$GITHUB_OUTPUT"
           fi
