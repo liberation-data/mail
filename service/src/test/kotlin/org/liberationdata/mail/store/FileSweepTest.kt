@@ -168,6 +168,19 @@ class FileSweepTest {
         }
     }
 
+    /** The AI's passages (#413), open beside the store as in the service: Mail's own, so no other database, and never opened by another name. */
+    @Test
+    fun `the AI's passages beside the store are no other database, and keep their locks`() {
+        assertEquals(org.liberationdata.mail.ai.Passages.FILE, FileSweep.PASSAGES)
+        org.liberationdata.mail.ai.Passages(dir.resolve(FileSweep.PASSAGES)).use {
+            val held = listOf("passages.db", "passages.db-shm").map(dir::resolve)
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "${f.fileName} is held once open")
+            held.forEachIndexed { i, f -> Files.createLink(dir.resolve("passages-also$i.db"), f) }
+            assertEquals(0, FileSweep(store, files).run(), "not taken for another database")
+            for (f in held) assertEquals("held", lockFromAnotherProcess(f), "the service lost its locks on ${f.fileName}")
+        }
+    }
+
     /** Nor the lock that keeps a second service off the store (#642), under its own name or another: a close would let one in. */
     @Test
     fun `the look for another database leaves the service its lock on the store`() {

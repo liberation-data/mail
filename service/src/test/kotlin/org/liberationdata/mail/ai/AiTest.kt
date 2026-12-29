@@ -44,7 +44,7 @@ class AiTest {
     @Test
     fun `not started, then loading, then failed with a plain reason logged once, with no words of what failed`() {
         val loader = Loader(IllegalStateException("Subject: the plumber's quote from ada@example.org"))
-        val ai = Ai(FakeModels(), log = { logs += it }, load = { loader.load() })
+        val ai = Ai(FakeModels(), log = { logs += it }, load = { loader.load() }, accounts = { emptyList() })
         assertIs<Ai.State.NotStarted>(ai.state)
         assertEquals("Mail’s AI starts once the mail is on screen.", ai.reason)
         assertFalse(ai.ready)
@@ -74,7 +74,7 @@ class AiTest {
     @Test
     fun `ready once loaded, and the future says so`() {
         val models = FakeModels()
-        val ai = Ai(models, log = { logs += it }).start {}
+        val ai = Ai(models, log = { logs += it }, accounts = { emptyList() }).start {}
         try {
             assertEquals(Unit, ai.loaded.get(60, TimeUnit.SECONDS))
             assertTrue(ai.ready)
@@ -90,7 +90,7 @@ class AiTest {
     fun `closed while it waits, never loaded`() {
         val loaded = AtomicBoolean()
         val pages = CountDownLatch(1)
-        val ai = Ai(FakeModels(), log = { logs += it }, load = { loaded.set(true); error("not here") }).start { pages.await() }
+        val ai = Ai(FakeModels(), log = { logs += it }, load = { loaded.set(true); error("not here") }, accounts = { emptyList() }).start { pages.await() }
         ai.close()
         pages.countDown()
         Thread.sleep(300)
@@ -117,7 +117,7 @@ class AiTest {
             called.countDown()
             go.await()
             error("stand-in")
-        }).start { pages.await() }
+        }, accounts = { emptyList() }).start { pages.await() }
         try {
             val http = HttpClient.newHttpClient()
             fun get(path: String) = http.send(HttpRequest.newBuilder(URI("http://127.0.0.1:$port$path")).build(), HttpResponse.BodyHandlers.ofString())

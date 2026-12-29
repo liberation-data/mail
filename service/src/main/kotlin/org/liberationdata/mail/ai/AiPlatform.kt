@@ -24,7 +24,7 @@ import java.util.concurrent.CompletableFuture
 /**
  * Embabel's agent platform, loaded (#714): a Spring context of its own beside Mail's service, which has none, with Mail's
  * [Models] as its only models ([mailLlm]: the understand role, at each priority, and again for [Propositions.Extraction.EACH]). No web server, no MCP client, no
- * embedding model (nothing here embeds yet), no rag-graph (later, with #23/#413).
+ * embedding model (nothing here embeds yet). rag-graph isn't in it: [Passages] opens it beside, with Drivine alone (#413).
  */
 class AiPlatform private constructor(private val context: ConfigurableApplicationContext) : AutoCloseable {
     /** Embabel's Ai, what Dice asks models through. */

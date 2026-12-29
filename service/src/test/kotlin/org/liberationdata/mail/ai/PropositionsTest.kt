@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
  */
 class PropositionsTest {
     private val models = FakeModels()
-    private val ai = Ai(models, messagesOf = { if (it == "t1") thread else null }).start {}
+    private val ai = Ai(models, messagesOf = { if (it == "t1") thread else null }, accounts = { emptyList() }).start {}
 
     @AfterTest
     fun close() = ai.close()
@@ -197,7 +197,7 @@ class PropositionsTest {
 
     @Test
     fun `not ready, refused at once, with why`() {
-        val notYet = Ai(models, messagesOf = { error("the store is read only once it is ready") })
+        val notYet = Ai(models, messagesOf = { error("the store is read only once it is ready") }, accounts = { emptyList() })
         assertFailsWith<Ai.NotReady> { notYet.propositions("t1") }
         val e = assertFailsWith<Ai.NotReady> { notYet.propositions(thread) }
         assertEquals("Mail’s AI starts once the mail is on screen.", e.message)

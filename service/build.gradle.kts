@@ -19,9 +19,7 @@ plugins {
     application
 }
 
-repositories {
-    mavenCentral()
-}
+// Where dependencies come from: settings.gradle.kts.
 
 // The other databases' stacks drivine4j brings, which Mail, on SQLite only, never loads (#32): FalkorDB's client
 // (jfalkordb, and Jedis with its pool, JSON and Gson), and the Neo4j driver's transport (Bolt over Netty, its pooled
@@ -93,7 +91,7 @@ dependencies {
     // AI over the mail (#714): Embabel's agent platform, and Dice, which finds what a thread's messages say (its
     // propositions). Loaded in the background once the window's first pages are out (ai/Ai.kt); models only through Mail's
     // own client (ai/MailChatModel.kt). What they bring that Mail never loads is left out: aiLeftOut, below.
-    // rag-core: Dice's chunks (Chunk) are its, and Dice's POM has it provided. Without rag-graph, which isn't on Maven Central (#23/#413).
+    // rag-core: Dice's chunks (Chunk) are its, and Dice's POM has it provided. rag-graph, below.
     for (ai in listOf("com.embabel.agent:embabel-agent-starter:1.5.6", "com.embabel.agent:embabel-agent-rag-core:1.5.6", "com.embabel.dice:dice:0.5.0")) {
         implementation(ai) {
             for (left in aiLeftOut) {
@@ -101,6 +99,24 @@ dependencies {
                 if (module == null) exclude(group = group) else exclude(group = group, module = module)
             }
         }
+    }
+    // rag-graph (#413): passages of the mail in a graph of their own, on Drivine and SQLite as the store is (ai/Passages.kt).
+    // A snapshot of 0.6.0, pinned to one build by its timestamp: 0.5.0, its newest release, has no SQLite. Moves to 0.6.0
+    // when embabel-agent-rag-graph#92 ships.
+    // Its Drivine comes as drivine4j's Spring Boot starter, which brings Drivine's own Spring autoconfiguration (that Embabel's
+    // context would pick up), Spring transactions and its code generator, none used by rag-graph's classes: left out, for
+    // drivine4j itself, above, the same version.
+    implementation("com.embabel.agent:embabel-agent-rag-graph:0.6.0-20261226.221552-26") {
+        exclude(group = "org.drivine", module = "drivine4j-spring-boot-starter")
+        exclude(group = "org.testcontainers")
+        for (left in aiLeftOut + otherDatabaseStacks - aiNeeds) {
+            val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
+            if (module == null) exclude(group = group) else exclude(group = group, module = module)
+        }
+    }
+    constraints {
+        // rag-graph's own, which it asks for at Embabel 1.5.3: at the version of the rest of Embabel here.
+        implementation("com.embabel.agent:embabel-agent-rag-pipeline:1.5.6")
     }
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
