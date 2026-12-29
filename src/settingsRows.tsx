@@ -69,7 +69,7 @@ export function ServicePictureLookups() {
   )
 }
 
-/** Settings › Reading › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
+/** Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
 export function ServiceSummaries() {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
@@ -88,7 +88,7 @@ export function ServiceSummaries() {
           })
         }
         label="Summarise long conversations"
-        description="Recent ones ahead of time and older ones when you open them, by a model on this computer, while Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
+        description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
       />
       {error && <p className="signin-status bad" role="alert">{error}</p>}
     </>

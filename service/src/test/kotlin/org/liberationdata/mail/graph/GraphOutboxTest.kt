@@ -55,7 +55,7 @@ class GraphOutboxTest {
     }
 
     private val token = OAuthToken(
-        Kept(json.createObjectNode().put("refresh_token", "rt-0").put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
+        Kept(json.createObjectNode().put("refresh_token", ms.firstRefreshToken).put("token_uri", "${ms.root}/common/oauth2/v2.0/token").put("client_id", "00000000-0000-0000-0000-000000000001").put("account", email)),
         keepAccess = false,
     )
     private val logged = mutableListOf<String>()
@@ -169,11 +169,13 @@ class GraphOutboxTest {
     @Test
     fun `with Bcc, a 401 and a 429 send once, a 5xx may have gone and is found, and one lost on its way is asked about (#255)`() {
         sync()
-        fun sends() = ms.requests.count { it == "POST /me/sendMail" }
+        // Every send asked for, the one refused for its expired access token too.
+        fun sends() = (ms.requests + ms.refusedRequests).count { it == "POST /me/sendMail" }
         fun bcc(sendId: String) = hello(sendId).copy(bcc = "boss@example.com")
         ms.expireAccess()
         outbox().deliver(acct, bcc("send-id-bcc-401"))
         assertEquals(1 to 2, ms.sentFields.size to sends())
+        assertEquals(1, ms.refusedRequests.count { it == "POST /me/sendMail" })
 
         ms.failOnly = "/sendMail"
         ms.fail = FakeMicrosoft.Fail.THROTTLE
@@ -368,7 +370,9 @@ class GraphOutboxTest {
         ms.expireAccess()
         outbox().deliver(acct, hello())
         assertEquals(1, ms.sent.size)
-        assertEquals(2, ms.requests.count { it == "POST /me/sendMail" })
+        // Refused once for the old access token, then taken once with the new.
+        assertEquals(1, ms.refusedRequests.count { it == "POST /me/sendMail" })
+        assertEquals(1, ms.requests.count { it == "POST /me/sendMail" })
     }
 
     @Test

@@ -74,7 +74,7 @@ class MicrosoftSignInTest {
         val signed = done.get(5, TimeUnit.SECONDS).getOrThrow()
         assertEquals("ada@example.org", signed.email)
         // Only what renewing needs is kept: the refresh token, never the access token.
-        assertEquals("rt-1", signed.token.path("refresh_token").asText())
+        assertEquals(ms.refreshToken(1), signed.token.path("refresh_token").asText())
         assertFalse(signed.token.has("token"))
         assertFalse(signed.token.has("client_secret"))
         assertEquals("Ada Lovelace", signed.token.path("name").asText())
@@ -91,7 +91,7 @@ class MicrosoftSignInTest {
         val (_, asked, done) = signIn()
         assertEquals(400, back(asked, "state" to "forged", "code" to "evil").statusCode())
         assertEquals(400, back(asked, "code" to "evil").statusCode())
-        assertTrue(ms.tokenRequests.isEmpty())
+        assertTrue(ms.tokenRequests.isEmpty() && ms.refusedTokenRequests.isEmpty())
         assertFalse(done.isDone)
         assertEquals(200, back(asked, "state" to asked.getValue("state"), "code" to "code-1").statusCode())
         assertEquals("ada@example.org", done.get(5, TimeUnit.SECONDS).getOrThrow().email)
@@ -131,7 +131,7 @@ class MicrosoftSignInTest {
         signIn.cancel()
         assertEquals("The sign-in was cancelled.", done.get(5, TimeUnit.SECONDS).exceptionOrNull()!!.message)
         assertTrue(runCatching { back(asked, "state" to asked.getValue("state"), "code" to "code-1") }.map { it.statusCode() != 200 }.getOrDefault(true))
-        assertTrue(ms.tokenRequests.isEmpty())
+        assertTrue(ms.tokenRequests.isEmpty() && ms.refusedTokenRequests.isEmpty())
 
         val (_, _, slow) = signIn(timeout = Duration.ofMillis(200))
         assertTrue("too long" in slow.get(5, TimeUnit.SECONDS).exceptionOrNull()!!.message!!)

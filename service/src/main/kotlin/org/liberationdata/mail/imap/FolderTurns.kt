@@ -80,6 +80,9 @@ internal class FolderTurns(
             if (ahead || waiting.none { it.ahead }) return false
             holder = null
             owner = null
+            // Back in its place as it lets go, under the same lock: were it to come back only in [take], the urgent read
+            // could run and let go meanwhile and a background read take the turn before it was waiting again (#728).
+            queue(me)
             changed.signalAll()
         }
         // Interrupted meanwhile, it holds no turn, and [run] lets go of none ([release]).
@@ -100,7 +103,7 @@ internal class FolderTurns(
                         place.urgentSince = nanoTime()
                         holder?.let { place.behind.merge(kind(it), 1, Int::plus) }
                     }
-                    if (place !in waiting) waiting.add(waiting.indexOfFirst { it.order > place.order }.takeIf { it >= 0 } ?: waiting.size, place)
+                    queue(place)
                     if (holder == null && next() === place) {
                         waiting.remove(place)
                         holder = place
@@ -117,6 +120,11 @@ internal class FolderTurns(
             }
             throw e
         }
+    }
+
+    /** [place] among those who wait, in the order it first came, unless it is there already. Under [lock]. */
+    private fun queue(place: Place) {
+        if (place !in waiting) waiting.add(waiting.indexOfFirst { it.order > place.order }.takeIf { it >= 0 } ?: waiting.size, place)
     }
 
     private fun release() {

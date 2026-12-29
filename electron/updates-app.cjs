@@ -54,11 +54,14 @@ function connectUpdates({ fromPage, send, quitting, log }) {
 
   async function restart() {
     if (!updates.ready) return;
+    const { version } = updates.state().update;
     updates.restarting();
     const went = await quitting.restartToUpdate({
       stage: () => own.installer.stage(),
       install: () => {
         log('Installing the new version');
+        // Before it hands over: the app may be gone the moment it has.
+        updates.installing(version);
         own.installer.install();
       },
     });

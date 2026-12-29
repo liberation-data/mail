@@ -135,7 +135,7 @@ describe('the list draws', () => {
     act(() => addPeople([{ ...ada, name: 'Ada Lindqvist' }]))
     expect(rowsDrawn()).toEqual(['a', 'sent'])
     expect(option('a').querySelector('.row-from')!.textContent).toBe('Ada Lindqvist')
-    expect(option('a').querySelector('.avatar')!.textContent).toBe('AL')
+    expect(option('a').querySelector('.avatar [data-letters="2"]')!.textContent).toBe('AL')
     expect(option('sent').querySelector('.row-from')!.textContent).toBe('To Ada Lindqvist')
   })
 

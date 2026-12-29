@@ -67,6 +67,8 @@ describe('the first look at what Mail does by default', () => {
     await start()
     const summarise = await screen.findByRole('switch', { name: /Summarise long conversations/ })
     expect(on(summarise)).toBe('true')
+    // What it costs, said plainly, as on its home in Settings › On-device AI (#719).
+    expect(document.body.textContent).toContain('Runs a model on this computer while a long conversation is open')
     fireEvent.click(summarise)
     expect(on(summarise)).toBe('false')
     await screen.findByText('The disk is full.')
@@ -270,7 +272,7 @@ describe('the first look at what Mail does by default', () => {
 
   it('in the desktop app has the switch for new versions too', async () => {
     const setAutomatic = vi.fn()
-    const state = { version: '0.1.1', automatic: true, checking: false, checkedAt: null, error: null, update: null, announce: false }
+    const state = { version: '0.1.1', automatic: true, checking: false, checkedAt: null, error: null, update: null, notUpdated: null, announce: false }
     ;(globalThis as { mailNative?: unknown }).mailNative = { platform: 'win32', updates: { state: () => state, onState: () => () => {}, setAutomatic } }
     await start()
     const daily = await screen.findByRole('switch', { name: /^Check for new versions every day/ })

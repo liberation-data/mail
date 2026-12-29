@@ -10,6 +10,14 @@ const { createOutboxGuard } = guarding
 const { createDraftFlush } = flushing
 const { GONE_MS, createQuit, outOfFullScreen, quitOnSignals } = quitting
 
+/**
+ * Whatever is under way here done, or waiting for what never comes: turns of the event loop, never a time, which a
+ * computer held up for that long would have pass with nothing done (#726). Quitting takes a handful of them.
+ */
+const turns = async (count = 50) => {
+  for (let i = 0; i < count; i++) await new Promise(resolve => setImmediate(resolve))
+}
+
 /** The app, as far as quitting goes: Mail's own guard and flush, a service, and a made-up updater. */
 function app({ answers = [], page = {}, stage = async () => {}, install = () => {} } = {}) {
   const did = []
@@ -20,7 +28,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     did.push('asked')
     asked.push(options.buttons[1])
     // The dialog itself goes a moment later.
-    signal.addEventListener('abort', () => (did.push('question closed'), setTimeout(() => resolve(0), 3)))
+    signal.addEventListener('abort', () => (did.push('question closed'), void turns(3).then(() => resolve(0))))
     if (!answers.length) return
     const answer = answers.shift()
     setImmediate(() => resolve(typeof answer === 'function' ? answer() : answer))
@@ -87,7 +95,7 @@ function app({ answers = [], page = {}, stage = async () => {}, install = () => 
     guard.reset()
     q.closed()
   }
-  return { did, q, guard, quit, close, restart, timers, asked, settled: () => new Promise(resolve => setTimeout(resolve, 10)) }
+  return { did, q, guard, quit, close, restart, timers, asked, settled: () => turns() }
 }
 
 describe('quitting', () => {

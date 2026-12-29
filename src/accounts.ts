@@ -511,7 +511,7 @@ export interface Preferences {
    * before. A service from before gives none.
    */
   readonly pictureServices?: boolean
-  /** Settings › Reading › Summarise long conversations, by a local model. A service from before gives none. */
+  /** Settings › On-device AI › Summarise long conversations, by a local model. A service from before gives none. */
   readonly summaries?: boolean
 }
 

@@ -193,23 +193,52 @@ const subscribePictureLookups = (l: () => void) => {
 export const picturesInOrder = ({ photo, picture }: { readonly photo?: string | undefined; readonly picture?: string | undefined }, lookups: boolean): readonly string[] =>
   [photo, lookups ? picture : undefined].filter((p): p is string => !!p)
 
+/** Desk's type scale (HIG › Typography), smallest first: its tokens and their px at the default text size. */
+const TYPE_SCALE = [['caption', 12], ['small', 13], ['body', 14], ['lead', 16], ['title', 18], ['display', 24], ['hero', 30]] as const
+
+/** The smallest text anywhere (HIG › Typography): initials are never drawn under it. */
+export const SMALLEST_TEXT = TYPE_SCALE[0][1]
+
+/**
+ * The size a circle of [size] px draws its initials at by default (#697): the largest on Desk's type scale that is at most
+ * 0.4 of the circle, as a token so it follows the chosen text size, and never under the smallest (12). At other text
+ * sizes mail.css keeps them inside the circle (#705): see `.avatar` there, which also picks one letter or two.
+ */
+export function avatarText(size: number): { readonly token: string; readonly px: number } {
+  const [token, px] = TYPE_SCALE.filter(([, px]) => px <= size * 0.4).at(-1) ?? TYPE_SCALE[0]
+  return { token: `--desk-text-${token}`, px }
+}
+
 /**
  * A person's initials on their colour, or their picture in the same circle once it has loaded: their photo from your
  * contacts, else a sender's logo or one from the web (from the service; `picturesInOrder`). The initials stay until then, and if none
  * loads; one that fails gives way to the next. A picture is only ever an <img>, which draws an SVG without running
  * anything in it. The icon of their domain is drawn small in a plain circle, so it isn't taken for a verified logo, or for a
- * picture of them. `name`: the name this message gives them, when it isn't their usual one.
+ * picture of them. Initials are sized by `avatarText`. `name`: the name this message gives them, when it isn't their usual one.
  */
 export function Avatar({ id, size = 32, name, picture, photo }: { readonly id: string; readonly size?: number; readonly name?: string; readonly picture?: string | undefined; readonly photo?: string | undefined }) {
   const p = usePerson(id)
-  const initials = avatarInitials(name ?? p.name, p.email)
+  const text = avatarText(size)
+  const two = avatarInitials(name ?? p.name, p.email)
+  const one = graphemes(two)[0] ?? ''
   const [loaded, setLoaded] = useState<string | null>(null)
   const [failed, setFailed] = useState<readonly string[]>([])
   const lookups = useSyncExternalStore(subscribePictureLookups, pictureLookupsOn, pictureLookupsOn)
   const shown = picturesInOrder({ photo, picture }, lookups).find(url => !failed.includes(url))
   return (
-    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, fontSize: size * 0.4, ['--hue' as string]: p.hue }}>
-      {initials || <Icon name="person" size={Math.round(size * 0.6)} />}
+    <span className="avatar" aria-hidden="true" style={{ width: size, height: size, ['--avatar-text' as string]: `var(${text.token})`, ['--hue' as string]: p.hue }}>
+      {/* Two initials and the first alone, each whole (so a joined script keeps its joins): mail.css shows the two only
+          where they fit at this text size. One initial is the only one there is. */}
+      {one !== two ? (
+        <>
+          <span className="avatar-initials" data-letters="2">{two}</span>
+          <span className="avatar-initials" data-letters="1">{one}</span>
+        </>
+      ) : one ? (
+        <span className="avatar-initials">{one}</span>
+      ) : (
+        <Icon name="person" size={Math.round(size * 0.6)} />
+      )}
       {shown && (
         <img
           key={shown}

@@ -719,9 +719,47 @@ textarea {
   border-radius: 50%;
   font-weight: 600;
   color: white;
-  background: linear-gradient(160deg, hsl(var(--hue) 55% 62%), hsl(var(--hue) 50% 45%));
+  /* The person's hue at one lightness in OKLCH, so white initials read at 4.5:1 or more on every hue, yellow too (#697):
+     at least 4.8:1 at the lighter end, 7:1 at the darker. In HSL a yellow came out at 1.6:1. */
+  --avatar-hue: hsl(var(--hue) 55% 50%);
+  background: linear-gradient(160deg, oklch(from var(--avatar-hue) 0.54 0.09 h), oklch(from var(--avatar-hue) 0.44 0.09 h));
   position: relative;
   overflow: hidden;
+  /* Initials follow the text size, but the circle doesn't (it sets a row's height), so they're held inside it (#705).
+     It is a container so they can be sized against it (cqi: % of the circle), and its own font size is the smallest
+     text's at this text size, so a query in em asks whether that fits. */
+  container: avatar / inline-size;
+  font-size: var(--desk-text-caption);
+}
+
+/* Two initials at their size from avatarText (`--avatar-text`, 0.4 of the circle or less at 100%), never more than 0.4
+   of the circle at a larger text size, so the widest pair (WM) stays inside it. */
+.avatar-initials {
+  font-size: min(var(--avatar-text), 40cqi);
+}
+
+/* One initial alone may take up to 0.75 of the circle, which still holds a W or a 王. */
+.avatar-initials:not([data-letters="2"]) {
+  font-size: min(var(--avatar-text), 75cqi);
+}
+
+/* Where two at the smallest text (12 px × the text size) would take more than 0.4 of the circle (under 30 px at
+   100%, 37.5 at 125%, 45 at 150%), the first initial shows alone, so neither is drawn under the smallest text. One goes
+   under it only where 0.75 of the circle is less: the 16 px circle over 100%, whose initial stays at 12 px, the largest
+   that fits it (18 at 150% was clipped). */
+.avatar-initials[data-letters="1"] {
+  display: none;
+}
+
+@container avatar (width < 2.5em) {
+  .avatar-initials[data-letters="2"] { display: none; }
+  .avatar-initials[data-letters="1"] { display: inline; }
+}
+
+/* Forced colours drop the gradient: an edge keeps the circle, in the initials' colour. A selection that keeps its own
+   colours (a list's row, a suggestion) would keep the gradient too, under HighlightText: none there either. */
+@media (forced-colors: active) {
+  .avatar { background: none; color: inherit; outline: 1px solid currentColor; outline-offset: -1px; }
 }
 
 /* A sender's picture: in the same circle, over the initials once it has loaded (they show until then). BIMI logos are
@@ -2318,12 +2356,19 @@ button.attached-open:focus-visible {
 .signin-waiting { display: flex; align-items: center; justify-content: center; gap: var(--desk-space-3); flex-wrap: wrap; }
 .settings-rows .signin-waiting, .account-add .signin-waiting { justify-content: flex-start; }
 
-/* A section heading that is still too long (an account's name) ends in an ellipsis rather than scrolling the
-   sidebar sideways. */
+/* A section heading too long for the sidebar's line (an account's name; Sorted for you at a large text size in a
+   narrow sidebar) wraps onto the next, between words or within an address, rather than being cut or scrolling the
+   sidebar sideways (#709): the sidebar is as wide as the person left it, whatever the text size.
+   And as they are written, not in capitals (#710): an account's name is one ("Northwind", "Gmail · ada.lovelace"), as
+   long as its address makes it, and capitals are for short labels only (HIG §2 Type). Desk's Sidebar has no way to mark
+   one section's heading, so Mailboxes and Sorted for you are as written too, and the sidebar's headings read alike, as
+   Apple Mail's do. Still headings: Desk's caption size and muted colour, at a title's weight (HIG: bold is for
+   figures), without the tracking that goes with capitals. */
 .mail-side .desk-sidebar-heading {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 600;
 }
 
 /* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */

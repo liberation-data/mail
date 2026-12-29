@@ -75,6 +75,10 @@ class GoogleAccountContactsTest {
         }
     }
 
+    /** The keyring of each Accounts made, as it would make one of [secrets] itself: stopped looking after each test (#731). */
+    private val keyrings = CopyOnWriteArrayList<Keyring>()
+    private fun keyring() = Keyring.of(secrets).also { keyrings += it }
+
     private val secrets = Watched().apply {
         put(ada, google.signIn(ada, MAIL).toString())
         put(bo, google.signIn(bo, MAIL).toString())
@@ -88,7 +92,7 @@ class GoogleAccountContactsTest {
     private val http = HttpClient.newHttpClient()
 
     private fun accounts(signIn: GoogleSignIn = this.signIn) = Accounts(
-        store, secrets, list, ContentFiles(dir), null,
+        store, keyring(), list, ContentFiles(dir), null,
         gmailFor = { GmailClient(OAuthToken(it), RateLimiter(1e6, burst = 1e6), base = google.gmailUrl) }, signIn = signIn, everyMillis = 600_000, log = { logged += it },
         preferences = Preferences(dir.resolve("preferences.json")), revoke = GoogleRevoke(google.revokeUrl),
         addressBooks = AddressBooks(folder, { logged += it }, every = 30, firstWait = 30, unavailableWait = 50), peopleHttp = google.http(),
@@ -99,6 +103,7 @@ class GoogleAccountContactsTest {
     fun stop() {
         stop(accounts)
         server.stop()
+        keyrings.forEach { it.close() }
         google.close()
         store.close()
         dir.deleteRecursively()
@@ -520,7 +525,7 @@ class GoogleAccountContactsTest {
 
     @Test
     fun `a Mail without its Google client offers no contacts it can't ask for`() {
-        val none = Accounts(store, secrets, list, ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it), base = google.gmailUrl) }, signIn = null, sync = false, log = {}, addressBooks = AddressBooks(folder))
+        val none = Accounts(store, keyring(), list, ContentFiles(dir), null, gmailFor = { GmailClient(OAuthToken(it), base = google.gmailUrl) }, signIn = null, sync = false, log = {}, addressBooks = AddressBooks(folder))
         assertTrue(none.all().all { it.contacts == null })
         secrets.put(ada, google.signIn(ada, MAIL, GoogleContacts.SCOPE).toString())
         assertNotEquals(null, none.all().first().contacts)
