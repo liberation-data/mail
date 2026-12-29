@@ -109,7 +109,7 @@ class Keyring(
                 }
                 pause()
             }
-            if (look() == KeyringState.LOCKED && wanted()) question()
+            if (!closed && look() == KeyringState.LOCKED && wanted()) question()
             started.countDown()
         }
     }
@@ -140,7 +140,9 @@ class Keyring(
 
     /**
      * Stops the thread that looks, and waits for it to end: for tests, whose keyrings would otherwise go on looking beside
-     * the next (#731). The service's one keyring looks until the service stops. Nothing is looked at after.
+     * the next (#731). The service's one keyring looks until the service stops. Nothing is looked at after by that thread;
+     * a question already put ("keyring question") isn't stopped, and ends as it would ([Secrets.unlock]). Once is enough:
+     * called again, or before it ever looked, it does nothing more.
      */
     internal fun close() {
         val thread = lock.withLock {

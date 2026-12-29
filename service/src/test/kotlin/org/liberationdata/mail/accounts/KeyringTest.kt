@@ -610,6 +610,29 @@ class KeyringTest {
     }
 
     @Test
+    fun `closed as its start finds one, it doesn't look at it nor ask (#731)`() {
+        val looks = java.util.concurrent.atomic.AtomicInteger()
+        val counted = object : Secrets {
+            override fun get(name: String): String? = null
+            override fun put(name: String, value: String) {}
+            override fun delete(name: String, ask: Boolean) {}
+            override fun state() = looks.incrementAndGet().let { KeyringState.LOCKED }
+        }
+        // A keyring that comes up as it is closed: the close's interrupt doesn't end this call to it.
+        val looker = CompletableFuture<Thread>()
+        val found = java.util.concurrent.atomic.AtomicBoolean(false)
+        val keyring = Keyring({ looker.complete(Thread.currentThread()); while (!found.get()) Thread.onSpinWait(); counted }, Duration.ofMillis(20)).made()
+        keyring.openSoon(wanted = { true })
+        val thread = looker.get(5, TimeUnit.SECONDS)
+        val closing = thread { keyring.close() }
+        until("not closed") { thread.isInterrupted }
+        found.set(true)
+        closing.join(5_000)
+        assertFalse(thread.isAlive, "still looking")
+        assertEquals(0, looks.get())
+    }
+
+    @Test
     fun `the file is used where there is no keyring and Mail has no sign-ins, or has them in it`() {
         fake.leave()
         val list = AccountList(dir.resolve("accounts.json"))
