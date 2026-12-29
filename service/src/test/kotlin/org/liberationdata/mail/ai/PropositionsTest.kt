@@ -110,6 +110,51 @@ class PropositionsTest {
     }
 
     @Test
+    fun `for a small model, one message a call, its answer held to Mail's grammar, checked against that message alone`() {
+        // Asked of each message in turn: what the made-up model gives for the one in "message".
+        models.answer = { asked ->
+            val prompt = asked.joinToString("\n") { it.text }
+            when {
+                "\"message\":{\"from\":\"Ada Moss\",\"text\":\"Hi, can you send" in prompt -> """{"propositions": [
+                    {"grounding": ["can you send the plumber's quote by Friday"], "text": "Ada asks you for the quote by Friday.", "reasoning": "asked", "confidence": 0.9}]}"""
+                "\"message\":{\"from\":\"you\"" in prompt -> """{"propositions": [
+                    {"grounding": ["Tom Reed quotes 480 pounds for the boiler"], "text": "Tom Reed quotes 480 pounds.", "reasoning": "fact", "confidence": 0.9},
+                    {"grounding": ["can start on 12 January"], "text": "Tom can start on 12 January at 9:00.", "reasoning": "proposed", "confidence": 0.9},
+                    {"grounding": ["can you send the plumber's quote"], "text": "Ada asked for the quote.", "reasoning": "asked", "confidence": 0.9}]}"""
+                else -> """{"propositions": [{"grounding": ["let's book him"], "text": "Ada agrees to book Tom Reed.", "reasoning": "agreed", "confidence": 0.9}]}"""
+            }
+        }
+        ready()
+        val dropped = ArrayList<String>()
+        val found = Propositions((ai.state as Ai.State.Ready).platform).of(thread, emptySet(), Priority.BACKGROUND, Propositions.Extraction.EACH) { s, why -> dropped += "$why: ${s.text}" }
+        assertEquals(3, models.asked.size, "one call a message")
+        assertEquals(
+            listOf(
+                MailProposition("p1", "<m1@example.org>", "Ada Moss", "Ada asks you for the quote by Friday.", Standing.ASKED, "can you send the plumber's quote by Friday"),
+                MailProposition("p2", "<m2@example.org>", "you", "Tom Reed quotes 480 pounds.", Standing.FACT, "Tom Reed quotes 480 pounds for the boiler"),
+                MailProposition("p3", "<m3@example.org>", "Ada Moss", "Ada agrees to book Tom Reed.", Standing.AGREED, "let's book him"),
+            ),
+            found.propositions,
+        )
+        assertEquals(listOf("number: Tom can start on 12 January at 9:00.", "quote: Ada asked for the quote."), dropped, "a time nobody wrote; words of an earlier message")
+        val schema = models.asked.first().schema
+        assertEquals(Propositions.EACH_MOST, schema.path("properties").path("propositions").path("maxItems").asInt())
+        val fields = schema.path("properties").path("propositions").path("items").path("properties")
+        assertEquals(listOf("grounding", "text", "reasoning", "confidence"), fields.fieldNames().asSequence().toList(), "the quote first")
+        assertEquals(Standing.entries.map { it.json }, fields.path("reasoning").path("enum").map { it.asText() })
+        assertEquals(listOf(0.5, 0.9), fields.path("confidence").path("enum").map { it.asDouble() }, "no number without end")
+        val second = models.asked.toList()[1].messages.joinToString("\n") { it.text }
+        assertTrue(""""earlier":[{"from":"Ada Moss","text":"Hi, can you send""" in second, "the message before, to make sense of it")
+        assertEquals(Propositions.EACH_MAX_TOKENS, models.asked.first().maxTokens)
+    }
+
+    @Test
+    fun `numbers are compared as digits, whatever their separators`() {
+        assertEquals(setOf("1240", "9", "30", "15"), Propositions.numbersIn("1,240 at 09:30 on 15. Mai"))
+        assertEquals(setOf("3800"), Propositions.numbersIn("3.800 Euro"))
+    }
+
+    @Test
     fun `a long conversation goes in parts, each message whole in one`() {
         val long = (1..5).map { OwnMessage("m$it", "Ada", it.toLong(), "word ".repeat(Propositions.BUDGET / 12) + "number $it") }
         val groups = Propositions.groups(long)
