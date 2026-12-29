@@ -32,7 +32,7 @@ import java.time.Instant
  *   - Before every request that carries the token, [stillRunning] asks find again (a fresh nonce, one loopback round
  *     trip) and takes the answer only when it is the same server: same url, pid and token. So a server that died, its pid
  *     gone to another process and its port to another program between two requests, is never sent it.
- *   - Its version: any of Fornax4j's 0.4 line ([VERSIONS]); one newer is "Mail needs an update", one older isn't used.
+ *   - Its version: any of Fornax4j's 0.4 line ([VERSIONS]) from [STARTS_FROM]; one newer is "Mail needs an update", one older isn't used.
  *   - Starting one: only when [find] is asked to ([Start.ALLOWED]: as the service starts, and Settings' Start Fornax4j and
  *     Check again, which need the app's secret; [Start.IF_CHANGED]: the later looks, once what is installed has changed
  *     after a start that failed), never in a service run by Mail's own tests (mail.test), only
@@ -139,6 +139,8 @@ class ServerDiscovery(
             startedPid = found.server.pid
             log("Models: started the Fornax4j server with the launcher Fornax4j's install names")
         } else if (startedPid != found.server.pid) startedPid = null
+        // One running already, or just started by an older launcher.
+        if (older(found.server.version)) return tooOld(found.server.version)
         return found.copy(startedByMail = startedPid == found.server.pid)
     }
 
@@ -161,12 +163,15 @@ class ServerDiscovery(
         }
     } catch (e: SharedServerException.IncompatibleServer) {
         if (newer(e.found())) Found.NeedsUpdate(e.found())
-        else Found.NotRunning("Fornax4j ${e.found()} is running, older than Mail uses ($VERSIONS): update Fornax4j", Stuck.TOO_OLD, e.found())
+        else tooOld(e.found())
     } catch (e: IllegalStateException) {
         // Any other failure to join or start (SharedServerException), a shared-server config that isn't taken, or an
         // account whose home the OS can't give: fornax-api says which, and its first line goes to the log.
         Found.NotRunning(firstLine(e.message))
     }
+
+    private fun tooOld(version: String) =
+        Found.NotRunning("Fornax4j $version is running, older than Mail uses ($STARTS_FROM): update Fornax4j", Stuck.TOO_OLD, version)
 
     /**
      * Starts one, none running, keeping why when it fails ([failed]). What was installed is noted before, so an install
@@ -235,8 +240,8 @@ class ServerDiscovery(
     companion object {
         /** The Fornax4j servers Mail uses: the 0.4 line (its OpenAI-shaped routes, /v1/models' titles and states). */
         const val VERSIONS = "0.4"
-        /** The first Fornax4j whose launcher can start a shared server (`fornax server --detach`). */
-        const val STARTS_FROM = "0.4.8"
+        /** The first Fornax4j that will do: its catalogue has the model for summaries (`gemma4-e4b-q4`). Its launcher can start a shared server (`fornax server --detach`, from 0.4.8). */
+        const val STARTS_FROM = "0.4.11"
         /** The launcher's exit code for arguments it doesn't know. */
         private const val USAGE = 2
         const val NOT_RUNNING = "none running"
@@ -249,6 +254,12 @@ class ServerDiscovery(
             val major = parts[1].toLongOrNull() ?: return true
             val minor = parts[2].toLongOrNull() ?: return true
             return major > 0 || minor > 4
+        }
+
+        /** Whether [version] is of [VERSIONS]' line and before [STARTS_FROM]; "dev" and the like are not. */
+        internal fun older(version: String): Boolean {
+            val patch = Regex("^0\\.4\\.(\\d+)").find(version)?.groupValues?.get(1)?.toLongOrNull() ?: return false
+            return patch < STARTS_FROM.substringAfterLast('.').toLong()
         }
 
         /** A failure's first line: what fornax-api says, without a launcher's output after it. */

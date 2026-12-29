@@ -266,13 +266,13 @@ Paste where the verification form asks how the app stores, transmits and protect
 > - **Signing out** deletes the account's mail, files, contacts, summaries and search index from the computer and
 >   revokes the refresh token at Google (`oauth2.googleapis.com/revoke`).
 > - **AI on the user's computer**: one feature uses a language model, **Summarise long conversations** (Settings ›
->   On-device AI; off until the user turns it on, with the description "Runs a model on this computer while a long
->   conversation is open, if Fornax4j is running. Your mail isn’t sent anywhere. Turning it off deletes the
->   summaries."). The model (by default `qwen3-4b`) runs in Fornax4j, an open-source model runtime on
+>   On-device AI; off until the user turns it on, with the description "Runs a model on this computer while
+>   Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent
+>   anywhere. Turning it off deletes the summaries."). The model (by default `gemma4-e4b-q4`) runs in Fornax4j, an open-source model runtime on
 >   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
 >   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
->   When the user opens a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or
->   Trash), Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
+>   For a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or Trash), when the
+>   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
 >   text without the parts it quotes. The summary is kept on the computer with the mail, named with the model that wrote
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.

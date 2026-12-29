@@ -30,7 +30,7 @@ class FornaxModelsTest {
     private val json = jacksonObjectMapper()
     private val dir: Path = Files.createTempDirectory("fornax-models")
     /** The version the made-up server says it is, in GET /v1/info. */
-    @Volatile private var version = "0.4.5"
+    @Volatile private var version = "0.4.11"
     private val token = "tok_SECRET_never_logged_0123456789abcdefghijk"
     private val logs = ConcurrentLinkedQueue<String>()
 
@@ -78,7 +78,7 @@ class FornaxModelsTest {
         "/health" -> 200 to """{"status": "ok"}"""
         "/v1/info" -> 200 to """{"version": "$version"}"""
         "/v1/models" -> 200 to """{"object": "list", "data": [
-            {"id": "qwen3-4b", "title": "Qwen3 4B Instruct 2507", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
+            {"id": "gemma4-e4b-q4", "title": "Gemma 4 E4B (Q4_0, text only)", "kind": "chat", "state": {"status": "loaded"}, "capabilities": ["chat"]},
             {"id": "qwen3-embedding-0.6b", "title": "Qwen3 Embedding 0.6b", "kind": "embedding", "state": {"status": "not_loaded"}, "unknownField": 1},
             {"id": "qwen3-vl-4b", "kind": "chat", "state": {"status": "downloading"}}]}"""
         "/v1/chat/completions" -> 200 to json.writeValueAsString(mapOf(
@@ -98,7 +98,7 @@ class FornaxModelsTest {
 
     /** The discovery file, as the server writes it (0600), naming the server at [p] run by [pid]. */
     private fun writeServerJson(p: Int = port, pid: Long = ProcessHandle.current().pid()) = Files.writeString(Files.createDirectories(serverJson.parent).resolve("server.json"),
-        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "0.4.11", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         .also { Files.setPosixFilePermissions(it, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
 
     /** A process that has ended: its pid names none. */
@@ -126,13 +126,13 @@ class FornaxModelsTest {
         m.status(check = true)
         val done = m.chat(Role.SUMMARY, listOf(Message.system("Be brief."), Message.user("Lunch?")), schema, "subject", Priority.BACKGROUND, maxTokens = 64)
         assertEquals("Lunch moves to Friday", done.value.path("subject").asText())
-        assertEquals(ModelName("qwen3-4b", "Qwen3 4B Instruct 2507"), done.model)
+        assertEquals(ModelName("gemma4-e4b-q4", "Gemma 4 E4B (Q4_0, text only)"), done.model)
         val sent = asked.last { it.path == "/v1/chat/completions" }
         assertEquals("POST", sent.method)
         assertEquals("Bearer $token", sent.auth)
         assertEquals("background", sent.priority)
         val body = sent.body!!
-        assertEquals("qwen3-4b", body.path("model").asText())
+        assertEquals("gemma4-e4b-q4", body.path("model").asText())
         assertEquals(false, body.path("stream").asBoolean())
         assertEquals(false, body.path("enable_thinking").takeIf { it.isBoolean }?.asBoolean(), "a model that can think first answers at once")
         assertEquals(64, body.path("max_tokens").asInt())
@@ -185,7 +185,7 @@ class FornaxModelsTest {
         writeServerJson()
         version = "0.5.0"
         assertFailsWith<ModelsException.NeedsUpdate> { models().embed(listOf("x")) }
-        version = "0.4.5"
+        version = "0.4.11"
         val gone = java.net.ServerSocket(0).use { it.localPort }
         writeServerJson(p = gone)
         assertFailsWith<ModelsException.NoServer> { models().chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
@@ -203,8 +203,8 @@ class FornaxModelsTest {
         }
         refuse(404, "model_not_found")
         val missing = assertFailsWith<ModelsException.NotAvailable> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        assertEquals("qwen3-4b", missing.model)
-        assertTrue(missing.message!!.contains("fornax pull qwen3-4b"))
+        assertEquals("gemma4-e4b-q4", missing.model)
+        assertTrue(missing.message!!.contains("fornax pull gemma4-e4b-q4"))
         refuse(409, "model_not_loaded")
         assertFailsWith<ModelsException.NotAvailable> { m.embed(listOf("x")) }
         refuse(409, "insufficient_memory")
@@ -220,9 +220,9 @@ class FornaxModelsTest {
         refuse(500, null)
         assertFailsWith<ModelsException.Failed> { m.embed(listOf("x")) }
         // A reply that isn't the JSON asked for, or one cut off.
-        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "qwen3-4b", "choices": [{"finish_reason": "stop", "message": {"content": "not json {"}}]}""" else null }
+        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "gemma4-e4b-q4", "choices": [{"finish_reason": "stop", "message": {"content": "not json {"}}]}""" else null }
         assertFailsWith<ModelsException.Failed> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }
-        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "qwen3-4b", "choices": [{"finish_reason": "length", "message": {"content": "{\"subj"}}]}""" else null }
+        answer = { _, a -> if (a.path == "/v1/chat/completions") 200 to """{"model": "gemma4-e4b-q4", "choices": [{"finish_reason": "length", "message": {"content": "{\"subj"}}]}""" else null }
         assertTrue(assertFailsWith<ModelsException.Failed> { m.chat(Role.SUMMARY, listOf(Message.user("x")), schema) }.message!!.contains("cut off"))
         // The server's own message goes to the log, not into what the UI is given.
         assertTrue(logs.any { "why" in it })
@@ -324,10 +324,10 @@ class FornaxModelsTest {
         writeServerJson()
         val status = models().status(check = true)
         assertEquals(ModelsStatus.RUNNING, status.state)
-        assertEquals("0.4.5", status.version)
+        assertEquals("0.4.11", status.version)
         val byRole = status.roles.associateBy { it.role }
         assertEquals(listOf("understand", "summary", "draft", "embed", "vision"), status.roles.map { it.role })
-        assertEquals(RoleStatus("summary", "qwen3-4b", "Qwen3 4B Instruct 2507", available = true, loaded = true, bytes = 2_497_281_120), byRole["summary"])
+        assertEquals(RoleStatus("summary", "gemma4-e4b-q4", "Gemma 4 E4B (Q4_0, text only)", available = true, loaded = true, bytes = 4_590_807_392), byRole["summary"])
         assertEquals(RoleStatus("embed", "qwen3-embedding-0.6b", "Qwen3 Embedding 0.6b", available = true, loaded = false), byRole["embed"])
         // Still downloading: not available yet.
         assertEquals(false, byRole["vision"]!!.available)
@@ -340,7 +340,7 @@ class FornaxModelsTest {
     @Test
     fun `a model not listed is not available, with no server nothing is known, and status is kept until checked`() {
         writeServerJson()
-        val m = models(RoleModels.withOverrides(mapOf("summary" to "QWEN3-4B", "draft" to "someone/else:Q4")))
+        val m = models(RoleModels.withOverrides(mapOf("summary" to "GEMMA4-E4B-Q4", "draft" to "someone/else:Q4")))
         val status = m.status(check = true)
         assertEquals(true, status.roles.single { it.role == "summary" }.available, "aliases match in any case")
         assertEquals(false, status.roles.single { it.role == "draft" }.available)
@@ -351,7 +351,7 @@ class FornaxModelsTest {
         assertNull(none.version)
         assertTrue(none.roles.all { it.available == null && !it.loaded })
         // The default models are named even with no server to list them; another model by its id.
-        assertEquals("Qwen3 4B Instruct 2507", none.roles.single { it.role == "summary" }.title)
+        assertEquals("Gemma 4 E4B (Q4_0, text only)", none.roles.single { it.role == "summary" }.title)
         assertNull(none.roles.single { it.role == "draft" }.title)
         writeServerJson()
         // Nothing more is known of why none ran.
@@ -359,7 +359,7 @@ class FornaxModelsTest {
         // One of an older line: not used, and said with its version and the one that will do.
         version = "0.3.16"
         val old = m.status(check = true)
-        assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4"), listOf(old.state, old.stuck, old.version, old.needs))
+        assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", "0.3.16", "0.4.11"), listOf(old.state, old.stuck, old.version, old.needs))
         version = "0.5.0"
         assertEquals(ModelsStatus.NEEDS_UPDATE, m.status(check = true).state)
     }
@@ -370,18 +370,18 @@ class FornaxModelsTest {
     @Test
     fun `a model is downloaded by Fornax4j when asked, never by a look, and its status says how far it is and why it failed (#687)`() {
         writeServerJson()
-        // The made-up server's word on qwen3-4b: its state in the list, or null for not listed.
+        // The made-up server's word on gemma4-e4b-q4: its state in the list, or null for not listed.
         var state: String? = null
         answer = { _, a ->
             when {
-                a.path == "/v1/models" -> 200 to """{"data": [${state?.let { """{"id": "qwen3-4b", "state": $it}""" } ?: ""}]}"""
-                a.path == "/v1/models/qwen3-4b/download" && a.method == "POST" -> { state = """{"status": "downloading"}"""; 202 to """{"id": "qwen3-4b"}""" }
-                a.path == "/v1/models/qwen3-4b/download" && a.method == "DELETE" -> { state = null; 200 to """{"id": "qwen3-4b"}""" }
+                a.path == "/v1/models" -> 200 to """{"data": [${state?.let { """{"id": "gemma4-e4b-q4", "state": $it}""" } ?: ""}]}"""
+                a.path == "/v1/models/gemma4-e4b-q4/download" && a.method == "POST" -> { state = """{"status": "downloading"}"""; 202 to """{"id": "gemma4-e4b-q4"}""" }
+                a.path == "/v1/models/gemma4-e4b-q4/download" && a.method == "DELETE" -> { state = null; 200 to """{"id": "gemma4-e4b-q4"}""" }
                 else -> null
             }
         }
         val m = models()
-        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, null, 2_497_281_120L), listOf(it.available, it.download, it.problem, it.bytes)) }
+        summary(m.status(check = true)).let { assertEquals(listOf<Any?>(false, null, null, 4_590_807_392L), listOf(it.available, it.download, it.problem, it.bytes)) }
         assertTrue(asked.none { it.path.endsWith("/download") }, "a look asked for a download")
         // Begun: how much isn't known yet.
         assertEquals(Downloading(null, null), summary(m.download(Role.SUMMARY)).download)
@@ -408,7 +408,7 @@ class FornaxModelsTest {
         var here = false
         answer = { _, a ->
             when {
-                a.path == "/v1/models" -> 200 to """{"data": [${if (here) """{"id": "qwen3-4b", "state": {"status": "not_loaded"}}""" else ""}]}"""
+                a.path == "/v1/models" -> 200 to """{"data": [${if (here) """{"id": "gemma4-e4b-q4", "state": {"status": "not_loaded"}}""" else ""}]}"""
                 a.path.endsWith("/download") -> refused?.let { (status, code) -> status to refusal(code) } ?: (202 to "{}")
                 else -> null
             }
@@ -439,7 +439,7 @@ class FornaxModelsTest {
         // Fornax4j keeps the last failure in its list until a download begins.
         answer = { _, a ->
             when {
-                a.path == "/v1/models" -> 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "not_loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}"""
+                a.path == "/v1/models" -> 200 to """{"data": [{"id": "gemma4-e4b-q4", "state": {"status": "not_loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}"""
                 a.path.endsWith("/download") -> 409 to refusal("insufficient_disk")
                 else -> null
             }
@@ -474,7 +474,7 @@ class FornaxModelsTest {
     fun `a model still loaded can be used, though a download of it failed (#687)`() {
         writeServerJson()
         answer = { _, a ->
-            if (a.path == "/v1/models") 200 to """{"data": [{"id": "qwen3-4b", "state": {"status": "loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}""" else null
+            if (a.path == "/v1/models") 200 to """{"data": [{"id": "gemma4-e4b-q4", "state": {"status": "loaded", "error": {"code": "hub_unreachable", "message": "..."}}}]}""" else null
         }
         summary(models().status(check = true)).let { assertEquals(listOf<Any?>(true, true, null), listOf(it.available, it.loaded, it.problem)) }
     }
@@ -482,8 +482,8 @@ class FornaxModelsTest {
     @Test
     fun `a model set by hand is asked for by its own id, a slash and all (#687)`() {
         writeServerJson()
-        models(RoleModels.withOverrides(mapOf("summary" to "qwen3-4b/unloadé"))).download(Role.SUMMARY)
-        assertEquals("/v1/models/qwen3-4b/unloadé/download", asked.single { it.method == "POST" }.path)
+        models(RoleModels.withOverrides(mapOf("summary" to "gemma4-e4b-q4/unloadé"))).download(Role.SUMMARY)
+        assertEquals("/v1/models/gemma4-e4b-q4/unloadé/download", asked.single { it.method == "POST" }.path)
         asked.clear()
         models(RoleModels.withOverrides(mapOf("summary" to "someone/a model?:Q4_K_M"))).download(Role.SUMMARY)
         assertEquals("/v1/models/someone/a model?:Q4_K_M/download", asked.single { it.method == "POST" }.path)
@@ -495,13 +495,13 @@ class FornaxModelsTest {
         // discovery file of the made-up server, as `fornax server --detach` would.
         val install = TestAccountHome.HOME.resolve(".local/share/fornax")
         val runs = dir.resolve("runs.txt")
-        val launcher = Files.createDirectories(install.resolve("fornax-cli-0.4.9/bin")).resolve("fornax")
+        val launcher = Files.createDirectories(install.resolve("fornax-cli-0.4.11/bin")).resolve("fornax")
         val prepared = Files.writeString(dir.resolve("prepared.json"),
-            """{"format": 1, "url": "http://127.0.0.1:$port", "port": $port, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.5", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
+            """{"format": 1, "url": "http://127.0.0.1:$port", "port": $port, "pid": ${ProcessHandle.current().pid()}, "version": "0.4.11", "token": "$token", "started": "2026-12-18T05:12:09Z"}""")
         Files.writeString(launcher, "#!/bin/sh\necho run >> '$runs'\numask 077; mkdir -p '${serverJson.parent}' && cp '$prepared' '$serverJson'\n")
         Files.setPosixFilePermissions(launcher, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"))
         Files.writeString(install.resolve("install.json"),
-            """{"format": 1, "launcher": "$launcher", "version": "0.4.9", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+            """{"format": 1, "launcher": "$launcher", "version": "0.4.11", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
         try {
             val m = FornaxModels(
                 ServerDiscovery(dataDir = dir, env = emptyMap<String, String>()::get, startWithin = Duration.ofSeconds(10), log = { logs += it }, mayStart = true),
@@ -515,7 +515,7 @@ class FornaxModelsTest {
             val works = Files.readString(launcher)
             Files.writeString(launcher, "#!/bin/sh\nexit 2\n")
             val old = m.status(check = true, start = Start.ALLOWED)
-            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", null, "0.4.8"), listOf(old.state, old.stuck, old.version, old.needs))
+            assertEquals(listOf(ModelsStatus.NOT_RUNNING, "too-old", null, "0.4.11"), listOf(old.state, old.stuck, old.version, old.needs))
             Files.writeString(launcher, works)
             // Start Fornax4j (start): run once, and Settings is told Mail started it, on later looks too.
             val started = m.status(check = true, start = Start.ALLOWED)

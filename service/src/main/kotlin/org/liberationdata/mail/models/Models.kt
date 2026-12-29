@@ -37,10 +37,10 @@ data class RoleModels(val ids: Map<Role, String>) {
     operator fun get(role: Role): String = ids.getValue(role)
 
     companion object {
-        /** Qwen3 4B Instruct 2507, Qwen3 Embedding 0.6B and Qwen3-VL 4B, as Fornax4j's catalogue names them. */
+        /** Gemma 4 E4B for summaries, as Qwen3 4B told what was only proposed as agreed (#663); Qwen3 4B Instruct 2507, Qwen3 Embedding 0.6B and Qwen3-VL 4B for the rest, as Fornax4j's catalogue names them. */
         val DEFAULT = RoleModels(mapOf(
             Role.UNDERSTAND to "qwen3-4b",
-            Role.SUMMARY to "qwen3-4b",
+            Role.SUMMARY to "gemma4-e4b-q4",
             Role.DRAFT to "qwen3-4b",
             Role.EMBED to "qwen3-embedding-0.6b",
             Role.VISION to "qwen3-vl-4b",
@@ -51,13 +51,14 @@ data class RoleModels(val ids: Map<Role, String>) {
          * so Settings names them even with no server.
          */
         val KNOWN_TITLES = mapOf(
+            "gemma4-e4b-q4" to "Gemma 4 E4B (Q4_0, text only)",
             "qwen3-4b" to "Qwen3 4B Instruct 2507",
             "qwen3-embedding-0.6b" to "Qwen3 Embedding 0.6B",
             "qwen3-vl-4b" to "Qwen3-VL 4B",
         )
 
         /** What each default model Mail uses is to download, as Fornax4j's catalogue has it: its server says only once it downloads. */
-        val KNOWN_BYTES = mapOf("qwen3-4b" to 2_497_281_120L)
+        val KNOWN_BYTES = mapOf("gemma4-e4b-q4" to 4_590_807_392L)
 
         /** The defaults, with each role named in [overrides] (by its json name, a non-blank id) replaced. */
         fun withOverrides(overrides: Map<String, String>): RoleModels =
