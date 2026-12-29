@@ -27,6 +27,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { launch, until } from './e2e-page-dies.mjs'
 import { e2eFolder } from './test-temp.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -213,4 +214,4 @@ export async function readerStress() {
   return table
 }
 
-if (process.argv[1] === import.meta.filename) await readerStress()
+if (runDirectly(import.meta)) await readerStress()

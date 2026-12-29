@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { runDirectly } from '../electron/run-directly.mjs'
 
 export const REPO = 'https://chromium.googlesource.com/chromium/deps/hunspell_dictionaries'
 // "Add Googlebook to English dictionaries" (2026-07-22): the en-*-10-2 and *-3-0 files Electron 45's Chromium asks for.
@@ -49,7 +50,7 @@ async function get(url) {
 // Gitiles gives a file's bytes base64'd with ?format=TEXT.
 const fromRepo = async name => Buffer.from((await get(`${REPO}/+/${COMMIT}/${name}?format=TEXT`)).toString('ascii'), 'base64')
 
-if (import.meta.main ?? process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   rmSync(OUT, { recursive: true, force: true })
   mkdirSync(OUT, { recursive: true })
   const names = [...DICTIONARIES.flatMap(d => [d.file, d.readme]), ...LICENCES]

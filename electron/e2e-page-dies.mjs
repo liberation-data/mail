@@ -25,6 +25,7 @@ import assert from 'node:assert/strict'
 import '../test/thisComputerOnly.cjs'
 import { e2eFolder } from './test-temp.mjs'
 import { XVFB_RUN } from './xvfb-run.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -418,7 +419,7 @@ export async function pageDies() {
   }
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   if (!existsSync(join(root, 'electron', 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
   await pageDies()
 }

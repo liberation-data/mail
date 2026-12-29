@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -248,6 +249,25 @@ describe('what a release carries', () => {
       expect(problems(dir, '0.2.0')).toEqual(['latest-mac.yml: liberation-mail-mac-arm64.zip has another SHA-512'])
       writeFileSync(join(dir, 'latest-mac.yml'), list('liberation-mail-mac-arm64.dmg'))
       expect(problems(dir, '0.2.0')[0]).toContain('.dmg')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails when it checked nothing: no folder, no list, no version (#717)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mail-lists-'))
+    const script = join(import.meta.dirname, 'check-update-files.mjs')
+    const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+    try {
+      writeFileSync(join(dir, 'latest-mac.yml'), 'files: []\n')
+      expect(problems(join(dir, 'release'), '0.2.0')).toEqual([`${join(dir, 'release')} isn't there, so nothing was checked`])
+      expect(problems(join(dir, 'latest-mac.yml'), '0.2.0')).toEqual([`${join(dir, 'latest-mac.yml')} isn't a folder, so nothing was checked`])
+      expect(problems(dir, undefined)).toEqual(['no version was given to check the lists against'])
+      expect(problems(dir, '0.2.0')).toContain('latest-mac.yml: names 0 files, not one')
+      for (const args of [[], [dir], [dir, '']]) expect(run(...args).status).toBe(2)
+      const missing = run(join(dir, 'release'), '0.2.0')
+      expect(missing.status).toBe(1)
+      expect(missing.stderr).toContain("isn't there, so nothing was checked")
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

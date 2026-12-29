@@ -25,6 +25,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { launch, until } from './e2e-page-dies.mjs'
 import { e2eFolder } from './test-temp.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -182,7 +183,7 @@ export async function swipeStress() {
   return table
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   const table = await swipeStress()
   const carried = Object.values(table).flat().reduce((a, c) => a + c.carryOvers.length, 0)
   process.exitCode = carried ? 1 : 0
