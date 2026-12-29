@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import updating from './updates.cjs'
-const { DAY_MS, FILES, FIRST_MS, HOUR_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp } = updating
+const { DAY_MS, FILES, FIRST_MS, HOUR_MS, INSTALLER_MS, LATEST, MARKER, createChoices, createUpdates, howToGet, installedAs, installedByPackage, newer, parseVersion, readRelease, repositorySetUp } = updating
 
 const ALL = Object.values(FILES).flatMap(of => Object.values(of))
 const release = (version, more = {}) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: ALL.map(name => ({ name })), ...more })
@@ -224,8 +224,8 @@ describe('following new versions', () => {
   beforeEach(() => ((dir = mkdtempSync(join(tmpdir(), 'mail-updates-'))), (file = join(dir, 'updates.json'))))
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
-  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false, version = '0.1.1' } = {}) {
-    const clock = { now: 1_000_000_000_000, timers: [] }
+  function following({ answer = release('0.2.0'), installed = { kind: 'rpm', arch: 'x64', tool: 'dnf' }, installer = null, setUp = () => false, version = '0.1.1', at: time = 1_000_000_000_000 } = {}) {
+    const clock = { now: time, timers: [] }
     const at = { clock, asked: [], answer, told: [], log: [] }
     const add = (fn, ms, every) => (clock.timers.push({ fn, at: clock.now + ms, every }), { unref() {} })
     at.choices = createChoices(file)
@@ -463,10 +463,13 @@ describe('following new versions', () => {
       const kept = () => JSON.parse(readFileSync(file, 'utf8'))
       const page = 'https://github.com/liberation-data/mail/releases/tag/v0.2.0'
 
+      // Once Windows' installer has had its time.
+      const later = 1_000_000_000_000 + INSTALLER_MS
+
       it('keeps the version it quits to install, and no other', () => {
         const at = following({ installed: mac, installer: made() })
         at.updates.installing('0.2.0')
-        expect(kept().installing).toBe('0.2.0')
+        expect(kept()).toMatchObject({ installing: '0.2.0', installingAt: at.clock.now })
         at.updates.installing('0.2.0; x')
         expect(kept().installing).toBe('0.2.0')
       })
@@ -484,7 +487,7 @@ describe('following new versions', () => {
         for (const installed of [mac, win]) {
           following().updates.installing('0.2.0')
           const installer = made()
-          let at = following({ installed, installer })
+          let at = following({ installed, installer, at: later })
           expect(at.updates.state()).toMatchObject({ notUpdated: { version: '0.2.0', page }, announce: true, update: null })
           expect(at.log.join('\n')).toContain('Mail quit to install version 0.2.0, but this is still 0.1.1')
           // Forgotten as it is read: the next start says nothing.
@@ -521,6 +524,80 @@ describe('following new versions', () => {
         installer.done()
         await tick()
         expect(at.updates.state()).toMatchObject({ announce: true, update: { version: '0.2.1', stage: 'ready' } })
+      })
+
+      it('gives way to a newer version once that can be had, and not before', async () => {
+        following().updates.installing('0.2.0')
+        const installer = made()
+        const at = following({ installed: mac, installer, answer: release('0.2.1') })
+        await at.updates.check()
+        expect(at.updates.state()).toMatchObject({ notUpdated: { version: '0.2.0' }, announce: true, update: { version: '0.2.1', stage: 'downloading' } })
+        installer.done()
+        await tick()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: true, update: { version: '0.2.1', stage: 'ready' } })
+        // Told to the page so, not only when asked.
+        expect(at.told.at(-1)).toMatchObject({ notUpdated: null, update: { version: '0.2.1', stage: 'ready' } })
+        // Put away, it is the newer one that is.
+        at.updates.putAway()
+        expect(kept().putAway).toBe('0.2.1')
+      })
+
+      it('says nothing more of a version withdrawn since, and offers the latest, if newer than this Mail', async () => {
+        following().updates.installing('0.2.0')
+        let installer = made()
+        let at = following({ installed: mac, installer, answer: release('0.1.2') })
+        await at.updates.check()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.1.2', how: 'restart', stage: 'downloading' } })
+        installer.done()
+        await tick()
+        expect(at.updates.state()).toMatchObject({ announce: true, update: { version: '0.1.2', stage: 'ready' } })
+        following().updates.installing('0.2.0')
+        at = following({ installed: mac, installer: made(), answer: release('0.1.1') })
+        await at.updates.check()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: null })
+      })
+
+      it('on Windows, opened while the installer may be at work, says so only if it is still the old one after that', async () => {
+        following().updates.installing('0.2.0')
+        const installer = made()
+        const at = following({ installed: win, installer, at: 1_000_000_000_000 + 20_000 })
+        at.updates.start()
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false })
+        expect(kept().installing).toBe('0.2.0')
+        // The first look finds the same version: neither announced nor downloaded again meanwhile.
+        await at.pass(INSTALLER_MS - 20_001)
+        expect(at.asked).toHaveLength(1)
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: { version: '0.2.0', how: 'download' } })
+        expect(installer.got).toEqual([])
+        await at.pass(1)
+        expect(at.told.at(-1)).toMatchObject({ notUpdated: { version: '0.2.0', page }, announce: true })
+        expect(kept()).toMatchObject({ installing: null, installingAt: null })
+      })
+
+      it('on Windows, says nothing of a version withdrawn in that time', async () => {
+        following().updates.installing('0.2.0')
+        const at = following({ installed: win, installer: made(), answer: release('0.1.1'), at: 1_000_000_000_000 + 20_000 })
+        at.updates.start()
+        await at.pass(INSTALLER_MS)
+        expect(at.asked).toHaveLength(1)
+        expect(at.updates.state()).toMatchObject({ notUpdated: null, announce: false, update: null })
+        expect(kept()).toMatchObject({ installing: null, installingAt: null })
+      })
+
+      it('on Windows, quit again in that time, leaves it to the next start', () => {
+        following().updates.installing('0.2.0')
+        following({ installed: win, installer: made(), at: 1_000_000_000_000 + 20_000 }).updates.stop()
+        // The new version.
+        const next = following({ installed: win, installer: made(), version: '0.2.0', at: 1_000_000_000_000 + 60_000 })
+        expect(next.updates.state()).toMatchObject({ notUpdated: null, announce: false })
+        expect(kept()).toMatchObject({ installing: null, installingAt: null })
+      })
+
+      it('on Windows, says so at once where the time isn’t kept or is still to come', () => {
+        for (const installingAt of [undefined, 'soon', 1_000_000_000_000 + 1]) {
+          writeFileSync(file, JSON.stringify({ installing: '0.2.0', installingAt }))
+          expect(following({ installed: win, installer: made() }).updates.state().notUpdated, String(installingAt)).toMatchObject({ version: '0.2.0' })
+        }
       })
 
       it('is the same on Linux, which never quits to install', () => {

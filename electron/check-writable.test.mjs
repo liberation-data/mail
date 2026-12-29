@@ -25,6 +25,7 @@ describe.skipIf(process.platform === 'win32')('the check that every file can be 
     writeFileSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 'x')
   })
   afterEach(() => {
+    chmodSync(join(dir, 'jre'), 0o755)
     chmodSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 0o644)
     chmodSync(join(dir, 'jre', 'legal'), 0o755)
     rmSync(dir, { recursive: true, force: true })
@@ -54,10 +55,27 @@ describe.skipIf(process.platform === 'win32')('the check that every file can be 
     expect(readOnly(dir)).toEqual([join('jre', 'legal', 'java.xml', 'bcel.md')])
     const { code, out } = run(dir)
     expect(code).toBe(1)
-    expect(out).toContain("can't write this file")
+    expect(out).toContain("can't write this, so a Mac update would fail")
     expect(out).toContain(join('jre', 'legal', 'java.xml', 'bcel.md'))
     chmodSync(join(dir, 'jre', 'legal'), 0o555)
     expect(readOnly(dir)).toEqual([join('jre', 'legal'), join('jre', 'legal', 'java.xml', 'bcel.md')])
+  })
+
+  it('checks the folder itself, given as it is or by a link', () => {
+    const app = join(dir, 'jre')
+    const link = join(dir, 'app')
+    symlinkSync(app, link)
+    chmodSync(app, 0o555)
+    expect(readOnly(app)).toEqual(['.'])
+    expect(readOnly(link)).toEqual(['.'])
+    expect(run(app).code).toBe(1)
+  })
+
+  it('on Windows, passes a folder with the read-only attribute, and not a file with it', () => {
+    chmodSync(join(dir, 'jre', 'legal'), 0o555)
+    chmodSync(join(dir, 'jre', 'legal', 'java.xml', 'bcel.md'), 0o444)
+    expect(readOnly(dir, 'win32')).toEqual([join('jre', 'legal', 'java.xml', 'bcel.md')])
+    expect(readOnly(join(dir, 'jre', 'legal'), 'win32')).toEqual([join('java.xml', 'bcel.md')])
   })
 
   it('still checks when run through a link to it', () => {
