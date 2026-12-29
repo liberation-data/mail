@@ -52,6 +52,7 @@ import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
 import { DRAFTS_EMPTY, ELSEWHERE_TITLE, SavedDrafts } from './draftsView'
 import { accountLabels, hasSignIn, useAccounts } from './accounts'
+import { scrollBarWidth } from './scrollBar'
 import type { Anchor } from './selection'
 
 /*
@@ -72,6 +73,11 @@ const VIEWS: Record<ViewId, string> = {
   trash: 'Trash',
 }
 
+/**
+ * How narrow the sidebar can be dragged, in px, where scroll bars take no room: as narrow as holds its mailboxes' words
+ * at 150% text size (electron/sidebar-fit.test.mjs). A bar that takes room is added to it (scrollBarWidth).
+ */
+const SIDEBAR_MIN = 160
 /** An account's own mailboxes, under it in the sidebar. */
 const ACCOUNT_MAILBOXES = ['inbox', 'drafts', 'sent', 'archive', 'trash'] as const
 /** The threads of one account (by address), or all of them. */
@@ -812,6 +818,9 @@ export function MailWindow({
     return n > 0 ? n : undefined
   }
 
+  // A scroll bar that takes room (Windows', GNOME's with overlay scrolling off) takes it from the sidebar's narrowest
+  // width, which holds the mailboxes' words only without one: that much more (#710). Once, as Mail opens.
+  const [sideBar] = useState(() => scrollBarWidth('desk-sidebar'))
   const sidebar = (
     <div className="mail-side">
       {/* A plain button, not the accent's: Return doesn't press it, and the mailbox chosen is what the accent marks (HIG §6). */}
@@ -1159,7 +1168,7 @@ export function MailWindow({
   )
 
   return (
-    <Split side={sidebar} size={210} min={160} max="30%" remember="mail.sidebar" label="Resize mailboxes">
+    <Split side={sidebar} size={210} min={SIDEBAR_MIN + sideBar} max="30%" remember="mail.sidebar" label="Resize mailboxes">
       {/* Media fills the window beside the sidebar, as Photos does: the list column is for mail. */}
       {mediaBrowse && !showOutbox ? (
         right

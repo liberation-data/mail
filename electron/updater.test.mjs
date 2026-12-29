@@ -170,6 +170,33 @@ describe('what a release carries', () => {
     expect(workflow.jobs.release.if).toBe("needs.plan.outputs.release == 'true'")
   })
 
+  it('is tried on a pull request by the very steps of the Linux x64 leg, uploading nothing (#724)', () => {
+    const { build, checksums, release, 'dry-run': dry } = workflow.jobs
+    expect(workflow.on.pull_request.paths).toEqual(['.github/workflows/release.yml', 'electron/check-writable.mjs', 'electron/build/linux/check-*.sh'])
+    // A newer push stops a pull request's run, and never a release's.
+    expect(workflow.concurrency['cancel-in-progress']).toBe("${{ github.event_name == 'pull_request' }}")
+    expect([build.if, dry.if]).toEqual(["github.event_name != 'pull_request'", "github.event_name == 'pull_request'"])
+    expect(dry.strategy.matrix.include).toEqual([build.strategy.matrix.include.find(leg => leg.name === 'linux-x64')])
+    expect(dry.steps).toEqual(build.steps)
+    // Left to test.yml on a pull request; a release still runs them.
+    expect(build.steps.find(s => s.name === 'Test the service').if).toBe("matrix.tests && github.event_name != 'pull_request'")
+    expect(dry.env).toEqual(build.env)
+    expect(dry.environment).toBeUndefined()
+    for (const step of dry.steps.filter(s => s.uses?.startsWith('actions/upload-artifact@'))) expect(step.if).toBe("github.event_name != 'pull_request'")
+    // The two that upload besides wait for the build, which a pull request skips.
+    expect(checksums.needs).toContain('build')
+    expect(release.needs).toContain('checksums')
+  })
+
+  it('has a pull request that changes updates run them end to end, and no other (#724)', () => {
+    const { steps } = load(readFileSync(new URL('../.github/workflows/test.yml', import.meta.url), 'utf8')).jobs.app
+    const look = steps.find(s => s.id === 'changed')
+    const pattern = new RegExp(look.run.match(/grep -E '([^']+)'/)[1])
+    expect(steps.find(s => s.run === 'node electron/e2e-updates.mjs').if).toBe("steps.changed.outputs.updates == 'true'")
+    for (const file of ['electron/updates.cjs', 'electron/updates-app.cjs', 'electron/updater.cjs', 'electron/quit.cjs', 'electron/e2e-updates.mjs', 'electron/check-writable.mjs', 'src/updates.ts', 'src/updatesView.tsx', '.github/workflows/release.yml']) expect(file).toMatch(pattern)
+    for (const file of ['electron/main.cjs', 'electron/quit.test.mjs', 'src/app.tsx', 'docs/updates.md', 'service/electron/updates.cjs', '.github/workflows/test.yml']) expect(file).not.toMatch(pattern)
+  })
+
   it('names the zip alone in the Mac’s list, and carries the updater on a Mac and Windows only', () => {
     expect(pkg.build.dmg.writeUpdateInfo).toBe(false)
     // One that only leaves things out makes electron-builder pack the whole checkout.

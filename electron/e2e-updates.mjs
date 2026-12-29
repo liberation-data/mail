@@ -9,8 +9,9 @@
 //   3. a draft grown too large to save just before quitting (#454) is asked about once the drafts were to be saved: Cancel
 //      leaves Mail as it was;
 //   4. once the message has gone, it saves the draft's last words and quits, and only then installs; sent once;
-//   5. the version it quit to install kept before it installs; started again still older, Mail says once that it
-//      couldn't update (#715), and the next start says nothing.
+//   5. the version it quit to install kept before it installs; started again still older, as Windows here, Mail says
+//      nothing while the installer may be at work (#716), then once that it couldn't update (#715), and the next start
+//      says nothing.
 //
 //   node electron/e2e-updates.mjs          (Linux only; needs npm run build:electron; npm run electron:test runs it too)
 import { spawn, spawnSync } from 'node:child_process'
@@ -132,6 +133,16 @@ export async function restartsToUpdate() {
 
     // The stand-in installed nothing, so Mail starts again on the version it was: the update failed (#715).
     const failed = 'Mail couldn’t update to 99.0.0. Download it from the release page.'
+    const says = () => mail.page(`document.body.textContent.includes(${JSON.stringify(failed)})`)
+    mail = await launch(dir, { MAIL_TEST_UPDATES: standIn })
+    await mail.lists()
+    assert.equal(await says(), false, 'nothing said while the installer may be at work')
+    const choices = join(await mail.main(`require('electron').app.getPath('userData')`), 'updates.json')
+    mail.kill()
+    await mail.exited
+    const kept = JSON.parse(readFileSync(choices, 'utf8'))
+    assert.equal(kept.installing, '99.0.0', 'still kept')
+    writeFileSync(choices, JSON.stringify({ ...kept, installingAt: kept.installingAt - 3 * 60_000 }))
     mail = await launch(dir, { MAIL_TEST_UPDATES: standIn })
     await mail.lists()
     await mail.text(failed)
@@ -139,8 +150,8 @@ export async function restartsToUpdate() {
     await mail.exited
     mail = await launch(dir, { MAIL_TEST_UPDATES: standIn })
     await mail.lists()
-    assert.equal(await mail.page(`document.body.textContent.includes(${JSON.stringify(failed)})`), false, 'said once only')
-    console.log('ok - updates: started again on the old version, Mail says once that it couldn’t update')
+    assert.equal(await says(), false, 'said once only')
+    console.log('ok - updates: started again on the old version, Mail says once, when the installer has had its time, that it couldn’t update')
   } catch (error) {
     throw new Error(`${error.message}\n${mail?.output ?? ''}`, { cause: error })
   } finally {

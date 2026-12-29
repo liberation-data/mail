@@ -22,9 +22,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      # Two commits deep: a pull request is checked out merged into its base, so the first parent is what it changes.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      # Whether a pull request touches how Mail updates itself, or the release workflow (#724): the last step runs then.
+      - name: See whether it changes updates
+        id: changed
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          if grep -E '^(electron/(updat[^/]*|quit|e2e-updates|e2e-page-dies|e2e-service|check-[^/]*)\.[cm]js|src/updates[^/]*|\.github/workflows/release\.yml)$' <<< "$files"; then
+            echo "updates=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
@@ -43,6 +54,10 @@ jobs:
       # The app's memory within its budget (#180), over made-up mail: the built page, and no service of Mail's own.
       - run: npm run build:electron
       - run: node electron/e2e-memory.mjs
+      # Restart to update in the real app, on an Xvfb screen of its own; release.yml runs it for every release (e2e.mjs).
+      - name: Test updating end to end
+        if: steps.changed.outputs.updates == 'true'
+        run: node electron/e2e-updates.mjs
 
   service:
     runs-on: ubuntu-24.04

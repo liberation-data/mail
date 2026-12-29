@@ -8,16 +8,22 @@ import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { runDirectly } from './run-directly.mjs'
 
-/** The paths under `folder`, relative to it, that its owner can't write, and how many it looked at. Links aren't followed. */
-export function writable(folder) {
+/**
+ * The paths in `folder`, relative to it ('.' the folder itself), that its owner can't write, and how many it looked at
+ * inside it. Links aren't followed, but for `folder` being one. On Windows a folder's read-only attribute, which Explorer
+ * sets on one it shows in its own way, stops nobody writing in it: only files count there.
+ */
+export function writable(folder, platform = process.platform) {
   const found = []
+  const locked = stat => (stat.mode & 0o200) === 0 && !(platform === 'win32' && stat.isDirectory())
+  if (locked(statSync(folder))) found.push('.')
   let checked = 0
   const walk = dir => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const at = join(dir, entry.name)
       if (entry.isSymbolicLink()) continue
       checked++
-      if ((lstatSync(at).mode & 0o200) === 0) found.push(relative(folder, at))
+      if (locked(lstatSync(at))) found.push(relative(folder, at))
       if (entry.isDirectory()) walk(at)
     }
   }
@@ -25,8 +31,8 @@ export function writable(folder) {
   return { checked, readOnly: found.sort() }
 }
 
-/** The paths under `folder`, relative to it, that its owner can't write; none when all can be. Links aren't followed. */
-export const readOnly = folder => writable(folder).readOnly
+/** The paths writable() finds; none when all can be written. */
+export const readOnly = (folder, platform) => writable(folder, platform).readOnly
 
 // Through a link to the checkout too (run-directly.mjs): a check that quietly did nothing would pass the build.
 if (runDirectly(import.meta)) {
@@ -46,7 +52,7 @@ if (runDirectly(import.meta)) {
       continue
     }
     bad += found.length
-    const these = found.length === 1 ? 'this file' : `these ${found.length} files`
+    const these = found.length === 1 ? 'this' : `these ${found.length}`
     if (found.length) console.error(`::error::In ${folder}, its owner can't write ${these}, so a Mac update would fail (chmod -R u+w where they are made):`)
     for (const path of found) console.error(`  ${path}`)
     if (!found.length) console.log(`Every one of the ${checked} files and folders in ${folder} can be written by its owner.`)

@@ -83,7 +83,7 @@ class Summaries(
         if (preferences.get().summaries == null && store.hasSummaries()) preferences.update { it.copy(summaries = it.summaries ?: true) }
     }
 
-    /** Settings › Reading › Summarise long conversations. Off: those kept are gone, and so is one being written. */
+    /** Settings › On-device AI › Summarise long conversations. Off: those kept are gone, and so is one being written. */
     fun set(on: Boolean) {
         preferences.update { it.copy(summaries = on) }
         if (on) return

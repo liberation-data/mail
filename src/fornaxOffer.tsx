@@ -133,7 +133,7 @@ function Offer({ fetcher, inFront, pressed, onDone }: { readonly fetcher: typeof
         {offered ? (
           <>
             <OfferText offer={offer} model={model} ticked={ticked} onTick={setTicked} />
-            {prefs?.summaries === false && <p className="desk-text-small desk-text-muted">Summaries are off until you turn them on in Settings › Reading.</p>}
+            {prefs?.summaries === false && <p className="desk-text-small desk-text-muted">Summaries are off until you turn them on in Settings › On-device AI.</p>}
             <p className="desk-text-small desk-text-muted">Mail works without it. You can install it later in Settings › On-device AI.</p>
           </>
         ) : (
