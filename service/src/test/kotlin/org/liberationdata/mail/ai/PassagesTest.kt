@@ -1,0 +1,169 @@
+package org.liberationdata.mail.ai
+
+import org.drivine.manager.PersistenceManager
+import org.drivine.query.QueryLanguage
+import org.drivine.query.QuerySpecification
+import org.drivine.query.Statement
+import org.liberationdata.mail.summaries.OwnMessage
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+
+/** [Passages]: made-up conversations kept in rag-graph, in a temp file, and found again by their words. No model. */
+class PassagesTest {
+    private val dir: Path = Files.createTempDirectory("passages")
+    private val file: Path = dir.resolve(Passages.FILE)
+
+    @AfterTest
+    fun removeFiles() = dir.toFile().deleteRecursively().let { }
+
+    private val plumbing = listOf(
+        OwnMessage("m1", "Ada", 1_760_000_000_000, "The plumber can come on Thursday to fix the leaking boiler."),
+        OwnMessage("m2", "you", 1_760_000_100_000, "Thursday works. Please ask him to bring a spare valve."),
+    )
+    private val picnic = listOf(
+        OwnMessage("m3", "Grace", 1_760_000_200_000, "Shall we have the picnic by the river on Saturday?"),
+    )
+
+    @Test
+    fun `a conversation's messages are found by their words, each passage naming its conversation and message`() {
+        Passages(file).use { p ->
+            p.keep("t1", plumbing)
+            p.keep("t2", picnic)
+            val boiler = p.search("boiler")
+            assertEquals(listOf("t1" to "m1"), boiler.map { it.thread to it.message })
+            assertTrue("leaking boiler" in boiler.single().text)
+            assertTrue(boiler.single().score > 0)
+            assertEquals(listOf("t1" to "m2"), p.search("spare valve").map { it.thread to it.message })
+            assertEquals(listOf("t2" to "m3"), p.search("river").map { it.thread to it.message })
+            assertEquals(emptyList(), p.search("invoice"))
+            assertEquals(emptyList(), p.search("  "))
+        }
+    }
+
+    @Test
+    fun `keeping a conversation again replaces what was kept of it, and forgetting it leaves the others`() {
+        Passages(file).use { p ->
+            p.keep("t1", plumbing)
+            p.keep("t2", picnic)
+            p.keep("t1", plumbing.take(1) + OwnMessage("m4", "you", 1_760_000_300_000, "Friday instead, the valve is late."))
+            assertEquals(emptyList(), p.search("spare"), "the message no longer in it")
+            assertEquals(listOf("t1" to "m4"), p.search("Friday").map { it.thread to it.message })
+            assertEquals(1, p.search("boiler").size, "kept once, not twice")
+            p.forget("t1")
+            assertEquals(emptyList(), p.search("boiler"))
+            assertEquals(listOf("t2" to "m3"), p.search("picnic").map { it.thread to it.message })
+            p.keep("t2", listOf(OwnMessage("m3", "Grace", 1_760_000_200_000, "  ")))
+            assertEquals(emptyList(), p.search("picnic"), "a conversation with no words of its own left is forgotten")
+        }
+    }
+
+    @Test
+    fun `what was kept is there when it is opened again`() {
+        Passages(file).use { it.keep("t2", picnic) }
+        Passages(file).use { p -> assertEquals(listOf("t2" to "m3"), p.search("river").map { it.thread to it.message }) }
+    }
+
+    @Test
+    fun `Mail's AI opens them once loaded, keeps a conversation's as Mail shows it, and forgets one it no longer shows`() {
+        var shown = true
+        val ai = Ai(FakeModels(), messagesOf = { if (it == "t1" && shown) plumbing else null }, openPassages = { Passages(file) }).start {}
+        try {
+            ai.loaded.get(60, TimeUnit.SECONDS)
+            ai.keepPassages("t1")
+            assertEquals(listOf("t1" to "m1"), ai.searchPassages("boiler").map { it.thread to it.message })
+            shown = false
+            ai.keepPassages("t1")
+            assertEquals(emptyList(), ai.searchPassages("boiler"))
+        } finally {
+            ai.close()
+        }
+    }
+
+    @Test
+    fun `with none opened, or none opening, there are no passages, and why is said`() {
+        val none = Ai(FakeModels()).start {}
+        try {
+            none.loaded.get(60, TimeUnit.SECONDS)
+            assertEquals("Mail’s AI keeps no passages here.", assertFailsWith<Ai.NotReady> { none.searchPassages("boiler") }.message)
+        } finally {
+            none.close()
+        }
+        val broken = Ai(FakeModels(), openPassages = { error("a damaged file") }).start {}
+        try {
+            assertIs<Ai.NotReady>(assertFailsWith<ExecutionException> { broken.loaded.get(60, TimeUnit.SECONDS) }.cause)
+            assertIs<Ai.State.Failed>(broken.state)
+            assertFailsWith<Ai.NotReady> { broken.keepPassages("t1") }
+        } finally {
+            broken.close()
+        }
+    }
+
+    /** Every read the store makes, through [Passages]' own persistence manager. */
+    private val asked = ConcurrentLinkedQueue<QuerySpecification<*>>()
+    private val recording: (PersistenceManager) -> PersistenceManager = { pm ->
+        object : PersistenceManager by pm {
+            override fun <T : Any> query(spec: QuerySpecification<T>): List<T> {
+                asked += spec
+                return pm.query(spec)
+            }
+        }
+    }
+
+    /** SQLite's plan of [spec], a read the object manager made in SQL (Drivine plans only Cypher): one line a step. */
+    private fun planOfSql(pm: PersistenceManager, spec: QuerySpecification<*>): List<String> = pm.query(
+        QuerySpecification.withStatement(Statement("EXPLAIN QUERY PLAN " + spec.statement!!.text, QueryLanguage.SQL))
+            .bind(spec.parameters).transform(List::class.java),
+    ).map { it[3].toString() }
+
+    /**
+     * embabel-agent-rag-graph#91: storing a document reads its chunks by `root_document_id`, which rag-graph's own indexes
+     * don't serve on SQLite, so each read went through every chunk in the store. The very read rag-graph makes as it stores
+     * a message, planned by SQLite: by Mail's index ([Passages.CHUNK_BY_DOCUMENT]), and without it, as rag-graph alone has
+     * it, through every chunk.
+     */
+    @Test
+    fun `storing a message reads its own chunks by an index, not every chunk in the store (rag-graph#91)`() {
+        Passages(file, NoEmbeddings, recording).use { p ->
+            p.keep("t2", picnic)
+            asked.clear()
+            p.keep("t1", plumbing)
+            // The read of a document's chunks (ChunkPlaceFragment by rootDocumentId), once for each message: the only one naming both.
+            val reads = asked.filter { it.statement?.text.orEmpty().let { s -> "\"Chunk\"" in s && "root_document_id" in s && "ordinal" !in s } }
+            assertEquals(2, reads.size, "a read of its chunks as each message is stored: ${asked.map { it.statement?.text }}")
+            val read = reads.first()
+            val withIndex = planOfSql(p.pm, read)
+            assertTrue(withIndex.single().startsWith("SEARCH n_ USING INDEX drivine_ix2_Chunkrootdocumentid_"), "by Mail's index: $withIndex")
+
+            assertTrue(p.pm.indexes.drop(Passages.CHUNK_BY_DOCUMENT))
+            val without = planOfSql(p.pm, read)
+            // Every chunk: SQLite reads them all, through whichever of rag-graph's chunk indexes covers every one.
+            assertTrue(without.single().startsWith("SCAN n_"), "without it, every chunk: $without")
+            println("rag-graph#91, the read of a document's chunks as it is stored:\n  with Mail's index: $withIndex\n  rag-graph's own:   $without")
+        }
+        // Made again when opened.
+        Passages(file).use { p -> assertTrue(p.pm.indexes.find(Passages.CHUNK_BY_DOCUMENT) != null) }
+    }
+
+    /** What is kept of a conversation is found by its own index ([Passages.BY_THREAD]), not by reading every message's document. */
+    @Test
+    fun `what is kept of a conversation is looked up by an index`() {
+        Passages(file, NoEmbeddings, recording).use { p ->
+            p.keep("t2", picnic)
+            asked.clear()
+            p.keep("t1", plumbing)
+            val lookup = asked.single { "metadata.thread" in it.statement?.text.orEmpty() }
+            val plan = p.pm.plan(lookup).lines
+            println("The lookup of what is kept of a conversation: $plan")
+            assertTrue(plan.any { "USING INDEX drivine_ix2_Documentmetadatathread_" in it } && plan.none { it.trimStart().startsWith("SCAN") }, "by its index: $plan")
+        }
+    }
+}

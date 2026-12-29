@@ -26,6 +26,7 @@ import org.liberationdata.mail.accounts.Preferences
 import org.liberationdata.mail.accounts.GoogleRevoke
 
 import org.liberationdata.mail.ai.Ai
+import org.liberationdata.mail.ai.Passages
 import org.liberationdata.mail.api.ApiServer
 import org.liberationdata.mail.api.FirstPages
 import org.liberationdata.mail.contacts.AddressBooks
@@ -80,7 +81,7 @@ import kotlin.system.exitProcess
  *                                         the chat and embedding models one small thing each
  *
  * The database is ~/.local/share/mail/mail.db (MAIL_DB to change it), in a directory only its owner can read; HTML
- * bodies and files are beside it (bodies/, files/), and the search index (search.db) and serve's lock (mail.db.lock). The OAuth token is
+ * bodies and files are beside it (bodies/, files/), and the search index (search.db), the AI's passages (passages.db, ai/Passages.kt) and serve's lock (mail.db.lock). The OAuth token is
  * ~/.config/mail/token.json (MAIL_TOKEN), refreshed in place. MAIL_GMAIL_UNITS (a Gmail account's
  * quota units a second as Google counts them, 85, see gmail/GmailCall.kt; it counted 5 a message until 2026-12) and
  * MAIL_GMAIL_CONCURRENCY (requests at once, 4) set how hard the sync pulls. ~ is the
@@ -220,7 +221,7 @@ fun main(args: Array<String>) {
                 val shown = accounts.ids().toSet()
                 val mine = (shown.map(Ids::emailOf) + shown.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() }
                 store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine) }
-            }, log = ::say).start { firstPages.await() }
+            }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
             // Snippets kept from before they were made without markup (#27): made again once, in the background.
