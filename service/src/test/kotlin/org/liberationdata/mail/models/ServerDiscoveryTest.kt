@@ -108,7 +108,7 @@ class ServerDiscoveryTest {
      * notes its arguments and runs [then] (by default, writes the discovery file of the made-up server, as a server
      * started by `fornax server --detach` would, and exits 0).
      */
-    private fun installLauncher(then: String? = null, mode: String = "rwx------"): Path {
+    private fun installLauncher(then: String? = null, mode: String = "rwx------", recorded: String = "0.4.11"): Path {
         val prepared = Files.writeString(dir.resolve("prepared.json"), json())
         val bin = Files.createDirectories(install.resolve("fornax-cli-0.4.11/bin"))
         val launcher = bin.resolve("fornax")
@@ -119,7 +119,7 @@ class ServerDiscoveryTest {
             |""".trimMargin())
         Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString(mode))
         Files.writeString(install.resolve("install.json"),
-            """{"format": 1, "launcher": "$launcher", "version": "0.4.11", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+            """{"format": 1, "launcher": "$launcher", "version": "$recorded", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
         return launcher
     }
 
@@ -410,8 +410,31 @@ class ServerDiscoveryTest {
     fun `an older Fornax4j that Mail starts is too old as well, and is started once`() {
         version = "0.4.10"
         installLauncher()
+        // A record needn't say its version: only the server started does.
+        val record = install.resolve("install.json")
+        Files.writeString(record, Files.readString(record).replace("\"version\": \"0.4.11\", ", ""))
+        assertFalse("version" in Files.readString(record))
         val d = discovery()
         repeat(2) { assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).let { assertEquals(Stuck.TOO_OLD to "0.4.10", it.stuck to it.version) } }
+        assertEquals(1, runs().size)
+        // Updated and restarted: used, with nobody asking.
+        version = "0.4.11"
+        write()
+        assertIs<Found.Running>(d.find(Start.IF_CHANGED))
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `an older Fornax4j the install record names is never started, and its update is, by itself (#663)`() {
+        installLauncher(recorded = "0.4.10")
+        val d = discovery()
+        var found = d.findAndSay(null, Start.ALLOWED)
+        repeat(2) { found = d.findAndSay(found, Start.IF_CHANGED) }
+        assertIs<Found.NotRunning>(found).let { assertEquals(Stuck.TOO_OLD to null, it.stuck to it.version) }
+        assertEquals(1, logs.size, logs.toString())
+        assertEquals(emptyList(), runs())
+        installLauncher()
+        assertTrue(assertIs<Found.Running>(d.find(Start.IF_CHANGED)).startedByMail)
         assertEquals(1, runs().size)
     }
 
