@@ -123,6 +123,26 @@ data class RoleStatus(
     val problem: DownloadProblem? = null,
 )
 
+/**
+ * Whether this computer can run a role's model, by what Fornax4j says of it (#706), never a guess of Mail's: `yes`, `no`
+ * and why, or `unknown` (no Fornax4j running, or one that can't tell before the model is downloaded).
+ */
+data class CanRun(
+    val answer: String,
+    /** When `no`: `gpu` (none Fornax4j can use), `memory` or `disk`. */
+    val why: String? = null,
+    val model: String,
+    val title: String?,
+    /** What is still to download, in bytes: 0 once it is here. Null when not known. */
+    val download: Long? = null,
+) {
+    companion object {
+        const val YES = "yes"
+        const val NO = "no"
+        const val UNKNOWN = "unknown"
+    }
+}
+
 /** How far a model's download is, in bytes; null where Fornax4j doesn't know yet. */
 data class Downloading(val done: Long?, val total: Long?)
 
@@ -193,6 +213,9 @@ interface Models {
      * why it failed. One under way, whoever started it, is joined.
      */
     fun download(role: Role, cancel: Boolean = false): ModelsStatus = status()
+
+    /** Whether this computer can run [role]'s model, asked of the Fornax4j running now: nothing is started, loaded or downloaded. */
+    fun canRun(role: Role): CanRun? = null
 }
 
 /** [models] with every call at [priority] or lower: the background queue's view. */

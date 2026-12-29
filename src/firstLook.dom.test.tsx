@@ -17,6 +17,10 @@ describe('the first look at what Mail does by default', () => {
   let pictureServices: boolean | undefined
   /** Whether long conversations are summarised, as the service has it; undefined: one from before there was the setting. */
   let summaries: boolean | undefined
+  /** What Fornax4j says of the model for summaries on this computer; undefined: a service from before it was asked. */
+  let canRun: object | undefined
+  /** The models it was asked to download. */
+  let downloads: string[]
   /** Whether this computer's contacts are read, as the service has it. */
   let contactsOn = true
   const gmail = { id: 'gmail:ada@example.org', email: 'ada@example.org', name: null, state: 'signed-in', provider: 'gmail' }
@@ -31,6 +35,8 @@ describe('the first look at what Mail does by default', () => {
     changes = []
     pictureServices = undefined
     summaries = undefined
+    canRun = undefined
+    downloads = []
     contactsOn = true
     vi.stubEnv('VITE_MAIL_SOURCE', 'service')
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -40,6 +46,8 @@ describe('the first look at what Mail does by default', () => {
         if (change) return change
         return Response.json({ ownRepliesRead: true, name: null, pictureLookups: false })
       }
+      if (url === '/api/models/can-run/summary' && canRun) return Response.json(canRun)
+      if (url.startsWith('/api/models/download/') && init?.method === 'POST') { downloads.push(url); return Response.json({}) }
       if (url === '/api/accounts') await answered
       if (url === '/api/accounts') return Response.json({ accounts, canSignIn: true, signIn: null })
       if (url === '/api/preferences') return Response.json({ ownRepliesRead: true, name: null, pictureLookups: true, ...(pictureServices === undefined ? {} : { pictureServices }), ...(summaries === undefined ? {} : { summaries }) })
@@ -76,6 +84,85 @@ describe('the first look at what Mail does by default', () => {
     await screen.findByText('The disk is full.')
     expect(on(summarise)).toBe('true')
     expect(puts).toEqual([{ url: '/api/preferences', body: { summaries: false } }])
+  })
+
+  describe('summaries, offered where this computer can run the model (#706)', () => {
+    const MODEL = { model: 'gemma4-e4b-q4', title: 'Gemma 4 E4B (Q4_0, text only)', why: null, download: 4_590_807_392 }
+    const summarise = () => screen.findByRole('switch', { name: /Summarise long conversations/ })
+    const go = () => fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    beforeEach(() => { summaries = false })
+
+    it('shows them on, with the download, and keeps and downloads nothing before Continue', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads Gemma 4 E4B, 4\.3 GB/)
+      expect(on(await summarise())).toBe('true')
+      expect([puts, downloads]).toEqual([[], []])
+      go()
+      await mail()
+      expect(puts).toEqual([{ url: '/api/preferences', body: { summaries: true } }])
+      expect(downloads).toEqual(['/api/models/download/summary'])
+    })
+
+    it('turned off there, keeps them off and downloads nothing', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      await screen.findByText(/Continue downloads/)
+      fireEvent.click(await summarise())
+      expect(on(await summarise())).toBe('false')
+      expect(screen.queryByText(/Continue downloads/)).toBeNull()
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('with the model here already, downloads nothing and says nothing of it', async () => {
+      canRun = { ...MODEL, answer: 'yes', download: 0 }
+      await start()
+      await waitFor(async () => expect(on(await summarise())).toBe('true'))
+      expect(screen.queryByText(/Continue downloads/)).toBeNull()
+      go()
+      await mail()
+      expect(puts).toHaveLength(1)
+      expect(downloads).toEqual([])
+    })
+
+    it.each([
+      ['gpu', 'Off, as this computer has no graphics processor that Fornax4j can use.'],
+      ['memory', 'Off, as Gemma 4 E4B needs more memory than this computer has for it.'],
+      ['disk', 'Off, as there isn’t enough room on this computer for Gemma 4 E4B, 4.3 GB.'],
+    ])('has them off where it can’t, and says why: %s', async (why, words) => {
+      canRun = { ...MODEL, answer: 'no', why }
+      await start()
+      expect((await screen.findByText(t => t.startsWith(words))).textContent).toBe(`${words} You can turn summaries on later in Settings › On-device AI.`)
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('has them off, and claims nothing, when it isn’t known', async () => {
+      canRun = { ...MODEL, answer: 'unknown', download: null }
+      await start()
+      expect(on(await summarise())).toBe('false')
+      expect(document.body.textContent).not.toMatch(/Off, as|Continue downloads/)
+      go()
+      await mail()
+      expect([puts, downloads]).toEqual([[], []])
+    })
+
+    it('stays, and says why, when the setting can’t be kept; Continue then goes on without them', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      await screen.findByText('The disk is full.')
+      expect(on(await summarise())).toBe('false')
+      go()
+      await mail()
+      expect(downloads).toEqual([])
+    })
   })
 
   it('has the app’s window small from before the page is drawn until Continue, and never once it was seen (#507)', async () => {

@@ -7,6 +7,7 @@ import { Button, SoundsToggle, Toggle } from '@liberation-data/desk/react'
 import { summariesAgain, usePreferences, watchPreferences } from './accounts'
 import { setLoadImages, useLoadImages } from './readingPrefs'
 import { sounds } from './sounds'
+import type { SummariesOffer } from './summariesOffer'
 import { summariesChanged } from './summaryEvents'
 import { setPictureLookups } from './ui'
 
@@ -70,7 +71,7 @@ export function ServicePictureLookups() {
 }
 
 /** Settings › On-device AI › Summarise long conversations: the real switch, kept by the Mail service, which has them written. */
-export function ServiceSummaries({ firstLook = false }: { readonly firstLook?: boolean }) {
+export function ServiceSummaries({ offer }: { /** On first run's screen only: what it offers. */ readonly offer?: SummariesOffer }) {
   const [prefs, save] = usePreferences()
   const [error, setError] = useState<string | null>(null)
   const kept = prefs?.summaries
@@ -79,20 +80,26 @@ export function ServiceSummaries({ firstLook = false }: { readonly firstLook?: b
   if (!prefs || kept === undefined) return null
   return (
     <>
-      <Toggle
-        checked={kept}
-        onChange={(on: boolean) => {
-          setAgain(null)
-          void save({ summaries: on }).then(said => {
-            setError(said)
-            // The conversation open shows its summary, or none, from now.
-            summariesChanged(null)
-          })
-        }}
-        label="Summarise long conversations"
-        description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
-      />
-      {kept && !firstLook && (
+      <div className="setting-with-note">
+        <Toggle
+          checked={kept || (offer?.on ?? false)}
+          onChange={(on: boolean) => {
+            setAgain(null)
+            offer?.touched()
+            // Shown on by the offer, and never kept so: nothing to change.
+            if (on === kept) return
+            void save({ summaries: on }).then(said => {
+              setError(said)
+              // The conversation open shows its summary, or none, from now.
+              summariesChanged(null)
+            })
+          }}
+          label="Summarise long conversations"
+          description="Runs a model on this computer while Fornax4j is running: recent conversations ahead of time, older ones when you open them. Your mail isn’t sent anywhere. Turning it off deletes the summaries."
+        />
+        {offer?.line && <p className="desk-text-small desk-text-muted" role="status">{offer.line}</p>}
+      </div>
+      {kept && !offer && (
         <div className="models-check">
           <Button
             disabled={again === 'asking'}

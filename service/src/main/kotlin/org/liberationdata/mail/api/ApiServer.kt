@@ -177,6 +177,7 @@ import java.util.concurrent.TimeUnit
  *   POST /api/models/download/<role>    has Fornax4j download that role's model ({summary}, say); DELETE stops it. Both
  *                                       answer as GET /api/models: a role's download, how far it is, or problem, why it
  *                                       failed. Need the secret.
+ *   GET /api/models/can-run/<role>      whether this computer can run that role's model, as Fornax4j says: {answer: yes, no or unknown, why, model, title, download}
  *   GET /api/models/install             whether Fornax4j can be installed from here, and how far an install is ([InstallView]).
  *                                       Asks Fornax4j's site for the offer when none is known: only when the offer is looked at
  *   POST /api/models/install            installs the {version} offered, and with {model: true} then the model
@@ -568,6 +569,11 @@ class ApiServer(
             val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
             // ?check=1: looked for now, never started (a GET carries no secret: POST /api/models/check may).
             return send(ex, 200, models.status(check = q["check"] == "1"))
+        }
+        // Asked of the Fornax4j running, and changes nothing: no secret.
+        if (segments.size == 4 && segments.take(3) == listOf("api", "models", "can-run")) {
+            val can = Role.of(segments[3])?.let { models?.canRun(it) } ?: return send(ex, 404, mapOf("error" to "No such model."))
+            return send(ex, 200, can)
         }
         if (segments == listOf("api", "models", "install")) return send(ex, 200, install?.look() ?: InstallView(InstallView.NONE))
         if (segments == listOf("api", "preferences")) {

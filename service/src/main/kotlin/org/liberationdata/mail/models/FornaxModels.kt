@@ -25,6 +25,8 @@ import java.util.concurrent.TimeUnit
  *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
  *   POST /v1/embeddings         vectors, as floats
  *   POST, DELETE /v1/models/<id>/download   has the server download a model, or stop
+ *   GET  /health                the devices models run on (for canRun())
+ *   GET  /v1/models/<id>/estimate   the memory and disk a model would take, before it is downloaded (for canRun())
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
  * Every request carries `Authorization: Bearer <key>` ([FornaxKey]: the discovery file's token), sent only to a server
@@ -198,6 +200,45 @@ class FornaxModels(
         return status(check = true)
     }
 
+    /**
+     * As Fornax4j measured the model, or worked it out from its files. One only `estimated` may take more, and one with
+     * no `sized` may come from a Fornax4j that can't tell: unknown. Weighed against the whole budget, not what is free now:
+     * another model loaded at the moment doesn't mean this one never fits.
+     */
+    override fun canRun(role: Role): CanRun {
+        val model = roles()[role]
+        val unknown = CanRun(CanRun.UNKNOWN, model = model, title = nameOf(model).title)
+        return try {
+            val server = server()
+            fun get(path: String) = send(server, HttpRequest.newBuilder(server.url.resolve(path)).GET(), model, Priority.INTERACTIVE, Duration.ofSeconds(10))
+            val devices = get("/health").path("devices").map { it.path("type").asText() }
+            val at = get("${URI(null, null, "/v1/models/$model/estimate", null).rawPath}?context_length=$CAN_RUN_CONTEXT").path(0)
+            val memory = at.path("memory_bytes").bytes()
+            val budget = at.path("budget_bytes").bytes()
+            val said = unknown.copy(download = at.path("download_bytes").bytes())
+            when {
+                // Its devices not listed yet, or not for Mail to see.
+                devices.isEmpty() -> said
+                devices.none { it == "gpu" || it == "integrated_gpu" } -> said.copy(answer = CanRun.NO, why = "gpu")
+                at.path("sized").asText() !in setOf("measured", "files") || memory == null || memory < 0 || budget == null -> said
+                memory > budget -> said.copy(answer = CanRun.NO, why = "memory")
+                !at.path("disk_fits").isBoolean -> said
+                !at.path("disk_fits").asBoolean() -> said.copy(answer = CanRun.NO, why = "disk")
+                else -> said.copy(answer = CanRun.YES)
+            }.also { sayCanRun("Models: whether this computer can run $model: ${it.answer}${it.why?.let { w -> " ($w)" } ?: ""}; sized ${at.path("sized").asText("not said")}, $memory of $budget bytes") }
+        } catch (e: ModelsException) {
+            unknown.also { sayCanRun("Models: whether this computer can run $model: unknown; ${e.message}") }
+        }
+    }
+
+    /** Said when it changes: the first-run screen asks again while it isn't known. */
+    private fun sayCanRun(line: String) {
+        if (line != saidCanRun) log(line)
+        saidCanRun = line
+    }
+
+    @Volatile private var saidCanRun: String? = null
+
     /** Fornax4j's names for models, as GET /v1/models last gave them, by id in lower case. */
     @Volatile private var titles: Map<String, String> = emptyMap()
 
@@ -303,5 +344,7 @@ class FornaxModels(
     companion object {
         /** Texts per embeddings request (Fornax4j takes up to 2048). */
         const val EMBED_BATCH = 256
+        /** Tokens a model must have room for to be offered: Fornax4j's figure before a download covers up to 10,240. */
+        const val CAN_RUN_CONTEXT = 8192
     }
 }

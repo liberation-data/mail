@@ -2089,6 +2089,9 @@ button.attached-open:focus-visible {
   gap: var(--desk-space-4);
 }
 
+/* A line that is this setting's: nearer to it than to the next (HIG §2). */
+.setting-with-note { display: flex; flex-direction: column; }
+
 .models {
   margin: 0;
   display: grid;
