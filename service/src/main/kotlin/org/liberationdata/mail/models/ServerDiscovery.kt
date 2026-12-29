@@ -6,6 +6,7 @@ import org.fornax4j.api.SharedServer
 import org.fornax4j.api.SharedServerException
 import org.fornax4j.api.internal.AccountHome
 import org.fornax4j.api.internal.InstallRecord
+import org.fornax4j.api.internal.StrictModes
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -184,7 +185,7 @@ class ServerDiscovery(
         fun failure(why: String, stuck: Stuck) = Found.NotRunning(why, stuck).also { failed = Failed(it, before) }
         // Known to be too old before it runs: started, it would only be refused, and left running for someone to stop
         // before an update is any use.
-        recorded()?.takeIf { it.version() != null && older(it.version()) && Files.isExecutable(it.launcher()) }?.let {
+        recorded()?.takeIf { it.version() != null && older(it.version()) && runnable(it.launcher()) }?.let {
             return failure("Fornax4j ${it.version()} is installed, older than Mail uses ($STARTS_FROM): update Fornax4j", Stuck.TOO_OLD)
         }
         return try {
@@ -233,6 +234,15 @@ class ServerDiscovery(
     private fun recorded(): InstallRecord? = runCatching {
         records().firstOrNull { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }?.let { InstallRecord.read(it).orElse(null) }
     }.getOrNull()
+
+    /**
+     * Whether fornax-api would run [launcher], which the install record names: a file that can be run, and that no one
+     * else could change. One it wouldn't is passed over for a launcher at the other places, so its version says nothing.
+     */
+    private fun runnable(launcher: Path): Boolean = Files.isRegularFile(launcher) && Files.isExecutable(launcher) && runCatching {
+        val me = StrictModes.processUid()
+        StrictModes.unsafeFile(StrictModes.walk(launcher, me, "the Fornax4j launcher"), me, "change what it runs") == null
+    }.getOrDefault(false)
 
     private fun server(s: RunningServer) = FornaxServer(s.url(), s.port(), s.pid(), s.version(), FornaxKey(s.token().reveal()), s.pidStarted())
 
