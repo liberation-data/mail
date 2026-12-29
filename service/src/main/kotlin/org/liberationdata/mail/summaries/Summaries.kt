@@ -61,6 +61,9 @@ class Summaries(
         @Volatile var ahead = false
         /** Its last try found the server busy with something else. */
         var busy = false
+
+        /** The same words, read the same way (the whole, or added to the notes), so that one stands for the other. */
+        fun same(o: Want) = node.id == o.node.id && run == o.run && read == o.read && node.covers == o.node.covers && node.updates == o.node.updates
     }
 
     /** What is asked about: [messages] of [thread]'s conversation, oldest first, and the [id] their summary is kept by. */
@@ -182,8 +185,8 @@ class Summaries(
         if (messages.size < MESSAGES || !again && kept != null && kept.newer.isEmpty()) return null
         val covers = messages.map(::keyOf)
         val started = synchronized(lock) {
-            // Being written from these very messages already.
-            if (listOfNotNull(waiting, current).any { it.node.id == asked.id && it.node.covers == covers && it.run == run }) return null
+            // Being written from these very messages already; but one only being added to as it is prepared isn't the whole conversation read [again].
+            if (listOfNotNull(waiting, current).any { it.node.id == asked.id && it.node.covers == covers && it.run == run && !(again && it.ahead && it.node.updates > 0) }) return null
             run
         }
         // Opening the conversation has its bodies fetched: not before they are here.
@@ -238,10 +241,12 @@ class Summaries(
         val submit: Boolean
         synchronized(lock) {
             if (want.run != run) return
+            // Begun to be prepared since [want] was looked for: that one goes on as asked for.
+            current?.takeIf { it.ahead && it.same(want) }?.let { it.ahead = false; return }
             passed = waiting
             // The very one that was being prepared, when it made way: it goes on from the parts it has.
             val begun = ahead?.takeIf { it.node.id == want.node.id }?.also { ahead = null }
-            waiting = begun?.takeIf { it.run == want.run && it.read == want.read && it.node.covers == want.node.covers }?.also { it.ahead = false } ?: want
+            waiting = begun?.takeIf { it.same(want) }?.also { it.ahead = false } ?: want
             submit = !queued
             queued = true
         }

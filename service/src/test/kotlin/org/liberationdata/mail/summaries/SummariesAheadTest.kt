@@ -212,6 +212,69 @@ class SummariesAheadTest {
         assertEquals(models.asked.size, models.asked.toSet().size, "no part twice")
     }
 
+    /** "long", summarised before, is having a message that came since added as it is prepared; [then] begins with that call held, and gets what lets it go. */
+    private fun whileAddedTo(then: (CountDownLatch) -> Unit) {
+        put("long", 1, n = 4, words = 3_000)
+        all()
+        put("long", 1, n = 5, words = 3_000)
+        val before = models.asked.size
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        assertTrue(ahead.next())
+        await("begun") { models.asked.size == before + 1 }
+        then(gate)
+        await("idle") { summaries.idle() }
+        val kept = store.summary(node("long").conversationOf)!!
+        assertEquals(5, kept.covers.size)
+        assertEquals(0, kept.updates, "from the whole conversation")
+    }
+
+    private fun again(t: String) = summaries.ask(node(t), setOf(ada), setOf("ada@example.org"), again = true)
+
+    @Test
+    fun `Summarise again on one being added to as it is prepared reads the whole conversation`() = whileAddedTo { gate ->
+        assertTrue(again("long").writing)
+        gate.countDown()
+    }
+
+    @Test
+    fun `Summarise again on one that made way as it was added to reads the whole conversation`() = whileAddedTo { gate ->
+        put("b", 2)
+        val b = CountDownLatch(1)
+        models.answer = { a -> if (a.about() == "b") b.await(10, TimeUnit.SECONDS); "n" to "s" }
+        open("b")
+        gate.countDown()
+        await("b begun") { "b" in about() }
+        assertTrue(again("long").writing)
+        b.countDown()
+    }
+
+    @Test
+    fun `one that begins to be prepared just as it is opened is written once`() {
+        put("a", 1)
+        val gate = CountDownLatch(1)
+        models.answer = { gate.await(10, TimeUnit.SECONDS); "n" to "s" }
+        var begins = true
+        val own = object : AbstractSet<String>() {
+            override val size = 1
+            override fun iterator() = listOf("ada@example.org").iterator()
+            // As its messages are read for the one opened.
+            override fun contains(element: String): Boolean {
+                if (begins) {
+                    begins = false
+                    assertTrue(ahead.next())
+                    await("begun") { models.asked.size == 1 }
+                }
+                return element == "ada@example.org"
+            }
+        }
+        assertTrue(summaries.ask(node("a"), setOf(ada), own).writing)
+        gate.countDown()
+        await("idle") { summaries.idle() }
+        assertNotNull(read("a").summary)
+        assertEquals(listOf("a"), about())
+    }
+
     @Test
     fun `one opened doesn't wait for one prepared to be asked again for its notes`() {
         put("a", 1); put("b", 2)
