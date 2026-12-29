@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { e2eFolder } from './test-temp.mjs'
 import { launch, until } from './e2e-page-dies.mjs'
+import { runDirectly } from './run-directly.mjs'
 
 const require = createRequire(import.meta.url)
 const svc = require('./service.cjs')
@@ -148,7 +149,7 @@ export async function restartsToUpdate() {
   }
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (runDirectly(import.meta)) {
   if (!existsSync(join(import.meta.dirname, 'ui', 'index.html'))) throw new Error('No electron/ui: run npm run build:electron first')
   await restartsToUpdate()
 }
