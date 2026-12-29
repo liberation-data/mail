@@ -23,7 +23,7 @@ import java.util.concurrent.CompletableFuture
 
 /**
  * Embabel's agent platform, loaded (#714): a Spring context of its own beside Mail's service, which has none, with Mail's
- * [Models] as its only models ([mailLlm]: the understand role, at each priority). No web server, no MCP client, no
+ * [Models] as its only models ([mailLlm]: the understand role, at each priority, and again for [Propositions.Extraction.EACH]). No web server, no MCP client, no
  * embedding model (nothing here embeds yet), no rag-graph (later, with #23/#413).
  */
 class AiPlatform private constructor(private val context: ConfigurableApplicationContext) : AutoCloseable {
@@ -38,6 +38,9 @@ class AiPlatform private constructor(private val context: ConfigurableApplicatio
 
         /** The model Dice asks, at [priority]: the understand role's, as Mail's other reading of mail. */
         fun llm(priority: Priority): String = nameOf(Role.UNDERSTAND, priority)
+
+        /** The same model, for one message at a time ([Propositions.Extraction.EACH]): its answers held to [Propositions.eachGrammar]. */
+        fun eachLlm(priority: Priority): String = "${llm(priority)}-each"
 
         /** Loads it: about 1–2 s, more on a cold disk (#412). Throws what stops it. */
         fun load(models: Models): AiPlatform {
@@ -98,5 +101,11 @@ class AiPlatform private constructor(private val context: ConfigurableApplicatio
         @Bean open fun understandInteractive(models: Models) = mailLlm(models, Role.UNDERSTAND, Priority.INTERACTIVE)
 
         @Bean open fun understandBackground(models: Models) = mailLlm(models, Role.UNDERSTAND, Priority.BACKGROUND)
+
+        @Bean open fun understandInteractiveEach(models: Models) =
+            mailLlm(models, Role.UNDERSTAND, Priority.INTERACTIVE, eachLlm(Priority.INTERACTIVE), Propositions::eachGrammar)
+
+        @Bean open fun understandBackgroundEach(models: Models) =
+            mailLlm(models, Role.UNDERSTAND, Priority.BACKGROUND, eachLlm(Priority.BACKGROUND), Propositions::eachGrammar)
     }
 }
