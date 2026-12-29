@@ -190,12 +190,15 @@ function readRelease(body) {
   return { version, files };
 }
 
-/** The choices kept between runs, in a file of their own: { automatic, putAway }. Anything else in it is ignored. */
+/**
+ * What is kept between runs, in a file of its own: the choices { automatic, putAway }, and `installing`, the version a
+ * restart to update was to install (#715), so the next start can tell whether it did. Anything else in it is ignored.
+ */
 function createChoices(file, { log = () => {} } = {}) {
-  let kept = { automatic: true, putAway: null };
+  let kept = { automatic: true, putAway: null, installing: null };
   try {
     const read = JSON.parse(readText(file) ?? '{}');
-    kept = { automatic: read?.automatic !== false, putAway: parseVersion(read?.putAway) };
+    kept = { automatic: read?.automatic !== false, putAway: parseVersion(read?.putAway), installing: parseVersion(read?.installing) };
   } catch {
     log('The choices about updates could not be read; starting from the usual ones');
   }
@@ -205,6 +208,9 @@ function createChoices(file, { log = () => {} } = {}) {
     },
     get putAway() {
       return kept.putAway;
+    },
+    get installing() {
+      return kept.installing;
     },
     set(next) {
       kept = { ...kept, ...next };
@@ -232,6 +238,20 @@ function createUpdates({ version, installed, get, choices, installer = null, set
   let checking = null;
   let asked = false;
   const running = [];
+  // Mail quit to install a version, and started again older than it (#715): the update failed (on a Mac, Squirrel gives
+  // up and the old version opens again). Said once, so the same restart isn't offered as though nothing happened. Kept
+  // until this start alone: the next one says nothing of it.
+  let notUpdated = null; // { version, page }
+  // That version, linked to rather than restarted into for the rest of this run, the notice put away or not.
+  let didntInstall = null;
+  if (choices.installing) {
+    if (newer(choices.installing, version)) {
+      log(`Mail quit to install version ${choices.installing}, but this is still ${version}: the update failed`);
+      notUpdated = { version: choices.installing, page: releasePage(choices.installing) };
+      didntInstall = choices.installing;
+    }
+    choices.set({ installing: null });
+  }
 
   const state = () => ({
     version,
@@ -240,8 +260,9 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     checkedAt,
     error,
     update: found && { ...found },
-    // Once it can be had: a download under way shows in Settings only.
-    announce: found !== null && choices.putAway !== found.version && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage)),
+    notUpdated: notUpdated && { ...notUpdated },
+    // Once it can be had: a download under way shows in Settings only. A failed update is said in its place.
+    announce: notUpdated !== null || (found !== null && choices.putAway !== found.version && (found.how !== 'restart' || ['ready', 'restarting', 'stuck'].includes(found.stage))),
   });
   const tell = () => changed(state());
   const stage = (of, next) => {
@@ -284,7 +305,8 @@ function createUpdates({ version, installed, get, choices, installer = null, set
     // reads the index anew, and apt's update does.
     const inRepository = installed.arch === 'x64' && Boolean(installed.packaged && installed.tool) && setUp(installed.tool);
     const way = howToGet(release.version, installed, { files: release.files, inRepository });
-    if (way.how === 'restart' && !installer) way.how = 'download';
+    // The version that just failed to install is linked to, not offered by a restart that would fail the same way.
+    if (way.how === 'restart' && (!installer || didntInstall === release.version)) way.how = 'download';
     if (!same) log(`Version ${release.version} is available (${way.how})`);
     const it = { version: release.version, ...way, stage: null, percent: null };
     found = it;
@@ -339,11 +361,18 @@ function createUpdates({ version, installed, get, choices, installer = null, set
       choices.set({ automatic: on === true });
       tell();
     },
-    /** Not now: this version isn't announced again. */
+    /** Not now: this version isn't announced again. A failed update's notice, put away, puts its version away too. */
     putAway() {
-      if (!found) return;
-      choices.set({ putAway: found.version });
+      if (notUpdated) {
+        choices.set({ putAway: notUpdated.version });
+        notUpdated = null;
+      } else if (found) choices.set({ putAway: found.version });
+      else return;
       tell();
+    },
+    /** Restart to update is quitting to install this version (installer.install): kept, for the next start to check. */
+    installing(next) {
+      if (parseVersion(next)) choices.set({ installing: next });
     },
     /** Restart to update was chosen, or not gone through with ('ready'), or couldn't be done ('stuck'). */
     restarting(next = 'restarting') {

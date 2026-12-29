@@ -74,6 +74,10 @@ fi
 # the DNS client sender pictures look BIMI records up with: pictures/Dns.kt).
 extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []).join(',')" "$here/package.json" | tr -d '\r')"
 "$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
+# jlink writes the runtime's legal/ files read-only. Squirrel.Mac takes the quarantine attribute off every file of an
+# update it installs, fails (EACCES) on one its owner can't write, and gives the update up: the old version opens again
+# (#715). Made writable here, before anything signs the runtime; release.yml checks it (electron/check-writable.mjs).
+chmod -R u+w "$out/jre"
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
 printf '%s\n' "$from" > "$staged"

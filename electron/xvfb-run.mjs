@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { constants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { runDirectly } from './run-directly.mjs'
 
 /** This script, to spawn with node: spawn(process.execPath, [XVFB_RUN, ...]). */
 export const XVFB_RUN = fileURLToPath(import.meta.url)
@@ -101,4 +102,4 @@ async function main(argv) {
   }
 }
 
-if (process.argv[1] === XVFB_RUN) process.exitCode = await main(process.argv.slice(2))
+if (runDirectly(import.meta)) process.exitCode = await main(process.argv.slice(2))
