@@ -38,6 +38,7 @@ describe('slowWindow (#665)', () => {
     expect(route('/api/pictures/abc')).toBe('pictures/…')
     expect(route('/api/drafts/0a1b/opened')).toBe('drafts/…/opened')
     expect(route('/api/drafts/0a1b/sent')).toBe('drafts/…/sent')
+    expect(route('/api/summaries/again')).toBe('summaries/again')
   })
 
   it('leaves out what takes as long as it takes', () => {
