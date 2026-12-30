@@ -37,7 +37,7 @@ function keepShown(): void {
   }
 }
 
-/** Someone is typing, or has something else open over the mail: not now. A control's open list too, which would be drawn over the sheet. */
+/** Someone is typing, or has something else open over the mail: not now. A control's open list too, which the sheet would close. */
 const busy = () => {
   const at = document.activeElement
   return at instanceof HTMLElement && (at.isContentEditable || /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(at.tagName)) || document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], .desk-popup-list') !== null
