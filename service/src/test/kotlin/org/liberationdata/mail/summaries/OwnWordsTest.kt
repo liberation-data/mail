@@ -2,6 +2,7 @@ package org.liberationdata.mail.summaries
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** What each message of a conversation says itself: quotes, repeats, signatures and hidden words left out. */
 class OwnWordsTest {
@@ -94,6 +95,69 @@ class OwnWordsTest {
         assertEquals(forward.replace("\n\n", "\n"), OwnWords().of(forward, null, false))
         // Said for the first time inside the quote: kept.
         assertEquals("Yes.\nThe caterer is booked.", OwnWords().of("Yes.\n\nFrom: Ada\nSent: Monday 3:30 PM\nSubject: The hall\n\nThe caterer is booked.", null, true))
+    }
+
+    @Test
+    fun `the header is known however it is written, and nothing of it is left (#745)`() {
+        val heads = mapOf(
+            "non-breaking spaces" to "De\u00A0: Ada <ada@example.org>\nEnvoyé\u00A0: lundi 14 décembre 2026 15:30\nÀ\u00A0: Bo\nObjet\u00A0: Re: The hall",
+            "a capital beyond ASCII" to "Från: Ada <ada@example.org>\nSkickat: den 14 december 2026 15:30\nTill: Bo\nÄmne: Re: The hall",
+            "the recipient last" to "De : Ada <ada@example.org>\nDate : lundi 14 décembre 2026 à 15:30\nObjet : Re: The hall\nÀ : Bo <bo@example.org>\nCc : Tess",
+            "blank lines between" to "From: Ada <ada@example.org>\n\nSent: Monday, 14 December 2026 3:30 PM\n\nTo: Bo\n\nSubject: Re: The hall",
+            "bold with two stars" to "**From**: Ada\n**Sent**: Monday, 14 December 2026 3:30 PM\n**To**: Bo\n**Subject**: Re: The hall",
+            "many recipients, wrapped" to "From: Ada\nSent: Monday, 14 December 2026 3:30 PM\nTo: Bo;\n${"Tess <tess@example.org>;\n".repeat(7)}Cc: Cy;\nDee\nSubject: Re: The hall",
+            "the date wrapped" to "From: Ada <ada@example.org> Sent: Monday, 14 December 2026\n3:30 PM To: Bo <bo@example.org> Subject: Re: The hall",
+        )
+        for ((name, head) in heads) for (html in listOf(false, true)) {
+            val own = OwnWords()
+            fun of(t: String) = if (html) own.of(null, t.split('\n').joinToString("") { "<div>${it.replace("<", "&lt;").ifEmpty { "<br>" }}</div>" }, true) else own.of(t, null, true)
+            of("Which day?\n\nAda")
+            assertEquals("The tenth.", of("The tenth.\n\n$head\n\nWhich day?\n\nAda"), "$name, html $html")
+        }
+    }
+
+    @Test
+    fun `a list of From, Date and Subject with no time it was sent is no header (#745)`() {
+        val memo = "From: London\nTo: Paris\nDate: 14.12.2026\nSubject: the trip"
+        assertEquals(memo.replace('\n', ' '), OwnWords().of(memo, null, true))
+        assertEquals(memo, OwnWords().of(null, "<div>${memo.replace("\n", "<br>")}</div>", true))
+        val slot = "From: 10:00 To: 12:00 Date: 4 May Subject: the hall"
+        assertEquals(slot, OwnWords().of(slot, null, true))
+    }
+
+    @Test
+    fun `words right below the header stay, whatever they start with or hold (#745)`() {
+        val head = "From: Ada\nSent: Monday 3:30 PM\nTo: Bo\nSubject: The hall"
+        for (line in listOf("Do: bring the chairs.", "Date: the tenth is best.", "I'd like to: come early.", "A: yes, forty.")) {
+            assertEquals("Yes.\n$line", OwnWords().of("Yes.\n\n$head\n$line", null, true))
+            assertEquals("Yes.\n$line", OwnWords().of(null, "<p>Yes.</p>" + "$head\n$line".lines().joinToString("") { "<p>$it</p>" }, true))
+        }
+        // A whole message run into its header's line can't be told from it, so it is kept.
+        val run = "From: Ada Sent: Monday 3:30 PM To: Bo Subject: The hall " + "$first ".repeat(5).trim()
+        assertEquals(run, OwnWords().of(run, null, true))
+    }
+
+    @Test
+    fun `an answer inside the quote that ends with a colon stays, and only a line that leads to a quote goes (#745)`() {
+        val head = "From: Ada\nSent: Monday 3:30 PM\nTo: Bo\nSubject: The hall"
+        for (line in listOf("We open at 10:30, so please bring:", "Write to tess@example.org about:", "Paid on 14.12.2026:", "The tenth is fine. On 14/12/26 15:30, Ada wrote:"))
+            assertEquals("Yes.\n$line", OwnWords().of("Yes.\n\n$head\n\n$line", null, true))
+        for (line in listOf("On Mon, 14 Dec 2026 at 3:30 pm, Ada Example\n<ada@example.org> wrote:", "Am 14. Dezember 2026 um 15:30 schrieb Ada:", "Ada Example <ada@example.org> schrieb am Mo., 14. Dez. 2026, 15:30:"))
+            assertEquals("Yes.", OwnWords().of("Yes.\n\n$head\n\n$line", null, true))
+    }
+
+    @Test
+    fun `very long text takes no long time (#745)`() {
+        val n = 200_000
+        fun fill(s: String) = s.repeat(n / s.length)
+        val texts = listOf(fill("From: a "), fill("From: a\n"), fill("From: a\n\n"), "From: a " + fill("sent: 1 "), "From: a\n" + fill("Sent: "), fill("-"), fill("- "), fill("*"), fill(" "), fill("1"), fill("12:3"),
+            "From: a\nSent: 3:30 PM\nSubject: b\n\n" + fill("14/12/26 15:30 <a@"), "From: a\nSent: 3:30 PM\nSubject: b\n\n" + fill("a@b ") + ":", fill("From: a\nSent: 3:30 PM\nSubject: b\n"), fill("From: a\n" + "to: b ".repeat(500) + "\n"))
+        for ((i, t) in texts.withIndex()) {
+            val start = System.nanoTime()
+            OwnWords().of(t, null, true)
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue(ms < 3_000, "text $i took $ms ms")
+        }
     }
 
     @Test
