@@ -67,7 +67,7 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
   const without = (gone: ReadonlySet<number>) => words.filter((_, i) => !gone.has(i))
   const led = leads(words, own)
   const came = new Set([...own, ...said.came])
-  return right([new Set([...own, ...led]), new Set(own), new Set([...came, ...leads(words, [...came])]), came].map(without))
+  return right([new Set([...own, ...led]), new Set(own), new Set([...came, ...leads(words, [...came])])].map(without))
 }
 
 /** The places in [words] of those that led to the ones at [own]. */

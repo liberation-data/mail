@@ -49,6 +49,10 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     ['photos from tess about tess', 'from', 'photos about tess'],
     ['photos sent by me', 'from', 'photos'],
     ['photos since Sunday the 5th of June 2025', 'since', 'photos'],
+    // "Did" goes with the name it is of, though a word is between.
+    ['did aunt tess send photos', 'from', 'aunt photos'],
+    // "What" leads to "photos", but says with "did we get" that they came.
+    ['what photos did we get on sunday', 'has', 'what did we get on sunday'],
   ])('%s, without its %s: %s', (query, part, expected) => {
     expect(without(query, part)).toBe(expected)
   })
@@ -60,7 +64,22 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     expect(when('from tess this week', 'in October')).toBe('from tess in October')
     expect(kind('photos of dogs', 'pdf', 'PDFs')).toBe('PDFs of dogs')
     expect(kind('emails with photos from tess', 'pdf', 'PDFs')).toBe('emails with PDFs from tess')
+    // Where it was it would be another date ("in October 2025"), or make one of the rest ("june last year"): so at an end.
+    expect(when('photos last week or 2025', 'in October')).toBe('photos or 2025 in October')
+    expect(when('unread june last month', 'last year')).toBe('last year unread june')
+    // Without "did", which leads to April, "send" would be what the mail is about.
+    expect(when('what did April send', 'this month')).toBe('what did this month send')
     expect(rewritten('photos from me', { part: 'from', phrases: ['from Ada'], is: f => f.from?.label === 'Ada Lindqvist' })).toBe('photos from Ada')
+  })
+
+  it('knows the words a part came from where the reading parts, joins or changes them', () => {
+    const said = (query: string, part: Part) => [...reading(query).said[part]]
+    // A name ends inside its word: what is left of it is still that word.
+    expect(said('from tess2 about dogs', 'from')).toEqual([0, 1])
+    expect(said('from tess2 about dogs', 'topic')).toEqual([0, 1, 3])
+    // Two months, each with the year's number in place of "last year".
+    expect(said('since june last year, dogs july last year, cats', 'since')).toEqual([0, 1, 2, 3])
+    expect(said('since june last year, dogs july last year, cats', 'topic')).toEqual([4, 5, 6, 7, 8])
   })
 
   it('a part the rest hangs on is changed where it is, though it can’t be taken away', () => {

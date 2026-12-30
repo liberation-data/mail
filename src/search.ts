@@ -196,16 +196,21 @@ class Line {
     return were
   }
 
-  /** Puts what [text] makes of each match of [re], a global one, in its place. */
+  /** Puts what [text] makes of each match of [re], a global one of whole words, in its place: in one go, as a long text may have many. */
   replace(re: RegExp, text: (m: RegExpExecArray) => string) {
-    for (let at = 0; ; ) {
-      re.lastIndex = at
-      const m = re.exec(this.q)
-      if (!m) return
+    const from: (readonly (readonly number[])[])[] = []
+    let [q, at, word] = ['', 0, 0]
+    for (const m of this.q.matchAll(re)) {
+      const start = word + countOf(this.q.slice(at, m.index))
+      const end = start + countOf(m[0])
       const instead = text(m)
-      this.put(m.index, m[0].length, instead)
-      at = m.index + instead.length
+      const were = this.from.slice(start, end).flat()
+      from.push(this.from.slice(word, start), Array.from({ length: countOf(instead) }, () => were))
+      q += this.q.slice(at, m.index) + instead
+      ;[at, word] = [m.index + m[0].length, end]
     }
+    this.q = q + this.q.slice(at)
+    this.from = [...from, this.from.slice(word)].flat()
   }
 
   /** The words as they are, for `back`. */
@@ -350,13 +355,14 @@ type Take = (re: RegExp, ok?: (m: RegExpMatchArray) => boolean) => RegExpMatchAr
 // More than one space: a sender taken out from between leaves two ("in June from Ada Lindgren last year").
 const MONTH_OF_YEAR = new RegExp(` ((?:${MONTHS.join('|')})(?: (?:the )?${DAY_OF_MONTH})?) +(?:of )?(last|this) year(?= )`, 'g')
 const YEAR_THEN_MONTH = new RegExp(` (last|this) year in (${MONTHS.join('|')})(?= )`, 'g')
-const BOTH_YEARS = new RegExp(` (?:(?:from|between) )?(?:last year ${JOINED} this year|this year (?:and|or) last year)(?= )`, 'g')
+const BOTH_YEARS = new RegExp(` (?:(?:from|between) )?(?:last year ${JOINED} this year|this year (?:and|or) last year)(?= )`)
 
 /** "June last year" and "last year in June" with the year's number, and "last year and this year" as since last year. */
 function withYear(line: Line) {
   line.replace(YEAR_THEN_MONTH, m => ` in ${m[2]} ${m[1]} year`)
   line.replace(MONTH_OF_YEAR, m => ` ${m[1]} ${currentTime().getFullYear() - (m[2] === 'last' ? 1 : 0)}`)
-  line.replace(BOTH_YEARS, () => ' since last year')
+  const both = BOTH_YEARS.exec(line.q)
+  if (both) line.put(both.index, both[0].length, ' since last year')
 }
 
 /**
