@@ -47,8 +47,8 @@ class OwnWords {
         /** Where an Outlook quote begins, as a paragraph of its own: a character no text has. */
         private const val QUOTE = "\uFDD1"
 
-        /** A time of day, and no part of a date ("14.12.2026"). */
-        private const val CLOCK = "(?<![\\d./])\\d{1,2}[:.h]\\d\\d(?!\\d|[./]\\d)"
+        /** A time of day, and no part of a date ("14.12.2026", "14.12."). */
+        private const val CLOCK = "(?<![\\d./])\\d{1,2}[:.h]\\d\\d(?![\\d./])"
         /**
          * A line that says whose words follow: a date with its year, a time or an address, and a colon at its end. Not one
          * with less, nor with a sentence before it: that may be someone's answer.

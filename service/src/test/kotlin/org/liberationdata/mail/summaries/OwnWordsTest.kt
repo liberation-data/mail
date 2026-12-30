@@ -123,6 +123,9 @@ class OwnWordsTest {
         assertEquals(memo, OwnWords().of(null, "<div>${memo.replace("\n", "<br>")}</div>", true))
         val slot = "From: 10:00 To: 12:00 Date: 4 May Subject: the hall"
         assertEquals(slot, OwnWords().of(slot, null, true))
+        // A date written without its year is no time either.
+        val short = "Von: Berlin\nDatum: 14.12.\nBetreff: die Reise"
+        assertEquals(short.replace('\n', ' '), OwnWords().of(short, null, true))
     }
 
     @Test
