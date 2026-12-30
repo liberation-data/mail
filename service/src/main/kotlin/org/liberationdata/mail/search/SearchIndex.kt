@@ -35,31 +35,37 @@ fun interface Ranking {
 
 /**
  * Where a search takes [since] and [until] (epoch millis: from, and before; null: any), a message the index has no time for
- * is given whatever they are: whoever asks looks at the message's own too.
+ * is given whatever they are: whoever asks looks at the message's own too. [names]: what those times are called ("november",
+ * "2026 11"), where a message from around then ([Narrow.EARLIER], [Narrow.LATER]) that says one of them counts as of them,
+ * and for [NAMED] times as much: the invoice for November often comes in December (#6).
  */
 interface Search {
     /** The best [limit] messages for [query], best first, by the words alone. */
     fun search(query: String, limit: Int): List<SearchHit>
 
     /** As [search], of those times, with no passages where [passages] gives them. */
-    fun best(query: String, limit: Int, since: Long? = null, until: Long? = null): List<SearchHit>
+    fun best(query: String, limit: Int, since: Long? = null, until: Long? = null, names: List<String> = emptyList()): List<SearchHit>
 
     /**
      * Every message for [query] of those times, by the one score a search ranks by (the words' relevance and how recent,
      * as of [now]), with no passages where [passages] gives them.
      */
-    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null): Ranking
+    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null, names: List<String> = emptyList()): Ranking
 
     /** The passage around [query]'s words in each of [messageIds] whose text has one, by its id: those [best] and [ranking] left out. */
     fun passages(query: String, messageIds: Collection<String>): Map<String, String>
 
     /** The best [limit] files for [query], on messages of those times, best first. */
-    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null): List<FileHit>
+    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null, names: List<String> = emptyList()): List<FileHit>
 }
 
 /** FTS5's query for [words]: every word, the last a prefix (a search typed so far). Quoted, so nothing typed is syntax. */
 internal fun ftsMatch(words: List<String>): String =
     words.mapIndexed { i, w -> "\"$w\"" + if (i == words.lastIndex) "*" else "" }.joinToString(" ")
+
+/** FTS5's query for text that says any of [names], each as a phrase, in [columns] (not the sender's: April and May are people too). Null: no names. */
+internal fun ftsNaming(names: List<String>, columns: String): String? =
+    names.map(::queryWords).filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString(" OR ", "{$columns} : (", ")") { "\"${it.joinToString(" ")}\"" }
 
 /** The words of a query, for an index's own query language: letters and digits only, so nothing typed is syntax. */
 fun queryWords(query: String): List<String> =
@@ -206,20 +212,24 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     }
 
     /** Files for [query]: the name counts five times the message's subject, the sender twice. */
-    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?): List<FileHit> = synchronized(reading) {
+    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?, names: List<String>): List<FileHit> = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized emptyList()
         // A file's time is its message's: looked up for every match, so only where one is asked for.
         val dated = since != null || until != null
+        val said = listOfNotNull(ftsNaming(names, "name subject"), ftsNaming(names, "subject text"))
+        val naming = if (said.isEmpty()) null else "(file.rowid IN (SELECT rowid FROM file WHERE file MATCH ?) OR doc.rowid IN (SELECT rowid FROM body WHERE body MATCH ?))"
         val sql = """
-            SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0) AS s
+            SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0)${weight(naming)} AS s
             FROM file JOIN fdoc ON fdoc.rowid = file.rowid ${if (dated) "LEFT JOIN doc ON doc.mid = fdoc.mid" else ""}
-            WHERE file MATCH ? ${if (dated) "AND $WITHIN" else ""} ORDER BY s LIMIT ?
+            WHERE file MATCH ? ${if (dated) "AND ${within(naming)}" else ""} ORDER BY s LIMIT ?
         """.trimIndent()
         reading.prepareStatement(sql).use { st ->
-            st.setString(1, ftsMatch(words))
-            if (dated) st.within(2, since, until)
-            st.setInt(if (dated) 4 else 2, limit)
+            var at = 1
+            said.forEach { st.setString(at++, it) }
+            st.setString(at++, ftsMatch(words))
+            if (dated) at = st.within(at, since, until, said)
+            st.setInt(at, limit)
             st.executeQuery().use { rs ->
                 val out = mutableListOf<FileHit>()
                 while (rs.next()) out += FileHit(rs.getString(1), rs.getString(2), rs.getString(3), -rs.getDouble(4))
@@ -272,19 +282,23 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         return best.map { it.copy(passage = passages[it.messageId]) }
     }
 
-    override fun best(query: String, limit: Int, since: Long?, until: Long?): List<SearchHit> = synchronized(reading) {
+    override fun best(query: String, limit: Int, since: Long?, until: Long?, names: List<String>): List<SearchHit> = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized emptyList()
         // bm25() is lower for better; the hits are given as positive scores, best first.
+        val said = listOfNotNull(ftsNaming(names, "subject text"))
+        val naming = if (said.isEmpty()) null else NAMING
         val sql = """
             SELECT doc.mid, doc.tid, s
-            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0) AS s FROM $times WHERE body MATCH ? AND $WITHIN ORDER BY s, r LIMIT ?)
+            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0)${weight(naming)} AS s FROM $times WHERE body MATCH ? AND ${within(naming)} ORDER BY s, r LIMIT ?)
             JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
         reading.prepareStatement(sql).use { st ->
-            st.setString(1, ftsMatch(words))
-            st.within(2, since, until)
-            st.setInt(4, limit)
+            var at = 1
+            said.forEach { st.setString(at++, it) }
+            st.setString(at++, ftsMatch(words))
+            at = st.within(at, since, until, said)
+            st.setInt(at, limit)
             st.executeQuery().use { rs ->
                 val out = mutableListOf<SearchHit>()
                 while (rs.next()) out += SearchHit(rs.getString(1), rs.getString(2), -rs.getDouble(3), null)
@@ -324,22 +338,26 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      *
      * Every match is scored whatever is read of them, which is most of what a search costs: so once, and kept as numbers (#361).
      */
-    override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking = synchronized(reading) {
+    override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>): Ranking = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized Ranking { null }
+        val said = listOfNotNull(ftsNaming(names, "subject text"))
+        val naming = if (said.isEmpty()) null else NAMING
         val sql = """
-            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0) / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
+            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0)${weight(naming)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
             FROM $times
-            WHERE body MATCH ? AND $WITHIN ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
+            WHERE body MATCH ? AND ${within(naming)} ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
         var rows = LongArray(1024)
         var scores = DoubleArray(1024)
         var n = 0
         reading.prepareStatement(sql).use { st ->
-            st.setLong(1, now)
-            st.setDouble(2, MailSearch.MONTH.toDouble())
-            st.setString(3, ftsMatch(words))
-            st.within(4, since, until)
+            var at = 1
+            said.forEach { st.setString(at++, it) }
+            st.setLong(at++, now)
+            st.setDouble(at++, MailSearch.MONTH.toDouble())
+            st.setString(at++, ftsMatch(words))
+            st.within(at, since, until, said)
             st.executeQuery().use { rs ->
                 while (rs.next()) {
                     if (n == rows.size) {
@@ -370,15 +388,31 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         }
     }
 
-    /** Sets [WITHIN]'s two times, the first of them parameter [at]. */
-    private fun PreparedStatement.within(at: Int, since: Long?, until: Long?) {
-        setLong(at, since ?: Long.MIN_VALUE)
-        setLong(at + 1, until ?: Long.MAX_VALUE)
+    /** The condition for the times asked for, or around them and [naming] them (null: no names). */
+    private fun within(naming: String?) = if (naming == null) WITHIN else "($WITHIN OR ($WITHIN AND $naming))"
+
+    /** What a match's score is times where it is [naming] the times asked for. */
+    private fun weight(naming: String?) = if (naming == null) "" else " * (CASE WHEN $naming THEN $NAMED ELSE 1 END)"
+
+    /** Sets [within]'s parameters, the first of them [at]: the times, and with [said] (the queries of its names) those around them and each. Gives the next. */
+    private fun PreparedStatement.within(at: Int, since: Long?, until: Long?, said: List<String>): Int {
+        var i = at
+        setLong(i++, since ?: Long.MIN_VALUE)
+        setLong(i++, until ?: Long.MAX_VALUE)
+        if (said.isEmpty()) return i
+        setLong(i++, since?.let { it - Narrow.EARLIER } ?: Long.MIN_VALUE)
+        setLong(i++, until?.let { it + Narrow.LATER } ?: Long.MAX_VALUE)
+        said.forEach { setString(i++, it) }
+        return i
     }
 
     private companion object {
         /** The `user_version` of an index built in full, with messages' times (#285). */
         const val BUILT = 1
+        /** How much more a message counts that names the times asked for than one that only came then. */
+        const val NAMED = 4
+        /** A message that says one of the names asked for: read once for a search, not for each match. */
+        const val NAMING = "doc.rowid IN (SELECT rowid FROM body WHERE body MATCH ?)"
         /** Of the times asked for ([within]), or with none kept. */
         const val WITHIN = "coalesce(doc.at >= ? AND doc.at < ?, 1)"
     }

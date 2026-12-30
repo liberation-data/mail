@@ -185,13 +185,50 @@ class MailSearchTest {
         assertEquals(null, ranking.next(1))
     }
 
+    /** Noon on a day of 2026 (or another year), epoch millis. */
+    private fun day(month: Int, day: Int, year: Int = 2026) = Instant.parse("%d-%02d-%02dT12:00:00Z".format(year, month, day)).toEpochMilli()
+
+    /** November 2026, as the page asks for "for November". */
+    private val november = Narrow(since = day(11, 1), until = day(12, 1), names = listOf("november", "nov", "2026 11"))
+
+    @Test
+    fun `a month's name finds what names it and came around then, before what only came in it (#6)`() {
+        mail("n1", "came", day(11, 20), ada, "Your heron bill")
+        mail("n2", "names", day(12, 3), ada, "The heron bill for November")
+        mail("n3", "short", day(12, 4), ada, "Heron bill, 30 Nov 2026")
+        mail("n4", "lastyear", day(12, 3, 2025), ada, "The heron bill for November")
+        mail("n5", "december", day(12, 28), ada, "The heron bill for December")
+        mail("n6", "nextyear", day(11, 28, 2027), ada, "The heron bill for November")
+        mail("n7", "sender", day(12, 5), "\"Nov November\" <nov@example.org>", "Another heron bill")
+        val now = day(12, 30)
+        fun of(narrow: Narrow, words: String = "heron bill") = search.find(setOf(acct), words, narrow, 50, now = now).map { it.thread.id.substringAfterLast(':') }
+        assertEquals(setOf("names", "short"), of(november).take(2).toSet())
+        assertEquals(listOf("came"), of(november).drop(2))
+        assertEquals(listOf("came"), of(november.copy(names = emptyList())))
+        // With a sender too, whose mail is read by its own dates.
+        assertEquals(setOf("names", "short", "came"), of(november.copy(from = setOf(ada))).toSet())
+        // No words: the mail that came in it.
+        assertEquals(listOf("came"), of(november, ""))
+    }
+
+    @Test
+    fun `a month's name finds files by their own names, and by their messages' words (#6)`() {
+        mail("f1", "filed", day(12, 3), ada, "Here it is", "Heron_2026-11.pdf" to "application/pdf")
+        mail("f2", "told", day(12, 4), ada, "The one for November", "heron.pdf" to "application/pdf")
+        mail("f3", "arrived", day(11, 9), ada, "Here it is", "heron.pdf" to "application/pdf")
+        mail("f4", "neither", day(12, 6), ada, "Here it is", "heron_2026-12.pdf" to "application/pdf")
+        val got = search.find(setOf(acct), "heron", november.copy(kind = HasFile.PDF), 50, files = true).map { it.thread.id.substringAfterLast(':') }
+        assertEquals(setOf("filed", "told"), got.take(2).toSet())
+        assertEquals(listOf("arrived"), got.drop(2))
+    }
+
     @Test
     fun `a page whose read failed is read from the start when asked again, none left out (#361)`() {
         for (i in 1..9) mail("d$i", "heron$i", 10_000L + i, bo, "heron")
         var fails = false
         val failing = object : Search by index {
-            override fun ranking(query: String, now: Long, since: Long?, until: Long?): Ranking {
-                val all = index.ranking(query, now, since, until)
+            override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>): Ranking {
+                val all = index.ranking(query, now, since, until, names)
                 return Ranking { n -> all.next(n).also { if (fails) throw IllegalStateException("the disk") } }
             }
         }
@@ -416,9 +453,10 @@ class MailSearchTest {
             Narrow(setOf(ada, bo), june, june + 1, unread = true, flagged = true, kind = HasFile.PHOTO),
             Narrow.of(mapOf("from" to "ADA@example.org, $bo,", "since" to "2026-06-01T00:00:00.000Z", "until" to "2026-06-01T00:00:00.001Z", "unread" to "1", "flagged" to "1", "kind" to "photo")),
         )
+        assertEquals(listOf("june", "2026 06"), Narrow.of(mapOf("since" to "2026-06-01T00:00:00Z", "until" to "2026-07-01T00:00:00Z", "names" to "june, 2026 06,")).names)
         assertEquals(Narrow.NOTHING, Narrow.of(mapOf("q" to "kiwi", "from" to "")))
         assertEquals(Narrow.MOST_SENDERS, Narrow.of(mapOf("from" to (1..130).joinToString(",") { "p$it@example.org" })).from.size)
-        for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada")) {
+        for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada", "names" to "june")) {
             assertFailsWith<IllegalArgumentException>("$name=$value") { Narrow.of(mapOf(name to value)) }
         }
     }

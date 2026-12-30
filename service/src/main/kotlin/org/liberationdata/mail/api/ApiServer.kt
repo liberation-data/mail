@@ -131,6 +131,8 @@ import java.util.concurrent.TimeUnit
  *                                       narrowed by any of these, before the limit ([MailSearch]): one message is from one
  *                                       of the senders (100 at most), from `since` and before `until`, with a file of the
  *                                       kind, in a thread that is unread, flagged. No words: newest first
+ *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
+ *                                       or, with words, from around those times and saying one of these phrases (#6)
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
