@@ -184,6 +184,8 @@ describe('Settings › On-device AI', () => {
   it('says when Mail needs an update, and when its service can’t be reached', () => {
     const update = render({ ...notRunning, state: 'needs-update' })
     expect(update.text).toContain('Update Liberation Mail to use its models.')
+    // Where Mail's AI runs, said once here too (#782).
+    expect(update.text.match(/on this computer/g)).toHaveLength(1)
     // Looking again can't help: Mail itself needs the update.
     expect(update.html).not.toContain('Check again')
     const none = render(null)

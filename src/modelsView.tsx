@@ -155,7 +155,7 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
     case 'needs-update':
       return (
         <p className="signin-status bad" role="status">
-          This Fornax4j is newer than Mail can use. Update Liberation Mail to use its models.
+          Mail’s AI runs on Fornax4j, on this computer, but this Fornax4j is newer than Mail can use. Update Liberation Mail to use its models.
         </p>
       )
     default: {
