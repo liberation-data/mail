@@ -24,6 +24,7 @@ import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.FolderRole
+import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
@@ -68,7 +69,7 @@ class ApiAccountsTest {
     private val port = ServerSocket(0).use { it.localPort }
     /** How often the service was asked to stop. */
     private val stops = java.util.concurrent.atomic.AtomicInteger()
-    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, stopService = { stops.incrementAndGet() })
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, smartMailboxes = SmartMailboxes(null), stopService = { stops.incrementAndGet() })
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -96,6 +97,19 @@ class ApiAccountsTest {
         if (withSecret) req.header("X-Mail-Secret", secret)
         val res = http.send(req.build(), HttpResponse.BodyHandlers.ofString())
         return res.statusCode() to json.readValue(res.body())
+    }
+
+    @Test
+    fun `smart mailboxes are kept as put, by the app alone, and not over another window's change (#7)`() {
+        val path = "/api/smart-mailboxes"
+        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "mailboxes" to emptyList<Any>()), call("GET", path, withSecret = false))
+        val one = """{"rev":0,"mailboxes":[{"id":"a","name":"Receipts","words":"receipts from this year"}]}"""
+        assertEquals(403, call("PUT", path, one, withSecret = false).first)
+        for (bad in listOf("[]", "{}", """{"rev":0}""", """{"rev":0,"mailboxes":[{"id":"a"}]}""", """{"rev":"0","mailboxes":[]}""", one.replace("Receipts", " "))) assertEquals(400, call("PUT", path, bad).first, bad)
+        val kept = mapOf<String, Any?>("rev" to 1, "mailboxes" to listOf(mapOf("id" to "a", "name" to "Receipts", "words" to "receipts from this year")))
+        assertEquals(200 to kept, call("PUT", path, one))
+        assertEquals(409 to kept, call("PUT", path, """{"rev":0,"mailboxes":[]}"""))
+        assertEquals(200 to kept, call("GET", path))
     }
 
     @Test

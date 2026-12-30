@@ -50,7 +50,7 @@ interface Search {
      * Every message for [query] of those times, by the one score a search ranks by (the words' relevance and how recent,
      * as of [now]), with no passages where [passages] gives them.
      */
-    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null, names: List<String> = emptyList()): Ranking
+    fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null, names: List<String> = emptyList(), newest: Boolean = false): Ranking
 
     /** The passage around [query]'s words in each of [messageIds] whose text has one, by its id: those [best] and [ranking] left out. */
     fun passages(query: String, messageIds: Collection<String>): Map<String, String>
@@ -336,9 +336,11 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      * recent message rises past old ones that say the words more often. Ties: the newer, then the order indexed, so
      * pages of it follow on from each other. A message with no time counts as from 1970.
      *
+     * [newest]: newest first instead, for a smart mailbox (#7).
+     *
      * Every match is scored whatever is read of them, which is most of what a search costs: so once, and kept as numbers (#361).
      */
-    override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>): Ranking = synchronized(reading) {
+    override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>, newest: Boolean): Ranking = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized Ranking { null }
         val said = saying(names)
@@ -346,7 +348,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
             ${naming(said)}
             SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0)${weight(said)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
             FROM $times
-            WHERE body MATCH ? AND ${within(said)} ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
+            WHERE body MATCH ? AND ${within(said)} ORDER BY ${if (newest) "" else "s DESC, "}coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
         var rows = LongArray(1024)
         var scores = DoubleArray(1024)

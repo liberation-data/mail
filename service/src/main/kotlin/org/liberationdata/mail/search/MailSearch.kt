@@ -122,7 +122,8 @@ class MailSearch(
     /**
      * At most [limit] threads of [accounts], each once, after the first [offset] of them: with words, those that hold
      * them, best first ([files], or a kind asked for: threads with files found), ranked as of [now]; with none, newest
-     * first, and nothing when nothing narrows either.
+     * first, and nothing when nothing narrows either. [newest]: newest first with words too, by each thread's newest match.
+     * Without [passages], for a count, none are made.
      */
     fun find(
         accounts: Set<String>,
@@ -132,10 +133,12 @@ class MailSearch(
         files: Boolean = false,
         offset: Int = 0,
         now: Long = System.currentTimeMillis(),
+        newest: Boolean = false,
+        passages: Boolean = true,
     ): List<Found> = when {
         words.isBlank() -> newest(accounts, narrow.copy(names = emptyList()), limit, offset, now)
-        files || narrow.kind != null -> withPassages(words, files(accounts, words, narrow, offset + limit).drop(offset))
-        else -> withPassages(words, messages(accounts, words, narrow, limit, offset, now))
+        files || narrow.kind != null -> withPassages(words.takeIf { passages }, files(accounts, words, narrow, offset + limit, newest).drop(offset))
+        else -> withPassages(words.takeIf { passages }, messages(accounts, words, narrow, limit, offset, now, newest))
     }
 
     /**
@@ -209,13 +212,13 @@ class MailSearch(
     }
 
     /**
-     * Best first: each thread by its best message. Every match, when nothing narrows; narrowed, the index's best
+     * Best first: each thread by its best message ([newest]: by its newest). Every match, when nothing narrows; narrowed, the index's best
      * [candidates] of the dates asked for.
      */
-    private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long): List<Found> {
+    private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long, newest: Boolean): List<Found> {
         val index = index ?: return emptyList()
-        return page(listOf(accounts, words, narrow, now), limit, offset) {
-            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names) }
+        return page(listOf(accounts, words, narrow, now, newest), limit, offset) {
+            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest) }
             val theirs by lazy { sentBy(accounts, narrow) }
             var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
             Reading(narrow, joined = false) { most ->
@@ -235,8 +238,9 @@ class MailSearch(
         if (narrow.from.isEmpty()) null
         else store.newestMessageIds(accounts, narrow.from, narrow.earliest, narrow.latest, scan).takeIf { it.size < scan }?.mapTo(HashSet()) { it.first }
 
-    /** [found], each with its best message's passage: made for these alone, not for every match looked through. */
-    private fun withPassages(words: String, found: List<Found>): List<Found> {
+    /** [found], each with its best message's passage (null [words]: none): made for these alone, not for every match looked through. */
+    private fun withPassages(words: String?, found: List<Found>): List<Found> {
+        if (words == null) return found
         val passages = index?.passages(words, found.filterNot { it.byName }.map { it.messageId }).orEmpty()
         return found.map { f -> if (f.byName) f else f.copy(passage = passages[f.messageId] ?: f.passage) }
     }
@@ -245,7 +249,7 @@ class MailSearch(
      * Threads with files, best first. A file whose name holds the words counts fully; the files on a message whose text
      * holds them count half, so "invoices" finds Invoice_0412.pdf before a PDF on a message that mentions invoices.
      */
-    private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int): List<Found> {
+    private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, newest: Boolean): List<Found> {
         val most = if (narrow == Narrow.NOTHING) limit * 3 else candidates
         val byName = index?.searchFiles(words, most, narrow.since, narrow.until, narrow.names).orEmpty()
         val byText = index?.best(words, most, narrow.since, narrow.until, narrow.names).orEmpty()
@@ -254,13 +258,14 @@ class MailSearch(
         val matching = store.messagesToNarrow(ids).filter(narrow::takes)
         val files = store.attachmentsOf(matching.map { it.id }).mapValues { (_, all) -> all.filter((narrow.kind ?: HasFile.ATTACHMENT)::takes).map { it.id } }.filterValues { it.isNotEmpty() }
         val threads = threadsOf(matching.filter { it.id in files }, accounts, narrow)
+        val at = matching.associate { it.id to (it.at ?: 0) }
         val found = byName.filter { it.messageId in threads && it.attachmentId in files.getValue(it.messageId) }
             .map { h -> Found(threads.getValue(h.messageId), h.score, h.messageId, files = setOf(h.attachmentId), byName = true) } +
             byText.filter { it.messageId in threads }
                 .map { h -> Found(threads.getValue(h.messageId), h.score * 0.5, h.messageId, h.passage, files = files.getValue(h.messageId).toSet()) }
         return found.groupBy { it.thread.id }.values
             .map { all -> all.maxBy { it.score }.copy(messages = all.mapTo(LinkedHashSet()) { it.messageId }, files = all.flatMapTo(LinkedHashSet()) { it.files.orEmpty() }) }
-            .sortedByDescending { it.score }.take(limit)
+            .let { all -> if (newest) all.sortedByDescending { f -> f.messages.maxOf { at[it] ?: 0 } } else all.sortedByDescending { it.score } }.take(limit)
     }
 
     /**

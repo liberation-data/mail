@@ -247,12 +247,33 @@ class MailSearchTest {
     }
 
     @Test
+    fun `newest first with words, by each thread's newest match, a page at a time (#7)`() {
+        mail("s1", "often", 1_000, ada, "heron heron heron heron", "heron.pdf" to "application/pdf")
+        mail("s2", "again", 2_000, ada, "heron heron", "a.pdf" to "application/pdf")
+        mail("s3", "once", 3_000, ada, "a heron, among many other words of a longer message", "b.pdf" to "application/pdf")
+        mail("s4", "again", 4_000, ada, "the heron once more, in a longer message of many words", "c.pdf" to "application/pdf")
+        fun of(narrow: Narrow, limit: Int, offset: Int = 0, files: Boolean = false) =
+            search.find(setOf(acct), "heron", narrow, limit, files, offset, now = 5_000, newest = true).map { it.thread.id.substringAfterLast(':') }
+        assertEquals(listOf("again", "once", "often"), of(Narrow(), 50))
+        assertEquals(listOf("again", "once"), of(Narrow(), 2))
+        assertEquals(listOf("often"), of(Narrow(), 2, offset = 2))
+        assertEquals(listOf("again", "once", "often"), of(Narrow(from = setOf(ada)), 50))
+        assertEquals(listOf("again", "once", "often"), of(Narrow(kind = HasFile.PDF), 50, files = true))
+        assertEquals("often", found("heron", Narrow()).first())
+    }
+
+    @Test
+    fun `for a count, no passages are made (#7)`() {
+        assertTrue(search.find(setOf(acct), "invoice", Narrow(), 50, passages = false).let { it.size == 3 && it.all { f -> f.passage == null } })
+    }
+
+    @Test
     fun `a page whose read failed is read from the start when asked again, none left out (#361)`() {
         for (i in 1..9) mail("d$i", "heron$i", 10_000L + i, bo, "heron")
         var fails = false
         val failing = object : Search by index {
-            override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>): Ranking {
-                val all = index.ranking(query, now, since, until, names)
+            override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>, newest: Boolean): Ranking {
+                val all = index.ranking(query, now, since, until, names, newest)
                 return Ranking { n -> all.next(n).also { if (fails) throw IllegalStateException("the disk") } }
             }
         }
