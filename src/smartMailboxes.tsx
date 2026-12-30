@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Sheet, TextField } from '@liberation-data/desk/react'
-import { askSetting, write } from './accounts'
 import { currentTime } from './data'
 import type { Thread } from './data'
 import { isFieldKey } from './mailHtml'
+import { revisedList } from './revisedList'
 import { useSavedPeople } from './savedPeople'
 import { RuleChips } from './ruleChips'
 import { search, understand } from './search'
 import type { Filters } from './search'
-import { serviceSetting } from './serviceSetting'
 import { asksService, countService, SOURCE, subscribeMail } from './source'
 import { useThreads } from './store'
 import { usePeopleKnown } from './ui'
@@ -28,51 +27,14 @@ export interface SmartMailbox {
   readonly trash?: boolean
 }
 
-interface Kept {
-  readonly mailboxes: readonly SmartMailbox[]
-  /** What they were read as: a change made on top of another window's is refused. */
-  readonly rev?: number
-}
-
 /** The longest name and words the service keeps (SmartMailboxes.kt). */
 const LONGEST_NAME = 100
 const LONGEST_WORDS = 500
 
-/** How long until a service that couldn't be asked (it is starting) is asked again (ms). */
-const AGAIN = 5000
-
-/** What the list shown was read as: a change is sent on top of it. */
-let rev = 0
-/** The made-up mail's, while the page lasts. */
-let madeUp: Kept = { mailboxes: [] }
-
-const kept = serviceSetting<Kept>(
-  async () => {
-    if (SOURCE !== 'service') return madeUp
-    // Until it says: nothing else asks again, and the sidebar would be without them until the window is next opened.
-    for (;;) {
-      try {
-        return await askSetting<Kept>('/api/smart-mailboxes')
-      } catch {
-        await new Promise(done => setTimeout(done, AGAIN))
-      }
-    }
-  },
-  async ({ mailboxes }) => {
-    if (SOURCE !== 'service') return (madeUp = { mailboxes: mailboxes ?? [] })
-    const res = await write(fetch, 'PUT', '/api/smart-mailboxes', { rev, mailboxes }, { 409: 'Your smart mailboxes were changed in another window. Try again.' })
-    if (typeof res === 'string') return res
-    return (res.json() as Promise<Kept>).catch(() => 'Mail couldn’t reach its service.')
-  },
-)
-// Not of each answer as it comes: one from before a change, or while one is on its way, isn't what is shown.
-kept.watch(shown => void (rev = shown.rev ?? 0))
+const kept = revisedList<SmartMailbox>('/api/smart-mailboxes', 'mailboxes', 'Your smart mailboxes were changed in another window. Try again.')
 
 /** The smart mailboxes in the sidebar's order, null while the service is asked or when it keeps none; and a setter that keeps them all, giving an error in words. */
-export const useSmartMailboxes = (): readonly [readonly SmartMailbox[] | null, (mailboxes: readonly SmartMailbox[]) => Promise<string | null>] =>
-  [kept.use()?.mailboxes ?? null, saveSmartMailboxes]
-
-const saveSmartMailboxes = (mailboxes: readonly SmartMailbox[]) => kept.save({ mailboxes })
+export const useSmartMailboxes = kept.use
 
 /** How the sidebar names a smart mailbox among the places. */
 export const smartPlace = (id: string): string => `smart:${id}`

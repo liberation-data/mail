@@ -126,6 +126,8 @@ function mailbox(text: string): string | null {
 /** Addresses.valid: Java's \s is these six alone. */
 const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\]+$/
 const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
+/** Whether [email] is one whole address and no more. */
+export const isAddress = valid
 
 /**
  * A field as the service reads it to send (Addresses.parse): the addresses it goes to, each once, and the entries that

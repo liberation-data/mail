@@ -107,7 +107,8 @@ class PeopleKeptTest {
         assertTrue(store.peopleAreKept, why)
         for (a in accounts) {
             val (heard, written) = store.correspondents(a)
-            val whole = store.heardFrom(a).filter { People.heardCounts(it.labels) }
+            val from = store.heardFrom(a).map { it.copy(labels = People.labelsHeard(it.email, it.labels, store.sendersKept())) }
+            val whole = from.filter { People.heardCounts(it.labels) }
             fun byName(h: List<MailStore.Heard>) = h.groupBy { it.email to it.name }.mapValues { (_, v) -> v.sumOf { it.count } to v.maxOf { it.last } }
             val (w, h) = byName(whole) to byName(heard)
             assertEquals(emptyMap(), (w.keys + h.keys).filter { w[it] != h[it] }.associateWith { w[it] to h[it] }, "$why: $a heard, every message's against kept")
@@ -115,7 +116,7 @@ class PeopleKeptTest {
             assertEquals(emptyList<MailStore.WrittenTo>() to emptyList(), (ww - written.toSet()) to (written - ww.toSet()), "$why: $a written to, every message's against kept")
             assertEquals(ww, written)
             assertEquals(
-                MailContacts.contactsOf(store.heardFrom(a).sortedWith(compareBy<MailStore.Heard> { it.email }.thenBy(nullsFirst()) { it.name }), store.writtenTo(a).sortedBy { it.email }),
+                MailContacts.contactsOf(from.sortedWith(compareBy<MailStore.Heard> { it.email }.thenBy(nullsFirst()) { it.name }), store.writtenTo(a).sortedBy { it.email }),
                 MailContacts.contactsOf(heard, written),
                 "$why: $a people",
             )
@@ -132,6 +133,84 @@ class PeopleKeptTest {
             CorrespondentNode(it["id"] as String, it["account"] as String, it["email"] as String, it["heard"] as String, (it["written"] as Number).toLong(), (it["writtenLast"] as Number?)?.toLong())
         }.sortedBy { it.id }
         assertEquals(wanted, kept, "$why: correspondents are their threads' sums")
+    }
+
+    @Test
+    fun `whom a rule keeps in the Inbox is counted from as rules come and go, though filed for Quiet (#428)`() {
+        val rnd = Random(428)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            var rules = emptyList<QuietRule>()
+            store.quietRules = { rules }
+            fill(store, rnd)
+            var moved = false
+            repeat(6) { round ->
+                val was = rules
+                val senders = accounts.flatMap { store.heardFrom(it) }.filter { h -> quietOf(h.labels.toSet()) != null }.map { it.email }.distinct().sorted()
+                rules = if (round == 5) emptyList() else senders.shuffled(rnd).take(1 + rnd.nextInt(3)).map { QuietRule("$round-$it", it) } + was.filter { rnd.nextBoolean() }
+                val before = accounts.map { store.correspondents(it).first }
+                store.applyQuietRules(was)
+                moved = moved || before != accounts.map { store.correspondents(it).first }
+                assertSame(store, "rules changed, round $round")
+                churn(store, rnd)
+                assertSame(store, "mail changed, round $round")
+            }
+            assertTrue(moved, "some were counted by a rule")
+            // Changed with no one told, as when Mail stopped before it was done: put right at the next start.
+            rules = store.heardFrom(a1).filter { quietOf(it.labels.toSet()) != null }.map { QuietRule("r", it.email) }.take(1)
+            store.keepPeople()
+            assertSame(store, "checked")
+        }
+    }
+
+    @Test
+    fun `a sender counted again whole partway through a change of rules is counted once (#428)`() {
+        val x = "x@example.net"
+        fun mail(id: String, at: Long, vararg labels: String) = Mapping.parse(a1, GmailMessage(
+            id, "t-$id", labels.toList(), id, at, 100, "text/plain", mapOf("from" to x, "to" to "me@example.com", "subject" to id, "message-id" to "<$id@x>"),
+        ))
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val rule = QuietRule("r", x)
+            var rules = listOf(rule)
+            store.quietRules = { rules }
+            store.saveAccount(AccountNode(id = a1, provider = "gmail", email = "me@example.com"))
+            // The newest is in the first batch: once it goes, the sender's newest left has to be read.
+            store.saveFetched(a1, listOf(mail("a", 900, "INBOX", "CATEGORY_UPDATES"), mail("b", 100, "INBOX", "CATEGORY_UPDATES"), mail("c", 500, "INBOX"), mail("d", 600, "INBOX")))
+            rules = emptyList()
+            store.applyQuietRules(listOf(rule), batch = 1)
+            assertSame(store, "the rule gone")
+            // The sync has the newest go between the rule's coming and its sender's mail being counted by it.
+            rules = listOf(rule)
+            store.deleteMessages(setOf(Ids.message(a1, "d")))
+            store.applyQuietRules(emptyList(), batch = 1)
+            assertSame(store, "the rule back")
+        }
+    }
+
+    @Test
+    fun `a rule that comes and goes while a store from before kept people is counted leaves each counted as it then says (#428)`() {
+        val file = dir.resolve("mail.db")
+        val rnd = Random(29)
+        MailStore(file).use { store ->
+            store.peopleUnkeptForTest = true
+            fill(store, rnd)
+            store.execForTest("MATCH (k:PeopleKept) DETACH DELETE k", emptyMap())
+        }
+        MailStore(file).use { store ->
+            var rules = emptyList<QuietRule>()
+            store.quietRules = { rules }
+            val filed = accounts.flatMap { store.heardFrom(it) }.filter { quietOf(it.labels.toSet()) != null }.map { it.email }.distinct().sorted().take(4).map { QuietRule(it, it) }
+            fun change(to: List<QuietRule>) = rules.let { was -> rules = to; store.applyQuietRules(was, batch = 7) }
+            var batches = 0
+            store.keepPeople(batch = 30, stop = {
+                when (batches++) {
+                    0 -> change(filed)
+                    2 -> change(filed.drop(2))
+                }
+                false
+            })
+            assertTrue(batches > 2, "changed partway")
+            assertSame(store, "made as the rules changed")
+        }
     }
 
     @Test

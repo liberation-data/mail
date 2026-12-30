@@ -525,6 +525,16 @@ export const markRead = (id: string) => {
 
 export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
 
+/** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
+export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
+  const threads = state.threads.map(t => {
+    const q = quiet(t)
+    return q === t.quiet ? t : { ...t, quiet: q }
+  })
+  // Nothing moved, no one is told: it is sorted again on each change.
+  if (threads.some((t, i) => t !== state.threads[i])) set({ ...state, threads })
+}
+
 /** The sidebar place a thread is shown in: Quiet for quiet mail in the Inbox, else its mailbox. */
 export const placeOf = (t: Thread): ViewId => (t.quiet && t.mailbox === 'inbox' ? 'quiet' : t.mailbox)
 
@@ -642,7 +652,7 @@ export function conversationById(id: string | null, account: string | null = nul
 export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
   const c = row && conversationById(row.id, account, threads)
   // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
-  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
+  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, quietFrom: row.quietFrom, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
 }
 
 /**

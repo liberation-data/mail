@@ -125,7 +125,11 @@ describe('what Mail says a model did', () => {
     expect(reading.textContent).toContain('Show the newest message first')
     expect(reading.textContent).not.toMatch(/Summarise|Group messages|Mark as read/)
     expect(reading.textContent).toContain('On-device AI')
-    expect(within(reading).queryByText('Quiet')).toBeNull()
+    // Quiet has the person's rules (#428), and no switch: Gmail sorts it.
+    const quiet = await page('quiet')
+    expect(within(quiet).queryAllByRole('switch')).toHaveLength(0)
+    expect(quiet.textContent).toContain('Gmail files newsletters and notifications')
+    expect(quiet.textContent).not.toMatch(A_MODEL)
   })
 
   it('real mail: Summarise long conversations is on On-device AI, beside its model, off until turned on, and not on Reading (#663, #719)', async () => {
@@ -224,6 +228,6 @@ describe('what Mail says a model did', () => {
     expect(reading.textContent).toMatch(/Group messages into conversations.*Mark as read when shown/s)
     expect(reading.textContent).not.toContain('Summarise long conversations')
     expect((await page('models')).textContent).toContain('Summarise long conversations')
-    expect((await page('quiet')).textContent).toContain('Move newsletters and notifications to Quiet')
+    expect((await page('quiet')).textContent).toContain('Qwen3 4B, on this computer, finds newsletters and notifications')
   })
 })

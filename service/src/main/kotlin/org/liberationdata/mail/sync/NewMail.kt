@@ -3,7 +3,8 @@ package org.liberationdata.mail.sync
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.Gmail
-import org.liberationdata.mail.store.quietOf
+import org.liberationdata.mail.store.Quiet
+import org.liberationdata.mail.store.QuietRule
 
 /**
  * Says when an account's new mail has just arrived in the Inbox ([Changes.Kind.ARRIVED]), for the window's sound:
@@ -14,6 +15,8 @@ import org.liberationdata.mail.store.quietOf
  */
 class NewMail(
     private val changes: Changes,
+    /** The rules over Quiet ([org.liberationdata.mail.store.MailStore.quietRules]). */
+    private val rules: () -> List<QuietRule> = { emptyList() },
     /** Every address of Mail's accounts, lowercased. */
     private val own: () -> Set<String>,
 ) {
@@ -29,9 +32,10 @@ class NewMail(
     fun arrived(messages: List<ParsedMessage>) {
         val from = (since ?: return) - CLOCKS_APART
         val mine = own()
+        val rules = rules()
         changes.publish(Changes.Kind.ARRIVED, messages.filter { p ->
             val labels = p.node.labelIds.orEmpty()
-            Gmail.INBOX in labels && Gmail.UNREAD in labels && Gmail.DRAFT !in labels && quietOf(labels.toSet()) == null &&
+            Gmail.INBOX in labels && Gmail.UNREAD in labels && Gmail.DRAFT !in labels && Quiet.of(labels.toSet(), p.from?.email, p.node.subject, rules).reason == null &&
                 p.from?.email?.lowercase() !in mine && (p.node.at ?: 0) >= from
         }.map { it.node.threadId }.toSet())
     }

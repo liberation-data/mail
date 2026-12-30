@@ -233,6 +233,8 @@ data class ThreadNode(
     val inDrafts: Boolean? = null,
     /** newsletter or notification: Gmail's categories, for an inbox thread the UI keeps in Quiet. */
     val quiet: String? = null,
+    /** The rule that keeps an inbox thread out of Quiet, by its id ([QuietRule], #428). */
+    val keptBy: String? = null,
     val unread: Boolean? = null,
     val flagged: Boolean? = null,
     val hasAttachments: Boolean? = null,
