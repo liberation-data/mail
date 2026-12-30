@@ -96,7 +96,8 @@ data class Narrow(
 /**
  * [candidates]: how many of the index's best matches, of the dates asked for, a narrowed search looks through. [scan]: with
  * no words, how many messages' or files' ids are read at most, newest first. [batch]: how many messages of those, or of the index's matches,
- * are then looked at in one read at most, until the limit is filled.
+ * are then looked at in one read at most, until the limit is filled. [lookUp]: newest first, how many matches are looked
+ * up, at least, before the ids of all the unread, flagged or a sender's are read ([asked]).
  */
 class MailSearch(
     private val store: MailStore,
@@ -104,6 +105,7 @@ class MailSearch(
     private val candidates: Int = CANDIDATES,
     private val batch: Int = 500,
     private val scan: Int = 100_000,
+    private val lookUp: Int = 500,
 ) {
     /**
      * A thread found, by its best message (with no words, its newest) of [messages], those that match. [files]: those
@@ -226,12 +228,12 @@ class MailSearch(
     /**
      * Best first: each thread by its best message ([newest]: newest first, by its newest). Every match, when nothing
      * narrows; narrowed, the index's best [candidates] of the dates asked for, or newest first, the newest of all its
-     * matches that are from the sender and in the threads asked for ([only]): an unread one of a common word may be far down.
+     * matches that are from the sender and in the threads asked for ([among]): an unread one of a common word may be far down.
      */
     private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long, newest: Boolean, keep: Boolean): List<Found> {
         val index = index ?: return emptyList()
         return page(listOf(accounts, words, narrow, now, newest), limit, offset, keep) {
-            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest).let { if (newest) it.among(only(accounts, narrow)) else it } }
+            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest).let { if (newest) it.among(asked(accounts, narrow)) else it } }
             val theirs by lazy { if (newest) null else sentBy(accounts, narrow) }
             val marked by lazy { if (newest) null else markedOnly(accounts, narrow) }
             var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
@@ -263,12 +265,35 @@ class MailSearch(
         return if (marked == null) theirs else theirs.intersect(marked)
     }
 
-    /** The matches among [ids] (null: all), however many others are passed over. */
-    private fun Ranking.among(ids: Set<String>?): Ranking {
-        if (ids == null) return this
+    /**
+     * Gives which of some messages are from the sender and in the unread or flagged threads asked for, a list after
+     * another: the first [lookUp] looked up as they come, and on while half of them are, enough for a rare word or
+     * where much is unread; only then are the ids of all there are read ([only]), which takes a second with tens of
+     * thousands unread.
+     */
+    private fun asked(accounts: Set<String>, narrow: Narrow): (List<String>) -> Set<String> {
+        if (narrow.from.isEmpty() && !narrow.unread && !narrow.flagged) return { it.toHashSet() }
+        val ids by lazy { only(accounts, narrow) }
+        var looked = 0
+        var were = 0
+        return { some ->
+            if (looked < lookUp || were * 2 > looked) threadsOf(store.messagesToNarrow(some), accounts, narrow).keys.also {
+                looked += some.size
+                were += it.size
+            }
+            else some.filterTo(HashSet()) { ids?.contains(it) != false }
+        }
+    }
+
+    /** The matches that are [asked] for, however many others are passed over. */
+    private fun Ranking.among(asked: (List<String>) -> Set<String>): Ranking {
         val ready = ArrayDeque<SearchHit>()
         return Ranking { n ->
-            while (ready.size < n) next(batch)?.filterTo(ready) { it.messageId in ids } ?: break
+            while (ready.size < n) {
+                val some = next(batch) ?: break
+                val theirs = asked(some.map { it.messageId })
+                some.filterTo(ready) { it.messageId in theirs }
+            }
             if (ready.isEmpty()) null else List(minOf(n, ready.size)) { ready.removeFirst() }
         }
     }
@@ -282,16 +307,17 @@ class MailSearch(
     /**
      * Threads with files, best first. A file whose name holds the words counts fully; the files on a message whose text
      * holds them count half, so "invoices" finds Invoice_0412.pdf before a PDF on a message that mentions invoices.
-     * [newest]: newest first, of the newest [candidates] of each that are [only] those asked for.
+     * [newest]: newest first, of the newest [candidates] of each that are [asked] for.
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, newest: Boolean = false): List<Found> {
         val most = if (narrow == Narrow.NOTHING && !newest) limit * 3 else candidates
-        val theirs = if (newest) only(accounts, narrow) else sentBy(accounts, narrow)
+        val theirs = if (newest) null else sentBy(accounts, narrow)
+        val asked = asked(accounts, narrow)
         val marked = if (newest) null else markedOnly(accounts, narrow)
         val byName = index?.searchFiles(words, if (newest) scan else most, narrow.since, narrow.until, narrow.names, newest).orEmpty()
-            .let { all -> if (newest) all.filter { theirs?.contains(it.messageId) != false }.take(most) else all }
+            .let { all -> if (newest) all.asSequence().chunked(batch).flatMap { some -> asked(some.map { it.messageId }).let { ids -> some.filter { it.messageId in ids } } }.take(most).toList() else all }
         val byText = (
-            if (newest) index?.ranking(words, 0, narrow.since, narrow.until, narrow.names, newest = true)?.among(theirs)?.next(most)
+            if (newest) index?.ranking(words, 0, narrow.since, narrow.until, narrow.names, newest = true)?.among(asked)?.next(most)
             else index?.best(words, most, narrow.since, narrow.until, narrow.names)
         ).orEmpty()
         val ids = (byName.map { it.messageId } + byText.map { it.messageId }).distinct().filter { theirs?.contains(it) != false }

@@ -311,12 +311,32 @@ class MailSearchTest {
     fun `newest first, an old unread or a rare sender's match is found and counted under any number of newer ones (#7)`() {
         mail("o1", "old", 10, ada, "heron", "heron.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
         for (i in 1..12) mail("n$i", "newer$i", 9_000L + i, bo, "heron", "heron.pdf" to "application/pdf")
-        val few = MailSearch(store, index, candidates = 3, batch = 2)
-        for (narrow in listOf(Narrow(unread = true), Narrow(from = setOf(ada)), Narrow(from = setOf(ada), unread = true))) for (files in listOf(false, true)) {
-            assertEquals(listOf("old"), few.find(setOf(acct), "heron", narrow, 50, files, now = 20_000, newest = true).map { it.thread.id.substringAfterLast(':') }, "$narrow $files")
-            assertEquals(1, few.count(setOf(acct), "heron", narrow, 50, files), "$narrow $files")
+        // Looked up as they come, by their ids read first, and the one after the other.
+        for (lookUp in listOf(100, 0, 4)) {
+            val few = MailSearch(store, index, candidates = 3, batch = 2, lookUp = lookUp)
+            for (narrow in listOf(Narrow(unread = true), Narrow(from = setOf(ada)), Narrow(from = setOf(ada), unread = true))) for (files in listOf(false, true)) {
+                assertEquals(listOf("old"), few.find(setOf(acct), "heron", narrow, 50, files, now = 20_000, newest = true).map { it.thread.id.substringAfterLast(':') }, "$lookUp $narrow $files")
+                assertEquals(1, few.count(setOf(acct), "heron", narrow, 50, files), "$lookUp $narrow $files")
+            }
+            assertEquals(0, few.count(setOf(acct), "heron", Narrow(from = setOf(bo), unread = true), 50), "$lookUp")
         }
-        assertEquals(0, few.count(setOf(acct), "heron", Narrow(from = setOf(bo), unread = true), 50))
+    }
+
+    @Test
+    fun `newest first, the unread of every account shown, a page at a time, each in the conversation it is in now (#7)`() {
+        for (i in 1..9) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = if (i % 2 == 0) listOf("INBOX") else listOf("INBOX", "UNREAD"), account = if (i % 3 == 0) work else acct)
+        mail("e1", "moved", 8_000, bo, "heron")
+        mail("e2", "moved", 8_001, bo, "heron", labels = listOf("INBOX", "UNREAD"))
+        mail("t1", "theirs", 9_990, bo, "heron", labels = listOf("INBOX", "UNREAD"), account = other)
+        store.splitOff(Ids.message(acct, "e2"))
+        val expected = listOf("d1", "d3", "d5", "d7", "d9", "e2")
+        for (lookUp in listOf(100, 0, 4)) {
+            val by = MailSearch(store, index, batch = 2, lookUp = lookUp)
+            fun page(limit: Int, offset: Int) = by.find(setOf(acct, work), "heron", Narrow(unread = true), limit, offset = offset, now = 20_000, newest = true).map { it.messageId.substringAfterLast(':') }
+            assertEquals(expected, page(50, 0), "$lookUp")
+            assertEquals(expected, page(2, 0) + page(2, 2) + page(2, 4) + page(2, 6), "$lookUp")
+            assertEquals(6, by.count(setOf(acct, work), "heron", Narrow(unread = true), 50), "$lookUp")
+        }
     }
 
     @Test
@@ -329,13 +349,17 @@ class MailSearchTest {
                 return Ranking { n -> all.next(n).also { if (fails) throw IllegalStateException("the disk") } }
             }
         }
-        val by = MailSearch(store, failing, batch = 2)
-        val all = by.find(setOf(acct), "heron", Narrow(), 50, now = 20_000).map { it.thread.id }
-        assertEquals(all.take(2), by.find(setOf(acct), "heron", Narrow(), 2, now = 20_000).map { it.thread.id })
-        fails = true
-        assertFailsWith<IllegalStateException> { by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000) }
-        fails = false
-        assertEquals(all.drop(2), by.find(setOf(acct), "heron", Narrow(), 50, offset = 2, now = 20_000).map { it.thread.id })
+        // Newest first and narrowed too, where matches passed over are read as well.
+        for ((narrow, newest) in listOf(Narrow() to false, Narrow() to true, Narrow(from = setOf(bo)) to true)) {
+            val by = MailSearch(store, failing, batch = 2)
+            fun page(limit: Int, offset: Int = 0) = by.find(setOf(acct), "heron", narrow, limit, offset = offset, now = 20_000, newest = newest).map { it.thread.id }
+            val all = page(50)
+            assertEquals(all.take(2), page(2))
+            fails = true
+            assertFailsWith<IllegalStateException> { page(50, 2) }
+            fails = false
+            assertEquals(all.drop(2), page(50, 2), "$narrow $newest")
+        }
     }
 
     @Test
