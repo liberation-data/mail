@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
-import { currentTime, ME, ownAddresses } from './data'
+import { currentTime, ME, ownAddresses, peopleChanged, subscribePeople } from './data'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
 import { asksFor, partLabel, PARTS, rewritten } from './rule'
@@ -41,9 +41,9 @@ const dateOptions = (phrases: readonly string[]) =>
 
 const CANT = 'Couldn’t change this one. Edit the words above.'
 
-export function RuleChips({ words, saved = [], longest = Infinity, photo, onWords, onChoosing }: {
+export function RuleChips({ words, saved, longest = Infinity, photo, onWords, onChoosing }: {
   readonly words: string
-  readonly saved?: readonly SavedPerson[] | undefined
+  readonly saved: readonly SavedPerson[]
   /** The most letters the words may have. */
   readonly longest?: number
   /** Of the one person it is from, in the address books. */
@@ -52,7 +52,12 @@ export function RuleChips({ words, saved = [], longest = Infinity, photo, onWord
   /** Someone is being chosen, so who is in the address books matters. */
   readonly onChoosing: (choosing: boolean) => void
 }) {
-  const f = understand(words, saved)
+  // `day`: the months, and what the dates are read as, change with it; `known`: whom "from Tess" names.
+  const day = currentTime().toDateString()
+  const known = useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+  // Kept while nothing changes: over the list it is drawn with each row chosen, and a big address book is slow to read with.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const f = useMemo(() => understand(words, saved), [words, saved, known, day])
   const [choosing, setChoosing] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   // Said of the words it couldn't change, until they are edited: not again when the same are typed later.
@@ -107,8 +112,6 @@ export function RuleChips({ words, saved = [], longest = Infinity, photo, onWord
   const remove = (part: Part, at: number) => {
     if (make({ part })) left.current = at
   }
-  // `day`: the months, and what the dates are read as, change with it.
-  const day = currentTime().toDateString()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const dates = useMemo(() => dateOptions([...DATES, ...months()]), [day])
   const toDate = (label: string) => {

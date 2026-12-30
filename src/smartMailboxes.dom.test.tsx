@@ -442,6 +442,41 @@ describe('smart mailboxes, in the made-up mail', () => {
       fireEvent.keyDown(await screen.findByRole('combobox', { name: 'From' }), { key: 'Escape' })
       await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
       expect(field('Search mail').value).toBe('photos from tess')
+      // Once more, on a chip with nothing open: the search is left, and the chip gone, the keyboard is in the search.
+      const again = part('Kind of file Has photos')
+      act(() => again.focus())
+      fireEvent.keyDown(again, { key: 'Escape' })
+      expect(field('Search mail').value).toBe('')
+      expect(document.activeElement).toBe(field('Search mail'))
+    })
+
+    it('keep the message chosen where it is still found, and the kind chosen above', () => {
+      type('Search mail', 'photos from tess')
+      fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
+      const row = screen.getAllByRole('option')[0]!
+      const id = row.getAttribute('data-thread')
+      fireEvent.click(row)
+      fireEvent.click(part('Remove Has photos'))
+      expect(field('Search mail').value).toBe('from tess')
+      expect(screen.getAllByRole('option', { selected: true }).map(r => r.getAttribute('data-thread'))).toEqual([id])
+      expect(screen.getByRole('radio', { name: 'Messages', checked: true })).toBeTruthy()
+    })
+
+    it('have the photo of the one person it is from, and none for anyone else', () => {
+      type('Search mail', 'from lena')
+      expect(part(/^From: Lena/).querySelector('img')).toBeTruthy()
+      type('Search mail', 'from tess')
+      expect(part(/^From: Tess/).querySelector('.avatar')).toBeNull()
+    })
+
+    it('change who Show mail from this sender put there', async () => {
+      type('Search mail', 'from:tess@harbourside.example')
+      fireEvent.click(part(/^From: tess@/))
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      fireEvent.change(input, { target: { value: 'marco' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(field('Search mail').value).toBe('from marco'))
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
     })
   })
 
@@ -680,6 +715,39 @@ describe('smart mailboxes, with the service', () => {
     cleanup()
     await start()
     await waitFor(() => expect(place(/^Receipts/).getAttribute('aria-current')).toBe('page'))
+  })
+
+  const searches = () => asked.filter(a => a.startsWith('GET /api/search?') && !a.includes('count=1') && !a.includes('order=newest'))
+  const settle = () => act(() => new Promise(r => setTimeout(r, 300)))
+
+  it('a search whose sender is only known once its mail has come is asked for as its parts then say', async () => {
+    await start()
+    type('Search mail', 'from shop')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^From: Shop/ })).toBeTruthy())
+    await settle()
+    expect(searches().at(-1)).toContain('from=')
+    expect(rows()).toEqual(['Receipt 1', 'Receipt 2'])
+    // Asked for once more, not each time.
+    expect(searches()).toHaveLength(2)
+  })
+
+  it('a search isn’t asked for again as someone is chosen for it, nor as the address books come', async () => {
+    answer = (_, url) => (url === '/api/contacts' ? Response.json({ people: [{ name: 'Mum', also: [], addresses: ['anna@example.org'] }] }) : undefined)
+    await start()
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: /^Add to what it finds/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'From someone…' }))
+    const input = await screen.findByRole('combobox', { name: 'From' })
+    await waitFor(() => expect(asked).toContain('GET /api/contacts'))
+    await settle()
+    expect(searches()).toHaveLength(1)
+    fireEvent.change(input, { target: { value: 'mum' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(field('Search mail').value).toBe('receipt from mum'))
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    expect(searches()[1]).toContain('anna@example.org')
   })
 
   it('mail that comes and matches appears in it by itself, and is counted', async () => {

@@ -403,11 +403,6 @@ textarea {
   }
 }
 
-/* A photo in a chip sits at its start, inside the chip's own curve. */
-.chip:has(> .avatar) {
-  padding-inline-start: var(--desk-space-1);
-}
-
 .understood-foot {
   display: flex;
   justify-content: space-between;

@@ -50,7 +50,7 @@ import { RuleChips } from './ruleChips'
 import { MOST_FILES } from './sendFiles'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
-import { asksFrom, asMailChanges, countWords, smartIdOf, smartPlace, SmartMailboxSheet, today, useSmartFilters, useSmartMailboxes, useSmartUnread } from './smartMailboxes'
+import { asksFrom, asMailChanges, countWords, smartIdOf, smartPlace, SmartMailboxSheet, today, usePeopleKnown, useSmartFilters, useSmartMailboxes, useSmartUnread } from './smartMailboxes'
 import type { SmartMailbox } from './smartMailboxes'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
@@ -244,18 +244,21 @@ export function MailWindow({
   const [headFolded, sideHead] = useFold(2)
   const headFold = (['', 'words', 'icons'] as const)[headFolded] || undefined
 
-  // Who is in the address books matters only to a "from": another search isn't run again as they come.
   // A smart mailbox is its words' search, shown as a mailbox: what is typed searches all mail, as from any place.
   const inSmart = query.trim() ? undefined : smartOpen
   const words = inSmart?.words ?? query
   const [choosingFrom, setChoosingFrom] = useState(false)
   const people = useSavedPeople(asksFrom(words) || choosingFrom, words)
-  const saved = asksFrom(words) || choosingFrom ? people : undefined
+  const known = usePeopleKnown()
   const day = today()
   // The smart mailbox's stay as they are behind a search typed over it, so leaving that shows it as it was.
   const smartRead = useSmartFilters(smartOpen, smartOpen && asksFrom(smartOpen.words) ? people : undefined)
+  // Read afresh as people become known, as its chips are, so what is searched is what they say.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const typed = useMemo(() => (query.trim() ? understand(query, saved) : null), [query, saved, day])
+  const understood = useMemo(() => (query.trim() ? understand(query, people) : null), [query, people, known, day])
+  // Run again as the words change, or where the same ones then say something else.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const typed = useMemo(() => understood, [query, JSON.stringify(understood)])
   const filters = inSmart ? smartRead : typed
   // One person "from" names, all of whose addresses have the one photo in your contacts.
   const fromPhotos = new Set(filters?.from?.ids.map(contactPhoto))
@@ -1167,7 +1170,7 @@ export function MailWindow({
           </div>
           <div className="list-title">
             {/* "From" one person in your contacts: their photo there (#481), as the address book has it. */}
-            <RuleChips words={query} saved={saved} photo={fromPhoto} onWords={searchFor} onChoosing={setChoosingFrom} />
+            <RuleChips words={query} saved={people} photo={fromPhoto} onWords={searchFor} onChoosing={setChoosingFrom} />
             {!opened && (
               <div className="understood-actions">
                 {smartMailboxes && (
@@ -1265,7 +1268,15 @@ export function MailWindow({
 
   const list = (
     // Escape leaves the search from the field or the results.
-    <div className="list-pane" onKeyDown={e => e.key === 'Escape' && clearSearch()}>
+    <div
+      className="list-pane"
+      onKeyDown={e => {
+        if (e.key !== 'Escape') return
+        clearSearch()
+        // The chips go with it: the keyboard goes from them to the field.
+        if ((e.target as Element).closest('.rule')) searchField.current?.focus()
+      }}
+    >
       {header}
       {answer}
       {view === 'drafts' && !filters && <SavedDrafts account={account} onOpen={onCompose} />}

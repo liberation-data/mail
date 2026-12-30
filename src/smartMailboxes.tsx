@@ -91,7 +91,7 @@ export const smartFilters = ({ words, trash }: Pick<SmartMailbox, 'words' | 'tra
 })
 
 /** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
-const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+export const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
 
 /** The same object until it says something else, so what is read afresh to the same isn't asked for again. */
 function useSame<T>(value: T): T {
