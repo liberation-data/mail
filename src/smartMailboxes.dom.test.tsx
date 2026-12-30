@@ -425,10 +425,14 @@ describe('smart mailboxes, in the made-up mail', () => {
       fireEvent.click(within(rule()).getByRole('option', { name: 'Unread' }))
       expect(field('Search mail').value).toBe('unread photos')
       fireEvent.click(part('Remove Has photos'))
+      fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
       fireEvent.click(part('Remove Unread'))
       expect(field('Search mail').value).toBe('')
       expect(document.activeElement).toBe(field('Search mail'))
       expect(screen.queryByRole('group', { name: 'What it finds' })).toBeNull()
+      // The next search starts on All.
+      type('Search mail', 'photos')
+      expect(screen.getByRole('radio', { name: 'All', checked: true })).toBeTruthy()
     })
 
     it('Escape in a list, or in who it is from, closes that and leaves the search', async () => {
@@ -789,9 +793,30 @@ describe('smart mailboxes, with the service', () => {
     say()
     await waitFor(() => expect(rows()).toHaveLength(3))
     expect(chosen()).toEqual(['Receipt 1'])
+    // A space typed after them: the same words still.
+    type('Search mail', 'zebra from shop ')
+    expect(rows()).toHaveLength(3)
     // Other words are another search: none of these rows are its own.
     type('Search mail', 'giraffe from shop')
     expect(rows()).toEqual([])
+  })
+
+  it('another smart mailbox, or another kind of result, never shows the rows of the one before while it is asked for', async () => {
+    kept.mailboxes.push({ id: 'z', name: 'Zebras', words: 'zebra' })
+    await start()
+    fireEvent.click(place(/^Receipts/))
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 2']))
+    await settle()
+    fireEvent.click(place(/^Zebras/))
+    expect(rows()).toEqual([])
+    // Media's answer has no files; back on All, what is here that matches shows at once.
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    fireEvent.click(screen.getByRole('radio', { name: 'Media' }))
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    await settle()
+    fireEvent.click(screen.getByRole('radio', { name: 'All', checked: false }))
+    expect(rows()).toHaveLength(2)
   })
 
   it('the search cleared with who it is from being chosen, the next asks for no address books', async () => {
