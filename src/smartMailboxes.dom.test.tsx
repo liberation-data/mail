@@ -21,7 +21,7 @@ const menu = (of: RegExp, item: string) => {
 /** Saves the search [words] as a smart mailbox called [name]. */
 const keep = async (words: string, name: string) => {
   type('Search mail', words)
-  press('Save as smart mailbox')
+  press('Save as smart mailbox…')
   await waitFor(() => expect(field('Search').value).toBe(words))
   type('Name', name)
   press('Save')
@@ -47,13 +47,15 @@ describe('smart mailboxes, in the made-up mail', () => {
     expect(section()).toBeNull()
     type('Search mail', 'has photos')
     const found = screen.getAllByRole('option').length
-    press('Save as smart mailbox')
+    press('Save as smart mailbox…')
     // Named after its words until it is given a name.
     await waitFor(() => expect(field('Name').value).toBe('Has photos'))
     press('Save')
     await waitFor(() => expect(named()).toEqual(['Has photos']))
     expect(place(/^Has photos/).getAttribute('aria-current')).toBe('page')
     expect(field('Search mail').value).toBe('')
+    // The button it came from went with the search: the keyboard is on the mailbox made.
+    await waitFor(() => expect(document.activeElement).toBe(place(/^Has photos/)))
     expect(titles().some(t => t?.startsWith('Has photos'))).toBe(true)
     expect(screen.queryByText('Top hits')).toBeNull()
     expect(screen.getAllByRole('option').length).toBe(found)
@@ -73,6 +75,7 @@ describe('smart mailboxes, in the made-up mail', () => {
     press('Save')
     expect(screen.getByText('Say what belongs in it, as you would in search.')).toBeTruthy()
     expect(screen.getByText('Give it a name.')).toBeTruthy()
+    expect(document.activeElement).toBe(field('Search'))
     type('Search', 'unread from tess')
     expect(field('Name').value).toBe('Unread from tess')
     press('Cancel')
@@ -97,6 +100,50 @@ describe('smart mailboxes, in the made-up mail', () => {
     expect(place(/^Inbox/).getAttribute('aria-current')).toBe('page')
     press('Undo')
     await waitFor(() => expect(named()).toEqual(['Pictures', 'New', 'To do']))
+  })
+
+  it('from the keyboard: its menu opens at it and gives the focus back, and one deleted passes it on', async () => {
+    await keep('has photos', 'Photos')
+    await keep('flagged', 'To do')
+    const item = place(/^To do/)
+    item.getBoundingClientRect = () => new DOMRect(20, 300, 150, 28)
+    item.focus()
+    fireEvent.keyDown(item, { key: 'F10', shiftKey: true })
+    expect(screen.getByRole('menu', { name: 'Smart mailbox actions' }).style.top).toBe('324px')
+    // At the end of the list: shown, and off.
+    expect(screen.getByRole('menuitem', { name: 'Move down' }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.keyDown(screen.getByRole('menu', { name: 'Smart mailbox actions' }), { key: 'Escape' })
+    expect(document.activeElement).toBe(item)
+    // Edited from it, the sheet starts in its first field and gives the focus back.
+    menu(/^To do/, 'Edit…')
+    await waitFor(() => expect(document.activeElement).toBe(field('Search')))
+    press('Cancel')
+    await waitFor(() => expect(document.activeElement).toBe(item))
+    menu(/^Photos/, 'Delete')
+    expect(document.activeElement).toBe(item)
+    menu(/^To do/, 'Delete')
+    expect(document.activeElement).toBe(place(/^Inbox/))
+    await waitFor(() => expect(section()).toBeNull())
+  })
+
+  it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
+    const file = (name: string) => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+      return screen.getByRole('menuitem', { name })
+    }
+    expect(file('Delete smart mailbox').getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    await keep('has photos', 'Photos')
+    await keep('flagged', 'To do')
+    fireEvent.click(file('Move smart mailbox up'))
+    await waitFor(() => expect(named()).toEqual(['To do', 'Photos']))
+    fireEvent.click(file('Move smart mailbox down'))
+    await waitFor(() => expect(named()).toEqual(['Photos', 'To do']))
+    fireEvent.click(file('Edit smart mailbox…'))
+    await waitFor(() => expect(field('Name').value).toBe('To do'))
+    press('Cancel')
+    fireEvent.click(file('Delete smart mailbox'))
+    await waitFor(() => expect(named()).toEqual(['Photos']))
   })
 })
 

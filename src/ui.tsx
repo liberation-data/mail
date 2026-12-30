@@ -69,6 +69,10 @@ export const Commands = {
   previous: 'mail.previous',
   showMedia: 'mail.showMedia',
   newSmartMailbox: 'mail.newSmartMailbox',
+  editSmartMailbox: 'mail.editSmartMailbox',
+  moveSmartMailboxUp: 'mail.moveSmartMailboxUp',
+  moveSmartMailboxDown: 'mail.moveSmartMailboxDown',
+  deleteSmartMailbox: 'mail.deleteSmartMailbox',
   splitOff: 'mail.splitOff',
   moveBack: 'mail.moveBack',
 } as const

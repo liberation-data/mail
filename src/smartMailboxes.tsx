@@ -179,6 +179,7 @@ export function SmartMailboxSheet({
     setTried(true)
     if (!name.trim() || !words.trim() || busy) return
     setBusy(true)
+    setError(null)
     const failed = await onSave(name.trim(), words.trim())
     setBusy(false)
     if (failed) setError(failed)
@@ -203,34 +204,36 @@ export function SmartMailboxSheet({
         noValidate
         onSubmit={e => {
           e.preventDefault()
+          // To the first field left empty, whose error is read with it.
+          ;[...e.currentTarget.querySelectorAll('input')].find(i => !i.value.trim())?.focus()
           void save()
         }}
       >
-        <TextField
-          label="Search"
-          placeholder="receipts from this year"
-          autoFocus={!words}
-          maxLength={LONGEST_WORDS}
-          value={words}
-          onChange={e => {
-            setWords(e.target.value)
-            if (!named) setName(nameFrom(e.target.value))
-          }}
-          error={tried && !words.trim() ? 'Say what belongs in it, as you would in search.' : undefined}
-        />
-        {words.trim() && (
-          <div className="smart-understood" aria-live="polite">
-            <div className="chips">
-              {chips(smartFilters(words, people)).map(c => (
-                <span key={c} className="chip">{c}</span>
-              ))}
+        <div className="smart-search">
+          <TextField
+            label="Search"
+            placeholder="receipts from this year"
+            maxLength={LONGEST_WORDS}
+            value={words}
+            onChange={e => {
+              setWords(e.target.value)
+              if (!named) setName(nameFrom(e.target.value))
+            }}
+            error={tried && !words.trim() ? 'Say what belongs in it, as you would in search.' : undefined}
+          />
+          {words.trim() && (
+            <div className="smart-understood" aria-live="polite">
+              <div className="chips">
+                {chips(smartFilters(words, people)).map(c => (
+                  <span key={c} className="chip">{c}</span>
+                ))}
+              </div>
+              {settled === words && found !== undefined && <span className="desk-text-small desk-text-muted">{found === 1 ? '1 conversation' : `${countWords(found)} conversations`}</span>}
             </div>
-            {settled === words && found !== undefined && <span className="desk-text-small desk-text-muted">{found === 1 ? '1 conversation' : `${countWords(found)} conversations`}</span>}
-          </div>
-        )}
+          )}
+        </div>
         <TextField
           label="Name"
-          autoFocus={Boolean(words)}
           maxLength={LONGEST_NAME}
           value={name}
           onChange={e => {

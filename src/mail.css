@@ -332,6 +332,7 @@ textarea {
   font-size: var(--desk-text-small);
   background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
   color: var(--desk-ink);
+  overflow-wrap: anywhere;
 }
 
 /* Together at the end of the row, or under the chips where both don't fit beside them. */
@@ -339,7 +340,21 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
+  gap: var(--desk-space-1);
   margin-inline-start: auto;
+}
+
+/* A smart mailbox's name is the person's, a long word and all: it wraps rather than run under the message. */
+.understood h2 {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What the words mean sits with the words, closer than the name's field does. */
+.smart-search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-2);
 }
 
 /* What a smart mailbox's words were understood as, and how many conversations they find. */

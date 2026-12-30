@@ -770,9 +770,20 @@ export function MailWindow({
     const all = smartMailboxes ?? []
     const one = { id: editing && 'id' in editing ? editing.id : crypto.randomUUID(), name, words: asked }
     const failed = await saveSmart(all.some(m => m.id === one.id) ? all.map(m => (m.id === one.id ? one : m)) : [...all, one])
-    if (!failed && !(editing && 'id' in editing)) goToSmart(one.id)
+    if (!failed && !(editing && 'id' in editing)) {
+      goToSmart(one.id)
+      made.current = true
+    }
     return failed
   }
+  const places = useRef<HTMLDivElement>(null)
+  const made = useRef(false)
+  // What a new one's sheet opened from, a search's button, goes with the search: the keyboard goes to the mailbox made.
+  useEffect(() => {
+    if (editing || !made.current) return
+    made.current = false
+    if (document.activeElement === document.body) places.current?.querySelector<HTMLElement>('[data-current]')?.focus({ preventScroll: true })
+  }, [editing])
   const moveSmart = async (id: string, by: number) => {
     const all = [...(smartMailboxes ?? [])]
     const at = all.findIndex(m => m.id === id)
@@ -782,6 +793,9 @@ export function MailWindow({
   }
   const deleteSmart = async (m: SmartMailbox) => {
     const at = (smartMailboxes ?? []).findIndex(x => x.id === m.id)
+    // The keyboard goes from it, before it goes, to the place then open rather than nowhere.
+    const item = (id: string) => places.current?.querySelector<HTMLElement>(`[data-item="${CSS.escape(id)}"]`)
+    if (document.activeElement === item(smartPlace(m.id))) item(smart === m.id ? 'inbox' : place)?.focus({ preventScroll: true })
     if (smart === m.id) goTo('inbox')
     const failed = await saveSmart((smartMailboxes ?? []).filter(x => x.id !== m.id))
     if (failed) return refused(failed)
@@ -802,9 +816,9 @@ export function MailWindow({
       ? [
           menuAction('Edit…', () => setEditing(m)),
           menuSeparator(),
-          ...(at > 0 ? [menuAction('Move up', () => void moveSmart(m.id, -1))] : []),
-          ...(at < all.length - 1 ? [menuAction('Move down', () => void moveSmart(m.id, 1))] : []),
-          ...(all.length > 1 ? [menuSeparator()] : []),
+          menuAction('Move up', () => void moveSmart(m.id, -1), { disabled: at === 0 }),
+          menuAction('Move down', () => void moveSmart(m.id, 1), { disabled: at === all.length - 1 }),
+          menuSeparator(),
           menuAction('Delete', () => void deleteSmart(m)),
         ]
       : []
@@ -812,12 +826,21 @@ export function MailWindow({
   // The sidebar's own menu, on a smart mailbox: elsewhere in it, none (the press isn't handed on).
   const menuFor = useRef<string | undefined>(undefined)
   const smartMenu = useContextMenu({ label: 'Smart mailbox actions', items: () => smartItems(menuFor.current) })
-  const onSmart = (e: { readonly target: EventTarget }): boolean => {
-    const item = (e.target as Element).closest<HTMLElement>('[data-item]')?.dataset.item
-    menuFor.current = (item && smartIdOf(item)) || undefined
-    return menuFor.current !== undefined
+  const onSmart = (e: { readonly target: EventTarget; currentTarget: EventTarget }): boolean => {
+    const item = (e.target as Element).closest<HTMLElement>('[data-item]')
+    menuFor.current = (item && smartIdOf(item.dataset.item!)) || undefined
+    if (!item || menuFor.current === undefined) return false
+    // The menu's own item, not the box round the sidebar: it opens there from the keyboard, and gives the focus back to it.
+    e.currentTarget = item
+    return true
   }
   useCommand(Commands.newSmartMailbox, () => setEditing({ words: query.trim() }), { enabled: !opened && smartMailboxes !== null })
+  // The menu bar's, on the one open.
+  const smartAt = inSmart ? smartMailboxes!.indexOf(inSmart) : -1
+  useCommand(Commands.editSmartMailbox, () => inSmart && setEditing(inSmart), { enabled: Boolean(inSmart) })
+  useCommand(Commands.moveSmartMailboxUp, () => inSmart && void moveSmart(inSmart.id, -1), { enabled: smartAt > 0 })
+  useCommand(Commands.moveSmartMailboxDown, () => inSmart && void moveSmart(inSmart.id, 1), { enabled: smartAt >= 0 && smartAt < smartMailboxes!.length - 1 })
+  useCommand(Commands.deleteSmartMailbox, () => inSmart && void deleteSmart(inSmart), { enabled: Boolean(inSmart) })
 
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
@@ -935,6 +958,7 @@ export function MailWindow({
         )}
       </div>
       <div
+        ref={places}
         className="mail-places"
         data-desk-context-menu
         onContextMenu={e => onSmart(e) && smartMenu.target.onContextMenu(e)}
@@ -1109,7 +1133,7 @@ export function MailWindow({
               <div className="understood-actions">
                 {smartMailboxes && (
                   <Button intent="quiet" size="small" onClick={() => setEditing({ words: query.trim() })}>
-                    Save as smart mailbox
+                    Save as smart mailbox…
                   </Button>
                 )}
                 <Button
@@ -1237,7 +1261,7 @@ export function MailWindow({
           ) : searchFailed ? (
             <p>Mail couldn’t search all your mail. Try again in a moment.</p>
           ) : filters ? (
-            <p>{!inSmart ? nothingFound(filters) : unreadOnly ? `No unread mail in ${inSmart.name}.` : 'No mail matches yet. New mail that does appears here.'}</p>
+            <p>{!inSmart ? nothingFound(filters) : unreadOnly ? `No unread mail in ${inSmart.name}.` : 'No mail matches yet. Mail that matches appears here.'}</p>
           ) : unreadOnly ? (
             <p>No unread mail in {VIEWS[view]}.</p>
           ) : view === 'drafts' ? (

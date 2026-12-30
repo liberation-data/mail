@@ -399,6 +399,11 @@ function MailMenuBar() {
         menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
         menuCommand('New smart mailbox…', Commands.newSmartMailbox),
+        // The one open's, as its own menu in the sidebar has them.
+        menuCommand('Edit smart mailbox…', Commands.editSmartMailbox),
+        menuCommand('Move smart mailbox up', Commands.moveSmartMailboxUp),
+        menuCommand('Move smart mailbox down', Commands.moveSmartMailboxDown),
+        menuCommand('Delete smart mailbox', Commands.deleteSmartMailbox),
         menuSeparator(),
         // Answered by the message being written, in front. Here, where Apple Mail has it, and where a Mac's bar keeps its
         // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
