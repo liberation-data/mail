@@ -251,7 +251,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 /** Takes what a pattern finds out of the words, unless it isn't `ok`: then it stays. */
 type Take = (re: RegExp, ok?: (m: RegExpMatchArray) => boolean) => RegExpMatchArray | null
 
-const MONTH_OF_YEAR = new RegExp(` ((?:${MONTHS.join('|')})(?: (?:the )?${DAY_OF_MONTH})?) (?:of )?(last|this) year(?= )`, 'g')
+// More than one space: a sender taken out from between leaves two ("in June from Ada Lindgren last year").
+const MONTH_OF_YEAR = new RegExp(` ((?:${MONTHS.join('|')})(?: (?:the )?${DAY_OF_MONTH})?) +(?:of )?(last|this) year(?= )`, 'g')
 const YEAR_THEN_MONTH = new RegExp(` (last|this) year in (${MONTHS.join('|')})(?= )`, 'g')
 
 /** "June last year" and "last year in June" with the year's number, and "last year and this year" as since last year. */

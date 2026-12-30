@@ -141,11 +141,11 @@ describe('understand', () => {
   describe('times, the reader’s own days', () => {
     // Wednesday 30 December 2026, in the afternoon wherever this runs.
     const at = (y: number, m: number, d: number) => new Date(y, m - 1, d)
-    const read = async (q: string, now = new Date(2026, 11, 30, 15, 30)) => {
+    const read = async (q: string, now = new Date(2026, 11, 30, 15, 30), saved: Parameters<typeof understand>[1] = []) => {
       vi.stubEnv('VITE_MAIL_SOURCE', 'service')
       vi.useFakeTimers({ now })
       try {
-        return understand(q)
+        return understand(q, saved)
       } finally {
         vi.useRealTimers()
         vi.unstubAllEnvs()
@@ -324,6 +324,17 @@ describe('understand', () => {
     ] as const)('reads a year beside other words: "%s"', async (q, label, from, until, topic) => {
       const { since, has: _, ...rest } = await read(q)
       expect([since?.label, since?.at, since?.until, rest]).toEqual([label, from, until, { topic }])
+    })
+
+    it.each([
+      ['invoices in june from tess calder last year', 'June 2025', ['invoices']],
+      ['the pictures tess sent last week', 'Last week', []],
+      ['the unread mail from tess last month', 'November', []],
+      ['the unread mail from tess in the last month', 'Last 30 days', []],
+      ['the pictures tess sent last year', 'Last year', []],
+    ] as const)('reads when it came with its sender taken out from between: "%s"', async (q, label, topic) => {
+      const tess = { name: 'Tess Calder', also: [], addresses: ['tess@example.org'] }
+      expect(await read(q, undefined, [tess])).toMatchObject({ from: { label: 'Tess Calder' }, since: { label }, topic })
     })
 
     it('leaves what is for or about last year to the words, as last year’s is', async () => {
