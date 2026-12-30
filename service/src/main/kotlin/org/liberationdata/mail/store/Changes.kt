@@ -11,9 +11,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * ids are accounts whose sign-in stopped working, or works again (AccountRun), or whose aliases changed (#275), or all of them as their keyring is locked or unlocked, or gives late what starts one, for the window to say so.
  * [Kind.ANSWERS]'s ids are events organised here ([OrganisedEventNode]) whose guests' answers changed (#244), or a later version of which may have gone (#314), for a banner on the Sent copy shown.
  * [Kind.SUMMARIES]'s ids are model-written summaries' ([SummaryNode]), written, or that couldn't be.
+ * [Kind.PEOPLE] is threads whose mail is the same but counts otherwise for Compose's suggestions, as the rules over Quiet changed (#428): no window is told.
  */
 class Changes {
-    enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS, ANSWERS, SUMMARIES }
+    enum class Kind { MAIL, CONTENT, ARRIVED, ACCOUNTS, ANSWERS, SUMMARIES, PEOPLE }
 
     fun interface Listener {
         fun changed(kind: Kind, ids: Set<String>)

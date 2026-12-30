@@ -175,6 +175,8 @@ const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+\.[
  */
 const HIDDEN = /[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]/u
 const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email) && !HIDDEN.test(email)
+/** Whether [email] is one whole address and no more. */
+export const isAddress = valid
 
 /** The address of one entry, as Addresses.parse reads it: null for none, or one reordered as it is shown. */
 const addressOf = (entry: string): string | null => {

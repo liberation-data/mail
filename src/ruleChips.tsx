@@ -4,6 +4,7 @@ import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
 import { notAddress, readField } from './addresses'
 import { currentTime, ME, ownAddresses } from './data'
+import { isFieldKey } from './mailHtml'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
 import { asksFor, partLabel, PARTS, rewritten } from './rule'
@@ -12,7 +13,7 @@ import { holdersOf } from './savedPeople'
 import type { SavedPerson } from './savedPeople'
 import { chips, understand } from './search'
 import type { Filters, Part } from './search'
-import { Avatar } from './ui'
+import { Avatar, useLatest, usePeopleKnown } from './ui'
 
 /*
  * What words were understood as, each part a chip that can be taken away or changed, and Add for one not there yet
@@ -42,16 +43,23 @@ const dateOptions = (phrases: readonly string[]) =>
 
 const CANT = 'Couldn’t change this one. Edit the words above.'
 
-export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
+export function RuleChips({ words, saved, longest = Infinity, photo, onWords, onChoosing }: {
   readonly words: string
   readonly saved: readonly SavedPerson[]
   /** The most letters the words may have. */
-  readonly longest: number
+  readonly longest?: number
+  /** Of the one person it is from, in the address books. */
+  readonly photo?: string | undefined
   readonly onWords: (words: string) => void
   /** Someone is being chosen, so who is in the address books matters. */
   readonly onChoosing: (choosing: boolean) => void
 }) {
-  const f = understand(words, saved)
+  // `day`: the months, and what the dates are read as, change with it; `known`: whom "from Tess" names.
+  const day = currentTime().toDateString()
+  const known = usePeopleKnown()
+  // Kept while nothing changes: over the list it is drawn with each row chosen, and a big address book is slow to read with.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const f = useMemo(() => understand(words, saved), [words, saved, known, day])
   const [choosing, setChoosing] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
   // Said of the words it couldn't change, until they are edited: not again when the same are typed later.
@@ -67,24 +75,13 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
     const removes = [...(box.current?.querySelectorAll<HTMLElement>('.desk-chip-remove') ?? [])]
     ;(removes[Math.min(at, removes.length - 1)] ?? box.current?.querySelector<HTMLElement>('.rule-add button'))?.focus()
   })
-  // A list closes on Escape, not the sheet it is in: Desk's sheet hears the key on the document, before the list does (desk#532).
-  useEffect(() => {
-    const onEscape = (e: KeyboardEvent) => {
-      const list = e.key === 'Escape' ? (e.target as Element).closest?.('.desk-popup-list') : null
-      const button = list && box.current?.contains(list) ? list.parentElement?.querySelector('button') : null
-      if (!button) return
-      e.preventDefault()
-      e.stopPropagation()
-      button.click()
-      button.focus()
-    }
-    window.addEventListener('keydown', onEscape, true)
-    return () => window.removeEventListener('keydown', onEscape, true)
-  }, [])
   const choose = (open: boolean) => {
     setChoosing(open)
     onChoosing(open)
   }
+  // Gone while someone is being chosen (the search was cleared): no one is now.
+  const stopChoosing = useLatest(() => choosing && onChoosing(false))
+  useEffect(() => () => void stopChoosing.current(), [stopChoosing])
   const changed = (change: PartChange): string | null => {
     const next = rewritten(words, change, saved)
     return next !== null && next.length <= longest ? next : null
@@ -106,8 +103,6 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
   const remove = (part: Part, at: number) => {
     if (make({ part })) left.current = at
   }
-  // `day`: the months, and what the dates are read as, change with it.
-  const day = currentTime().toDateString()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const dates = useMemo(() => dateOptions([...DATES, ...months()]), [day])
   const toDate = (label: string) => {
@@ -134,6 +129,7 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
           trigger={props => (
             // Pressed to close it: the focus going there would take what is half typed as who it is, and the press then open it again.
             <button {...props} type="button" className="desk-popup-button" data-size="small" onMouseDown={e => choosing && e.preventDefault()}>
+              {photo && f.from && <Avatar id={f.from.ids[0]!} size={16} photo={photo} />}
               <span className="desk-popup-value">{label || 'From: …'}</span>
               <span className="desk-popup-chevron" aria-hidden="true">⌄</span>
             </button>
@@ -169,7 +165,8 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
   }
 
   return (
-    <div ref={box} className="rule">
+    // Typing who it is from, Ctrl+Backspace deletes a word there: not Move to Trash's, for the message behind.
+    <div ref={box} className="rule" onKeyDown={e => choosing && isFieldKey(e) && e.stopPropagation()}>
       <div className="chips" role="group" aria-label="What it finds">
         {shown.map((part, at) => (
           <Chip key={part} className="rule-chip" {...(asksFor(f, part) ? { onRemove: () => remove(part, at), removeLabel: `Remove ${partLabel(f, part)}` } : {})}>

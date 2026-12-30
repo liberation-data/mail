@@ -7,7 +7,7 @@ package org.liberationdata.mail.store
  * not count toward a thread's other places. A thread is listed in Sent (and Drafts) as well when any of its live
  * messages is sent (a draft): a thread I wrote in that got a reply is in the Inbox and in Sent, as in Gmail. Media is
  * every thread with a listed file, outside the Trash. Quiet is the UI's: an inbox thread whose newest inbox message Gmail put in
- * Promotions (a newsletter) or Social, Updates or Forums (a notification).
+ * Promotions (a newsletter) or Social, Updates or Forums (a notification), unless a rule of the person's keeps it out ([QuietRule]).
  */
 
 object Gmail {
@@ -54,6 +54,8 @@ data class Summary(
     val inSent: Boolean,
     val inDrafts: Boolean,
     val quiet: String?,
+    /** The [QuietRule] that keeps it out of Quiet, by its id. */
+    val keptBy: String?,
     val unread: Boolean,
     val flagged: Boolean,
     val hasAttachments: Boolean,
@@ -65,6 +67,10 @@ data class Summary(
 /** Not in the Trash or Spam: what counts toward a thread's places. */
 fun MessageFacts.live(): Boolean = Gmail.TRASH !in labelIds && Gmail.SPAM !in labelIds
 
+/** The one of a thread's [messages] that says whether it is in Quiet: its newest in the Inbox. */
+fun sortedBy(messages: Collection<MessageFacts>): MessageFacts? =
+    messages.filter { it.live() && Gmail.INBOX in it.labelIds }.maxWithOrNull(compareBy<MessageFacts> { it.at }.thenBy { it.id })
+
 /** The quiet reason Gmail's category gives a message, or null. */
 fun quietOf(labelIds: Set<String>): String? = when {
     Gmail.PROMOTIONS in labelIds -> "newsletter"
@@ -72,8 +78,8 @@ fun quietOf(labelIds: Set<String>): String? = when {
     else -> null
 }
 
-/** The summary of a thread from its messages (any order); null for a thread with none. */
-fun summarise(messages: Collection<MessageFacts>): Summary? {
+/** The summary of a thread from its messages (any order), sorted by the [rules] over Quiet; null for a thread with none. */
+fun summarise(messages: Collection<MessageFacts>, rules: List<QuietRule> = emptyList()): Summary? {
     if (messages.isEmpty()) return null
     val all = messages.sortedWith(compareBy<MessageFacts> { it.at }.thenBy { it.id })
     val live = all.filter { it.live() }
@@ -86,13 +92,14 @@ fun summarise(messages: Collection<MessageFacts>): Summary? {
     }
     // The messages the thread is shown with: the live ones, or for a thread only in the Trash (or Spam), all of them.
     val shown = live.ifEmpty { all }
-    val quiet = if (mailbox == "inbox") quietOf(live.last { Gmail.INBOX in it.labelIds }.labelIds) else null
+    val quiet = sortedBy(live)?.let { Quiet.of(it.labelIds, it.fromEmail, it.subject, rules) } ?: Quiet(null)
     return Summary(
         subject = shown.firstNotNullOfOrNull { it.subject?.takeIf(String::isNotBlank) } ?: shown.first().subject,
         mailbox = mailbox,
         inSent = live.any { Gmail.SENT in it.labelIds },
         inDrafts = live.any { Gmail.DRAFT in it.labelIds },
-        quiet = quiet,
+        quiet = quiet.reason,
+        keptBy = quiet.keptBy?.id,
         unread = shown.any { Gmail.UNREAD in it.labelIds },
         flagged = shown.any { Gmail.STARRED in it.labelIds },
         hasAttachments = shown.any { it.hasAttachments },

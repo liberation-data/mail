@@ -72,6 +72,10 @@ class MailStore(
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
+
+    /** The rules over Quiet (#428), kept in a file of their own ([QuietRules]), which who makes the store sets. After a change: [applyQuietRules]. */
+    @Volatile var quietRules: () -> List<QuietRule> = { emptyList() }
+
     /**
      * One write at a time, in the order they came. A lock that isn't fair goes back to the thread that has just let it go, so a
      * sync's short writes, one after another, would keep a change made in the window waiting for many of them (#665).
@@ -2062,13 +2066,14 @@ class MailStore(
     private fun refresh(threadIds: Set<String>) {
         if (threadIds.isEmpty()) return
         val byThread = messagesOf(threadIds).groupBy { it.threadId }
+        val rules = quietRules()
         val empty = threadIds.filter { byThread[it].isNullOrEmpty() && !hasStubs(it) }
         // Saved with NullPolicy.CLEAR, so what isn't worked out from the messages is carried over.
         val conversations = byThread.keys.chunked(500).flatMap { batch ->
             pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", batch)
         }.toMap()
         val summaries = byThread.mapNotNull { (tid, ms) ->
-            val s = summarise(ms.map { it.facts() }) ?: return@mapNotNull null
+            val s = summarise(ms.map { it.facts() }, rules) ?: return@mapNotNull null
             val first = ms.first()
             ThreadNode(
                 id = tid,
@@ -2079,6 +2084,7 @@ class MailStore(
                 inSent = s.inSent,
                 inDrafts = s.inDrafts,
                 quiet = s.quiet,
+                keptBy = s.keptBy,
                 unread = s.unread,
                 flagged = s.flagged,
                 hasAttachments = s.hasAttachments,
@@ -2101,6 +2107,44 @@ class MailStore(
         keepReadsOf(threadIds)
     }
 
+    /**
+     * Sorts the Inbox by [quietRules] as they are now: a conversation in Quiet one keeps comes out, and one kept by a rule
+     * that no longer does goes back. After a change to them, and at each start, as an older Mail doesn't know them and
+     * a change may have been cut short. Gives how many it moved, each told on [changes]. Those who had a rule in [was], the
+     * rules before a change, or have one now, and not both, have their mail counted again for Compose's suggestions
+     * ([keepPeopleOf]); at a start, [checkPeople] finds any left wrong.
+     */
+    fun applyQuietRules(was: List<QuietRule> = quietRules(), batch: Int = PASS): Int {
+        // A write under way may have sorted by the rules before, and isn't seen here until it is done: it is waited for.
+        alone { }
+        var moved = 0
+        val (before, now) = sendersOf(was) to sendersKept()
+        val counted = (before + now) - (before intersect now)
+        for (a in accounts()) {
+            countAgain(a.id, counted, batch)
+            val held = rows(SORTED_BY_QUIET, mapOf("a" to a.id)).associate { it["id"] as String to (it["q"] as String? to it["k"] as String?) }
+            val rules = quietRules()
+            if (held.isEmpty() || (rules.isEmpty() && held.values.all { it.second == null })) continue
+            val off = held.keys.sorted().chunked(batch).flatMap { some ->
+                val facts = rows(MESSAGES_TO_SORT, mapOf("ids" to some)).groupBy({ it["t"] as String }) { m ->
+                    MessageFacts(
+                        id = m["id"] as String, at = (m["at"] as Number?)?.toLong() ?: 0, labelIds = (m["l"] as List<*>?).orEmpty().mapTo(HashSet()) { it as String },
+                        subject = m["s"] as String?, fromEmail = m["e"] as String?, fromName = null, toEmails = emptyList(), snippet = null, hasAttachments = false,
+                    )
+                }
+                facts.filter { (t, ms) -> summarise(ms, rules)?.let { it.quiet to it.keptBy } != held[t] }.keys
+            }
+            // Few of those looked at move: together, not some with each batch read.
+            off.chunked(batch).forEach { refreshThreads(it.toSet()) }
+            moved += off.size
+        }
+        return moved
+    }
+
+    /** How many conversations of [accounts] each rule keeps in the Inbox now, by its id: none for one that keeps none. */
+    fun keptByRules(accounts: Collection<String>): Map<String, Int> =
+        accounts.flatMap { rows(KEPT_BY_RULES, mapOf("a" to it)) }.groupingBy { it["k"] as String }.fold(0) { n, r -> n + (r["n"] as Number).toInt() }
+
     // ---- who the mail is from and to (#360) -------------------------------------------------------------------------
     //
     // Compose's suggestions count who each account's mail is from and to (MailContacts). Read from the messages, that is
@@ -2112,11 +2156,9 @@ class MailStore(
     private fun keepPeopleOf(threadIds: Collection<String>) {
         if (threadIds.isEmpty() || peopleUnkeptForTest) return
         val ids = threadIds.toList()
-        val old = ids.chunked(500).flatMap { batch ->
-            pm.query(QuerySpecification.withStatement(PEOPLE_OF_THREADS).bind(mapOf("ids" to batch)).transform(ThreadPeopleNode::class.java))
-        }
+        val old = peopleOf(ids)
         val messages = ids.chunked(500).flatMap { rows(MESSAGES_FOR_PEOPLE, mapOf("ids" to it)) }.map(::peopleMessage)
-        val now = People.ofThreads(messages, sentTo(messages))
+        val now = People.ofThreads(messages, sentTo(messages), sendersKept())
         val change = People.change(old, now)
         for (batch in change.gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) DETACH DELETE p", mapOf("ids" to batch))
         if (change.saved.isNotEmpty()) gom.saveAll(change.saved, nullPolicy = NullPolicy.CLEAR)
@@ -2140,6 +2182,11 @@ class MailStore(
         for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) DETACH DELETE c", mapOf("ids" to batch))
     }
 
+    /** The people kept of [threadIds], those that have any. */
+    private fun peopleOf(threadIds: Collection<String>): List<ThreadPeopleNode> = threadIds.chunked(500).flatMap { batch ->
+        pm.query(QuerySpecification.withStatement(PEOPLE_OF_THREADS).bind(mapOf("ids" to batch)).transform(ThreadPeopleNode::class.java))
+    }
+
     private fun peopleMessage(r: Map<*, *>) = People.Message(
         id = r["id"] as String, thread = r["t"] as String, account = r["a"] as String, fromEmail = r["e"] as String?, fromName = r["n"] as String?,
         labels = (r["l"] as List<*>?).orEmpty().map { it as String }, at = (r["at"] as Number?)?.toLong(),
@@ -2151,19 +2198,16 @@ class MailStore(
             .groupBy({ it["m"] as String }, { it["e"] as String })
 
     /**
-     * [account]'s correspondent [email] from its mail, by the index on account and sender and by the address's own
-     * relationships: of the threads whose people are kept, as a correspondent is their sum (till [keepPeople] has
-     * kept every thread's, not all are). The threads it was counted from are added to [threads].
+     * [account]'s correspondent [email] as the sum of its threads' people, found by the index on account and sender and by
+     * the address's own relationships. Not from the mail itself: while [quietRules] change, some threads' people are still
+     * by the rules before, and each will change the sum by its own difference ([countAgain]); and till [keepPeople] has
+     * kept every thread's, not all have any. The threads it was counted from are added to [threads].
      */
     private fun recount(account: String, email: String, threads: MutableSet<String>? = null): CorrespondentNode? {
-        val from = rows(HEARD_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
-        val to = rows(WRITTEN_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
-        val kept = (from + to).map { it.thread }.distinct().chunked(500).flatMapTo(HashSet()) { ids(PEOPLE_KEPT_OF, it) }
-        threads?.addAll(kept)
-        val heard = People.entries(from.filter { it.thread in kept }, emptyMap()).first
-        // Each row is one relationship to the address.
-        val written = to.filter { it.thread in kept }.let { rows -> People.entries(rows, rows.associate { it.id to listOf(email) }).second }
-        return People.whole(People.idOf(account, email), account, email, heard, written)
+        val of = listOf(HEARD_OF, WRITTEN_OF).flatMapTo(LinkedHashSet()) { q -> rows(q, mapOf("a" to account, "e" to email)).map { it["t"] as String } }
+        val kept = peopleOf(of)
+        threads?.addAll(kept.map { it.id })
+        return People.whole(People.idOf(account, email), account, email, kept.flatMap { People.decode(it.heard) }, kept.flatMap { People.decode(it.written) })
     }
 
     /** [keepPeopleOf] [ids] as they are stored, in a transaction of their own. */
@@ -2201,7 +2245,7 @@ class MailStore(
         for (a in accounts().map { it.id }) {
             if (stop()) return n
             val messages = rows(MESSAGES_OF_ACCOUNT, mapOf("a" to a)).map(::peopleMessage)
-            val wanted = People.ofThreads(messages, sentTo(messages)).associateBy { it.id }
+            val wanted = People.ofThreads(messages, sentTo(messages), sendersKept()).associateBy { it.id }
             fun heldOf() = rows(PEOPLE_OF_ACCOUNT, mapOf("a" to a)).associate { it["id"] as String to ThreadPeopleNode(it["id"] as String, a, it["h"] as String, it["w"] as String) }
             val held = heldOf()
             val off = (wanted.keys + held.keys).filterTo(HashSet()) { wanted[it] != held[it] }
@@ -2221,7 +2265,7 @@ class MailStore(
             val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
             if (wrong.isEmpty()) continue
             transaction {
-                // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
+                // Each counted again in the transaction, from its threads' people as they are there. Told as
                 // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
                 val now = wrong.chunked(500).flatMap { batch ->
                     pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
@@ -2242,10 +2286,14 @@ class MailStore(
     /**
      * Who [account]'s mail is from and to, for Compose's suggestions: [heardFrom] and [writtenTo], read from the
      * correspondents kept (mail heard from that MailContacts leaves out isn't among them, and the labels aren't
-     * given), or before they are, from every message. Each in the order of its address and name.
+     * given), or before they are, from every message. Each in the order of its address and name. Mail from an address a
+     * rule keeps in the Inbox ([quietRules]) counts though it is filed for Quiet.
      */
     fun correspondents(account: String): Pair<List<Heard>, List<WrittenTo>> {
-        if (!peopleKept) return heardFrom(account).sortedWith(HEARD_ORDER) to writtenTo(account).sortedBy { it.email }
+        if (!peopleKept) {
+            val senders = sendersKept()
+            return heardFrom(account).map { it.copy(labels = People.labelsHeard(it.email, it.labels, senders)) }.sortedWith(HEARD_ORDER) to writtenTo(account).sortedBy { it.email }
+        }
         // Read as plain rows, which is several times quicker than as nodes.
         val kept = rows(CORRESPONDENT_ROWS, mapOf("a" to account))
         val heard = kept.flatMap { c -> People.decodeNamed(c["h"] as String).map { Heard(c["e"] as String, it.name, emptyList(), it.count.toInt(), it.last ?: 0) } }
@@ -2253,6 +2301,20 @@ class MailStore(
         val names = to.map { it["e"] as String }.chunked(500).flatMap { rows(PERSON_NAMES, mapOf("ids" to it)) }.associate { it["e"] as String to it["n"] as String? }
         val written = to.map { WrittenTo(it["e"] as String, names[it["e"]], (it["w"] as Number).toInt(), (it["l"] as Number?)?.toLong() ?: 0) }
         return heard.sortedWith(HEARD_ORDER) to written.sortedBy { it.email }
+    }
+
+    /** The addresses a rule keeps in the Inbox ([quietRules]), not those of a domain: heard from though filed for Quiet. */
+    fun sendersKept(): Set<String> = sendersOf(quietRules())
+
+    private fun sendersOf(rules: List<QuietRule>): Set<String> = rules.map { it.from.lowercase() }.filterTo(HashSet()) { !it.startsWith("@") }
+
+    /**
+     * Counts [account]'s mail from [senders] that is filed for Quiet again, wherever it is kept, as [sendersKept] now says.
+     * Told as [Changes.Kind.PEOPLE], not as mail: a sender may have thousands archived, which a window would then load.
+     */
+    private fun countAgain(account: String, senders: Set<String>, batch: Int) {
+        val filed = senders.flatMap { rows(HEARD_OF, mapOf("a" to account, "e" to it)) }.map(::peopleMessage).filter { quietOf(it.labels.toSet()) != null }
+        for (some in filed.map { it.thread }.distinct().sorted().chunked(batch)) transaction { keepPeopleOf(some); changed(Changes.Kind.PEOPLE, some) }
     }
 
     /** For tests: the store changed as a Mail from before kept people changes it, its threads' people left as they were. */
@@ -3325,6 +3387,13 @@ class MailStore(
             "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE t.mailbox <> 'spam'${if (trash) "" else " AND t.mailbox <> 'trash'"}" +
                 "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
 
+        /** An account's threads that rules over Quiet may move, by the index on account and mailbox ([applyQuietRules]). */
+        internal const val SORTED_BY_QUIET = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.quiet IS NOT NULL OR t.keptBy IS NOT NULL RETURN {id: t.id, q: t.quiet, k: t.keptBy}"
+        /** What says whether the threads `$ids` are in Quiet, as [messagesOf] reads them. */
+        internal const val MESSAGES_TO_SORT = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched = true RETURN {id: m.id, t: m.threadId, at: m.at, l: m.labelIds, e: m.fromEmail, s: m.subject}"
+        /** [keptByRules]. */
+        internal const val KEPT_BY_RULES = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.keptBy IS NOT NULL WITH t.keptBy AS k, count(t) AS n RETURN {k: k, n: n}"
+
         /** [messageIdsIn]. */
         internal const val MESSAGE_IDS_IN = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN m.id"
 
@@ -3366,8 +3435,6 @@ class MailStore(
         /** An account's mail to one address, one row for each To and Cc relationship: from the person, by the relationships' index on their end. */
         internal const val WRITTEN_OF =
             "MATCH (p:Person {id: \$e})<-[:TO|CC]-(m:Message) WHERE m.account = \$a RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
-        /** Those of the threads `$ids` whose people are kept. */
-        internal const val PEOPLE_KEPT_OF = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN p.id"
         internal const val CORRESPONDENTS_BY_ID = "UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) RETURN properties(c)"
         /** An account's correspondents, by the index on account ([checkPeople]). */
         internal const val CORRESPONDENTS = "MATCH (c:Correspondent {account: \$a}) RETURN properties(c)"

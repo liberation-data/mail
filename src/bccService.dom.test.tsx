@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadJson } from './source'
 import { addressInput, addressValue, replaceAddresses } from './addressTesting'
+import { reachesNothingBehind } from './sheetTesting'
 
 /*
  * A draft made elsewhere with Bcc people, on real mail's path, against a made-up service (#254): the sync keeps no Bcc,
@@ -460,6 +461,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
     expect(within(box).getByRole('button', { name: 'Send this version' }).dataset.intent).toBe('normal')
     expect(within(box).getByRole('button', { name: 'Open latest version' }).dataset.intent).toBe('default')
     expect(document.activeElement).not.toBe(within(box).getByRole('button', { name: 'Send this version' }))
+    await reachesNothingBehind(box, () => [outbox.items.length, form().textContent, app.desk.getState().stack])
     await press(box, 'Open latest version')
     await waitFor(() => expect(app.desk.getState().stack.filter(w => w.startsWith('compose'))).toHaveLength(2))
     expect(outbox.items).toHaveLength(0)
@@ -695,6 +697,7 @@ describe('a draft made elsewhere with Bcc, with the service', () => {
       expect(within(box).getByRole('button', { name: 'Send anyway' }).dataset.intent).toBe('normal')
       expect(within(box).getByRole('button', { name: 'Show sent message' }).dataset.intent).toBe('default')
       await waitFor(() => expect(document.activeElement).toBe(within(box).getByRole('button', { name: 'Cancel' })))
+      await reachesNothingBehind(box, () => [outbox.items.length, form().textContent])
       await press(box, 'Cancel')
       expect(outbox.items).toHaveLength(0)
       // Asked again at the next press.

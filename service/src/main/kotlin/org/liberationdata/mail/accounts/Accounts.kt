@@ -873,7 +873,7 @@ class Accounts(
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
         val own = OwnReplies(store, gmail, own = ::ownAddresses, enabled = { preferences.get().ownRepliesRead }, log = log)
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = SyncEngine(gmail, store, concurrency = concurrency, log = log, stop = { run?.stopped == true }, arrived = { a, messages -> newMail.arrived(messages); run?.content?.newMail(); own.arrived(a, messages) }, forget = ::forgetMessages, number = { list.all().indexOfFirst { it.id == id } + 1 })
         val content = ContentFetcher(gmail, store, files, index, concurrency = concurrency, log = log, download = { preferences.get().download() })
         val outbox = outboxFor(gmail, { syncNow.offer(Unit) }, { nameOf(it, id) })
@@ -973,7 +973,7 @@ class Accounts(
         val idleConnection = ImapConnection(settings, password, readTimeoutMillis = ImapIdle.READ_TIMEOUT_MILLIS, signInPlace = placeOf(entry))
         // GNOME may have another password by now than the one its contacts were turned down with: tried once more.
         if (entry.gnome != null) addressBooks?.signedIn(id)
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = ImapSync(connection, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = newMail::arrived, first = { if (offInGnome(entry)) hangUp(connection, idleConnection) })
         // Two at a time: an IMAP server allows few connections, and each folder's fetches go one at a time anyway.
         val content = ContentFetcher(ImapContent(connection, store, id), store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })
@@ -998,7 +998,7 @@ class Accounts(
         val graph = graphFor(signIns.holder(entry.secretName))
         val syncNow = LinkedBlockingQueue<Unit>()
         var run: AccountRun? = null
-        val newMail = NewMail(store.changes, ::ownAddresses)
+        val newMail = NewMail(store.changes, { store.quietRules() }, ::ownAddresses)
         val engine = GraphSync(graph, store, entry.email, log = log, stop = { run?.stopped == true }, forget = ::forgetMessages, arrived = { newMail.arrived(it); run?.content?.newMail() })
         // Two at a time beside the sync's one: Outlook takes four requests at once for a mailbox.
         val content = ContentFetcher(GraphContent(graph) { id -> store.attachmentsOf(listOf(id))[id].orEmpty() }, store, files, index, concurrency = 2, log = log, download = { preferences.get().download() })

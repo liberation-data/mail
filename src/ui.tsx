@@ -1,7 +1,7 @@
 import { isApplePlatform } from '@liberation-data/desk'
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { currentTime, person, personNamed, subscribePeople } from './data'
+import { currentTime, peopleChanged, person, personNamed, subscribePeople } from './data'
 import type { Attachment, Message, Person } from './data'
 import { Picture } from './art'
 import { Icon } from './icons'
@@ -133,6 +133,9 @@ export function usePerson(id: string): Person {
   useSyncExternalStore(subscribePeople, named, named)
   return person(id)
 }
+
+/** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
+export const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
 
 /** The models the prototype names wherever AI acts; the real app reads them from Fornax4j. */
 export const MODELS: Readonly<Record<ModelJob, string>> = {
