@@ -127,7 +127,7 @@ object People {
 
     class Recount : RuntimeException(null, null, false, false)
 
-    /** An address's correspondent from all its mail ([entries] of it): what [apply] can't say. Null for none. */
+    /** An address's correspondent from the people of all its threads: what [apply] can't say. Null for none. */
     fun whole(id: String, account: String, email: String, heard: List<Entry>, written: List<Entry>): CorrespondentNode? {
         val names = heard.filter { it.email == email }.groupBy { it.name }.map { (n, es) -> es.sum().let { (c, l) -> Named(n, c, l) } }
         val (w, wl) = written.filter { it.email == email }.sum()

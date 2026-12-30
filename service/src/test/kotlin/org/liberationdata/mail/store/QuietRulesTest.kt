@@ -112,10 +112,13 @@ class QuietRulesTest {
 
         rules.put(0, listOf(ada, shop))
         val told = HashSet<String>()
-        store.changes.listen { _, ids -> told += ids }
+        val mail = HashSet<String>()
+        store.changes.listen { kind, ids -> told += ids; if (kind == Changes.Kind.MAIL) mail += ids }
         assertEquals(2, store.applyQuietRules(emptyList()))
         // The archived one too, and the one a later message keeps in Quiet: its sender's mail is counted now.
         assertEquals(listOf("t1", "t2", "t5", "t7").map { Ids.thread(a, it) }.toSet(), told)
+        // Told as mail only where they moved: a window loads each it is told of, and a sender may have thousands archived.
+        assertEquals(listOf("t1", "t2").map { Ids.thread(a, it) }.toSet(), mail)
         assertEquals(mapOf(Place.INBOX to listOf("t1", "t2", "t4"), Place.QUIET to listOf("t3", "t5")), store.places())
         assertEquals(mapOf("r1" to 1, "r2" to 1), store.keptByRules(listOf(a)))
         assertEquals(emptyMap(), store.keptByRules(emptyList()))

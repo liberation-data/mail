@@ -163,6 +163,57 @@ class PeopleKeptTest {
     }
 
     @Test
+    fun `a sender counted again whole partway through a change of rules is counted once (#428)`() {
+        val x = "x@example.net"
+        fun mail(id: String, at: Long, vararg labels: String) = Mapping.parse(a1, GmailMessage(
+            id, "t-$id", labels.toList(), id, at, 100, "text/plain", mapOf("from" to x, "to" to "me@example.com", "subject" to id, "message-id" to "<$id@x>"),
+        ))
+        MailStore(dir.resolve("mail.db")).use { store ->
+            val rule = QuietRule("r", x)
+            var rules = listOf(rule)
+            store.quietRules = { rules }
+            store.saveAccount(AccountNode(id = a1, provider = "gmail", email = "me@example.com"))
+            // The newest is in the first batch: once it goes, the sender's newest left has to be read.
+            store.saveFetched(a1, listOf(mail("a", 900, "INBOX", "CATEGORY_UPDATES"), mail("b", 100, "INBOX", "CATEGORY_UPDATES"), mail("c", 500, "INBOX"), mail("d", 600, "INBOX")))
+            rules = emptyList()
+            store.applyQuietRules(listOf(rule), batch = 1)
+            assertSame(store, "the rule gone")
+            // The sync has the newest go between the rule's coming and its sender's mail being counted by it.
+            rules = listOf(rule)
+            store.deleteMessages(setOf(Ids.message(a1, "d")))
+            store.applyQuietRules(emptyList(), batch = 1)
+            assertSame(store, "the rule back")
+        }
+    }
+
+    @Test
+    fun `a rule that comes and goes while a store from before kept people is counted leaves each counted as it then says (#428)`() {
+        val file = dir.resolve("mail.db")
+        val rnd = Random(29)
+        MailStore(file).use { store ->
+            store.peopleUnkeptForTest = true
+            fill(store, rnd)
+            store.execForTest("MATCH (k:PeopleKept) DETACH DELETE k", emptyMap())
+        }
+        MailStore(file).use { store ->
+            var rules = emptyList<QuietRule>()
+            store.quietRules = { rules }
+            val filed = accounts.flatMap { store.heardFrom(it) }.filter { quietOf(it.labels.toSet()) != null }.map { it.email }.distinct().sorted().take(4).map { QuietRule(it, it) }
+            fun change(to: List<QuietRule>) = rules.let { was -> rules = to; store.applyQuietRules(was, batch = 7) }
+            var batches = 0
+            store.keepPeople(batch = 30, stop = {
+                when (batches++) {
+                    0 -> change(filed)
+                    2 -> change(filed.drop(2))
+                }
+                false
+            })
+            assertTrue(batches > 2, "changed partway")
+            assertSame(store, "made as the rules changed")
+        }
+    }
+
+    @Test
     fun `who the mail is from and to, kept as it is stored, is what reading every message gives, through changes of every kind`() {
         val rnd = Random(360)
         MailStore(dir.resolve("mail.db")).use { store ->

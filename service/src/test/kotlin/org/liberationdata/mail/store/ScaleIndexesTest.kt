@@ -213,7 +213,6 @@ class ScaleIndexesTest {
             store.findsBy("drivine_uq2_Messageid_", MailStore.NAMES_IN_MESSAGES, mapOf("ids" to listOf("m1", "m2")))
             // As mail is stored: the threads' people and messages, the sent ones' To and Cc, and the correspondents by id.
             store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_OF_THREADS, mapOf("ids" to listOf("t1", "t2")))
-            store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_KEPT_OF, mapOf("ids" to listOf("t1", "t2")))
             store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_PEOPLE, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
             store.findsBy("drivine_edge_src", MailStore.SENT_TO, mapOf("ids" to listOf("m1", "m2")))
             store.findsBy("drivine_uq2_Correspondentid_", MailStore.CORRESPONDENTS_BY_ID, mapOf("ids" to listOf("c1", "c2")))

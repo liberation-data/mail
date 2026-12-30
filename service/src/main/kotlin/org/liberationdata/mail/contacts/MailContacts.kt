@@ -30,7 +30,7 @@ class MailContacts(
     @Volatile private var joined: Pair<List<List<Named>>, List<Contact>>? = null
 
     private val listening = store.changes.listen { kind, threads ->
-        if (kind == Changes.Kind.MAIL) for (t in threads) Ids.accountOf(t)?.let(mailboxes::get)?.changed(t)
+        if (kind == Changes.Kind.MAIL || kind == Changes.Kind.PEOPLE) for (t in threads) Ids.accountOf(t)?.let(mailboxes::get)?.changed(t)
     }
 
     override fun close() = listening.close()

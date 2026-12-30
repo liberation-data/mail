@@ -2156,9 +2156,7 @@ class MailStore(
     private fun keepPeopleOf(threadIds: Collection<String>) {
         if (threadIds.isEmpty() || peopleUnkeptForTest) return
         val ids = threadIds.toList()
-        val old = ids.chunked(500).flatMap { batch ->
-            pm.query(QuerySpecification.withStatement(PEOPLE_OF_THREADS).bind(mapOf("ids" to batch)).transform(ThreadPeopleNode::class.java))
-        }
+        val old = peopleOf(ids)
         val messages = ids.chunked(500).flatMap { rows(MESSAGES_FOR_PEOPLE, mapOf("ids" to it)) }.map(::peopleMessage)
         val now = People.ofThreads(messages, sentTo(messages), sendersKept())
         val change = People.change(old, now)
@@ -2184,6 +2182,11 @@ class MailStore(
         for (batch in gone.chunked(500)) exec("UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) DETACH DELETE c", mapOf("ids" to batch))
     }
 
+    /** The people kept of [threadIds], those that have any. */
+    private fun peopleOf(threadIds: Collection<String>): List<ThreadPeopleNode> = threadIds.chunked(500).flatMap { batch ->
+        pm.query(QuerySpecification.withStatement(PEOPLE_OF_THREADS).bind(mapOf("ids" to batch)).transform(ThreadPeopleNode::class.java))
+    }
+
     private fun peopleMessage(r: Map<*, *>) = People.Message(
         id = r["id"] as String, thread = r["t"] as String, account = r["a"] as String, fromEmail = r["e"] as String?, fromName = r["n"] as String?,
         labels = (r["l"] as List<*>?).orEmpty().map { it as String }, at = (r["at"] as Number?)?.toLong(),
@@ -2195,19 +2198,16 @@ class MailStore(
             .groupBy({ it["m"] as String }, { it["e"] as String })
 
     /**
-     * [account]'s correspondent [email] from its mail, by the index on account and sender and by the address's own
-     * relationships: of the threads whose people are kept, as a correspondent is their sum (till [keepPeople] has
-     * kept every thread's, not all are). The threads it was counted from are added to [threads].
+     * [account]'s correspondent [email] as the sum of its threads' people, found by the index on account and sender and by
+     * the address's own relationships. Not from the mail itself: while [quietRules] change, some threads' people are still
+     * by the rules before, and each will change the sum by its own difference ([countAgain]); and till [keepPeople] has
+     * kept every thread's, not all have any. The threads it was counted from are added to [threads].
      */
     private fun recount(account: String, email: String, threads: MutableSet<String>? = null): CorrespondentNode? {
-        val from = rows(HEARD_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
-        val to = rows(WRITTEN_OF, mapOf("a" to account, "e" to email)).map(::peopleMessage)
-        val kept = (from + to).map { it.thread }.distinct().chunked(500).flatMapTo(HashSet()) { ids(PEOPLE_KEPT_OF, it) }
-        threads?.addAll(kept)
-        val heard = People.entries(from.filter { it.thread in kept }, emptyMap(), sendersKept()).first
-        // Each row is one relationship to the address.
-        val written = to.filter { it.thread in kept }.let { rows -> People.entries(rows, rows.associate { it.id to listOf(email) }, emptySet()).second }
-        return People.whole(People.idOf(account, email), account, email, heard, written)
+        val of = listOf(HEARD_OF, WRITTEN_OF).flatMapTo(LinkedHashSet()) { q -> rows(q, mapOf("a" to account, "e" to email)).map { it["t"] as String } }
+        val kept = peopleOf(of)
+        threads?.addAll(kept.map { it.id })
+        return People.whole(People.idOf(account, email), account, email, kept.flatMap { People.decode(it.heard) }, kept.flatMap { People.decode(it.written) })
     }
 
     /** [keepPeopleOf] [ids] as they are stored, in a transaction of their own. */
@@ -2265,7 +2265,7 @@ class MailStore(
             val wrong = (summed.keys + stored.keys).filter { summed[it] != stored[it] }
             if (wrong.isEmpty()) continue
             transaction {
-                // Each counted again in the transaction, from its mail of the threads whose people are kept. Told as
+                // Each counted again in the transaction, from its threads' people as they are there. Told as
                 // those threads' mail changed: Compose's suggestions, read before the check, hold the count it put right.
                 val now = wrong.chunked(500).flatMap { batch ->
                     pm.query(QuerySpecification.withStatement(CORRESPONDENTS_BY_ID).bind(mapOf("ids" to batch)).transform(CorrespondentNode::class.java))
@@ -2308,10 +2308,13 @@ class MailStore(
 
     private fun sendersOf(rules: List<QuietRule>): Set<String> = rules.map { it.from.lowercase() }.filterTo(HashSet()) { !it.startsWith("@") }
 
-    /** Counts [account]'s mail from [senders] that is filed for Quiet again, wherever it is kept, as [sendersKept] now says. */
+    /**
+     * Counts [account]'s mail from [senders] that is filed for Quiet again, wherever it is kept, as [sendersKept] now says.
+     * Told as [Changes.Kind.PEOPLE], not as mail: a sender may have thousands archived, which a window would then load.
+     */
     private fun countAgain(account: String, senders: Set<String>, batch: Int) {
         val filed = senders.flatMap { rows(HEARD_OF, mapOf("a" to account, "e" to it)) }.map(::peopleMessage).filter { quietOf(it.labels.toSet()) != null }
-        for (some in filed.map { it.thread }.distinct().sorted().chunked(batch)) transaction { keepPeopleOf(some); changed(Changes.Kind.MAIL, some) }
+        for (some in filed.map { it.thread }.distinct().sorted().chunked(batch)) transaction { keepPeopleOf(some); changed(Changes.Kind.PEOPLE, some) }
     }
 
     /** For tests: the store changed as a Mail from before kept people changes it, its threads' people left as they were. */
@@ -3432,8 +3435,6 @@ class MailStore(
         /** An account's mail to one address, one row for each To and Cc relationship: from the person, by the relationships' index on their end. */
         internal const val WRITTEN_OF =
             "MATCH (p:Person {id: \$e})<-[:TO|CC]-(m:Message) WHERE m.account = \$a RETURN {id: m.id, t: m.threadId, a: m.account, e: m.fromEmail, n: m.fromName, l: m.labelIds, at: m.at}"
-        /** Those of the threads `$ids` whose people are kept. */
-        internal const val PEOPLE_KEPT_OF = "UNWIND \$ids AS id MATCH (p:ThreadPeople {id: id}) RETURN p.id"
         internal const val CORRESPONDENTS_BY_ID = "UNWIND \$ids AS id MATCH (c:Correspondent {id: id}) RETURN properties(c)"
         /** An account's correspondents, by the index on account ([checkPeople]). */
         internal const val CORRESPONDENTS = "MATCH (c:Correspondent {account: \$a}) RETURN properties(c)"

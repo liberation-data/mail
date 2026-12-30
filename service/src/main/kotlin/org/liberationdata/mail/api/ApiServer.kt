@@ -2058,7 +2058,7 @@ class ApiServer(
         ex.responseHeaders.set("X-Accel-Buffering", "no")
         ex.sendResponseHeaders(200, 0)
         val queue = LinkedBlockingQueue<Pair<Changes.Kind, Set<String>>>()
-        store.changes.listen { kind, ids -> queue.offer(kind to ids) }.use {
+        store.changes.listen { kind, ids -> if (kind != Changes.Kind.PEOPLE) queue.offer(kind to ids) }.use {
             val out = ex.responseBody
             fun write(s: String) {
                 out.write(s.toByteArray(StandardCharsets.UTF_8))

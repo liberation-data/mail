@@ -92,6 +92,20 @@ class MailContactsTest {
     }
 
     @Test
+    fun `whom a rule comes to keep in the Inbox is suggested by mail they sent before it (#428)`() {
+        came("1", 200, "Ada <ada@example.org>")
+        came("2", 100, "News <news@example.org>", "CATEGORY_PROMOTIONS")
+        assertEquals(setOf("ada@example.org"), people().keys)
+        store.quietRules = { listOf(QuietRule("r", "news@example.org")) }
+        store.applyQuietRules(emptyList())
+        now.addAndGet(60_000)
+        // Read again behind the answers.
+        val until = System.nanoTime() + 10_000_000_000
+        while (known("news@example.org") == null && System.nanoTime() < until) Thread.sleep(10)
+        assertEquals(1, known("news@example.org")?.heard)
+    }
+
+    @Test
     fun `nor an address Mail wouldn't send to, or with something in it that doesn't show`() {
         sent("1", 100, "root@localhost, a\u202Eb@example.org, ok@example.org")
         assertEquals(setOf("ok@example.org"), people().keys)
