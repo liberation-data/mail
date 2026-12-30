@@ -12,7 +12,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The people in the mail itself: those it was written to (To and Cc of what was sent), and those it came from. Not who is
- * only in Quiet or Spam, nor what no one reads ([Automated]), unless they were written to.
+ * only in Quiet or Spam, nor what no one reads ([Automated]), unless they were written to. Who a rule keeps in the Inbox
+ * ([MailStore.sendersKept]) is not only in Quiet.
  *
  * An account's people are read once, from those the store keeps counted by address as mail is stored
  * ([MailStore.correspondents], #360; before a store from an older Mail has them, from every message, which took 9 s at
@@ -134,7 +135,11 @@ class MailContacts(
         private fun newPeople(): List<Named> {
             val messages = since.values.flatten()
             if (messages.isEmpty()) return emptyList()
-            val heard = messages.mapNotNull { m -> m.fromEmail?.let { Heard(it, m.fromName, m.labelIds.orEmpty(), 1, m.at ?: 0) } }
+            val kept = store.sendersKept()
+            val heard = messages.mapNotNull { m ->
+                val labels = m.labelIds.orEmpty()
+                m.fromEmail?.let { Heard(it, m.fromName, People.labelsHeard(it, labels, kept), 1, m.at ?: 0) }
+            }
             val sent = messages.filter { MailStore.isSent(it.labelIds.orEmpty()) }.flatMap { m ->
                 val given = MailStore.givenNames(m.toEmails.orEmpty(), m.toNames.orEmpty(), m.ccEmails.orEmpty(), m.ccNames.orEmpty())
                 (m.toEmails.orEmpty() + m.ccEmails.orEmpty()).distinct().map { WrittenTo(it, null, 1, m.at ?: 0, given[it]) }

@@ -5,7 +5,8 @@ import { App, desk } from './app'
 import type { Thread } from './data'
 import { keeps, quietSender, ruleWords } from './quietRules'
 import type { QuietRule } from './quietRules'
-import { allThreads } from './store'
+import { allThreads, replaceThreads } from './store'
+import { THREADS } from './data'
 
 /* Rules that keep mail in the Inbox though it is filed for Quiet (#428). */
 
@@ -74,6 +75,18 @@ describe('Always keep in Inbox, in the made-up mail', () => {
     await waitFor(() => expect(quiet()).toEqual(before))
   })
 
+  it('is counted afresh as Settings opens', async () => {
+    const { undo, moveTo } = await import('./store')
+    const before = quiet()
+    await always('t-trip')
+    act(() => void moveTo(['t-trip'], 'archive'))
+    await showSettings()
+    await waitFor(() => expect(rules()[0]!.textContent).toContain('0 conversations in the Inbox now'))
+    act(() => void undo())
+    fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Remove/ }))
+    await waitFor(() => expect(quiet()).toEqual(before))
+  })
+
   it('is listed in Settings › Quiet, edited there and removed', async () => {
     const before = quiet()
     await always('t-trip')
@@ -104,6 +117,80 @@ describe('Always keep in Inbox, in the made-up mail', () => {
   })
 })
 
+describe('Always keep in Inbox and the other steps, in the made-up mail', () => {
+  const t = (id: string, from: string): Thread => ({ id, subject: id, mailbox: 'inbox', quiet: 'newsletter', unread: false, flagged: false, messages: [{ id: `${id}:1`, from, to: ['me'], at: '2026-12-14T02:00:00.000Z', body: 'Hello.' }] })
+  const press = (name: string) => fireEvent.click(within(screen.getByRole('group', { name: 'Quiet' })).getByRole('button', { name }))
+  const undoKey = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  const chosen = () => screen.getAllByRole('option').filter(o => o.getAttribute('aria-selected') === 'true').map(o => o.id)
+
+  beforeEach(() => {
+    replaceThreads([t('a', 'tess'), t('b', 'tess'), t('c', 'noah'), t('d', 'tess')])
+    render(<App />)
+    act(() => desk.focus('mail'))
+    mailbox(/^Quiet/)
+  })
+  afterEach(() => {
+    cleanup()
+    replaceThreads(THREADS)
+  })
+  const choose = (id: string) => fireEvent.click(document.getElementById(`row-${id}`)!)
+
+  it('goes on to the next that stays, not one that goes with it', async () => {
+    choose('a')
+    press('Always keep in Inbox')
+    await waitFor(() => expect(quiet()).toEqual(['c']))
+    expect(chosen()).toEqual(['row-c'])
+    undoKey()
+    await waitFor(() => expect(quiet()).toHaveLength(4))
+  })
+
+  it('Edit › Undo takes the rule back first, then the step before it, each toast going with it', async () => {
+    choose('c')
+    press('Move to Inbox')
+    choose('a')
+    press('Always keep in Inbox')
+    await screen.findByText(/stays in your Inbox/)
+    undoKey()
+    await waitFor(() => expect(quiet()).toEqual(['a', 'b', 'd']))
+    await waitFor(() => expect(screen.queryByText(/stays in your Inbox/)).toBeNull())
+    undoKey()
+    expect(quiet()).toEqual(['a', 'b', 'c', 'd'])
+  })
+
+  it('a conversation an Undo brings back is sorted by the rules there are by then', async () => {
+    const { undo, moveTo } = await import('./store')
+    const { quietRulesNow } = await import('./quietRules')
+    choose('b')
+    press('Move to Inbox')
+    choose('a')
+    press('Always keep in Inbox')
+    await screen.findByText(/stays in your Inbox/)
+    act(() => void moveTo(['d'], 'archive'))
+    await showSettings()
+    fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Remove/ }))
+    await waitFor(() => expect(quietRulesNow()).toEqual([]))
+    act(() => void undo())
+    // Archived while a rule kept it, back once it is gone: in Quiet, as it was filed.
+    expect(quiet()).toEqual(['a', 'c', 'd'])
+  })
+
+  it('one archived before a rule was about it is in the Inbox once Undo brings it back', async () => {
+    const { undo, moveTo } = await import('./store')
+    choose('c')
+    press('Always keep in Inbox')
+    await screen.findByText(/stays in your Inbox/)
+    act(() => void moveTo(['b'], 'archive'))
+    await showSettings()
+    fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Edit/ }))
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: 'tess@harbourside.example' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(quiet()).toEqual(['c']))
+    act(() => void undo())
+    expect(quiet()).toEqual(['c'])
+    expect(allThreads().find(x => x.id === 'b')!.mailbox).toBe('inbox')
+  })
+})
+
 describe('Always keep in Inbox, with the service', () => {
   let kept: { rev: number; rules: QuietRule[] }
   let refuse: boolean
@@ -131,7 +218,7 @@ describe('Always keep in Inbox, with the service', () => {
     const { addPeople } = await import('./data')
     addPeople([{ id: 'news@shop.example', name: 'The Shop', email: 'news@shop.example', hue: 10 }])
     const t = (id: string): Thread => ({ id, subject: id, mailbox: 'inbox', quiet: 'newsletter', unread: false, flagged: false, messages: [{ id: `${id}:1`, from: 'news@shop.example', to: ['me'], at: '2026-12-14T02:00:00.000Z', body: 'Hello.' }] })
-    store.replaceThreads([t('q'), t('r')])
+    store.replaceThreads([t('q'), t('r'), { ...t('s'), quietFrom: 'tess' }])
     render(<app.App />)
     act(() => app.desk.focus('mail'))
   })
@@ -152,8 +239,9 @@ describe('Always keep in Inbox, with the service', () => {
     fireEvent.click(await choose())
     expect(await screen.findByText('Mail from The Shop stays in your Inbox.')).toBeTruthy()
     expect(put.mock.calls[0]![0]).toMatchObject({ rev: 3, rules: [{ from: 'news@shop.example', subject: '' }] })
-    // Until the service sends the threads as they now are, there is nothing more to ask of this sender.
-    expect(screen.queryByRole('button', { name: 'Always keep in Inbox' })).toBeNull()
+    // Out of Quiet before the service sends them so, and the next that stays is chosen.
+    expect(store.allThreads().filter(t => t.quiet).map(t => t.id)).toEqual(['s'])
+    expect(document.getElementById('row-s')!.getAttribute('aria-selected')).toBe('true')
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(kept).toEqual({ rev: 5, rules: [] }))
   })
@@ -177,6 +265,8 @@ describe('Always keep in Inbox, with the service', () => {
     fireEvent.click(button)
     expect(await screen.findByText('Your rules were changed in another window. Try again.')).toBeTruthy()
     expect(screen.queryByText(/stays in your Inbox/)).toBeNull()
+    // Still in Quiet, as they were.
+    expect(store.allThreads().filter(t => t.quiet).map(t => t.id)).toEqual(['q', 'r', 's'])
   })
 
   it('has its page in Settings with real mail too', async () => {

@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietRule
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.AfterTest
@@ -74,6 +75,20 @@ class MailContactsTest {
         sent("2", 200, "draft@example.org", labels = arrayOf("DRAFT"))
         sent("3", 200, "junk@example.org", labels = arrayOf("SENT", "SPAM"))
         assertEquals(persons + setOf("news@example.org", "spam@example.org", "no-reply@shop.example"), people().keys)
+    }
+
+    @Test
+    fun `who a rule keeps in the Inbox counts, their mail that comes after the first look too (#428)`() {
+        store.quietRules = { listOf(QuietRule("r", "news@example.org"), QuietRule("d", "@shop.example")) }
+        came("1", 100, "Ada <ada@example.org>")
+        assertEquals(setOf("ada@example.org"), people().keys)
+        came("2", 200, "News <news@example.org>", "INBOX", "CATEGORY_PROMOTIONS")
+        came("3", 200, "Shop <a@shop.example>", "INBOX", "CATEGORY_PROMOTIONS")
+        came("4", 300, "News <news@example.org>", "SPAM")
+        assertEquals(1, known("news@example.org")?.heard)
+        assertEquals(setOf("ada@example.org", "news@example.org"), people().keys)
+        // Read whole, it is the same.
+        assertEquals(setOf("ada@example.org", "news@example.org"), MailContacts(store).use { m -> m.people(setOf(acct)).map { it.addresses.single() }.toSet() })
     }
 
     @Test

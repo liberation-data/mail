@@ -8,6 +8,8 @@ const AGAIN = 5000
 export interface RevisedList<T> {
   /** The list, null while the service is asked or when it keeps none; and a setter that keeps it whole, giving an error in words. */
   readonly use: () => readonly [readonly T[] | null, (list: readonly T[]) => Promise<string | null>]
+  /** The list as it is shown now, for a change made later than the draw it was offered in, by a window that may have closed. */
+  readonly now: () => readonly T[]
 }
 
 /**
@@ -25,9 +27,11 @@ export function revisedList<T>(path: string, field: string, changed: string, mad
   let made: Kept = { list: [] }
   /** What the list shown was read as. */
   let rev = 0
+  let list: readonly T[] = []
   const kept = serviceSetting<Kept>(
     async () => {
-      if (SOURCE !== 'service') return made
+      // Worked out again, as the service does each time it is asked: a rule may keep fewer since.
+      if (SOURCE !== 'service') return (made = { list: madeUp(made.list) })
       // Until it says: nothing else asks again, and it would be missing until the window is next opened.
       for (;;) {
         try {
@@ -46,7 +50,10 @@ export function revisedList<T>(path: string, field: string, changed: string, mad
     },
   )
   // Not of each answer as it comes: one from before a change, or while one is on its way, isn't what is shown.
-  kept.watch(shown => void (rev = shown.rev ?? 0))
+  kept.watch(shown => {
+    rev = shown.rev ?? 0
+    list = shown.list
+  })
   const save = (list: readonly T[]) => kept.save({ list })
-  return { use: () => [kept.use()?.list ?? null, save] }
+  return { use: () => [kept.use()?.list ?? null, save], now: () => list }
 }

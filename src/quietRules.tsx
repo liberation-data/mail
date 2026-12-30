@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { Button, Sheet, TextField } from '@liberation-data/desk/react'
 import { isAddress } from './addresses'
-import { currentTime, ME, person, THREADS } from './data'
+import { currentTime, ME, person } from './data'
 import type { Thread } from './data'
 import { isFieldKey } from './mailHtml'
 import { modelDoes } from './models'
 import { revisedList } from './revisedList'
-import { allThreads, sortQuiet } from './store'
+import { allThreads, sortQuiet, subscribe } from './store'
 import { MODELS } from './ui'
 
 /*
@@ -47,26 +47,44 @@ export function quietSender(t: Thread): { readonly name: string; readonly email:
   return who?.email ? { name: who.name, email: who.email } : null
 }
 
-/** The made-up mail as the service would have it: sorted by [rules], each with how many it keeps. */
-function sorted(rules: readonly QuietRule[]): readonly QuietRule[] {
-  const filed = new Map(THREADS.map(t => [t.id, t.quiet]))
-  const ruleOf = (t: Thread) => {
+/** The made-up mail's rules, and the threads one of them keeps out of Quiet, each with that rule and why it was there: one that left the Inbox stays here until it is back. */
+let made: readonly QuietRule[] = []
+let out: ReadonlyMap<string, { readonly rule: string; readonly quiet: Thread['quiet'] }> = new Map()
+/** Sorts the made-up mail by its rules, as the service would. */
+function sort() {
+  const next = new Map(out)
+  const goes = new Map<string, Thread['quiet']>()
+  for (const t of allThreads()) {
+    const quiet = t.quiet ?? out.get(t.id)?.quiet
     // Not one moved to the Inbox by hand: it is there anyway.
-    const who = t.mailbox === 'inbox' && (t.quiet || out.has(t.id)) ? quietSender(t) : null
-    return who ? rules.find(r => keeps(r, who.email, t.subject)) : undefined
+    if (t.mailbox !== 'inbox' || !quiet) continue
+    const who = quietSender(t)
+    const rule = who && made.find(r => keeps(r, who.email, t.subject))
+    if (rule) next.set(t.id, { rule: rule.id, quiet })
+    else next.delete(t.id)
+    goes.set(t.id, rule ? undefined : quiet)
   }
-  const kept = new Map(allThreads().map(t => [t.id, ruleOf(t)?.id]))
-  const now = new Set([...kept].flatMap(([t, rule]) => (rule ? [t] : [])))
-  sortQuiet(t => (now.has(t.id) ? undefined : out.has(t.id) ? filed.get(t.id) : t.quiet))
-  out = now
-  return rules.map(r => ({ ...r, keeps: [...kept.values()].filter(k => k === r.id).length }))
+  // Before they move, which sorts again.
+  out = next
+  sortQuiet(t => (goes.has(t.id) ? goes.get(t.id) : t.quiet))
 }
-/** Those of the made-up mail a rule keeps out of Quiet. */
-let out: ReadonlySet<string> = new Set()
+let sorting = false
+/** [rules] over the made-up mail, each with how many it keeps; and sorted again as it changes: Undo of an earlier step puts a thread back as it was before them. */
+function sorted(rules: readonly QuietRule[]): readonly QuietRule[] {
+  made = rules
+  if (!sorting && rules.length) {
+    sorting = true
+    subscribe(sort)
+  }
+  sort()
+  const kept = allThreads().filter(t => t.mailbox === 'inbox').map(t => out.get(t.id)?.rule)
+  return rules.map(r => ({ ...r, keeps: kept.filter(k => k === r.id).length }))
+}
 
 const list = revisedList<QuietRule>('/api/quiet-rules', 'rules', 'Your rules were changed in another window. Try again.', sorted)
 
 export const useQuietRules = list.use
+export const quietRulesNow = list.now
 
 /** Whether [from] is one a rule can be about: an address, or everyone at a domain. */
 const isSender = (from: string): boolean => isAddress(from.startsWith('@') ? `a${from}` : from)
@@ -105,7 +123,7 @@ export function QuietRulesSettings() {
                 </span>
               </div>
               <div className="quiet-rule-actions">
-                <Button size="small" aria-label={`Edit: ${ruleWords(r)}`} onClick={() => setEditing(r)}>Edit…</Button>
+                <Button size="small" aria-label={`Edit: ${ruleWords(r)}`} onClick={() => { setError(null); setEditing(r) }}>Edit…</Button>
                 <Button
                   size="small"
                   aria-label={`Remove: ${ruleWords(r)}`}

@@ -107,7 +107,8 @@ class PeopleKeptTest {
         assertTrue(store.peopleAreKept, why)
         for (a in accounts) {
             val (heard, written) = store.correspondents(a)
-            val whole = store.heardFrom(a).filter { People.heardCounts(it.labels) }
+            val from = store.heardFrom(a).map { it.copy(labels = People.labelsHeard(it.email, it.labels, store.sendersKept())) }
+            val whole = from.filter { People.heardCounts(it.labels) }
             fun byName(h: List<MailStore.Heard>) = h.groupBy { it.email to it.name }.mapValues { (_, v) -> v.sumOf { it.count } to v.maxOf { it.last } }
             val (w, h) = byName(whole) to byName(heard)
             assertEquals(emptyMap(), (w.keys + h.keys).filter { w[it] != h[it] }.associateWith { w[it] to h[it] }, "$why: $a heard, every message's against kept")
@@ -115,7 +116,7 @@ class PeopleKeptTest {
             assertEquals(emptyList<MailStore.WrittenTo>() to emptyList(), (ww - written.toSet()) to (written - ww.toSet()), "$why: $a written to, every message's against kept")
             assertEquals(ww, written)
             assertEquals(
-                MailContacts.contactsOf(store.heardFrom(a).sortedWith(compareBy<MailStore.Heard> { it.email }.thenBy(nullsFirst()) { it.name }), store.writtenTo(a).sortedBy { it.email }),
+                MailContacts.contactsOf(from.sortedWith(compareBy<MailStore.Heard> { it.email }.thenBy(nullsFirst()) { it.name }), store.writtenTo(a).sortedBy { it.email }),
                 MailContacts.contactsOf(heard, written),
                 "$why: $a people",
             )
@@ -132,6 +133,33 @@ class PeopleKeptTest {
             CorrespondentNode(it["id"] as String, it["account"] as String, it["email"] as String, it["heard"] as String, (it["written"] as Number).toLong(), (it["writtenLast"] as Number?)?.toLong())
         }.sortedBy { it.id }
         assertEquals(wanted, kept, "$why: correspondents are their threads' sums")
+    }
+
+    @Test
+    fun `whom a rule keeps in the Inbox is counted from as rules come and go, though filed for Quiet (#428)`() {
+        val rnd = Random(428)
+        MailStore(dir.resolve("mail.db")).use { store ->
+            var rules = emptyList<QuietRule>()
+            store.quietRules = { rules }
+            fill(store, rnd)
+            var moved = false
+            repeat(6) { round ->
+                val was = rules
+                val senders = accounts.flatMap { store.heardFrom(it) }.filter { h -> quietOf(h.labels.toSet()) != null }.map { it.email }.distinct().sorted()
+                rules = if (round == 5) emptyList() else senders.shuffled(rnd).take(1 + rnd.nextInt(3)).map { QuietRule("$round-$it", it) } + was.filter { rnd.nextBoolean() }
+                val before = accounts.map { store.correspondents(it).first }
+                store.applyQuietRules(was)
+                moved = moved || before != accounts.map { store.correspondents(it).first }
+                assertSame(store, "rules changed, round $round")
+                churn(store, rnd)
+                assertSame(store, "mail changed, round $round")
+            }
+            assertTrue(moved, "some were counted by a rule")
+            // Changed with no one told, as when Mail stopped before it was done: put right at the next start.
+            rules = store.heardFrom(a1).filter { quietOf(it.labels.toSet()) != null }.map { QuietRule("r", it.email) }.take(1)
+            store.keepPeople()
+            assertSame(store, "checked")
+        }
     }
 
     @Test

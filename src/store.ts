@@ -525,9 +525,15 @@ export const markRead = (id: string) => {
 
 export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
 
-/** Files each thread in Quiet, or out of it, as [quiet] says: the made-up mail by the person's rules (quietRules.tsx), not a step to undo. */
-export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) =>
-  set({ ...state, threads: state.threads.map(t => (quiet(t) === t.quiet ? t : { ...t, quiet: quiet(t) })) })
+/** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
+export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {
+  const threads = state.threads.map(t => {
+    const q = quiet(t)
+    return q === t.quiet ? t : { ...t, quiet: q }
+  })
+  // Nothing moved, no one is told: it is sorted again on each change.
+  if (threads.some((t, i) => t !== state.threads[i])) set({ ...state, threads })
+}
 
 /** The sidebar place a thread is shown in: Quiet for quiet mail in the Inbox, else its mailbox. */
 export const placeOf = (t: Thread): ViewId => (t.quiet && t.mailbox === 'inbox' ? 'quiet' : t.mailbox)

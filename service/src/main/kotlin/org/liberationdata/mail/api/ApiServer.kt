@@ -992,7 +992,7 @@ class ApiServer(
      * mail couldn't be sorted: it says so, as asking the same again would.
      */
     private fun putQuietRules(ex: HttpExchange) = try {
-        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> put(rev, all)?.also { sortByRules() }?.let(::rulesJson) }, { rulesJson(get()) })
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
     } catch (e: NotSortedException) {
         log("Sorting by the rules over Quiet failed (${e.cause?.javaClass?.simpleName})")
         send(ex, 500, mapOf("error" to "Your rules are saved, but Mail couldn’t sort your mail by them. It tries again when it next starts."))
@@ -1000,8 +1000,8 @@ class ApiServer(
 
     private class NotSortedException(cause: Exception) : RuntimeException(cause)
 
-    private fun sortByRules() = try {
-        store.applyQuietRules()
+    private fun sortByRules(was: List<QuietRule>) = try {
+        store.applyQuietRules(was)
     } catch (e: Exception) {
         throw NotSortedException(e)
     }

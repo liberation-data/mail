@@ -30,19 +30,19 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
-import { quietSender, ruleFor, useQuietRules } from './quietRules'
+import { quietRulesNow, quietSender, ruleFor, useQuietRules } from './quietRules'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
+import { allThreads, asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
 import { UpdateNotice } from './updatesView'
 import { KeyringNotice } from './keyringView'
-import { asksService, foundAgain, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
+import { asksService, foundAgain, loadBodies, loadDraft, loadMore, loadThrough, placeState, refreshThreads, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
 import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
@@ -539,17 +539,19 @@ export function MailWindow({
   /**
    * Before the person's own change takes `t` out of the list from row `row`: if it is selected, the one below it in
    * that row's section is selected next, and shown there (rows.ts). Only here: a conversation that leaves otherwise
-   * (sync) leaves nothing selected (selection.ts, issue #36).
+   * (sync) leaves nothing selected (selection.ts, issue #36). [too]: those that go with it, none of which is next.
    */
-  const leaving = (t: Thread, row: string | null = shown) => {
+  const leaving = (t: Thread, row: string | null = shown, too?: (x: Thread) => boolean) => {
     theirs()
+    const stay = (ids: readonly string[], of: readonly Thread[], taken?: string) => (too ? ids.filter(id => id === taken || !of.some(x => x.id === id && too(x))) : ids)
     if (filters && !inSmart) {
       const behind = behindSearch()
-      setAnchor(a => leavingBehind(behind.map(r => r.id), placed(a), rowHolding(behind, t.id)))
+      const taken = rowHolding(behind, t.id)
+      setAnchor(a => leavingBehind(stay(behind.map(r => r.id), behind, taken), placed(a), taken))
     }
     if (t.id !== selected) return
     setChoseIn(listName)
-    setAnchor(a => anchorLeaving(orderFrom(rows, listed, row), placed(a), listName))
+    setAnchor(a => anchorLeaving(stay(orderFrom(rows, listed, row), listed, t.id), placed(a), listName))
     rowEvent({ kind: 'leave', row })
   }
 
@@ -719,23 +721,32 @@ export function MailWindow({
     const who = quietSender(t)
     return Boolean(who && quietRules && !quietRules.some(r => r.from === who.email.toLowerCase() && !r.subject))
   }
-  const rulesNow = useLatest(quietRules)
   const alwaysInbox = async (t: Thread) => {
     const who = quietSender(t)
     if (!who) return
     const rule = ruleFor(who.email.toLowerCase())
-    leaving(t)
-    const failed = await saveQuietRules([...(rulesNow.current ?? []), rule])
-    if (failed) return toast.show({ message: failed, tone: 'bad' })
+    const goes = (x: Thread) => placeOf(x) === 'quiet' && quietSender(x)?.email.toLowerCase() === rule.from
+    leaving(t, undefined, goes)
+    // Shown at once, as a move is: gone only once the service sends them, the selection wouldn't go on to the next.
+    const filed = new Map(SOURCE === 'service' ? allThreads().filter(goes).map(x => [x.id, x.quiet]) : [])
+    sortQuiet(x => (filed.has(x.id) ? undefined : x.quiet))
+    const failed = await saveQuietRules([...quietRulesNow(), rule])
+    if (failed) {
+      sortQuiet(x => (x.mailbox === 'inbox' ? (filed.get(x.id) ?? x.quiet) : x.quiet))
+      // The rule may be kept all the same, its answer lost: then they are where the service has them.
+      if (filed.size) void refreshThreads([...filed.keys()]).catch(() => {})
+      return toast.show({ message: failed, tone: 'bad' })
+    }
     // Refused (another window changed the rules), it can be pressed again: by then those there are have been read.
     const takeBack = async () => {
-      const no = await saveQuietRules((rulesNow.current ?? []).filter(r => r.id !== rule.id))
+      const no = await saveQuietRules(quietRulesNow().filter(r => r.id !== rule.id))
       if (no) toast.show({ message: no, tone: 'bad', action: { label: 'Undo', onSelect: () => void takeBack() } })
     }
     toast.show({
-      id: 'quiet-rule',
+      // In place of the last step's toast, and gone with Edit › Undo, which takes this back in its turn (as deleteDraft's).
+      id: 'undo',
       message: `Mail from ${who.name || who.email} stays in your Inbox.`,
-      action: { label: 'Undo', onSelect: () => void takeBack() },
+      action: { label: 'Undo', onSelect: pushStep('Always keep in Inbox', () => void takeBack()) },
       duration: 7000,
     })
   }

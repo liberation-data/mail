@@ -9,7 +9,8 @@ import com.fasterxml.jackson.module.kotlin.readValue
  * has a [ThreadPeopleNode]: the mail of it heard from each address by each name, and sent to each address. Each address
  * of an account has a [CorrespondentNode], the sum of those, changed by the difference whenever a thread's change
  * ([MailStore.refreshThreads]), in the same transaction. The rules are those of [MailStore.heardFrom] and
- * [MailStore.writtenTo] with MailContacts' own: mail heard from is neither sent, a draft, Spam nor Quiet's; mail written
+ * [MailStore.writtenTo] with MailContacts' own: mail heard from is neither sent, a draft, Spam nor Quiet's, unless a
+ * rule keeps its sender in the Inbox ([MailStore.sendersKept], #428: counted again as the rules change); mail written
  * to is sent, and counted once for each To and Cc relationship.
  */
 object People {
@@ -31,8 +32,11 @@ object People {
     fun heardCounts(labels: Collection<String>): Boolean =
         received(labels) && quietOf(labels.toSet()) == null
 
+    /** The [labels] mail from [email] is counted by: none for what came from one of [kept], whom a rule keeps in the Inbox though it is filed for Quiet. */
+    fun labelsHeard(email: String, labels: List<String>, kept: Set<String>): List<String> = if (email in kept && received(labels)) emptyList() else labels
+
     /** Whether mail with [labels] came from its sender: neither sent, a draft nor Spam. */
-    fun received(labels: Collection<String>): Boolean = labels.none { it == Gmail.SENT || it == Gmail.DRAFT || it == Gmail.SPAM }
+    private fun received(labels: Collection<String>): Boolean = labels.none { it == Gmail.SENT || it == Gmail.DRAFT || it == Gmail.SPAM }
 
     private val json = jacksonObjectMapper()
 
@@ -43,12 +47,12 @@ object People {
 
     private fun max(a: Long?, b: Long?): Long? = if (a == null) b else if (b == null) a else maxOf(a, b)
 
-    /** Heard and written of [messages] (one thread's, or one address's), [sentTo] being each sent message's To and Cc. */
-    fun entries(messages: Collection<Message>, sentTo: Map<String, List<String>>): Pair<List<Entry>, List<Entry>> {
+    /** Heard and written of [messages] (one thread's, or one address's), [sentTo] being each sent message's To and Cc, [kept] whom a rule keeps in the Inbox. */
+    fun entries(messages: Collection<Message>, sentTo: Map<String, List<String>>, kept: Set<String>): Pair<List<Entry>, List<Entry>> {
         val heard = LinkedHashMap<Pair<String, String?>, Entry>()
         val written = LinkedHashMap<String, Entry>()
         for (m in messages) {
-            if (m.fromEmail != null && heardCounts(m.labels)) heard.merge(m.fromEmail to m.fromName, Entry(m.fromEmail, m.fromName, 1, m.at)) { a, b -> a.copy(count = a.count + 1, last = max(a.last, b.last)) }
+            if (m.fromEmail != null && heardCounts(labelsHeard(m.fromEmail, m.labels, kept))) heard.merge(m.fromEmail to m.fromName, Entry(m.fromEmail, m.fromName, 1, m.at)) { a, b -> a.copy(count = a.count + 1, last = max(a.last, b.last)) }
             if (MailStore.isSent(m.labels)) for (e in sentTo[m.id].orEmpty()) written.merge(e, Entry(e, null, 1, m.at)) { a, b -> a.copy(count = a.count + 1, last = max(a.last, b.last)) }
         }
         return heard.values.sortedWith(ORDER) to written.values.sortedWith(ORDER)
@@ -56,10 +60,10 @@ object People {
 
     private val ORDER = compareBy<Entry> { it.email }.thenBy(nullsFirst()) { it.name }
 
-    /** The people of the threads of [messages] (every message of each), [sentTo] being each sent message's To and Cc: a thread with none has none. */
-    fun ofThreads(messages: Collection<Message>, sentTo: Map<String, List<String>>): List<ThreadPeopleNode> =
+    /** The people of the threads of [messages] (every message of each), [sentTo] being each sent message's To and Cc, [kept] whom a rule keeps in the Inbox: a thread with none has none. */
+    fun ofThreads(messages: Collection<Message>, sentTo: Map<String, List<String>>, kept: Set<String>): List<ThreadPeopleNode> =
         messages.groupBy { it.thread }.mapNotNull { (t, ms) ->
-            val (heard, written) = entries(ms, sentTo)
+            val (heard, written) = entries(ms, sentTo, kept)
             if (heard.isEmpty() && written.isEmpty()) null
             else ThreadPeopleNode(id = t, account = ms.first().account, heard = encode(heard), written = encode(written))
         }

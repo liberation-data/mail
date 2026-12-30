@@ -113,8 +113,9 @@ class QuietRulesTest {
         rules.put(0, listOf(ada, shop))
         val told = HashSet<String>()
         store.changes.listen { _, ids -> told += ids }
-        assertEquals(2, store.applyQuietRules())
-        assertEquals(setOf(Ids.thread(a, "t1"), Ids.thread(a, "t2")), told)
+        assertEquals(2, store.applyQuietRules(emptyList()))
+        // The archived one too, and the one a later message keeps in Quiet: its sender's mail is counted now.
+        assertEquals(listOf("t1", "t2", "t5", "t7").map { Ids.thread(a, it) }.toSet(), told)
         assertEquals(mapOf(Place.INBOX to listOf("t1", "t2", "t4"), Place.QUIET to listOf("t3", "t5")), store.places())
         assertEquals(mapOf("r1" to 1, "r2" to 1), store.keptByRules(listOf(a)))
         assertEquals(emptyMap(), store.keptByRules(emptyList()))
@@ -130,7 +131,9 @@ class QuietRulesTest {
         assertEquals(1, store.keptByRules(listOf(a))["r1"])
 
         rules.put(1, listOf(shop))
-        assertEquals(1, store.applyQuietRules())
+        assertEquals(1, store.applyQuietRules(listOf(ada, shop)))
+        assertEquals(emptyList(), store.correspondents(a).first.filter { it.email == "ada@example.org" })
+        assertEquals(0, store.keepPeople(), "what is kept is what its mail says")
         assertEquals(mapOf(Place.INBOX to listOf("t2", "t4"), Place.QUIET to listOf("t1", "t3", "t5")), store.places())
         rules.put(2, emptyList())
         assertEquals(1, store.applyQuietRules())
