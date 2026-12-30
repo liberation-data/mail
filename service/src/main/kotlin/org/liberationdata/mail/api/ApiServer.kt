@@ -47,6 +47,8 @@ import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
 import org.liberationdata.mail.search.Narrow
 import org.liberationdata.mail.search.Search
+import org.liberationdata.mail.search.SmartMailbox
+import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.install.FornaxInstall
 import org.liberationdata.mail.models.install.InstallView
@@ -133,6 +135,11 @@ import java.util.concurrent.TimeUnit
  *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
  *                                       or, with words, from around those times and saying one of these phrases (#6)
+ *   GET /api/search?…&order=newest      newest first with words too, as a smart mailbox lists them (#7)
+ *   GET /api/search?…&count=1           how many threads order=newest finds, 999 at most, and no hits: {query, count, more}
+ *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,
+ *                                       name, words}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
+ *                                       of them in place of those (409, with those kept: changed since by another window)
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -425,6 +432,8 @@ class ApiServer(
     private val install: FornaxInstall? = null,
     /** Writes summaries of long conversations with [models]; null: this service has none. */
     private val summaries: Summaries? = null,
+    /** The searches kept as mailboxes; null: this service keeps none. */
+    private val smartMailboxes: SmartMailboxes? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
     /** The files to send; null: this service keeps none. */
@@ -549,6 +558,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/split") return splitConversation(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/smart-mailboxes") return putSmartMailboxes(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
@@ -563,6 +573,7 @@ class ApiServer(
         val shown = shown()
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
+        if (segments == listOf("api", "smart-mailboxes")) return smartMailboxes?.let { send(ex, 200, it.get()) } ?: send(ex, 404, mapOf("error" to "This Mail service keeps no smart mailboxes."))
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
@@ -644,14 +655,20 @@ class ApiServer(
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
                 val narrow = try {
+                    require(q["order"] in setOf(null, "newest")) { "unknown order" }
+                    require(q["count"] in setOf(null, "1")) { "bad count" }
                     Narrow.of(q)
                 } catch (e: IllegalArgumentException) {
                     return send(ex, 400, mapOf("error" to e.message))
                 }
+                if (q["count"] == "1") {
+                    val n = mailSearch.count(shown, q["q"].orEmpty(), narrow, MOST_COUNTED + 1, files = q["files"] == "1")
+                    return send(ex, 200, mapOf("query" to q["q"], "count" to minOf(n, MOST_COUNTED), "more" to (n > MOST_COUNTED)))
+                }
                 // Where a page starts: the time the first page was ranked as of, so the pages after it follow on, and how many threads came before it.
                 val (now, offset) = q["after"]?.let { searchCursor(it) ?: return send(ex, 400, mapOf("error" to "bad after")) } ?: (System.currentTimeMillis() to 0)
                 // One more than the page: whether there is a next.
-                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit + 1, files = q["files"] == "1", offset = offset, now = now)
+                val found = mailSearch.find(shown, q["q"].orEmpty(), narrow, limit + 1, files = q["files"] == "1", offset = offset, now = now, newest = q["order"] == "newest")
                 val next = if (found.size > limit) "$now:${offset + limit}" else null
                 send(ex, 200, mapOf("query" to q["q"], "hits" to hits(found.take(limit)), "next" to next))
             }
@@ -943,6 +960,26 @@ class ApiServer(
             for (run in accounts.runs()) run.content.wake()
         }
         send(ex, 200, accounts.preferences.get().shown())
+    }
+
+    /**
+     * PUT /api/smart-mailboxes: JSON {rev, mailboxes: [{id, name, words}]}, all of them in order, in place of those of
+     * `rev`; gives them with their new one. 409, with those kept, where another window has changed them since. Needs the secret.
+     */
+    private fun putSmartMailboxes(ex: HttpExchange) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change smart mailboxes."))
+        val kept = smartMailboxes ?: return send(ex, 503, mapOf("error" to "This Mail service keeps no smart mailboxes."))
+        if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(MOST_SMART_BYTES)) }.getOrNull()
+        val rev = body?.path("rev")?.takeIf { it.isIntegralNumber }?.asLong()
+        val all = body?.path("mailboxes")?.takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, SmartMailbox::class.java)) } }.getOrNull() }
+        if (rev == null || all == null) return send(ex, 400, mapOf("error" to "Not something Mail understands."))
+        val next = try {
+            kept.put(rev, all)
+        } catch (e: IllegalArgumentException) {
+            return send(ex, 400, mapOf("error" to e.message))
+        }
+        if (next == null) send(ex, 409, kept.get()) else send(ex, 200, next)
     }
 
     /**
@@ -2059,6 +2096,10 @@ class ApiServer(
     }
 
     private companion object {
+        /** The most threads a search's count says (?count=1): a badge has no room for more. */
+        private const val MOST_COUNTED = 999
+        /** The most of a list of smart mailboxes read: more than the longest there may be. */
+        private const val MOST_SMART_BYTES = 512 * 1024
         /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
         private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */

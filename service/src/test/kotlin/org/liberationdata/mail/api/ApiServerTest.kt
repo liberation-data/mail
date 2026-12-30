@@ -386,6 +386,11 @@ class ApiServerTest {
         assertEquals(3, threads.size)
         assertEquals(setOf(t1, Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), threads.toSet())
         assertEquals(null, get("/api/search?q=kiwi").second["next"])
+        // As a smart mailbox: newest first, and its count without its hits (#7).
+        assertEquals(listOf(t1, Ids.thread(acct, "t2"), Ids.thread(acct, "t3")), (get("/api/search?q=kiwi&order=newest").second["hits"] as List<Map<String, Any?>>).map { (it["thread"] as Map<String, Any?>)["id"] })
+        assertEquals(200 to mapOf<String, Any?>("query" to "kiwi", "count" to 3, "more" to false), get("/api/search?q=kiwi&count=1"))
+        assertEquals(1, get("/api/search?q=kiwi&unread=1&count=1").second["count"])
+        for (bad in listOf("order=oldest", "count=2")) assertEquals(400, get("/api/search?q=kiwi&$bad").first, bad)
         for (bad in listOf("1000", "x:1", "1000:-1", "1000:")) assertEquals(400, get("/api/search?q=kiwi&after=${enc(bad)}").first, bad)
     }
 
