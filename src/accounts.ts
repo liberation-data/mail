@@ -2,6 +2,7 @@
  * The accounts Mail is signed in to, as the service lists them (GET /api/accounts), and the changes the window can
  * make: signing in (in the browser, through the desktop app), naming an account, and signing out.
  */
+import { deskStorageKey } from '@liberation-data/desk'
 import { useSyncExternalStore } from 'react'
 import type { DownloadChoice } from './attachments'
 import { forgetSavedPeople } from './savedPeople'
@@ -58,6 +59,18 @@ export interface AccountJson {
  * the sidebar. A refused one has its mail, and is signed in to again from Settings.
  */
 export const hasSignIn = (a: Pick<AccountJson, 'state'>): boolean => a.state !== 'signed-out'
+
+/** The name an account's section of the sidebar remembers its fold under (#734): Desk keeps it in Mail's storage scope. */
+export const accountFold = (email: string): string => `mail.account.${email}`
+
+/** Forgets the fold of the account [id] (`gmail:ada@example.org`) as it signs out: signed in again, it opens as a new one. */
+function forgetFold(id: string): void {
+  try {
+    localStorage.removeItem(deskStorageKey('mail', 'sidebar', accountFold(id.slice(id.indexOf(':') + 1))))
+  } catch {
+    // Storage refused: nothing is kept.
+  }
+}
 
 /**
  * An account From lists: one signed in, or one whose password was turned down for sending only (a send from it is
@@ -461,6 +474,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // entry that may still be there.
   const done = (await res.json().catch(() => null)) as { revoked?: boolean; left?: string } | null
   forgetWhereLeft(id)
+  forgetFold(id)
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)
