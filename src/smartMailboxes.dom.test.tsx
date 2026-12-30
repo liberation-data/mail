@@ -469,6 +469,21 @@ describe('smart mailboxes, in the made-up mail', () => {
       expect(part(/^From: Tess/).querySelector('.avatar')).toBeNull()
     })
 
+    it('in who it is from, Ctrl+Backspace deletes a word there, not the message chosen, and Ctrl+F still goes to the search', async () => {
+      type('Search mail', 'photos from tess')
+      const row = screen.getAllByRole('option')[0]!
+      const id = row.getAttribute('data-thread')!
+      fireEvent.click(row)
+      fireEvent.click(part(/^From: Tess/))
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      act(() => input.focus())
+      const was = threadById(id)?.mailbox
+      key({ key: 'Backspace' })
+      expect(threadById(id)?.mailbox).toBe(was)
+      key({ key: 'f' })
+      expect(document.activeElement).toBe(field('Search mail'))
+    })
+
     it('change who Show mail from this sender put there', async () => {
       type('Search mail', 'from:tess@harbourside.example')
       fireEvent.click(part(/^From: tess@/))
@@ -748,6 +763,53 @@ describe('smart mailboxes, with the service', () => {
     await waitFor(() => expect(field('Search mail').value).toBe('receipt from mum'))
     await waitFor(() => expect(searches()).toHaveLength(2))
     expect(searches()[1]).toContain('anna@example.org')
+  })
+
+  it('a search asked for again, as mail comes from another its sender names, keeps its rows and the one chosen until answered', async () => {
+    // Words only the service knows why they match.
+    await start()
+    type('Search mail', 'zebra from shop')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 2', 'Receipt 1']))
+    await settle()
+    fireEvent.click(screen.getAllByRole('option')[1]!)
+    const chosen = () => screen.getAllByRole('option', { selected: true }).map(r => /Receipt \d/.exec(r.textContent!)?.[0])
+    expect(chosen()).toEqual(['Receipt 1'])
+    const before = searches().length
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?ids=')) return byId([thread(3)])
+      if (url.startsWith('/api/search?') && !url.includes('order=newest')) return said.then(() => Response.json({ query: 'zebra', hits: [thread(3), ...found].map(hit), next: null }))
+    }
+    mail(thread(3))
+    await waitFor(() => expect(searches().length).toBe(before + 1), { timeout: 5000 })
+    expect(searches().at(-1)).toContain('shop3@example.com')
+    expect(rows()).toEqual(['Receipt 2', 'Receipt 1'])
+    expect(chosen()).toEqual(['Receipt 1'])
+    say()
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(chosen()).toEqual(['Receipt 1'])
+    // Other words are another search: none of these rows are its own.
+    type('Search mail', 'giraffe from shop')
+    expect(rows()).toEqual([])
+  })
+
+  it('the search cleared with who it is from being chosen, the next asks for no address books', async () => {
+    await start()
+    type('Search mail', 'receipt')
+    fireEvent.click(screen.getByRole('button', { name: /^Add to what it finds/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'From someone…' }))
+    await screen.findByRole('combobox', { name: 'From' })
+    const books = () => asked.filter(a => a === 'GET /api/contacts').length
+    // The service has none to give, so each need asks again.
+    await waitFor(() => expect(books()).toBeGreaterThan(0))
+    type('Search mail', '')
+    expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull()
+    await settle()
+    const before = books()
+    type('Search mail', 'lunch')
+    await settle()
+    expect(books()).toBe(before)
   })
 
   it('mail that comes and matches appears in it by itself, and is counted', async () => {

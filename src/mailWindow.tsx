@@ -38,7 +38,7 @@ import { useUnreadStays } from './unreadStays'
 import { asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
-import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePerson, When } from './ui'
+import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePeopleKnown, usePerson, When } from './ui'
 import { UpdateNotice } from './updatesView'
 import { KeyringNotice } from './keyringView'
 import { asksService, foundAgain, loadBodies, loadDraft, loadMore, loadThrough, placeState, searchService, SOURCE, usePlaceFailed, usePlaceLoaded, usePlaceReaching, usePlaceTotal, withNextPage } from './source'
@@ -50,7 +50,7 @@ import { RuleChips } from './ruleChips'
 import { MOST_FILES } from './sendFiles'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
-import { asksFrom, asMailChanges, countWords, smartIdOf, smartPlace, SmartMailboxSheet, today, usePeopleKnown, useSmartFilters, useSmartMailboxes, useSmartUnread } from './smartMailboxes'
+import { asksFrom, asMailChanges, countWords, smartIdOf, smartPlace, SmartMailboxSheet, today, useSmartFilters, useSmartMailboxes, useSmartUnread } from './smartMailboxes'
 import type { SmartMailbox } from './smartMailboxes'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
@@ -268,6 +268,9 @@ export function MailWindow({
   const openFilters: Filters | null = useMemo(() => (smartRead && unreadOnly ? { ...smartRead, unread: true } : smartRead), [smartRead, unreadOnly])
   const searchFilters = inSmart ? openFilters : typedFilters
   // In an unread search what is read stays, as in an unread list, or reading would empty it one by one.
+  // One search as typed, however often it is asked again. Retyped later, it is another.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const oneSearch = useMemo(() => ({}), [query.trim(), scope === 'media'])
   const unreadSearch = typedFilters?.unread ? `${query.trim()}|${scope}` : null
   const unreadSmart = smartOpen && openFilters?.unread ? `${smartOpen.id}|${smartOpen.words}` : null
   const [typedStays, typedShown] = useUnreadStays(unreadSearch)
@@ -278,7 +281,8 @@ export function MailWindow({
   // threads already here are searched meanwhile. `hits` null: it couldn't, and what is here is all there is. `next`:
   // where its next page starts, asked for as the list nears its end (`searchMore`); null, it found no more. `read`: in an
   // unread search, what was read here before it answered, which its answer may lack for that.
-  type Answer = { readonly filters: Filters; readonly hits: readonly Hit[] | null; readonly next: string | null; readonly read: ReadonlySet<string> } | null
+  // `of`: the search as typed.
+  type Answer = { readonly filters: Filters; readonly of: object; readonly hits: readonly Hit[] | null; readonly next: string | null; readonly read: ReadonlySet<string> } | null
   const typedAnswer = useState<Answer>(null)
   const smartAnswer = useState<Answer>(null)
   const [remote, setRemote] = inSmart ? smartAnswer : typedAnswer
@@ -290,7 +294,7 @@ export function MailWindow({
   const searching = searchesService && remote?.filters !== searchFilters
   /** The service couldn't search: only what is here was, so "Nothing matches" isn't known. */
   const searchFailed = searchesService && !searching && !remote?.hits
-  // A smart mailbox is found again as mail comes or changes; a search is as it was asked.
+  // A smart mailbox is found again as mail comes or changes; a search only when that changes whom its words name.
   useEffect(() => {
     if (!searchesService || !searchFilters) return
     const abort = new AbortController()
@@ -301,6 +305,7 @@ export function MailWindow({
         .then(found =>
           setRemote(was => ({
             filters: searchFilters,
+            of: oneSearch,
             ...(was?.filters === searchFilters && was.hits ? foundAgain({ hits: [...was.hits], next: was.next }, found, staysNow.current) : found),
             read: new Set([...staysNow.current].filter(id => !threadById(id)?.unread)),
           })),
@@ -308,7 +313,7 @@ export function MailWindow({
         .catch(e => {
           if (abort.signal.aborted) return
           console.warn('Search failed.', e)
-          setRemote(was => (was?.filters === searchFilters && was.hits ? was : { filters: searchFilters, hits: null, next: null, read: NONE }))
+          setRemote(was => (was?.filters === searchFilters && was.hits ? was : { filters: searchFilters, of: oneSearch, hits: null, next: null, read: NONE }))
         })
     const timer = setTimeout(() => {
       if (searchFilters.newest) stop = asMailChanges(ask)
@@ -348,7 +353,9 @@ export function MailWindow({
   const hits = useMemo(() => {
     // With no words, what the service found is in the store, so among the threads here: its answer alone would lose
     // what is here but not in it (an unread one below the sender's newest 200).
-    if (!searchesService || !searchFilters?.topic.length || remote?.filters !== searchFilters || !remote.hits) return localHits
+    // Asked again as more people are known, the same search keeps its rows, and the one chosen, until it is answered.
+    const answers = remote?.filters === searchFilters || (!inSmart && remote?.of === oneSearch)
+    if (!searchesService || !searchFilters?.topic.length || !answers || !remote?.hits) return localHits
     // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
     // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
     const current = new Map(threads.map(t => [t.id, t]))
@@ -362,7 +369,7 @@ export function MailWindow({
     // still unread that it leaves out: it doesn't match.
     const reading = (localHits ?? []).filter(h => remote.read.has(h.thread.id) && !served.some(s => s.thread.id === h.thread.id))
     return [...served, ...reading.map(h => ({ ...h, score: 0 }))]
-  }, [searchesService, remote, searchFilters, localHits, threads, foundStays])
+  }, [searchesService, remote, searchFilters, inSmart, oneSearch, localHits, threads, foundStays])
   const hitBy = useMemo(() => new Map(hits?.map(h => [h.thread.id, h])), [hits])
   const hitOf = (t: Thread): Hit | undefined => hitBy.get(t.id)
   // As shown: Top hits, for a search with words, then every result: best first with words, newest first without (search.ts, `sections`).

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, Checkbox, Sheet, TextField } from '@liberation-data/desk/react'
 import { askSetting, write } from './accounts'
-import { currentTime, peopleChanged, subscribePeople } from './data'
+import { currentTime } from './data'
 import type { Thread } from './data'
 import { isFieldKey } from './mailHtml'
 import { useSavedPeople } from './savedPeople'
@@ -11,6 +11,7 @@ import type { Filters } from './search'
 import { serviceSetting } from './serviceSetting'
 import { asksService, countService, SOURCE, subscribeMail } from './source'
 import { useThreads } from './store'
+import { usePeopleKnown } from './ui'
 
 /*
  * Smart mailboxes (#7): searches kept as mailboxes, listed newest first. Each is a name and the words as typed, read
@@ -89,9 +90,6 @@ export const smartFilters = ({ words, trash }: Pick<SmartMailbox, 'words' | 'tra
   newest: true,
   ...(trash ? { trash } : {}),
 })
-
-/** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
-export const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
 
 /** The same object until it says something else, so what is read afresh to the same isn't asked for again. */
 function useSame<T>(value: T): T {

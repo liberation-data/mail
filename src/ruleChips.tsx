@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
-import { currentTime, ME, ownAddresses, peopleChanged, subscribePeople } from './data'
+import { currentTime, ME, ownAddresses } from './data'
+import { isFieldKey } from './mailHtml'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
 import { asksFor, partLabel, PARTS, rewritten } from './rule'
@@ -11,7 +12,7 @@ import { holdersOf } from './savedPeople'
 import type { SavedPerson } from './savedPeople'
 import { chips, understand } from './search'
 import type { Filters, Part } from './search'
-import { Avatar } from './ui'
+import { Avatar, useLatest, usePeopleKnown } from './ui'
 
 /*
  * What words were understood as, each part a chip that can be taken away or changed, and Add for one not there yet
@@ -54,7 +55,7 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
 }) {
   // `day`: the months, and what the dates are read as, change with it; `known`: whom "from Tess" names.
   const day = currentTime().toDateString()
-  const known = useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+  const known = usePeopleKnown()
   // Kept while nothing changes: over the list it is drawn with each row chosen, and a big address book is slow to read with.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const f = useMemo(() => understand(words, saved), [words, saved, known, day])
@@ -91,6 +92,9 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
     setChoosing(open)
     onChoosing(open)
   }
+  // Gone while someone is being chosen (the search was cleared): no one is now.
+  const stopChoosing = useLatest(() => choosing && onChoosing(false))
+  useEffect(() => () => void stopChoosing.current(), [stopChoosing])
   const changed = (change: PartChange): string | null => {
     const next = rewritten(words, change, saved)
     return next !== null && next.length <= longest ? next : null
@@ -173,8 +177,8 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
   }
 
   return (
-    // What is typed in who it is from isn't a key of the list these are over, drawn elsewhere though it is.
-    <div ref={box} className="rule" onKeyDown={e => choosing && e.stopPropagation()}>
+    // Typing who it is from, Ctrl+Backspace deletes a word there: not Move to Trash's, for the message behind.
+    <div ref={box} className="rule" onKeyDown={e => choosing && isFieldKey(e) && e.stopPropagation()}>
       <div className="chips" role="group" aria-label="What it finds">
         {shown.map((part, at) => (
           <Chip key={part} className="rule-chip" {...(asksFor(f, part) ? { onRemove: () => remove(part, at), removeLabel: `Remove ${partLabel(f, part)}` } : {})}>
