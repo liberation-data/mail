@@ -198,6 +198,21 @@ describe('the first look at what Mail does by default', () => {
       expect(downloads).toEqual([])
     })
 
+    it('turned on by hand after that, Continue says what it downloads again, not that it can’t be kept', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      changes = [Promise.resolve(Response.json({ error: 'The disk is full.' }, { status: 500 }))]
+      await start()
+      await screen.findByText(/Continue downloads/)
+      go()
+      await screen.findByText('The disk is full.')
+      fireEvent.click(await summarise())
+      await screen.findByText('Continue also downloads 4.3 GB, for summaries.')
+      expect(screen.queryByText('The disk is full.')).toBeNull()
+      go()
+      await mail()
+      expect(downloads).toEqual(['/api/models/download/summary'])
+    })
+
     it('asks again while it isn’t known, or can’t be asked, and no more once it is', async () => {
       canRun = { ...MODEL, answer: 'yes' }
       canRunFirst = [Response.json({ error: 'away' }, { status: 502 }), Response.json({ ...MODEL, answer: 'unknown', download: null })]

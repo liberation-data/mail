@@ -93,7 +93,16 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
             <ComputerContactsSetting />
             <LoadPictures />
             <ServicePictureLookups />
-            <ServiceSummaries offer={summaries.offer} />
+            <ServiceSummaries
+              offer={{
+                ...summaries.offer,
+                // What Continue couldn't keep is out of date then, and hides what it does now.
+                touched: () => {
+                  setError(null)
+                  summaries.offer.touched()
+                },
+              }}
+            />
             <AutomaticUpdates />
             <MailSounds />
           </div>
