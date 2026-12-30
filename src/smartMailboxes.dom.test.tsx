@@ -186,7 +186,8 @@ describe('smart mailboxes, in the made-up mail', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Save as smart mailbox…' }))
       await waitFor(() => expect(field('Search').value).toBe(words))
     }
-    const rule = () => screen.getByRole('group', { name: 'What it finds' })
+    // The sheet's, not those of the search behind it.
+    const rule = () => within(screen.getByRole('dialog', { name: 'New smart mailbox' })).getByRole('group', { name: 'What it finds' })
     const part = (name: string | RegExp) => within(rule()).getByRole('button', { name })
     const choose = (button: string | RegExp, option: string) => {
       fireEvent.click(part(button))
@@ -482,6 +483,95 @@ describe('smart mailboxes, in the made-up mail', () => {
     })
   })
 
+  describe('a search’s own parts (#766)', () => {
+    const rule = () => screen.getByRole('group', { name: 'What it finds' })
+    const part = (name: string | RegExp) => within(rule()).getByRole('button', { name })
+    afterEach(() => type('Search mail', ''))
+
+    it('change the search as they are taken away, changed and added; the last gone, the keyboard is in the search', async () => {
+      type('Search mail', 'photos from tess')
+      const found = screen.getAllByRole('option').length
+      fireEvent.click(part('Remove From: Tess Calder'))
+      expect(field('Search mail').value).toBe('photos')
+      await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(found))
+      fireEvent.click(part(/^Add to what it finds/))
+      fireEvent.click(within(rule()).getByRole('option', { name: 'Unread' }))
+      expect(field('Search mail').value).toBe('unread photos')
+      fireEvent.click(part('Remove Has photos'))
+      fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
+      fireEvent.click(part('Remove Unread'))
+      expect(field('Search mail').value).toBe('')
+      expect(document.activeElement).toBe(field('Search mail'))
+      expect(screen.queryByRole('group', { name: 'What it finds' })).toBeNull()
+      // The next search starts on All.
+      type('Search mail', 'photos')
+      expect(screen.getByRole('radio', { name: 'All', checked: true })).toBeTruthy()
+    })
+
+    it('Escape in a list, or in who it is from, closes that and leaves the search', async () => {
+      type('Search mail', 'photos from tess')
+      const kind = part('Kind of file Has photos')
+      fireEvent.click(kind)
+      fireEvent.keyDown(within(rule()).getByRole('listbox'), { key: 'Escape' })
+      expect(within(rule()).queryByRole('listbox')).toBeNull()
+      expect(document.activeElement).toBe(kind)
+      fireEvent.click(part(/^From: Tess/))
+      fireEvent.keyDown(await screen.findByRole('combobox', { name: 'From' }), { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(field('Search mail').value).toBe('photos from tess')
+      // Once more, on a chip with nothing open: the search is left, and the chip gone, the keyboard is in the search.
+      const again = part('Kind of file Has photos')
+      act(() => again.focus())
+      fireEvent.keyDown(again, { key: 'Escape' })
+      expect(field('Search mail').value).toBe('')
+      expect(document.activeElement).toBe(field('Search mail'))
+    })
+
+    it('keep the message chosen where it is still found, and the kind chosen above', () => {
+      type('Search mail', 'photos from tess')
+      fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
+      const row = screen.getAllByRole('option')[0]!
+      const id = row.getAttribute('data-thread')
+      fireEvent.click(row)
+      fireEvent.click(part('Remove Has photos'))
+      expect(field('Search mail').value).toBe('from tess')
+      expect(screen.getAllByRole('option', { selected: true }).map(r => r.getAttribute('data-thread'))).toEqual([id])
+      expect(screen.getByRole('radio', { name: 'Messages', checked: true })).toBeTruthy()
+    })
+
+    it('have the photo of the one person it is from, and none for anyone else', () => {
+      type('Search mail', 'from lena')
+      expect(part(/^From: Lena/).querySelector('img')).toBeTruthy()
+      type('Search mail', 'from tess')
+      expect(part(/^From: Tess/).querySelector('.avatar')).toBeNull()
+    })
+
+    it('in who it is from, Ctrl+Backspace deletes a word there, not the message chosen, and Ctrl+F still goes to the search', async () => {
+      type('Search mail', 'photos from tess')
+      const row = screen.getAllByRole('option')[0]!
+      const id = row.getAttribute('data-thread')!
+      fireEvent.click(row)
+      fireEvent.click(part(/^From: Tess/))
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      act(() => input.focus())
+      const was = threadById(id)?.mailbox
+      key({ key: 'Backspace' })
+      expect(threadById(id)?.mailbox).toBe(was)
+      key({ key: 'f' })
+      expect(document.activeElement).toBe(field('Search mail'))
+    })
+
+    it('change who Show mail from this sender put there', async () => {
+      type('Search mail', 'from:tess@harbourside.example')
+      fireEvent.click(part(/^From: tess@/))
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      fireEvent.change(input, { target: { value: 'marco' } })
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(field('Search mail').value).toBe('from marco'))
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+    })
+  })
+
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
     const file = (name: string) => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
@@ -719,6 +809,107 @@ describe('smart mailboxes, with the service', () => {
     await waitFor(() => expect(place(/^Receipts/).getAttribute('aria-current')).toBe('page'))
   })
 
+  const searches = () => asked.filter(a => a.startsWith('GET /api/search?') && !a.includes('count=1') && !a.includes('order=newest'))
+  const settle = () => act(() => new Promise(r => setTimeout(r, 300)))
+
+  it('a search whose sender is only known once its mail has come is asked for as its parts then say', async () => {
+    await start()
+    type('Search mail', 'from shop')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^From: Shop/ })).toBeTruthy())
+    await settle()
+    expect(searches().at(-1)).toContain('from=')
+    expect(rows()).toEqual(['Receipt 1', 'Receipt 2'])
+    // Asked for once more, not each time.
+    expect(searches()).toHaveLength(2)
+  })
+
+  it('a search isn’t asked for again as someone is chosen for it, nor as the address books come', async () => {
+    answer = (_, url) => (url === '/api/contacts' ? Response.json({ people: [{ name: 'Mum', also: [], addresses: ['anna@example.org'] }] }) : undefined)
+    await start()
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: /^Add to what it finds/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'From someone…' }))
+    const input = await screen.findByRole('combobox', { name: 'From' })
+    await waitFor(() => expect(asked).toContain('GET /api/contacts'))
+    await settle()
+    expect(searches()).toHaveLength(1)
+    fireEvent.change(input, { target: { value: 'mum' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(field('Search mail').value).toBe('receipt from mum'))
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    expect(searches()[1]).toContain('anna@example.org')
+  })
+
+  it('a search asked for again, as mail comes from another its sender names, keeps its rows and the one chosen until answered', async () => {
+    // Words only the service knows why they match.
+    await start()
+    type('Search mail', 'zebra from shop')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 2', 'Receipt 1']))
+    await settle()
+    fireEvent.click(screen.getAllByRole('option')[1]!)
+    const chosen = () => screen.getAllByRole('option', { selected: true }).map(r => /Receipt \d/.exec(r.textContent!)?.[0])
+    expect(chosen()).toEqual(['Receipt 1'])
+    const before = searches().length
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?ids=')) return byId([thread(3)])
+      if (url.startsWith('/api/search?') && !url.includes('order=newest')) return said.then(() => Response.json({ query: 'zebra', hits: [thread(3), ...found].map(hit), next: null }))
+    }
+    mail(thread(3))
+    await waitFor(() => expect(searches().length).toBe(before + 1), { timeout: 5000 })
+    expect(searches().at(-1)).toContain('shop3@example.com')
+    expect(rows()).toEqual(['Receipt 2', 'Receipt 1'])
+    expect(chosen()).toEqual(['Receipt 1'])
+    say()
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    expect(chosen()).toEqual(['Receipt 1'])
+    // A space typed after them: the same words still.
+    type('Search mail', 'zebra from shop ')
+    expect(rows()).toHaveLength(3)
+    // Other words are another search: none of these rows are its own.
+    type('Search mail', 'giraffe from shop')
+    expect(rows()).toEqual([])
+  })
+
+  it('another smart mailbox, or another kind of result, never shows the rows of the one before while it is asked for', async () => {
+    kept.mailboxes.push({ id: 'z', name: 'Zebras', words: 'zebra' })
+    await start()
+    fireEvent.click(place(/^Receipts/))
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 2']))
+    await settle()
+    fireEvent.click(place(/^Zebras/))
+    expect(rows()).toEqual([])
+    // Media's answer has no files; back on All, what is here that matches shows at once.
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(searches()).toHaveLength(1))
+    fireEvent.click(screen.getByRole('radio', { name: 'Media' }))
+    await waitFor(() => expect(searches()).toHaveLength(2))
+    await settle()
+    fireEvent.click(screen.getByRole('radio', { name: 'All', checked: false }))
+    expect(rows()).toHaveLength(2)
+  })
+
+  it('the search cleared with who it is from being chosen, the next asks for no address books', async () => {
+    await start()
+    type('Search mail', 'receipt')
+    fireEvent.click(screen.getByRole('button', { name: /^Add to what it finds/ }))
+    fireEvent.click(screen.getByRole('option', { name: 'From someone…' }))
+    await screen.findByRole('combobox', { name: 'From' })
+    const books = () => asked.filter(a => a === 'GET /api/contacts').length
+    // The service has none to give, so each need asks again.
+    await waitFor(() => expect(books()).toBeGreaterThan(0))
+    type('Search mail', '')
+    expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull()
+    await settle()
+    const before = books()
+    type('Search mail', 'lunch')
+    await settle()
+    expect(books()).toBe(before)
+  })
+
   it('mail that comes and matches appears in it by itself, and is counted', async () => {
     await start()
     await waitFor(() => expect(place(/^Receipts/).textContent).toBe('Receipts1'))
@@ -817,7 +1008,7 @@ describe('smart mailboxes, with the service', () => {
     await waitFor(() => expect(rows()).toHaveLength(3))
     fireEvent.click(screen.getAllByRole('option')[1]!)
     type('Search mail', 'receipt')
-    await waitFor(() => expect(screen.getByText('About: receipt')).toBeTruthy())
+    await waitFor(() => expect(screen.getAllByText('About: receipt')).not.toHaveLength(0))
     answer = (_, url) => {
       if (url.startsWith('/api/threads?ids=')) return byId(found.filter(t => url.includes(t.id)))
       if (url !== '/api/threads/change') return undefined
