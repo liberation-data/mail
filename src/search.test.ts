@@ -193,6 +193,92 @@ describe('understand', () => {
       expect(await read(q)).toEqual({ since: { label, at: from, ...(until ? { until } : {}) }, topic: [] })
     })
 
+    it.each([
+      ['5 june', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
+      ['June 5th, 2025', 'June 5 2025', at(2025, 6, 5), at(2025, 6, 6)],
+      ['came on the 5th of june', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
+      ['since 5 june', 'Since 5 June', at(2026, 6, 5), undefined],
+      ['since june the 5th', 'Since June 5', at(2026, 6, 5), undefined],
+      ['came after june 5', 'Since June 5', at(2026, 6, 5), undefined],
+      ['came before 5 june', 'Before 5 June', new Date(0), at(2026, 6, 5)],
+      ['came before 31 december', 'Before 31 December', new Date(0), at(2026, 12, 31)],
+      ['came on 31 december', '31 December', at(2025, 12, 31), at(2026, 1, 1)],
+      ['came on 30 december', '30 December', at(2026, 12, 30), at(2026, 12, 31)],
+      ['came on 29 february', '29 February', at(2024, 2, 29), at(2024, 3, 1)],
+      ['june 5?', 'June 5', at(2026, 6, 5), at(2026, 6, 6)],
+      ['5 june ', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
+      ['show me emails 5 june', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
+      ['5 may', '5 May', at(2026, 5, 5), at(2026, 5, 6)],
+      ['june 2025', 'June 2025', at(2025, 6, 1), at(2025, 7, 1)],
+      ['may 2025', 'May 2025', at(2025, 5, 1), at(2025, 6, 1)],
+      ['in december 2025', 'December 2025', at(2025, 12, 1), at(2026, 1, 1)],
+      ['since june 2025', 'Since June 2025', at(2025, 6, 1), undefined],
+      ['came before june 2025', 'Before June 2025', new Date(0), at(2025, 6, 1)],
+      ['in 2025', '2025', at(2025, 1, 1), at(2026, 1, 1)],
+      ['since 2025', 'Since 2025', at(2025, 1, 1), undefined],
+      ['came before 2025', 'Before 2025', new Date(0), at(2025, 1, 1)],
+    ] as const)('reads a date: "%s"', async (q, label, from, until) => {
+      expect(await read(q)).toEqual({ since: { label, at: from, ...(until ? { until } : {}) }, topic: [] })
+    })
+
+    it('reads a date beside a kind of file or a mark, not beside other words', async () => {
+      const since = { label: '5 June', at: at(2026, 6, 5), until: at(2026, 6, 6) }
+      expect(await read('photos on 5 june')).toEqual({ has: 'photo', since, topic: [] })
+      expect(await read('unread 5 june')).toEqual({ unread: true, since, topic: [] })
+      expect(await read('from:ada@example.org on 5 june')).toMatchObject({ since, topic: [] })
+      expect(await read('photos last week about 2024 or 2025')).toMatchObject({ has: 'photo', since: { label: 'Last week' }, topic: ['2024', '2025'] })
+      expect(await read('from:ada@example.org about the flight on 5 june')).toMatchObject({ topic: ['flight', '5', 'june'] })
+    })
+
+    it.each([
+      ['flight on 5 june', ['flight', '5', 'june']],
+      ['june 5 flight', ['june', '5', 'flight']],
+      ['june the 5th party', ['june', '5th', 'party']],
+      ['the 5th of june party', ['5th', 'june', 'party']],
+      ['emails on 31 june', ['31', 'june']],
+      ['came on 29 february 2025', ['came', '29', 'february', '2025']],
+      ['open from 5 june to 10 june', ['open', '5', 'june', '10', 'june']],
+      ['open from 5 june 2025 to 4 june 2026', ['open', '5', 'june', '2025', '4', 'june', '2026']],
+      ['came from 5 june to 10 june', ['came', '5', 'june', '10', 'june']],
+      ['came between 5 and 10 june', ['came', 'between', '5', '10', 'june']],
+      ['came on 5 june or the 6th', ['came', '5', 'june', '6th']],
+      ['came from 5 june onwards', ['came', '5', 'june', 'onwards']],
+      ['came from 5 june on', ['came', '5', 'june']],
+      ['invoices from 2024 on', ['invoices', '2024']],
+      ['from june 5 through june 10', ['june', '5', 'through', 'june', '10']],
+      ['from 2023 through now', ['2023', 'through', 'now']],
+      ['in 2023 & 2024', ['2023', '&', '2024']],
+      ['from 2023 to 2025', ['2023', '2025']],
+      ['invoices june and july 2025', ['invoices', 'june', 'july', '2025']],
+      ['came on 5 june 2027', ['came', '5', 'june', '2027']],
+      ['trip in june 2027', ['trip', 'june', '2027']],
+      ['trip june 2027', ['trip', 'june', '2027']],
+      ['plans in 2027', ['plans', '2027']],
+      ['tax return 2024', ['tax', 'return', '2024']],
+      ['tax return for 2024', ['tax', 'return', '2024']],
+      ['room 2024', ['room', '2024']],
+      ['house from 1985', ['house', '1985']],
+      ['trains after 1900', ['trains', 'after', '1900']],
+    ] as const)('leaves "%s" to the words', async (q, topic) => {
+      expect(await read(q)).toEqual({ topic })
+    })
+
+    it('reads a year as when it came, not one the mail is about', async () => {
+      expect(await read('invoices from 2024')).toMatchObject({ since: { label: '2024' }, topic: ['invoices'] })
+      expect(await read('notes from 2024 on the lease')).toMatchObject({ since: { label: '2024' }, topic: ['notes', 'lease'] })
+      expect(await read('from:ada@example.org about the trip in 2024')).toMatchObject({ topic: ['trip', '2024'] })
+      expect((await read('from:ada@example.org about the trip in 2024')).since).toBeUndefined()
+    })
+
+    it('reads "what did I get on" a day', async () => {
+      expect(await read('what did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
+      expect(await read('which emails did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
+      expect(await read('what did I get on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
+      expect(await read('what photos did we get on sunday')).toMatchObject({ has: 'photo', since: { label: 'Sunday' }, topic: [] })
+      // The tickets may be for that day.
+      expect(await read('did I get tickets on friday')).toEqual({ topic: ['tickets', 'friday'] })
+    })
+
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
       const jan = new Date(2027, 0, 1, 9)
       expect((await read('last month', jan)).since).toEqual({ label: 'December', at: at(2026, 12, 1), until: at(2027, 1, 1) })
@@ -232,9 +318,9 @@ describe('understand', () => {
       expect(await read('what i got on monday')).toMatchObject({ since: { label: 'Monday' }, topic: [] })
     })
 
-    it('leaves a day with its date to the month, and "from Monday to Friday" to the words', async () => {
-      expect(await read('sent on sunday 7 june')).toMatchObject({ since: { label: 'June' }, topic: ['sunday', '7'] })
-      expect(await read('sent on sunday june 7')).toMatchObject({ since: { label: 'June' }, topic: ['sunday', '7'] })
+    it('reads a day of the week with its date, and leaves "from Monday to Friday" to the words', async () => {
+      expect(await read('sent on sunday 7 june')).toEqual({ since: { label: '7 June', at: at(2026, 6, 7), until: at(2026, 6, 8) }, topic: [] })
+      expect(await read('sent on sunday june 7')).toEqual({ since: { label: 'June 7', at: at(2026, 6, 7), until: at(2026, 6, 8) }, topic: [] })
       expect(await read('open from monday to friday')).toEqual({ topic: ['open', 'monday', 'friday'] })
       // "may" alone is a word, not a month.
       expect((await read('may')).since).toBeUndefined()
