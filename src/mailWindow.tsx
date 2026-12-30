@@ -51,7 +51,7 @@ import { answerRoute, newMessageRoute } from './compose'
 import { OutboxList } from './outboxView'
 import { closedDrafts, drafts as savedDrafts, serverDraftRoute, useDrafts } from './drafts'
 import { DRAFTS_EMPTY, ELSEWHERE_TITLE, SavedDrafts } from './draftsView'
-import { accountLabels, hasSignIn, useAccounts } from './accounts'
+import { accountFold, accountLabels, hasSignIn, useAccounts } from './accounts'
 import { scrollBarWidth } from './scrollBar'
 import type { Anchor } from './selection'
 
@@ -875,7 +875,7 @@ export function MailWindow({
                   // A name, not a label Mail chose (HIG §2 Typography); mail.css draws every heading so already.
                   asWritten: true,
                   collapsible: true,
-                  remember: `mail.account.${email}`,
+                  remember: accountFold(email),
                   summary: unread && <span role="img" aria-label={`${unread} unread`}>{unread}</span>,
                   items: ACCOUNT_MAILBOXES.map(v => ({ id: placeId(v, email), label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v, email) })),
                 }

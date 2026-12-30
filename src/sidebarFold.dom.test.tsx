@@ -48,6 +48,10 @@ describe('the sidebar’s account sections fold', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
       if (url === '/api/accounts') return Response.json({ accounts: accounts.map(a => ({ id: `gmail:${a}`, email: a, name: null, state: 'signed-in' })), canSignIn: true, signIn: null })
+      if (init?.method === 'DELETE' && url.startsWith('/api/accounts/')) {
+        accounts = accounts.filter(a => `/api/accounts/gmail:${a}` !== url)
+        return Response.json({ revoked: true })
+      }
       if (url === '/api/threads/change') {
         const { threads, unread } = JSON.parse(String(init!.body)) as { threads: string[]; unread?: boolean }
         for (const t of mail) if (threads.includes(t.id) && unread !== undefined) t.unread = unread
@@ -171,6 +175,17 @@ describe('the sidebar’s account sections fold', () => {
     fireEvent.click(fold(BOB)!)
     expect(fold(BOB)!.hasAttribute('data-holds-current')).toBe(false)
     expect(within(section(`account:${BOB}`)).getByRole('button', { name: /^Archive/ }).getAttribute('aria-current')).toBeTruthy()
+  })
+
+  it('signing out of an account forgets its fold: signed in again, it opens unfolded, as a new account does', async () => {
+    await start()
+    fireEvent.click(fold(BOB)!)
+    fireEvent.click(fold(ADA)!)
+    const { signOut } = await import('./accounts')
+    await act(async () => void (await signOut(`gmail:${BOB}`)))
+    accounts = [ADA, BOB]
+    await start()
+    expect([folded(ADA), folded(BOB)]).toEqual([true, false])
   })
 
   it('a folded account stays folded while it holds the open mailbox across a restart', async () => {
