@@ -510,6 +510,47 @@ describe('smart mailboxes, with the service', () => {
     expect(kept.mailboxes.map(m => m.name)).toEqual(['Receipts', 'Invoice'])
   })
 
+  it('a service that keeps none: nothing of them shows, and it isn’t asked again', async () => {
+    answer = (_, url) => (url === '/api/smart-mailboxes' ? Response.json({ error: 'This Mail service keeps no smart mailboxes.' }, { status: 404 }) : undefined)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await start()
+      await act(() => vi.advanceTimersByTimeAsync(6000))
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(asked.filter(a => a === 'GET /api/smart-mailboxes')).toHaveLength(1)
+    expect(section()).toBeNull()
+    type('Search mail', 'receipt')
+    expect(screen.getByRole('button', { name: 'Open in window' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Save as smart mailbox…' })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    expect(screen.getByRole('menuitem', { name: /^New smart mailbox/ }).getAttribute('aria-disabled')).toBe('true')
+  })
+
+  it('a page on its way as the first is found again, all of it new: the page after that one is asked for instead', async () => {
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    const page = (next: string | null, ...ts: ThreadJson[]) => Response.json({ query: 'receipt', hits: ts.map(hit), next })
+    let fresh = false
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?ids=')) return byId([thread(1)])
+      if (!url.includes('order=newest')) return undefined
+      if (url.includes('after=old')) return said.then(() => page(null, thread(6)))
+      if (url.includes('after=new')) return page(null, thread(4))
+      return fresh ? page('new', thread(1)) : page('old', thread(5))
+    }
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    fireEvent.click(place(/^Receipts/))
+    await waitFor(() => expect(asked.some(a => a.includes('after=old'))).toBe(true))
+    fresh = true
+    mail(thread(1))
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1']), { timeout: 5000 })
+    say()
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 4']))
+  })
+
   it('words that ask for nothing are given no count, as the service finds nothing for them', async () => {
     await start()
     await waitFor(() => expect(named()).toEqual(['Receipts']))

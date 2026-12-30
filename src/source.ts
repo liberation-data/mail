@@ -913,12 +913,14 @@ export const withNextPage = (had: readonly Hit[], page: readonly Hit[]): Hit[] =
 
 /**
  * A smart mailbox's hits, its first page [found] again over what it [had]: what was read of an unread one stays ([keep]),
- * and so do the pages below, with where they go on from. Those begin after the last row both have: one above it that isn't
- * found now no longer matches. With none in both, there may be mail between them, so it is paged afresh.
+ * and so do the pages below, with where they go on from. Those begin after the last row both have, not counting one that
+ * new mail moved up: one above it that isn't found now no longer matches. With none in both, there may be mail between
+ * them, so it is paged afresh.
  */
 export function foundAgain(had: SearchPage, found: SearchPage, keep: ReadonlySet<string>): SearchPage {
-  const ids = new Set(had.hits.map(h => h.thread.id))
-  const last = found.next === null ? undefined : found.hits.findLast(h => ids.has(h.thread.id))
+  const newest = (h: Hit) => h.thread.messages.at(-1)?.id
+  const was = new Map(had.hits.map(h => [h.thread.id, newest(h)]))
+  const last = found.next === null ? undefined : found.hits.findLast(h => was.has(h.thread.id) && was.get(h.thread.id) === newest(h))
   const at = last ? had.hits.findIndex(h => h.thread.id === last.thread.id) + 1 : had.hits.length
   const read = (h: Hit) => keep.has(h.thread.id) && threadById(h.thread.id)?.unread === false
   const stay = had.hits.filter((h, i) => read(h) || (i >= at && threadById(h.thread.id)))

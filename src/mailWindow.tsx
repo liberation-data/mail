@@ -328,7 +328,11 @@ export function MailWindow({
           const abort = new AbortController()
           paging.current = abort
           searchService(asked, foundStays, fetch, abort.signal, next)
-            .then(page => setRemote(now => (now?.filters === asked && now.next === next && now.hits ? { ...now, hits: withNextPage(now.hits, page.hits), next: page.next } : now)))
+            .then(page => {
+              if (paging.current === abort) paging.current = null
+              // Paged afresh meanwhile (`foundAgain`), this page is no part of it: drawn again all the same, so a short list asks for its own next.
+              setRemote(now => now && (now.filters === asked && now.next === next && now.hits ? { ...now, hits: withNextPage(now.hits, page.hits), next: page.next } : { ...now }))
+            })
             // The next scroll to the end asks again.
             .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
             .finally(() => {

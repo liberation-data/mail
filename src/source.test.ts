@@ -1278,6 +1278,11 @@ describe('the service, live', () => {
     // Read since in an unread one: it stays, and moves no page.
     expect(again([1, 2], null, [2], null, ['f1', 'f2'])).toEqual(['f2 f1', null])
     expect(again([2, 3, 1], null, [2, 3], 'below 3', ['f1'])).toEqual(['f2 f3 f1', 'below 3'])
+    // A page of new mail down to f3, which a reply moved up: f1 and f2 are below it now, not gone, so it is paged afresh.
+    const f3 = pick(3)[0]!
+    const moved = { ...f3, thread: { ...f3.thread, messages: [...f3.thread.messages, { ...f3.thread.messages.at(-1)!, id: 'f3-m9' }] } }
+    const afresh = source.foundAgain({ hits: pick(1, 2, 3, 4), next: 'below 4' }, { hits: [...pick(6), moved], next: 'below 3' }, new Set())
+    expect([afresh.hits.map(h => h.thread.id).join(' '), afresh.next]).toEqual(['f6 f3', 'below 3'])
     // Gone from the mail here since.
     store.replaceThreads(store.allThreads().filter(t => t.id !== 'f5'))
     expect(again([1, 2, 4, 5, 6], 'below 6', [1, 2], 'below 2')).toEqual(['f1 f2 f4 f6', 'below 6'])
