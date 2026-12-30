@@ -923,21 +923,20 @@ export function MailWindow({
     e.currentTarget = item
     return true
   }
-  useCommand(Commands.newSmartMailbox, () => setEditing({ words: query.trim() }), { enabled: !opened && !editing && smartMailboxes !== null })
-  // The menu bar's, on the one open: not over the sheet, which would keep what is typed in it as another one.
-  const smartAt = inSmart && !editing ? smartMailboxes!.indexOf(inSmart) : -1
+  useCommand(Commands.newSmartMailbox, () => setEditing({ words: query.trim() }), { enabled: !opened && smartMailboxes !== null })
+  // The menu bar's, on the one open.
+  const smartAt = inSmart ? smartMailboxes!.indexOf(inSmart) : -1
   useCommand(Commands.editSmartMailbox, () => inSmart && setEditing(inSmart), { enabled: smartAt >= 0 })
   useCommand(Commands.moveSmartMailboxUp, () => inSmart && void moveSmart(inSmart.id, -1), { enabled: smartAt > 0 })
   useCommand(Commands.moveSmartMailboxDown, () => inSmart && void moveSmart(inSmart.id, 1), { enabled: smartAt >= 0 && smartAt < smartMailboxes!.length - 1 })
   useCommand(Commands.deleteSmartMailbox, () => inSmart && void deleteSmart(inSmart), { enabled: smartAt >= 0 })
 
-  // Off while the smart mailbox sheet is open: their keys, pressed on its buttons, would act on the message behind it.
-  useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(!editing && thread && thread.mailbox !== 'trash') })
-  useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(!editing && thread && thread.mailbox !== 'archive') })
+  useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
+  useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
   // Back to the Inbox from Quiet (with its reason gone) or from the Trash, as the row's menu has it for each.
   const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
-  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(!editing && thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
-  useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(!editing && thread) })
+  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
+  useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
   // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
   useCommand(Commands.toggleRead, () => {
@@ -945,7 +944,7 @@ export function MailWindow({
     const waiting = thread.id === selected && shownId !== selected && unreadAsCame.current !== selected
     if (waiting) read()
     markAs(thread, waiting || !thread.unread)
-  }, { enabled: Boolean(!editing && thread) })
+  }, { enabled: Boolean(thread) })
   useCommand(Commands.unreadOnly, () => showUnreadOnly(!unreadOnly))
   // Media's grid has no mail search beside it: Find searches Media.
   useCommand(Commands.findInMail, () => {

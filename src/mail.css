@@ -392,17 +392,6 @@ textarea {
   width: min(320px, 70vw);
 }
 
-/* Its lists over the sheet's and the popover's edges, which would cut them off (desk#529); a window too short for the sheet scrolls it. */
-.desk-popover:has(.rule-from) {
-  overflow: visible;
-}
-
-@media (min-height: 560px) {
-  .desk-sheet-body:has(.rule) {
-    overflow: visible;
-  }
-}
-
 .understood-foot {
   display: flex;
   justify-content: space-between;

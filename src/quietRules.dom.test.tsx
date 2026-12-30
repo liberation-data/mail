@@ -5,6 +5,7 @@ import { App, desk } from './app'
 import type { Thread } from './data'
 import { keeps, quietSender, ruleWords } from './quietRules'
 import type { QuietRule } from './quietRules'
+import { reachesNothingBehind } from './sheetTesting'
 import { allThreads, replaceThreads } from './store'
 import { THREADS } from './data'
 
@@ -96,6 +97,16 @@ describe('Always keep in Inbox, in the made-up mail', () => {
     fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Edit/ }))
     const [from, subject] = [screen.getByLabelText<HTMLInputElement>('From'), screen.getByLabelText<HTMLInputElement>('Subject has')]
     const domain = from.value.slice(from.value.indexOf('@'))
+    // A message is shown in the mail behind Settings: the fields' keys stay theirs, and none of the sheet's reach it (#770).
+    expect(screen.getAllByRole('option', { hidden: true }).some(o => o.getAttribute('aria-selected') === 'true')).toBe(true)
+    const behind = () => [allThreads().map(x => [x.id, x.mailbox, x.flagged, x.unread, x.quiet]), desk.getState().stack]
+    const was = JSON.stringify(behind())
+    for (const field of [from, subject]) {
+      act(() => field.focus())
+      for (const key of ['a', 'Backspace']) expect(fireEvent.keyDown(field, { key, ctrlKey: true })).toBe(true)
+    }
+    expect(JSON.stringify(behind())).toBe(was)
+    await reachesNothingBehind(screen.getByRole('dialog', { name: 'Edit rule' }), behind)
     fireEvent.change(from, { target: { value: 'nobody' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(document.activeElement).toBe(from)

@@ -3,7 +3,6 @@ import { Button, Sheet, TextField } from '@liberation-data/desk/react'
 import { isAddress } from './addresses'
 import { currentTime, ME, person } from './data'
 import type { Thread } from './data'
-import { isFieldKey } from './mailHtml'
 import { modelDoes } from './models'
 import { revisedList } from './revisedList'
 import { allThreads, sortQuiet, subscribe } from './store'
@@ -191,7 +190,6 @@ function QuietRuleSheet({ rule, onSave, onDone }: { readonly rule: QuietRule; re
         id="quiet-rule"
         className="desk-fields"
         noValidate
-        onKeyDown={e => isFieldKey(e) && e.stopPropagation()}
         onSubmit={e => {
           e.preventDefault()
           // To the field whose error it is, which is read with it.
