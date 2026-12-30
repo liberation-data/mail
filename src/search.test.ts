@@ -141,11 +141,11 @@ describe('understand', () => {
   describe('times, the reader’s own days', () => {
     // Wednesday 30 December 2026, in the afternoon wherever this runs.
     const at = (y: number, m: number, d: number) => new Date(y, m - 1, d)
-    const read = async (q: string, now = new Date(2026, 11, 30, 15, 30)) => {
+    const read = async (q: string, now = new Date(2026, 11, 30, 15, 30), saved: Parameters<typeof understand>[1] = []) => {
       vi.stubEnv('VITE_MAIL_SOURCE', 'service')
       vi.useFakeTimers({ now })
       try {
-        return understand(q)
+        return understand(q, saved)
       } finally {
         vi.useRealTimers()
         vi.unstubAllEnvs()
@@ -295,6 +295,53 @@ describe('understand', () => {
       expect(read('invoices before this year')).toEqual([['Before this year', 'About: invoices'], '1970-1-1', `${y}-1-1`])
       for (const q of ['invoices from the last year', 'invoices in the past year']) expect(read(q), q).toEqual([['Last 12 months', 'About: invoices'], `${y - 1}-${now.getMonth() + 1}-${now.getDate()}`, undefined])
       expect(chips(understand('last year’s tax return'))).toEqual(['About: last year’s tax return'])
+    })
+
+    it.each([
+      ['invoices June last year', 'June 2025', at(2025, 6, 1), at(2025, 7, 1), ['invoices']],
+      ['invoices last year in June', 'June 2025', at(2025, 6, 1), at(2025, 7, 1), ['invoices']],
+      ['invoices in may of last year', 'May 2025', at(2025, 5, 1), at(2025, 6, 1), ['invoices']],
+      ['invoices since June last year', 'Since June 2025', at(2025, 6, 1), undefined, ['invoices']],
+      ['invoices for june this year', 'June 2026', at(2026, 6, 1), at(2026, 7, 1), ['invoices']],
+      ['5 June last year', '5 June 2025', at(2025, 6, 5), at(2025, 6, 6), []],
+      ['came on June the 5th last year', 'June 5 2025', at(2025, 6, 5), at(2025, 6, 6), []],
+      // Not a date that is read, but the year still is.
+      ['flight on 5 June last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['flight', '5', 'june']],
+      ['came on 29 February last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['29', 'february']],
+      ['receipts this year or last year', 'Since last year', at(2025, 1, 1), undefined, ['receipts']],
+      ['receipts from last year and this year', 'Since last year', at(2025, 1, 1), undefined, ['receipts']],
+      ['between last year and this year', 'Since last year', at(2025, 1, 1), undefined, []],
+      ['receipts during last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['receipts']],
+      ['receipts over the past year', 'Last 12 months', at(2025, 12, 30), undefined, ['receipts']],
+      ['receipts earlier this year', 'This year', at(2026, 1, 1), undefined, ['receipts']],
+      ['this years receipts', 'This year', at(2026, 1, 1), undefined, ['receipts']],
+      // "The" went with "photos", which is taken out of the words: not "the last year".
+      ['the photos last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), []],
+      ['the photos from the last year', 'Last 12 months', at(2025, 12, 30), undefined, []],
+      ['the photos last month', 'November', at(2026, 11, 1), at(2026, 12, 1), []],
+      ['the photos last week', 'Last week', at(2026, 12, 21), at(2026, 12, 28), []],
+      ['the photos from the last week', 'Last 7 days', at(2026, 12, 23), undefined, []],
+    ] as const)('reads a year beside other words: "%s"', async (q, label, from, until, topic) => {
+      const { since, has: _, ...rest } = await read(q)
+      expect([since?.label, since?.at, since?.until, rest]).toEqual([label, from, until, { topic }])
+    })
+
+    it.each([
+      ['invoices in june from tess calder last year', 'June 2025', ['invoices']],
+      ['the pictures tess sent last week', 'Last week', []],
+      ['the unread mail from tess last month', 'November', []],
+      ['the unread mail from tess in the last month', 'Last 30 days', []],
+      ['the pictures tess sent last year', 'Last year', []],
+    ] as const)('reads when it came with its sender taken out from between: "%s"', async (q, label, topic) => {
+      const tess = { name: 'Tess Calder', also: [], addresses: ['tess@example.org'] }
+      expect(await read(q, undefined, [tess])).toMatchObject({ from: { label: 'Tess Calder' }, since: { label }, topic })
+    })
+
+    it('leaves what is for or about last year to the words, as last year’s is', async () => {
+      expect(await read('tax return for last year')).toEqual({ topic: ['tax', 'return', 'last', 'year'] })
+      expect(await read('from:ada@example.org about last year')).toMatchObject({ topic: ['last', 'year'] })
+      expect((await read('every year')).since).toBeUndefined()
+      expect(await read('from:ada@example.org last year')).toMatchObject({ since: { label: 'Last year' }, topic: [] })
     })
 
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
