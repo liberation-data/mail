@@ -505,6 +505,31 @@ describe('smart mailboxes, with the service', () => {
     expect(screen.getAllByRole('option', { selected: true })).toHaveLength(1)
   })
 
+  it('one unflagged in a search typed over it: left, the row that took its place is chosen', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'To pay', words: 'flagged receipt' }] }
+    found = [1, 2, 3].map(n => ({ ...thread(n), flagged: true }))
+    await start()
+    await waitFor(() => expect(named()).toEqual(['To pay']))
+    fireEvent.click(place(/^To pay/))
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    fireEvent.click(screen.getAllByRole('option')[1]!)
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(screen.getByText('About: receipt')).toBeTruthy())
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?ids=')) return byId(found.filter(t => url.includes(t.id)))
+      if (url !== '/api/threads/change') return undefined
+      found = found.map(t => (t.id === thread(2).id ? { ...t, flagged: false } : t))
+      return Response.json({ failed: [] })
+    }
+    const row = screen.getAllByRole('option').find(r => r.textContent?.includes('Receipt 2'))!
+    fireEvent.click(row)
+    fireEvent.contextMenu(row)
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Unflag/ }))
+    type('Search mail', '')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 3']))
+    expect(screen.getByRole('option', { selected: true }).textContent).toContain('Receipt 3')
+  })
+
   it('with the Trash too: the service is asked for it, to list and to count, and what it finds there is shown', async () => {
     found = [{ ...thread(1, true), mailbox: 'trash' }, thread(2)]
     await start()

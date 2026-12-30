@@ -384,12 +384,13 @@ export function MailWindow({
     smartShown(inSmart ? listed : [])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listed, inSmart, unreadSmart, unreadSearch])
-  // The rows of the place a search began in: a smart mailbox's as last shown, less what has gone to the Trash since.
+  // The rows of the place a search began in: a smart mailbox's as last shown, less what has left it since (deleted, unflagged).
   const smartRows = useRef<readonly Thread[]>([])
   useLayoutEffect(() => {
     if (inSmart) smartRows.current = listed
   })
-  const behindSearch = (): readonly Thread[] => (smartOpen && !inSmart ? smartRows.current.filter(t => smartOpen.trash || (threadById(t.id)?.mailbox ?? 'trash') !== 'trash') : inPlace)
+  const staysBehind = (now: Thread | undefined) => Boolean(now && (smartRead?.trash || now.mailbox !== 'trash') && (!smartRead?.flagged || now.flagged))
+  const behindSearch = (): readonly Thread[] => (smartOpen && !inSmart ? smartRows.current.filter(t => staysBehind(threadById(t.id))) : inPlace)
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
   // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
