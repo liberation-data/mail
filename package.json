@@ -82,6 +82,7 @@
         "java.prefs",
         "java.scripting",
         "java.sql",
+        "java.transaction.xa",
         "java.xml",
         "jdk.attach",
         "jdk.httpserver",
