@@ -82,7 +82,7 @@ data class Narrow(
                 unread = on(q, "unread"),
                 flagged = on(q, "flagged"),
                 kind = q["kind"]?.let { requireNotNull(HasFile.of(it)) { "unknown kind" } },
-                names = q["names"].orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.take(MOST_NAMES),
+                names = q["names"].orEmpty().split(',').map { it.trim() }.filter { queryWords(it).isNotEmpty() }.take(MOST_NAMES),
             ).also { require(it.names.isEmpty() || (it.since != null && it.until != null)) { "names needs since and until" } }
         }
 

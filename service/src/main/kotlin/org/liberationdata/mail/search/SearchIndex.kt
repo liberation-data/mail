@@ -36,8 +36,8 @@ fun interface Ranking {
 /**
  * Where a search takes [since] and [until] (epoch millis: from, and before; null: any), a message the index has no time for
  * is given whatever they are: whoever asks looks at the message's own too. [names]: what those times are called ("november",
- * "2026 11"), where a message from around then ([Narrow.EARLIER], [Narrow.LATER]) that says one of them counts as of them,
- * and for [NAMED] times as much: the invoice for November often comes in December (#6).
+ * "2026 11"), where a message from around then ([Narrow.EARLIER], [Narrow.LATER]) that says one of them, or has a file whose name does,
+ * counts as of them, and for [NAMED] times as much: the invoice for November often comes in December (#6).
  */
 interface Search {
     /** The best [limit] messages for [query], best first, by the words alone. */
@@ -217,12 +217,12 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         if (words.isEmpty()) return@synchronized emptyList()
         // A file's time is its message's: looked up for every match, so only where one is asked for.
         val dated = since != null || until != null
-        val said = listOfNotNull(ftsNaming(names, "name subject"), ftsNaming(names, "subject text"))
-        val naming = if (said.isEmpty()) null else "(file.rowid IN (SELECT rowid FROM file WHERE file MATCH ?) OR doc.rowid IN (SELECT rowid FROM body WHERE body MATCH ?))"
+        val said = saying(names)
         val sql = """
-            SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0)${weight(naming)} AS s
+            ${naming(said)}
+            SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0)${weight(said)} AS s
             FROM file JOIN fdoc ON fdoc.rowid = file.rowid ${if (dated) "LEFT JOIN doc ON doc.mid = fdoc.mid" else ""}
-            WHERE file MATCH ? ${if (dated) "AND ${within(naming)}" else ""} ORDER BY s LIMIT ?
+            WHERE file MATCH ? ${if (dated) "AND ${within(said)}" else ""} ORDER BY s LIMIT ?
         """.trimIndent()
         reading.prepareStatement(sql).use { st ->
             var at = 1
@@ -286,11 +286,11 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized emptyList()
         // bm25() is lower for better; the hits are given as positive scores, best first.
-        val said = listOfNotNull(ftsNaming(names, "subject text"))
-        val naming = if (said.isEmpty()) null else NAMING
+        val said = saying(names)
         val sql = """
+            ${naming(said)}
             SELECT doc.mid, doc.tid, s
-            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0)${weight(naming)} AS s FROM $times WHERE body MATCH ? AND ${within(naming)} ORDER BY s, r LIMIT ?)
+            FROM (SELECT body.rowid AS r, bm25(body, 3.0, 2.0, 1.0)${weight(said)} AS s FROM $times WHERE body MATCH ? AND ${within(said)} ORDER BY s, r LIMIT ?)
             JOIN doc ON doc.rowid = r ORDER BY s, r
         """.trimIndent()
         reading.prepareStatement(sql).use { st ->
@@ -341,12 +341,12 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     override fun ranking(query: String, now: Long, since: Long?, until: Long?, names: List<String>): Ranking = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized Ranking { null }
-        val said = listOfNotNull(ftsNaming(names, "subject text"))
-        val naming = if (said.isEmpty()) null else NAMING
+        val said = saying(names)
         val sql = """
-            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0)${weight(naming)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
+            ${naming(said)}
+            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0)${weight(said)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
             FROM $times
-            WHERE body MATCH ? AND ${within(naming)} ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
+            WHERE body MATCH ? AND ${within(said)} ORDER BY s DESC, coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
         var rows = LongArray(1024)
         var scores = DoubleArray(1024)
@@ -388,22 +388,26 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         }
     }
 
-    /** The condition for the times asked for, or around them and [naming] them (null: no names). */
-    private fun within(naming: String?) = if (naming == null) WITHIN else "($WITHIN OR ($WITHIN AND $naming))"
+    /** [NAMING]'s two parameters, a query's first; none: no names. */
+    private fun saying(names: List<String>) = listOfNotNull(ftsNaming(names, "subject text"), ftsNaming(names, "name"))
 
-    /** What a match's score is times where it is [naming] the times asked for. */
-    private fun weight(naming: String?) = if (naming == null) "" else " * (CASE WHEN $naming THEN $NAMED ELSE 1 END)"
+    /** What a query starts with, where there are names. */
+    private fun naming(said: List<String>) = if (said.isEmpty()) "" else NAMING
 
-    /** Sets [within]'s parameters, the first of them [at]: the times, and with [said] (the queries of its names) those around them and each. Gives the next. */
+    /** The condition for the times asked for, or with names, for those around them too where a message says one. */
+    private fun within(said: List<String>) = if (said.isEmpty()) WITHIN else "($WITHIN OR ($WITHIN AND doc.rowid IN naming))"
+
+    /** What a match's score is times where it says one of the names. */
+    private fun weight(said: List<String>) = if (said.isEmpty()) "" else " * (CASE WHEN doc.rowid IN naming THEN $NAMED ELSE 1 END)"
+
+    /** Sets [within]'s parameters, the first of them [at]: the times, and with names those around them. Gives the next. */
     private fun PreparedStatement.within(at: Int, since: Long?, until: Long?, said: List<String>): Int {
-        var i = at
-        setLong(i++, since ?: Long.MIN_VALUE)
-        setLong(i++, until ?: Long.MAX_VALUE)
-        if (said.isEmpty()) return i
-        setLong(i++, since?.let { it - Narrow.EARLIER } ?: Long.MIN_VALUE)
-        setLong(i++, until?.let { it + Narrow.LATER } ?: Long.MAX_VALUE)
-        said.forEach { setString(i++, it) }
-        return i
+        setLong(at, since ?: Long.MIN_VALUE)
+        setLong(at + 1, until ?: Long.MAX_VALUE)
+        if (said.isEmpty()) return at + 2
+        setLong(at + 2, since?.let { it - Narrow.EARLIER } ?: Long.MIN_VALUE)
+        setLong(at + 3, until?.let { it + Narrow.LATER } ?: Long.MAX_VALUE)
+        return at + 4
     }
 
     private companion object {
@@ -411,8 +415,9 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         const val BUILT = 1
         /** How much more a message counts that names the times asked for than one that only came then. */
         const val NAMED = 4
-        /** A message that says one of the names asked for: read once for a search, not for each match. */
-        const val NAMING = "doc.rowid IN (SELECT rowid FROM body WHERE body MATCH ?)"
+        /** The messages that say one of the names asked for, or have a file whose name does: read once for a search, not for each match. */
+        const val NAMING = "WITH naming AS MATERIALIZED (SELECT rowid FROM body WHERE body MATCH ? UNION ALL " +
+            "SELECT doc.rowid FROM file JOIN fdoc ON fdoc.rowid = file.rowid JOIN doc ON doc.mid = fdoc.mid WHERE file MATCH ?)"
         /** Of the times asked for ([within]), or with none kept. */
         const val WITHIN = "coalesce(doc.at >= ? AND doc.at < ?, 1)"
     }

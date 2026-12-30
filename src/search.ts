@@ -336,7 +336,7 @@ const monthNames = (n: number, y: number): readonly string[] => {
   const name = MONTHS[n]!
   const iso = `${y} ${String(n + 1).padStart(2, '0')}`
   if (name === 'may') return ['for may', 'in may', 'of may', `may ${y}`, iso]
-  return [name, ...(name.length > 4 ? [name.slice(0, 3)] : []), ...(name === 'september' ? ['sept'] : []), iso]
+  return [name, name.slice(0, 3), ...(name === 'september' ? ['sept'] : []), iso]
 }
 
 /** How long before a month and after it mail that names it is taken to mean that one, not another year's: the service's Narrow.EARLIER and LATER. */

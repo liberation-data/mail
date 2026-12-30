@@ -612,7 +612,7 @@ describe('months', () => {
     expect(f.since?.label).toBe('June')
     expect(f.since?.until).toBeDefined()
     expect(f.topic).toEqual(['invoice'])
-    expect(f.since?.names).toEqual(['june', `${f.since?.at.getFullYear()} 06`])
+    expect(f.since?.names).toEqual(['june', 'jun', `${f.since?.at.getFullYear()} 06`])
   })
   it('a month beside what it may be for has its names; one that says when mail came has none (#6)', async () => {
     const { understand } = await import('./search')

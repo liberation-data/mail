@@ -200,13 +200,16 @@ class MailSearchTest {
         mail("n5", "december", day(12, 28), ada, "The heron bill for December")
         mail("n6", "nextyear", day(11, 28, 2027), ada, "The heron bill for November")
         mail("n7", "sender", day(12, 5), "\"Nov November\" <nov@example.org>", "Another heron bill")
+        // Only its file says so.
+        mail("n8", "attached", day(12, 6), ada, "Your heron bill", "Bill_2026-11.pdf" to "application/pdf")
+        mail("n9", "otherfile", day(12, 7), ada, "Your heron bill", "Bill_2026-12.pdf" to "application/pdf")
         val now = day(12, 30)
         fun of(narrow: Narrow, words: String = "heron bill") = search.find(setOf(acct), words, narrow, 50, now = now).map { it.thread.id.substringAfterLast(':') }
-        assertEquals(setOf("names", "short"), of(november).take(2).toSet())
-        assertEquals(listOf("came"), of(november).drop(2))
+        assertEquals(setOf("names", "short", "attached"), of(november).take(3).toSet())
+        assertEquals(listOf("came"), of(november).drop(3))
         assertEquals(listOf("came"), of(november.copy(names = emptyList())))
         // With a sender too, whose mail is read by its own dates.
-        assertEquals(setOf("names", "short", "came"), of(november.copy(from = setOf(ada))).toSet())
+        assertEquals(setOf("names", "short", "attached", "came"), of(november.copy(from = setOf(ada))).toSet())
         // No words: the mail that came in it.
         assertEquals(listOf("came"), of(november, ""))
     }
@@ -220,6 +223,27 @@ class MailSearchTest {
         val got = search.find(setOf(acct), "heron", november.copy(kind = HasFile.PDF), 50, files = true).map { it.thread.id.substringAfterLast(':') }
         assertEquals(setOf("filed", "told"), got.take(2).toSet())
         assertEquals(listOf("arrived"), got.drop(2))
+    }
+
+    @Test
+    fun `a month's names that are no words, or hold a query's own, are nothing but names (#6)`() {
+        mail("q1", "came", day(11, 20), ada, "Your heron bill")
+        mail("q2", "names", day(12, 3), ada, "The heron bill for November")
+        fun of(files: Boolean, vararg names: String) = found("heron", november.copy(names = names.toList()), files = files).toSet()
+        val odd = arrayOf("", "?!", "\"", "\" OR NEAR(", "x".repeat(5000), "word ".repeat(500))
+        assertEquals(setOf("came"), of(false, *odd))
+        assertEquals(setOf("came", "names"), of(false, *odd, "\"November\""))
+        assertEquals(emptySet(), of(true, *odd))
+    }
+
+    @Test
+    fun `with names, only one end of the times may be given (#6)`() {
+        mail("e1", "came", day(11, 20), ada, "Your heron bill")
+        mail("e2", "names", day(12, 3), ada, "The heron bill for November")
+        mail("e3", "early", day(10, 20), ada, "The heron bill for November")
+        mail("e4", "other", day(12, 3), ada, "Another heron bill")
+        assertEquals(setOf("came", "names", "early", "other"), found("heron", november.copy(until = null)).toSet())
+        assertEquals(setOf("came", "names", "early"), found("heron", november.copy(since = null)).toSet())
     }
 
     @Test
@@ -453,7 +477,7 @@ class MailSearchTest {
             Narrow(setOf(ada, bo), june, june + 1, unread = true, flagged = true, kind = HasFile.PHOTO),
             Narrow.of(mapOf("from" to "ADA@example.org, $bo,", "since" to "2026-06-01T00:00:00.000Z", "until" to "2026-06-01T00:00:00.001Z", "unread" to "1", "flagged" to "1", "kind" to "photo")),
         )
-        assertEquals(listOf("june", "2026 06"), Narrow.of(mapOf("since" to "2026-06-01T00:00:00Z", "until" to "2026-07-01T00:00:00Z", "names" to "june, 2026 06,")).names)
+        assertEquals(listOf("june", "2026 06"), Narrow.of(mapOf("since" to "2026-06-01T00:00:00Z", "until" to "2026-07-01T00:00:00Z", "names" to "june, 2026 06,?!,")).names)
         assertEquals(Narrow.NOTHING, Narrow.of(mapOf("q" to "kiwi", "from" to "")))
         assertEquals(Narrow.MOST_SENDERS, Narrow.of(mapOf("from" to (1..130).joinToString(",") { "p$it@example.org" })).from.size)
         for ((name, value) in listOf("since" to "June", "until" to "", "unread" to "0", "flagged" to "true", "kind" to "document", "from" to "Ada", "names" to "june")) {
