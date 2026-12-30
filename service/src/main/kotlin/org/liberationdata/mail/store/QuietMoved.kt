@@ -1,6 +1,7 @@
 package org.liberationdata.mail.store
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.databind.DeserializationFeature
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.gmail.Did
@@ -20,13 +21,14 @@ data class QuietMove(val account: String, val thread: String, val by: String, va
 /**
  * Every [QuietMove] not taken back, through a restart, so that a rule removed can have its mail put back. In a [file] of its
  * own beside the store (null: in memory only, as in tests), which is only added to, a line a change: a rule may move
- * thousands, and the whole isn't written for each. A line cut short is passed over. It is written small again as it is first read.
+ * thousands, and the whole isn't written for each. A line cut short or damaged is passed over. It is written small again as it is first read.
  */
 class QuietMoved(private val file: Path?) {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private data class Line(val account: String, val thread: String, val by: String, val did: Did? = null, val done: Boolean? = null, val gone: Boolean? = null)
 
-    private val json = jacksonObjectMapper()
+    // What a later Mail adds is passed over, not the line with it.
+    private val json = jacksonObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
     private var held: LinkedHashMap<Pair<String, String>, QuietMove>? = null
 
     /** All of them, the oldest first. @throws UncheckedIOException the file can't be read: that isn't none. */
@@ -45,11 +47,19 @@ class QuietMoved(private val file: Path?) {
     /** Taken back, or there is nothing left to take back. */
     fun gone(move: QuietMove) = add(Line(move.account, move.thread, move.by, gone = true))
 
+    /** Only the notes of [accounts] stay: those of one signed out of go, in the file too, and with them what a rule removed later could put back. */
+    @Synchronized
+    fun keepOnly(accounts: Set<String>) {
+        val moves = moves()
+        if (moves.values.removeIf { it.account !in accounts } && file != null) onDisk { write(moves) }
+    }
+
     @Synchronized
     private fun add(line: Line) {
         val moves = moves()
         if (file != null) onDisk {
-            val bytes = (json.writeValueAsString(line) + "\n").toByteArray()
+            // From a new line, as one before may have been cut short: by a full disk, say.
+            val bytes = ("\n" + json.writeValueAsString(line) + "\n").toByteArray()
             if (Files.exists(file)) Files.write(file, bytes, StandardOpenOption.APPEND) else OwnerOnly.write(file, bytes)
         }
         moves.take(line)
@@ -62,20 +72,28 @@ class QuietMoved(private val file: Path?) {
             return
         }
         val was = this[key] ?: QuietMove(line.account, line.thread, line.by)
-        // Asked again after a failure, what it does to a message joins what it may have done before.
-        val did = line.did?.let { d -> was.did[d.message]?.let { b -> d.copy(added = b.added + d.added, removed = b.removed + d.removed) } ?: d }
-        this[key] = was.copy(did = if (did == null) was.did else was.did + (did.message to did), done = was.done || line.done == true)
+        // Asked again after a failure, the last says how a message was: had the one before been made, it would have nothing
+        // to change, unless the message was filed otherwise since.
+        this[key] = was.copy(did = line.did?.let { was.did + (it.message to it) } ?: was.did, done = was.done || line.done == true)
     }
 
     private fun moves(): LinkedHashMap<Pair<String, String>, QuietMove> = held ?: onDisk {
         val moves = LinkedHashMap<Pair<String, String>, QuietMove>()
         if (file != null && Files.exists(file)) {
-            for (l in Files.readString(file).lineSequence()) if (l.isNotBlank()) runCatching { json.readValue<Line>(l) }.onSuccess { moves.take(it) }
-            val lines = moves.values.flatMap { m -> m.did.values.map { Line(m.account, m.thread, m.by, did = it) } + if (m.done) listOf(Line(m.account, m.thread, m.by, done = true)) else emptyList() }
-            OwnerOnly.write(file, lines.joinToString("") { json.writeValueAsString(it) + "\n" }.toByteArray())
+            for (l in String(Files.readAllBytes(file), Charsets.UTF_8).lineSequence()) if (l.isNotBlank()) runCatching { json.readValue<Line>(l) }.onSuccess { moves.take(it) }
+            try {
+                write(moves)
+            } catch (_: IOException) {
+                // The disk is full, say: it stays as long as it was, and says the same.
+            }
         }
         moves
     }.also { held = it }
+
+    private fun write(moves: Map<Pair<String, String>, QuietMove>) {
+        val lines = moves.values.flatMap { m -> m.did.values.map { Line(m.account, m.thread, m.by, did = it) } + if (m.done) listOf(Line(m.account, m.thread, m.by, done = true)) else emptyList() }
+        OwnerOnly.write(file!!, lines.joinToString("") { json.writeValueAsString(it) + "\n" }.toByteArray())
+    }
 
     private fun <R> onDisk(work: () -> R): R = try {
         work()

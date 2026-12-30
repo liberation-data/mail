@@ -2155,6 +2155,10 @@ class MailStore(
         factsToSort(some).mapNotNull { (t, ms) -> sortedBy(ms)?.let { t to it } }
     }.toMap()
 
+    /** Which conversation each of [threadIds] is shown in: its own, where it is joined to none. */
+    fun conversationsOf(threadIds: Collection<String>): Map<String, String> =
+        threadIds.associateWith { it } + threadIds.chunked(500).flatMap { pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", it) }
+
     /** Those of [threadIds] shown in the Inbox, not in Quiet. */
     fun inInbox(threadIds: Collection<String>): Set<String> = threadIds.chunked(500).flatMap { rows(IN_INBOX, mapOf("ids" to it)) }.mapTo(HashSet()) { it["id"] as String }
 

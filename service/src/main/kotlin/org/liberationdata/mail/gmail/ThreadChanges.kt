@@ -56,7 +56,8 @@ interface ThreadChanger {
 /**
  * Makes [ThreadChange]s in Gmail, then stores the thread's labels as Gmail has them afterwards, so what Mail shows is
  * what Gmail holds (and the next sync agrees). Every call is a label change, safe to repeat: a retry or a second
- * click does no harm. With nobody [waited] for (a rule's changes), they go behind the calls of whoever waits.
+ * click does no harm. With nobody [waited] for (a rule's changes: only a move to Primary, and its undo), they go behind
+ * the calls of whoever waits, and by the categories Gmail has now, as the store may not have heard of a change yet.
  */
 class ThreadChanges(private val store: MailStore, private val gmail: GmailClient, private val waited: Boolean = true) : ThreadChanger {
 
@@ -99,13 +100,13 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
         /**
          * Before the messages go to the Trash or Spam ([label]), Gmail is asked what the thread holds: a reply it had
          * before Mail did goes too (not where the thread is split here), and is noted for Undo to bring back; a message the person had put there already,
-         * which Mail hasn't heard of yet, isn't, so Undo leaves it there.
+         * which Mail hasn't heard of yet, isn't, so Undo leaves it there. A rule's move to Primary asks so too.
          */
-        fun askFirst(label: String) {
+        fun askFirst(label: String, loses: Collection<String> = outOf) {
             for ((id, has) in gmail.threadLabels(t, deadline, waited).orEmpty()) {
                 val m = Ids.message(thread.account, id)
                 if (m in labels) labels[m] = has.toMutableSet()
-                else if (!split && label !in has) did(Did(m, id, setOf(label), has intersect outOf.toSet() - label, placeOf(has), placeOf(has + label)))
+                else if (!split && (label !in has || has.any { it in loses && it != label })) did(Did(m, id, setOf(label) - has, has intersect loses.toSet() - label, placeOf(has), placeOf(has + label)))
             }
         }
         making(t, thread.account, messages, deadline) {
@@ -145,7 +146,10 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
                 null -> {}
             }
             when (change.quiet) {
-                "none" -> modify(add = listOf(Gmail.PERSONAL), remove = QUIET_CATEGORIES)
+                "none" -> {
+                    if (!waited) askFirst(Gmail.PERSONAL, QUIET_CATEGORIES)
+                    modify(add = listOf(Gmail.PERSONAL), remove = QUIET_CATEGORIES)
+                }
                 "newsletter" -> modify(add = listOf(Gmail.PROMOTIONS), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.PROMOTIONS)
                 "notification" -> modify(add = listOf(Gmail.UPDATES), remove = QUIET_CATEGORIES + Gmail.PERSONAL - Gmail.UPDATES)
             }
@@ -170,6 +174,8 @@ class ThreadChanges(private val store: MailStore, private val gmail: GmailClient
             val stay = there.groupBy { it.providerId }.filter { (id, its) -> placeOf(now.getValue(id)) != its.last().to }
             // The last done first.
             for (d in there.asReversed()) {
+                // A rule's is taken back long after: a message filed elsewhere in Gmail since stays there.
+                if (!waited && !d.stillPrimary(now.getValue(d.providerId))) continue
                 val stays = d.providerId in stay
                 takeBack(d.providerId, if (stays) d.copy(added = d.added - PLACES, removed = d.removed - PLACES) else d, deadline)
             }

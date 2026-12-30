@@ -210,6 +210,7 @@ fun main(args: Array<String>) {
             accounts.migrate(tokenFile)
             // From a name on each account to one name for all, once.
             accounts.adoptOneName()
+            runCatching { accounts.forgetQuietMoves() }.onFailure { say("What Mail noted of its changes in Gmail couldn't be read or written: ${it.javaClass.simpleName}") }
             // The app's secret for this run: without one, this service changes nothing (ApiServer).
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }

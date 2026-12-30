@@ -1483,7 +1483,8 @@ export function MailWindow({
       onCancel={() => setAlways(null)}
       onConfirm={() => {
         setAlways(null)
-        if (always) void alwaysInbox(always.thread)
+        // Not once there is one: made in Settings, or another window, while this asked.
+        if (always && canAlways(always.thread)) void alwaysInbox(always.thread)
       }}
     />
     </>

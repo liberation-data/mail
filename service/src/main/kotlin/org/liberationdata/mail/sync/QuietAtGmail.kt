@@ -4,6 +4,8 @@ import org.liberationdata.mail.gmail.ChangeFailedException
 import org.liberationdata.mail.gmail.ThreadChange
 import org.liberationdata.mail.gmail.ThreadChanger
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageFacts
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.QuietMove
 import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.QuietRule
@@ -56,8 +58,9 @@ class QuietAtGmail(
     internal fun pass(rest: () -> Unit) {
         rest()
         putOff.begin()
-        // Back first: a conversation one rule let go of may be another's to move.
-        val moves = moved.all().filter { it.account == account }
+        // Back first: a conversation one rule let go of may be another's to move. The last moved first, as one moved twice
+        // was then as the first move, or the person since, had left it.
+        val moves = moved.all().filter { it.account == account }.asReversed()
         for (batch in moves.chunked(BATCH)) {
             val by = store.messages(batch.map { it.by }).associateBy { it.id }
             for (move in batch) {
@@ -66,25 +69,32 @@ class QuietAtGmail(
                 if (!tried("back ${move.thread}", rest) { back(move) }) return
             }
         }
-        for (thread in store.keptIn(account).keys) {
-            if (!tried(thread, rest) { move(thread) }) return
+        for (batch in store.keptIn(account).keys.chunked(BATCH)) {
+            // Those with nothing to do, however many (a rule's from before they changed Gmail), are no tries that worked.
+            val by = store.filedBy(batch)
+            for (thread in batch) if (by[thread]?.let { toMove(thread, it) } == true && !tried(thread, rest) { move(thread) }) return
         }
     }
+
+    private fun toMove(thread: String, by: MessageFacts): Boolean =
+        quietOf(by.labelIds) != null && store.quietRules().atGmail(by.fromEmail, by.subject) != null && !moved.isDone(thread, by.id)
 
     private fun move(thread: String) {
         val by = store.filedBy(listOf(thread))[thread] ?: return
         // As it is now: read, moved or its rule removed since it was listed.
-        if (quietOf(by.labelIds) == null || store.quietRules().atGmail(by.fromEmail, by.subject) == null) return
-        if (moved.isDone(thread, by.id)) return
+        if (!toMove(thread, by)) return
         changes.apply(thread, ThreadChange(quiet = "none"), null) { moved.note(account, thread, by.id, it) }
         moved.done(account, thread, by.id)
     }
 
-    /** Only what is still as the move left it: a message filed elsewhere since, here or in Gmail, stays there. */
+    /**
+     * Only what is still as the move left it: a message filed elsewhere since, here or in Gmail, stays there
+     * ([ThreadChanger.undo] looks at each in Gmail). Where the store says all were, it isn't asked; but it is for a move
+     * whose answer was lost, which the store may not have heard of.
+     */
     private fun back(move: QuietMove) {
-        val now = store.messages(move.did.keys).associate { it.id to it.labelIds.orEmpty().toSet() }
-        val still = move.did.values.filter { d -> now[d.message]?.let { quietOf(it) == null && it.containsAll(d.added) } == true }
-        if (still.isNotEmpty()) changes.undo(still, null)
+        val now = store.messages(move.did.keys)
+        if (move.goesBack(now) || (!move.done && now.isNotEmpty())) changes.undo(move.did.values.toList(), null)
         moved.gone(move)
     }
 
@@ -110,7 +120,10 @@ class QuietAtGmail(
     }
 }
 
-/** What the rules over Quiet do in Gmail, counted as it is now, never kept ([rule]: by its id). */
+/** Whether any of its messages, [now] as the store has them, is still as the move left it. */
+private fun QuietMove.goesBack(now: Collection<MessageNode>): Boolean = now.any { m -> did[m.id]?.stillPrimary(m.labelIds.orEmpty().toSet()) == true }
+
+/** What the rules over Quiet do in Gmail, counted as it is now, never kept: conversations as the lists show them, where a provider's threads may be joined in one. */
 class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) {
     /** [keeps]: how many conversations a rule keeps in the Inbox; [waiting]: how many of them Gmail is still to be told of. */
     data class Of(val keeps: Int = 0, val waiting: Int = 0)
@@ -124,14 +137,18 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
     /** Of the mail of [accounts], by [rules], those the store has sorted by. */
     fun now(accounts: Collection<String>, rules: List<QuietRule>): All {
         val moves = movesOf(accounts)
-        val done = moves.filter { it.done }.mapTo(HashSet()) { it.thread }
+        val done = moves.filter { it.done }.mapTo(HashSet<Pair<String, String?>>()) { it.thread to it.by }
         val gmail = rules.filter { it.gmail }.mapTo(HashSet()) { it.id }
-        val keeps = HashMap<String, Int>()
-        val waiting = HashMap<String, Int>()
+        // The threads of each rule, by its id.
+        val keeps = HashMap<String, MutableSet<String>>()
+        val waiting = HashMap<String, MutableSet<String>>()
         val kept = accounts.flatMap { store.keptIn(it).entries }
+        // One moved before may have had a message since that would put it in Quiet: it is moved again for that.
+        val before = done.mapTo(HashSet()) { it.first }
+        val filedBy = store.filedBy(kept.map { it.key }.filter { it in before })
         for ((thread, rule) in kept) {
-            keeps.merge(rule, 1, Int::plus)
-            if (rule in gmail && thread !in done) waiting.merge(rule, 1, Int::plus)
+            keeps.getOrPut(rule) { HashSet() } += thread
+            if (rule in gmail && (thread to filedBy[thread]?.id) !in done) waiting.getOrPut(rule) { HashSet() } += thread
         }
         // Those Gmail has in Primary since: no category says that a rule keeps them, but what was noted does.
         val by = messages(moves.map { it.by })
@@ -141,9 +158,11 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
         for (m in moves) {
             val about = by[m.by]
             if (rules.atGmail(about?.fromEmail, about?.subject) == null) back += m.thread
-            else if (m.thread in inInbox && counted.add(m.thread)) rules.firstOrNull { it.keeps(about?.fromEmail, about?.subject) }?.let { keeps.merge(it.id, 1, Int::plus) }
+            else if (m.thread in inInbox && counted.add(m.thread)) rules.firstOrNull { it.keeps(about?.fromEmail, about?.subject) }?.let { keeps.getOrPut(it.id) { HashSet() } += m.thread }
         }
-        return All((keeps.keys + waiting.keys).associateWith { Of(keeps[it] ?: 0, waiting[it] ?: 0) }, back.size)
+        val conversations = store.conversationsOf(keeps.values.flatten() + back)
+        fun count(threads: Collection<String>?) = threads.orEmpty().mapTo(HashSet()) { conversations.getValue(it) }.size
+        return All(keeps.keys.associateWith { Of(count(keeps[it]), count(waiting[it])) }, count(back))
     }
 
     /** What [next] in place of [rules] would do to the mail of [accounts]. */
@@ -151,14 +170,17 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
         val moves = movesOf(accounts)
         val done = moves.filter { it.done }.mapTo(HashSet()) { it.thread to it.by }
         val gmail = store.accounts().filter { it.provider == "gmail" && it.id in accounts }
-        val out = gmail.sumOf { a ->
-            store.filedBy(store.sortedByQuiet(a.id)).count { (thread, m) ->
+        val out = gmail.flatMap { a ->
+            store.filedBy(store.sortedByQuiet(a.id)).filter { (thread, m) ->
                 quietOf(m.labelIds) != null && next.atGmail(m.fromEmail, m.subject) != null && rules.atGmail(m.fromEmail, m.subject) == null && (thread to m.id) !in done
-            }
+            }.keys
         }
         val by = messages(moves.map { it.by })
-        val back = moves.filter { m -> by[m.by]?.let { rules.atGmail(it.fromEmail, it.subject) != null && next.atGmail(it.fromEmail, it.subject) == null } == true }
-        return Change(out, back.distinctBy { it.thread }.size)
+        val letGo = moves.filter { m -> by[m.by]?.let { rules.atGmail(it.fromEmail, it.subject) != null && next.atGmail(it.fromEmail, it.subject) == null } == true }
+        // Not one the person has filed elsewhere since: that stays there.
+        val now = messages(letGo.flatMap { it.did.keys })
+        val back = letGo.filter { m -> m.goesBack(m.did.keys.mapNotNull(now::get)) }
+        return Change(store.conversationsOf(out).values.toSet().size, store.conversationsOf(back.map { it.thread }).values.toSet().size)
     }
 
     private fun movesOf(accounts: Collection<String>): List<QuietMove> = moved?.all().orEmpty().filter { it.account in accounts }

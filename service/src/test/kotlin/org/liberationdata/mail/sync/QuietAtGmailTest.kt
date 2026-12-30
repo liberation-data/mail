@@ -74,8 +74,8 @@ class QuietAtGmailTest {
     @AfterTest
     fun close() = store.close()
 
-    private fun mail(id: String, thread: String, from: String, subject: String, vararg labels: String) {
-        val m = Mapping.parse(a, GmailMessage(id, thread, labels.toList(), "hi", 1_700_000_000_000L + id.drop(1).toLong(), 100, "text/plain", mapOf("from" to from, "to" to "me@example.com", "subject" to subject, "message-id" to "<$id@x>")))
+    private fun mail(id: String, thread: String, from: String, subject: String, vararg labels: String, answers: String? = null) {
+        val m = Mapping.parse(a, GmailMessage(id, thread, labels.toList(), "hi", 1_700_000_000_000L + id.drop(1).toLong(), 100, "text/plain", mapOf("from" to from, "to" to "me@example.com", "subject" to subject, "message-id" to "<$id@x>") + (answers?.let { mapOf("in-reply-to" to "<$it@x>", "references" to "<$it@x>") } ?: emptyMap())))
         gmail[Ids.message(a, id)] = labels.toSet()
         store.saveFetched(a, listOf(m))
     }
@@ -84,6 +84,12 @@ class QuietAtGmailTest {
         val was = rules
         rules = next.toList()
         store.applyQuietRules(was)
+    }
+
+    /** Filed so by the person in Gmail, and the sync has heard. */
+    private fun filed(id: String, vararg labels: String) {
+        gmail[Ids.message(a, id)] = labels.toSet()
+        store.setLabels(a, mapOf(Ids.message(a, id) to labels.toSet()))
     }
 
     private fun labels(id: String) = gmail.getValue(Ids.message(a, id))
@@ -116,6 +122,34 @@ class QuietAtGmailTest {
         assertEquals(listOf("t1", "t2", "t3"), quiet())
         assertEquals(emptyList(), QuietMoved(file).all())
         assertEquals(QuietCounts.All(emptyMap(), 0), counts())
+    }
+
+    @Test
+    fun `threads shown as one conversation are counted once, and each is moved`() {
+        mail("m4", "t4", "news@shop.example", "Re: Sale", "INBOX", "CATEGORY_PROMOTIONS", answers = "m1")
+        assertEquals(1, store.conversationsOf(listOf(Ids.thread(a, "t1"), Ids.thread(a, "t4"))).values.toSet().size)
+        assertEquals(QuietCounts.Change(2, 0), change(shop))
+        set(shop)
+        assertEquals(QuietCounts.Of(2, 2), counts().byRule["r1"])
+        pass()
+        assertEquals(3, asked.size)
+        assertEquals(QuietCounts.Of(2, 0), counts().byRule["r1"])
+        assertEquals(QuietCounts.Change(0, 2), change())
+        set()
+        assertEquals(2, counts().back)
+    }
+
+    @Test
+    fun `signed out of, what was noted of the account goes, from the file too, and no other's`() {
+        set(shop)
+        pass()
+        moved.note("gmail:bo@example.org", "gmail:bo@example.org:t:1", "x", Did("x", "x", setOf("CATEGORY_PERSONAL")))
+        moved.keepOnly(setOf(a, "gmail:bo@example.org"))
+        assertEquals(3, QuietMoved(file).all().size)
+        moved.keepOnly(setOf("gmail:bo@example.org"))
+        assertEquals(1, moved.all().size)
+        assertTrue("me@example.com" !in Files.readString(file))
+        assertEquals(moved.all(), QuietMoved(file).all())
     }
 
     @Test
@@ -206,6 +240,68 @@ class QuietAtGmailTest {
     }
 
     @Test
+    fun `an answer lost and the store not told either, Gmail is asked before the move is forgotten`() {
+        set(shop)
+        refuse[Ids.thread(a, "t1")] = { throw IOException("gone") }
+        assertFailsWith<IOException> { pass() }
+        gmail[Ids.message(a, "m1")] = setOf("INBOX", "CATEGORY_PERSONAL")
+        refuse.clear()
+        set()
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m1"))
+        assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
+    fun `a conversation moved twice goes back as it was before the second, the last first`() {
+        set(shop)
+        pass()
+        filed("m1", "INBOX", "CATEGORY_SOCIAL")
+        mail("m4", "t1", "news@shop.example", "More", "INBOX", "CATEGORY_PROMOTIONS")
+        // Moved before, but for another message: it is still to go.
+        assertEquals(QuietCounts.Of(2, 1), counts().byRule["r1"])
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_PERSONAL"), labels("m1"))
+        assertEquals(QuietCounts.Of(2, 0), counts().byRule["r1"])
+        set()
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_SOCIAL"), labels("m1"))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m4"))
+    }
+
+    @Test
+    fun `filed otherwise between a refused try and the next, it goes back as it was at the last`() {
+        set(shop)
+        refuse[Ids.thread(a, "t1")] = { throw ChangeFailedException("no") }
+        pass()
+        refuse.clear()
+        filed("m1", "INBOX", "CATEGORY_UPDATES")
+        pass()
+        set()
+        moved = QuietMoved(file)
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_UPDATES"), labels("m1"))
+    }
+
+    @Test
+    fun `what the person filed elsewhere since isn't counted as going back`() {
+        set(shop)
+        pass()
+        filed("m1", "INBOX", "CATEGORY_SOCIAL")
+        assertEquals(QuietCounts.Change(0, 1), change())
+    }
+
+    @Test
+    fun `with Gmail down it stops trying, however many conversations a rule keeps in Mail alone`() {
+        val old = QuietRule("r0", "old@shop.example")
+        for (n in 10..29) mail("m$n", "t$n", if (n % 2 == 0) "news@shop.example" else "old@shop.example", "Sale", "INBOX", "CATEGORY_PROMOTIONS")
+        set(old, shop)
+        for (n in 1..29) refuse[Ids.thread(a, "t$n")] = { throw ChangeFailedException("no") }
+        pass()
+        assertEquals(PutOff.DOWN, asked.size)
+    }
+
+    @Test
     fun `a rule taken away while it works moves nothing more`() {
         set(shop)
         var rests = 0
@@ -240,6 +336,12 @@ class QuietAtGmailTest {
         Files.writeString(file, Files.readString(file) + "{\"account\":\"x")
         assertEquals(all, QuietMoved(file).all())
         assertTrue(Files.readString(file).endsWith("}\n"))
+        // Cut short as this Mail wrote it (a full disk): the next line is one of its own. And a byte that is no text.
+        val again = QuietMoved(file).also { it.all() }
+        Files.write(file, "{\"account\":\"x".toByteArray() + 0xC3.toByte(), java.nio.file.StandardOpenOption.APPEND)
+        again.done(a, "t9", "m9")
+        assertEquals(again.all(), QuietMoved(file).all())
+        assertEquals(all.size + 1, again.all().size)
         assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
     }
 }

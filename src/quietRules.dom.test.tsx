@@ -291,10 +291,10 @@ describe('Always keep in Inbox, with the service', () => {
     const save = (name: string) => fireEvent.click(within(sheet).getByRole('button', { name }))
     change = { moves: 1, back: 3 }
     save('Save')
-    await waitFor(() => expect(sheet.textContent).toContain('In Mail and in Gmail, this moves 1 conversation from Quiet to the Inbox and puts 3 conversations back in Quiet.'))
+    await waitFor(() => expect(sheet.textContent).toContain('In Gmail, saving this files 1 conversation as Primary, so in the Inbox here, and puts 3 conversations back where Gmail had them, so in Quiet here.'))
     expect(put).not.toHaveBeenCalled()
     fireEvent.change(within(sheet).getByLabelText('Subject has'), { target: { value: 'receipt' } })
-    expect(sheet.textContent).not.toContain('In Mail and in Gmail')
+    expect(sheet.textContent).not.toContain('In Gmail, saving this')
     save('Save')
     await waitFor(() => within(sheet).getByRole('button', { name: 'Save and change Gmail' }))
     expect(asked.at(-1)!.rules).toMatchObject([{ subject: 'receipt', gmail: true }])
@@ -302,6 +302,35 @@ describe('Always keep in Inbox, with the service', () => {
     await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
     expect(put.mock.calls[0]![0]).toMatchObject({ rules: [{ subject: 'receipt', gmail: true }] })
     await waitFor(() => expect(rules()[0]!.textContent).toContain('Changes Gmail too'))
+  })
+
+  it('refused over another window’s change, an edit is counted again before it is saved', async () => {
+    kept = { rev: 1, rules: [rule('news@shop.example')] }
+    await showSettings()
+    fireEvent.click(await screen.findByRole('button', { name: /^Edit/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Edit rule' })
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
+    const yes = await within(sheet).findByRole('button', { name: 'Save and change Gmail' })
+    kept = { rev: 2, rules: [...kept.rules, rule('ada@example.org')] }
+    fireEvent.click(yes)
+    await within(sheet).findByText('Your rules were changed in another window. Try again.')
+    change = { moves: 5, back: 0 }
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(sheet.textContent).toContain('files 5 conversations'))
+    expect(asked).toHaveLength(2)
+    expect(put).toHaveBeenCalledTimes(1)
+  })
+
+  it('a rule for them made while it asks isn’t made twice', async () => {
+    fireEvent.click(await choose())
+    const alert = await question()
+    kept = { rev: 4, rules: [{ ...rule('news@shop.example'), gmail: true }] }
+    // Settings asks for the rules as it opens.
+    await showSettings()
+    await waitFor(() => expect(rules()).toHaveLength(1))
+    fireEvent.click(within(alert).getByRole('button', { name: 'Always keep in Inbox' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(put).not.toHaveBeenCalled()
   })
 
   it('typed while it counts, nothing is saved or said of what was there before', async () => {

@@ -118,11 +118,11 @@ const TAKEN_BACK = 'If you remove the rule, Mail puts back what it moved in Gmai
 
 /** What is asked before a rule is made that moves [moves] conversations. */
 export const askWords = (moves: number): string =>
-  `${moves ? `${conversations(moves)} in Quiet will move to the Inbox, and later mail like ${moves === 1 ? 'it' : 'them'} stays there` : 'Later mail like it stays there'}. Gmail changes too: it will file this mail as Primary. ${TAKEN_BACK}`
+  `${moves ? `${conversations(moves)} in Quiet will move to the Inbox, and later mail from this address will go there too` : 'Later mail from this address will go to the Inbox'}. Gmail changes too: it will file this mail as Primary. ${TAKEN_BACK}`
 
-/** What saving an edited rule does, before it is done. */
+/** What saving an edited rule does, before it is done. Of Gmail: a rule made before they changed it has moved the mail here already. */
 const savingWords = ({ moves, back }: GmailChange): string =>
-  `In Mail and in Gmail, this ${[moves && `moves ${conversations(moves)} from Quiet to the Inbox`, back && `puts ${conversations(back)} back in Quiet`].filter(Boolean).join(' and ')}.`
+  `In Gmail, saving this ${[moves && `files ${conversations(moves)} as Primary, so in the Inbox here`, back && `puts ${conversations(back)} back where Gmail had ${back === 1 ? 'it' : 'them'}, so in Quiet here`].filter(Boolean).join(', and ')}.`
 
 /** [rule] in a sentence. */
 export const ruleWords = ({ from, subject }: QuietRule): string =>
@@ -226,8 +226,10 @@ function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietR
     }
     const failed = await onSave(changed)
     setBusy(false)
-    if (failed) setError(failed)
-    else onDone()
+    if (!failed) return onDone()
+    setError(failed)
+    // The rules may be others by now: counted again before the next try.
+    setAsked(null)
   }
   return (
     <Sheet

@@ -63,7 +63,11 @@ class RevokeTest {
         val a = accounts()
         a.migrate(dir.resolve("none.json"))
         val ada = a.add(SignedIn("ada@example.org", token("ada@example.org"))).id
+        // What a rule moved in its Gmail is noted here (#428): it goes too.
+        val bob = a.add(SignedIn("bob@example.org", token("bob@example.org"))).id
+        for (id in listOf(ada, bob)) a.quietMoved.done(id, "$id:t:1", "$id:m:1")
         assertEquals(Accounts.SignedOut(revoked = true), a.signOut(ada))
+        assertEquals(listOf(bob), a.quietMoved.all().map { it.account })
         assertEquals(listOf("token=rt-ada@example.org"), revoked)
         assertNull(secrets.get("ada@example.org"))
     }

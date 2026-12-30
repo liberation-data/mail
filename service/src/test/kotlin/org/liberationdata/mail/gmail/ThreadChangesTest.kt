@@ -106,10 +106,10 @@ class ThreadChangesTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun changes(): ThreadChanges {
+    private fun changes(waited: Boolean = true): ThreadChanges {
         val token = dir.resolve("token.json")
         Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/refresh","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
-        return ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail"))
+        return ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail"), waited)
     }
 
     private fun shown() = store.thread(thread)!!
@@ -120,7 +120,7 @@ class ThreadChangesTest {
         store.quietRules = { rules }
         store.applyQuietRules()
         val moved = QuietMoved(dir.resolve(QuietMoved.FILE))
-        val worker = QuietAtGmail(store, acct, changes(), moved)
+        val worker = QuietAtGmail(store, acct, changes(waited = false), moved)
         val before = gmail.mapValues { it.value.toSet() }
         worker.pass {}
         assertEquals(mapOf("gm1" to setOf("INBOX", "CATEGORY_PERSONAL"), "gm2" to setOf("INBOX", "UNREAD", "CATEGORY_PERSONAL")), gmail.toMap())
@@ -134,6 +134,30 @@ class ThreadChangesTest {
         assertEquals<Map<String, Set<String>>>(before.mapValues { it.value - "UNREAD" }, gmail.toMap())
         assertEquals("newsletter", shown().quiet)
         assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
+    fun `a rule's change goes by what Gmail holds, not by a store that hasn't heard, both ways (#428)`() {
+        // Filed otherwise a moment ago, and a reply come: Mail knows of neither.
+        gmail["gm1"] = mutableSetOf("INBOX", "CATEGORY_SOCIAL")
+        gmail["gm3"] = mutableSetOf("INBOX", "UNREAD", "CATEGORY_UPDATES")
+        val before = gmail.mapValues { it.value.toSet() }
+        val did = done(ThreadChange(quiet = "none"), changes(waited = false))
+        assertTrue(gmail.values.all { "CATEGORY_PERSONAL" in it && it.count { l -> l.startsWith("CATEGORY_") } == 1 })
+        assertEquals(setOf("gm1", "gm2", "gm3"), did.map { it.providerId }.toSet())
+        changes(waited = false).undo(did)
+        assertEquals(before, gmail.mapValues { it.value.toSet() })
+        // Again, and the person files one elsewhere before it is put back.
+        val more = done(ThreadChange(quiet = "none"), changes(waited = false))
+        gmail["gm2"] = mutableSetOf("INBOX", "UNREAD", "CATEGORY_FORUMS")
+        changes(waited = false).undo(more)
+        assertEquals(before + ("gm2" to setOf("INBOX", "UNREAD", "CATEGORY_FORUMS")), gmail.mapValues { it.value.toSet() })
+    }
+
+    @Test
+    fun `a message Mail hasn't heard of, junk already, is no part of a move to Spam`() {
+        gmail["gm3"] = mutableSetOf("SPAM")
+        assertEquals(setOf("gm1", "gm2"), done(ThreadChange(mailbox = "spam")).map { it.providerId }.toSet())
     }
 
     @Test
