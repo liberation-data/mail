@@ -862,12 +862,24 @@ export function MailWindow({
             ],
           },
           // With more than one account, each has its own mailboxes under it, as in Apple Mail; those above hold all.
+          // Each folds away under its name (#734), remembered per account as the panes' widths are: a view, not a
+          // setting. Folded, it shows its Inbox's unread count, the number its Inbox row shows, so new mail isn't
+          // hidden. The mailboxes above and Sorted for you don't fold. Folding over the open mailbox keeps it open: Desk
+          // marks the heading as holding it, as a Mac does.
           ...(signedIn.length > 1
-            ? signedIn.map(email => ({
-                id: `account:${email}`,
-                label: labels.get(email) ?? email,
-                items: ACCOUNT_MAILBOXES.map(v => ({ id: placeId(v, email), label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v, email) })),
-              }))
+            ? signedIn.map(email => {
+                const unread = count('inbox', email)
+                return {
+                  id: `account:${email}`,
+                  label: labels.get(email) ?? email,
+                  // A name, not a label Mail chose (HIG §2 Typography); mail.css draws every heading so already.
+                  asWritten: true,
+                  collapsible: true,
+                  remember: `mail.account.${email}`,
+                  summary: unread && <span role="img" aria-label={`${unread} unread`}>{unread}</span>,
+                  items: ACCOUNT_MAILBOXES.map(v => ({ id: placeId(v, email), label: VIEWS[v], icon: <Icon name={ICONS[v]} />, badge: count(v, email) })),
+                }
+              })
             : []),
           {
             id: 'smart',
