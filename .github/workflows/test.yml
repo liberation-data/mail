@@ -98,8 +98,9 @@ jobs:
       - working-directory: service
         run: ./gradlew --no-daemon test -PtestHalf=${{ matrix.half }}
       # The service as release.yml stages it (electron/build-service.sh): installDist, then jdeps' modules over its
-      # jars against package.json's mailService.jre.modules, and jlink. So a dependency that needs another JDK module
-      # fails its own pull request, not the next release (#757). On one half only: once is enough.
+      # jars against package.json's mailService.jre.modules, jlink, and the runtime's check that it reads ISO-2022-JP mail
+      # and the other charsets of jdk.charsets (electron/RuntimeCharsets.java, #758). So a dependency that needs another
+      # JDK module fails its own pull request, not the next release (#757). On one half only: once is enough.
       - name: Build the service and its Java runtime
         if: matrix.half == 1
         run: electron/build-service.sh
