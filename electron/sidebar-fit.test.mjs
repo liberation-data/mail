@@ -136,10 +136,11 @@ window.measure = () => {
     min: Number(document.querySelector('.desk-split-edge[aria-label="Resize mailboxes"]').getAttribute('aria-valuemin')),
     bar: nav.offsetWidth - nav.clientWidth - nav.clientLeft - parseFloat(getComputedStyle(nav).borderRightWidth),
     scrolls: nav.scrollHeight > nav.clientHeight,
-    headings: [...nav.querySelectorAll('.desk-sidebar-heading')].map(h => {
+    // An account's heading folds (#734): its words are in its fold button's label, beside the count and the chevron.
+    headings: [...nav.querySelectorAll('.desk-sidebar-heading')].map(heading => heading.querySelector('.desk-sidebar-fold-label') ?? heading).map(h => {
       const text = h.firstChild;
       const style = getComputedStyle(h);
-      // The line's own width: the heading's, inside its padding, unrounded as the words' are.
+      // The line's own width: the heading's (or the label's), inside its padding, unrounded as the words' are.
       const line = h.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
       // Each word drawn whole, on one line, in the heading's own type: as wide as it is by itself.
       const whole = document.createElement('span');
