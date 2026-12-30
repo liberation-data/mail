@@ -201,14 +201,15 @@ const BATCH = 1
  */
 const MOVE_NOTCHES = 3
 /**
- * A swipe begun at rest that ends a brush of the mouse's surface springs back closed: in notches, all of it within
- * BRUSH_MS of its first step, and less than one notch past MOVE_NOTCHES (`brushed`). A finger touching the surface as
- * the mouse moves, the pointer passing over rows, sends a few notches quickly and nothing more (#750: 48, 48, 48 within
- * 33 ms; -48, -96 within 35), and each opened its row to Flag. A meant swipe of only three notches came slower in every
- * recording (90 and 100 ms, captures 6b and 53: fingers start slowly), and every quick one went on past four notches
- * (src/fixtures). Springing back, not holding the swipe for a fourth notch: held, a quick swipe's row began a step
- * later, and at MAIL_SWIPE_STRESS=4 two more of 1845 meant swipes fell short of the latch (capture-24, everything). A meant quick flick of three notches only
- * opens nothing: it can't be told from a brush.
+ * A swipe begun with the row not open (at rest, or springing back to it) that ends a brush of the mouse's surface
+ * springs back closed: in notches, all of it within BRUSH_MS of its first step, and less than one notch past
+ * MOVE_NOTCHES (`brushed`). A finger touching the surface as the mouse moves, the pointer passing over rows, sends a few
+ * notches quickly and nothing more (#750: 48, 48, 48 within 33 ms; -48, -96 within 35), and each opened its row to Flag.
+ * A meant swipe of only three notches came slower in every recording (90 and 100 ms, captures 6b and 53: fingers start
+ * slowly), and every quick one went on past four notches (src/fixtures). Springing back, not holding the swipe for a
+ * fourth notch: held, a quick swipe's row began a step later, and at MAIL_SWIPE_STRESS=4 two more of 1845 meant swipes
+ * fell short of the latch (capture-24, everything). A meant quick flick of three notches only opens nothing: it can't
+ * be told from a brush.
  */
 const BRUSH_MS = 50
 const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's smaller whole-px steps (8, 16, 8) are often whole multiples too
@@ -661,7 +662,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   const wheelAt = useRef(-Infinity)
   // This swipe's sideways steps, and whether its glide is being swallowed until the wheel goes quiet.
   const steps = useRef<number[]>([])
-  // Whether this swipe began with the row at rest, and is a brush of the mouse's surface so far (BRUSH_MS).
+  // Whether this swipe began with the row not open (`fromRest`), and is a brush of the mouse's surface so far (BRUSH_MS).
   const fromRest = useRef(false)
   const brush = useRef(false)
   const gliding = useRef(false)
@@ -967,7 +968,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       wheel.current = 0
       wheelEnd.current = 0
       steps.current = []
-      const brushOnly = brush.current
+      // A glide let the row go already: not as a brush.
+      const brushOnly = brush.current && !gliding.current
       brush.current = false
       if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current, ...(brushOnly && { brush: true }) })
       if (gliding.current) gliding.current = false
@@ -1009,7 +1011,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         live.current.raw = live.current.target = live.current.reach = unresist(live.current.x)
         live.current.reachAt = e.timeStamp
         steps.current = []
-        fromRest.current = Math.abs(live.current.x) < 0.5
+        // At rest or on its way there (a spring back has a long tail: still 3 px out 400 ms after a brush): not open.
+        fromRest.current = live.current.open === 0
       }
       brush.current = fromRest.current && brushed(gesture)
       steps.current.push(dx)

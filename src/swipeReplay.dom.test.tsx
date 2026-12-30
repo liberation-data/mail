@@ -510,6 +510,12 @@ describe('a brush of the mouse’s surface, a few quick notches (#750)', () => {
     expect(swipeRecords(lines.join('\n')).filter(r => r.k === 'end')).toEqual([expect.objectContaining({ brush: true })])
   })
 
+  it.each([140, 180, 250, 400])('...and a second brush %i ms after the first, the row still springing back closed, opens it no more', gap => {
+    const ran = play([0, 16, 33, 33 + gap, 49 + gap, 66 + gap].map(t => ({ t, dx: 48 })))
+    expect(ran.done).toEqual([])
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('rest')
+  })
+
   it('...and one on a row already open, on past its button, leaves it open', () => {
     const ran = play([...[0, 45, 100].map(t => ({ t, dx: -48 })), ...[2000, 2016, 2033].map(t => ({ t, dx: -48 }))])
     expect(ran.done).toEqual([])
