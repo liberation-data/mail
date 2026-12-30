@@ -3,7 +3,6 @@ import { Button, Checkbox, Sheet, TextField } from '@liberation-data/desk/react'
 import { askSetting, write } from './accounts'
 import { currentTime } from './data'
 import type { Thread } from './data'
-import { isFieldKey } from './mailHtml'
 import { useSavedPeople } from './savedPeople'
 import { RuleChips } from './ruleChips'
 import { search, understand } from './search'
@@ -261,8 +260,6 @@ export function SmartMailboxSheet({
         id="smart-mailbox"
         className="desk-fields"
         noValidate
-        // Not Move to Trash's Ctrl+Backspace, for the message behind the sheet.
-        onKeyDown={e => isFieldKey(e) && e.stopPropagation()}
         onSubmit={e => {
           e.preventDefault()
           // To the first field left empty, whose error is read with it.

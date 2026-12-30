@@ -6,10 +6,14 @@ import { knownPeople, setOwnAddresses, THREADS } from './data'
 import type { Thread } from './data'
 import { setSavedPeople } from './savedPeople'
 import type { ThreadJson } from './source'
-import { mergeThreads, replaceThreads, threadById } from './store'
+import { allThreads, mergeThreads, replaceThreads, threadById } from './store'
+import { reachesNothingBehind } from './sheetTesting'
 
 /* Smart mailboxes (#7): searches kept as mailboxes, in the app's own window. */
 
+/** A PopUpButton's open list, wherever it is drawn: not the mail's. */
+const listed = () => document.querySelector<HTMLElement>('.desk-popup-list')
+const list = () => within(listed()!)
 const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init })
 const places = () => screen.getByRole('navigation', { name: 'Mailboxes' })
 const place = (name: RegExp) => within(places()).getByRole('button', { name })
@@ -152,9 +156,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       for (const key of ['a', 'Backspace']) expect(fireEvent.keyDown(field(name), { key, ctrlKey: true })).toBe(true)
     }
     // Nor on its buttons, where it is no field's key.
-    const save = screen.getByRole('button', { name: 'Save' })
-    save.focus()
-    fireEvent.keyDown(save, { key: 'Backspace', ctrlKey: true })
+    await reachesNothingBehind(screen.getByRole('dialog'), () => allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet]))
     expect(screen.getAllByRole('option')).toHaveLength(before)
     press('Cancel')
   })
@@ -186,14 +188,14 @@ describe('smart mailboxes, in the made-up mail', () => {
       fireEvent.click(await screen.findByRole('button', { name: 'Save as smart mailbox…' }))
       await waitFor(() => expect(field('Search').value).toBe(words))
     }
-    // The sheet's, not those of the search behind it.
+    // The sheet's, not those of the search behind it. Its lists are drawn in the page, over the sheet (#774).
     const rule = () => within(screen.getByRole('dialog', { name: 'New smart mailbox' })).getByRole('group', { name: 'What it finds' })
     const part = (name: string | RegExp) => within(rule()).getByRole('button', { name })
     const choose = (button: string | RegExp, option: string) => {
       fireEvent.click(part(button))
-      fireEvent.click(within(rule()).getByRole('option', { name: option }))
+      fireEvent.click(list().getByRole('option', { name: option }))
     }
-    const options = () => within(rule()).getAllByRole('option').map(o => o.textContent?.replace('✓', ''))
+    const options = () => list().getAllByRole('option').map(o => o.textContent?.replace('✓', ''))
     const from = async (typed: string) => {
       const input = await screen.findByRole('combobox', { name: 'From' })
       fireEvent.change(input, { target: { value: typed } })
@@ -378,7 +380,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       const add = part(/^Add to what it finds/)
       fireEvent.click(add)
       fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
-      expect(within(rule()).queryByRole('listbox')).toBeNull()
+      expect(listed()).toBeNull()
       expect(field('Search').value).toBe('photos')
       expect(document.activeElement).toBe(add)
       choose(/^Add to what it finds/, 'From someone…')
@@ -495,7 +497,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       expect(field('Search mail').value).toBe('photos')
       await waitFor(() => expect(screen.getAllByRole('option').length).toBeGreaterThan(found))
       fireEvent.click(part(/^Add to what it finds/))
-      fireEvent.click(within(rule()).getByRole('option', { name: 'Unread' }))
+      fireEvent.click(list().getByRole('option', { name: 'Unread' }))
       expect(field('Search mail').value).toBe('unread photos')
       fireEvent.click(part('Remove Has photos'))
       fireEvent.click(screen.getByRole('radio', { name: 'Messages' }))
@@ -512,8 +514,8 @@ describe('smart mailboxes, in the made-up mail', () => {
       type('Search mail', 'photos from tess')
       const kind = part('Kind of file Has photos')
       fireEvent.click(kind)
-      fireEvent.keyDown(within(rule()).getByRole('listbox'), { key: 'Escape' })
-      expect(within(rule()).queryByRole('listbox')).toBeNull()
+      fireEvent.keyDown(listed()!, { key: 'Escape' })
+      expect(listed()).toBeNull()
       expect(document.activeElement).toBe(kind)
       fireEvent.click(part(/^From: Tess/))
       fireEvent.keyDown(await screen.findByRole('combobox', { name: 'From' }), { key: 'Escape' })

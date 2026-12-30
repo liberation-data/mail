@@ -12,6 +12,7 @@ import { person, THREADS } from './data'
 import type { Thread } from './data'
 import { mergeThreads } from './store'
 import { addressInput, addressValue, removeToken, replaceAddresses, tokenNamed, tokensOf } from './addressTesting'
+import { reachesNothingBehind } from './sheetTesting'
 
 /*
  * Compose in a DOM (issue #50): a person writing in a real window of the app, over the made-up mail, whose drafts
@@ -1785,10 +1786,14 @@ describe('Return never sends; a message with nothing in it is asked about (#230)
     const send = within(form()).getByRole('button', { name: 'Send' })
     send.focus()
     fireEvent.click(send)
+    // Neither Send's own key nor another of the window's is heard over either question (#770).
+    const behind = () => [outbox.items.length, form().textContent, desk.getState().stack]
     expect(dialog()!.textContent).toContain('This message has no subject. Send it anyway?')
+    await reachesNothingBehind(dialog()!, behind)
     press(dialog()!, 'Send')
     await settle()
     expect(dialog()!.textContent).toContain('No file is attached')
+    await reachesNothingBehind(dialog()!, behind)
     press(dialog()!, 'Cancel')
     await settle()
     expect(dialog()).toBeNull()
