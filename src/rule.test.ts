@@ -62,6 +62,16 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     expect(rewritten('photos from me', { part: 'from', phrases: ['from Ada'], is: f => f.from?.label === 'Ada Lindqvist' })).toBe('photos from Ada')
   })
 
+  it('a part the rest hangs on is changed where it is, though it can’t be taken away', () => {
+    // "Before October" is when it came only with who it is from, and "sent" says nothing more only with a date.
+    const from = (query: string, name: string) => rewritten(query, { part: 'from', phrases: [`from ${name}`], is: f => Boolean(f.from) })
+    expect(from('from Sam Whitlock before October', 'Ada')).toBe('from Ada before October')
+    expect(from('what did Ada send on Sunday', 'Tess')).toBe('from Tess on Sunday')
+    expect(when('who sent the invoice last week', 'this year')).toBe('who sent the invoice this year')
+    // No one is "with": put beside Ada, it would leave her and pass for the change.
+    expect(from('what did Ada send me before October', 'with')).toBeNull()
+  })
+
   it('a part added is said where it is read', () => {
     expect(kind('from tess', 'photo', 'photos')).toBe('photos from tess')
     expect(when('receipts', 'this month')).toBe('receipts this month')

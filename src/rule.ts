@@ -85,6 +85,17 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
       if (way) return way
     }
   }
+  // What the rest hangs on can't go, but another can be put where it is: "before October" is when it came only with who it is from.
+  // The longest run first, or "what did Ada send on Sunday" would be "what did from Tess send on Sunday".
+  const other = (f: Filters) => (is ?? gone)(f) && said(f, part) !== said(before, part)
+  for (let length = Math.min(LONGEST_RUN, words.length); phrases && length > 0; length--) {
+    for (let at = 0; at + length <= words.length; at++) {
+      const [start, end] = [words.slice(0, at), words.slice(at + length)]
+      if (losesTopic(before.topic, words.slice(at, at + length), [...start, ...end])) continue
+      const way = phrases.map(p => [...start, p, ...end].join(' ')).find(text => right(text, other))
+      if (way) return way
+    }
+  }
   return null
 }
 
