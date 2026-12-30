@@ -30,11 +30,13 @@ export interface PartChange {
   readonly is?: (f: Filters) => boolean
 }
 
-/** [query] with one part gone, changed or added, else null. A change goes where the part was; one added goes to the start or the end, where it is read. */
+/** [query] with one part gone, changed or added, else null; as it is where it says that already. A change goes where the part was; one added goes to the start or the end, where it is read. */
 export function rewritten(query: string, { part, phrases, is }: PartChange, saved: readonly SavedPerson[] = []): string | null {
   const words = query.split(/\s+/).filter(Boolean)
   const { filters: before, said } = reading(query, saved)
-  const wanted = (f: Filters) => (phrases ? (is?.(f) ?? true) && saidOf(f, part) !== saidOf(before, part) : !asksFor(f, part))
+  const asked = (f: Filters) => is?.(f) ?? false
+  if (phrases?.map(p => understand(p, saved)).some(f => asked(f) && saidOf(f, part) === saidOf(before, part))) return query
+  const wanted = (f: Filters) => (phrases ? asked(f) && saidOf(f, part) !== saidOf(before, part) : !asksFor(f, part))
   /** The first of [ways] that says the part as asked, and all the rest as it was. */
   const right = (ways: readonly (readonly string[])[]): string | null =>
     ways.map(tidy).find(text => {
@@ -49,31 +51,30 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
   }
 
   const own = [...said[part]].sort((a, b) => a - b)
+  const led = leads(words, own)
   if (phrases) {
     // Another kind of file is followed as this one was: "PDFs of dogs".
-    const last = part === 'has' && own.length > 1 && /^(of|with)$/i.test(words[own.at(-1)!]!) ? own.pop() : undefined
-    // It says what leads to it itself ("in October", "from Tess"); but "with PDFs" as "with photos".
-    const led = part === 'has' ? new Set<number>() : leads(words, own.slice(0, 1))
+    if (part === 'has' && /^(of|with)$/i.test(words[own.at(-1)!]!)) own.pop()
     const at = own[0]!
     return right(
-      [led, new Set<number>()].flatMap(gone => {
+      // It says what leads to it itself ("in October", "from Tess"); but "with PDFs" as "with photos".
+      [...(part === 'has' ? [] : [led]), new Set<number>()].flatMap(gone => {
         const put = (p: string) => words.flatMap((w, i) => (i === at ? [p] : own.includes(i) || gone.has(i) ? [] : [w]))
-        const rest = words.filter((_, i) => i !== last && !own.includes(i) && !gone.has(i))
+        const rest = words.filter((_, i) => !own.includes(i) && !gone.has(i))
         return [...phrases.map(put), ...phrases.map(p => [...rest, p]), ...phrases.map(p => [p, ...rest])]
       }),
     )
   }
   // With what led to it; else alone; else with the words that only say it is mail that came, which say so only beside a date or a sender.
   const without = (gone: ReadonlySet<number>) => words.filter((_, i) => !gone.has(i))
-  const led = leads(words, own)
   const came = new Set([...own, ...said.came])
-  return right([new Set([...own, ...led]), new Set(own), new Set([...came, ...leads(words, [...came])]), came].map(without))
+  return right([new Set([...own, ...led]), new Set(own), new Set([...came, ...leads(words, [...came])])].map(without))
 }
 
 /** The places in [words] of those that led to the ones at [own]. */
 function leads(words: readonly string[], own: readonly number[]): ReadonlySet<number> {
   const led = new Set<number>()
-  for (const at of own) for (let i = at - 1; LEADS.has(words[i]?.toLowerCase() ?? '') && !own.includes(i); i--) led.add(i)
+  for (const at of own) for (let i = at - 1; LEADS.has(words[i]?.toLowerCase() ?? ''); i--) led.add(i)
   return led
 }
 

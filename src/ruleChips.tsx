@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
+import { notAddress, readField } from './addresses'
 import { currentTime, ME, ownAddresses } from './data'
 import { isFieldKey } from './mailHtml'
 import { suggestPeople } from './people'
@@ -120,11 +121,11 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
   const dates = useMemo(() => dateOptions([...DATES, ...months()]), [day])
   const toDate = (label: string) => {
     const date = dates.find(d => d.label === label)
-    if (date && label !== f.since?.label) make({ part: 'since', phrases: [date.phrase], is: g => g.since?.label === label })
+    if (date) make({ part: 'since', phrases: [date.phrase], is: g => g.since?.label === label })
   }
   const toKind = (has: string) => {
     const kind = KINDS.find(k => k.has === has)
-    if (kind && has !== f.has) make({ part: 'has', phrases: [kind.phrase], is: g => g.has === has })
+    if (kind) make({ part: 'has', phrases: [kind.phrase], is: g => g.has === has })
   }
   const shown = PARTS.filter(p => asksFor(f, p) || (p === 'from' && choosing))
   const dated = f.since && !dates.some(d => d.label === f.since!.label) ? [{ value: f.since.label, label: f.since.label }] : []
@@ -149,7 +150,8 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
           )}
         >
           <WhoFrom
-            can={who => changed(fromPerson(who, saved))}
+            // What has an "@" and isn't an address (a stray ">" or ":") would be searched for as one, and find nothing. Someone suggested by name is found by it.
+            can={who => (who.name === null && who.email.includes('@') && (notAddress(who.email) || COPIED.test(who.email)) ? null : changed(fromPerson(who, saved)))}
             onChoose={next => {
               setRefused(null)
               give('from', next)
@@ -199,7 +201,12 @@ export function RuleChips({ words, saved, longest = Infinity, photo, onWords, on
 
 /** The words for one person: their name where it is read as them alone, else their address. Someone typed is whoever that names. */
 function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): PartChange {
-  if (!email.includes('@')) return { part: 'from', phrases: [`from ${email}`], is: f => Boolean(f.from) }
+  if (!email.includes('@')) {
+    const phrase = `from ${email}`
+    // All of it names them: of "ada berg", where only another Ada is known, "berg" would be what the mail is about.
+    const asks = understand(phrase, saved)
+    return { part: 'from', phrases: PARTS.some(p => p !== 'from' && asksFor(asks, p)) ? [] : [phrase], is: f => Boolean(f.from) }
+  }
   const address = email.toLowerCase()
   // Them and no one else: another may have the name too. All their addresses, where the address books know them.
   const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].map(personAt))
@@ -209,6 +216,15 @@ function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): 
     is: f => Boolean(f.from && f.from.ids.every(i => theirs.has(i)) && (f.from.label === name || f.from.label === address)),
   }
 }
+
+/** The one address typed or pasted, as another app copies it too ("Ada <ada@example.org>;", "mailto:ada@example.org"); else the text. */
+function entered(text: string): string {
+  const { emails, bad } = readField(text)
+  return emails.length === 1 && !bad.length ? emails[0]! : text.trim()
+}
+
+/** What is copied along with an address, which Compose's rule lets by: curly quotes, letters that don't show, a mailto link's "?subject=". */
+const COPIED = /[\p{Cf}\p{Pi}”]|@.*\?/u
 
 /** Who it is from, suggested as in To. [can]: the words with them, null when they can't say it. */
 function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string | null; readonly onChoose: (words: string) => void }) {
@@ -231,7 +247,7 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
         onChange={next => setWho(next.slice(-1))}
         // Someone else is being typed: the one that couldn't be isn't to be chosen now, should the address books come and know them.
         onTextChange={text => text && setWho([])}
-        parse={text => (text.trim() ? [{ name: null, email: text.trim() }] : [])}
+        parse={text => (text.trim() ? [{ name: null, email: entered(text) }] : [])}
         format={p => p.name ?? p.email}
         fullText={p => p.email}
         validate={p => (can(p) ? null : p.email.includes('@') ? CANT : 'Not someone in your mail. Try another name, or a whole address.')}

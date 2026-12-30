@@ -230,6 +230,32 @@ describe('smart mailboxes, in the made-up mail', () => {
       expect(field('Search').value).toBe('pictures from last year')
     })
 
+    it('who it is already from, chosen again, closes the list and leaves the words as they were typed', async () => {
+      await openRule('photos from ada pictures')
+      fireEvent.click(part('Remove Has photos'))
+      expect(screen.getByRole('alert')).toBeTruthy()
+      fireEvent.click(part(/^From: Ada/))
+      fireEvent.keyDown(await from('ada'), { key: 'Enter' })
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.click(part(/^From: Ada/))
+      await from('ada')
+      fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(field('Search').value).toBe('photos from ada pictures')
+    })
+
+    it('someone else with the same first name is not who it is from already: said there, and nothing changes', async () => {
+      await openRule('photos from ada')
+      fireEvent.click(part(/^From: Ada/))
+      const input = await from('ada berg')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos from ada')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      if (input.isConnected) fireEvent.keyDown(input, { key: 'Escape' })
+    })
+
     it('with nothing left to add, a part changed keeps the keyboard on it', async () => {
       await openRule('unread flagged photos from tess this week')
       choose('Date Last 7 days', 'This year')
@@ -274,6 +300,53 @@ describe('smart mailboxes, in the made-up mail', () => {
       await from('ada')
       fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
       await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+    })
+
+    it.each(['<ada@example.org>', 'Ada Lindqvist <ada@example.org>', 'mailto:ada@example.org'])('who it is from, by an address pasted as another app copies it: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from(pasted)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
+    it.each(['ada@example.org;', 'ada@example.org, ', 'mailto:ada@example.org;'])('who it is from, by an address pasted with the separator of its list: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      // Pasted: a typed separator never reaches the field.
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => pasted } })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
+    it.each(['ada@example.org>', 'ada@example.org:', '“ada@example.org”', 'mailto:ada@example.org?subject=Hi', '\u2066ada@example.org\u2069', '\u200bada@example.org'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from(typed), { key: 'Enter' })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+    })
+
+    it('one suggested whose address isn’t a valid one: their name says it', async () => {
+      const ada = knownPeople().find(p => p.name === 'Ada Lindqvist')!
+      const { email } = ada
+      Object.assign(ada, { email: 'ada@localhost' })
+      try {
+        await openRule('photos')
+        choose(/^Add to what it finds/, 'From someone…')
+        await from('ada')
+        fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+        await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+      } finally {
+        Object.assign(ada, { email })
+      }
+    })
+
+    it('two people pasted are refused: it is from one', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => 'Ada <ada@example.org>, Bo <bo@example.net>' } })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
     })
 
     it('one the words can’t say is refused in place, until they are edited', async () => {
