@@ -323,6 +323,18 @@ class MailSearchTest {
     }
 
     @Test
+    fun `newest first, what is in the Trash takes no match's place, whichever way they are read (#7)`() {
+        mail("o1", "kept", 10, ada, "heron", "heron.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
+        for (i in 1..6) mail("x$i", "kept", 9_000L + i, ada, "heron", "heron.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
+        for (lookUp in listOf(100, 0, 4)) {
+            val few = MailSearch(store, index, candidates = 3, batch = 2, lookUp = lookUp)
+            for (narrow in listOf(Narrow(unread = true), Narrow(from = setOf(ada)))) for (files in listOf(false, true)) {
+                assertEquals(listOf("kept"), few.find(setOf(acct), "heron", narrow, 50, files, now = 20_000, newest = true).map { it.thread.id.substringAfterLast(':') }, "$lookUp $narrow $files")
+            }
+        }
+    }
+
+    @Test
     fun `newest first, the unread of every account shown, a page at a time, each in the conversation it is in now (#7)`() {
         for (i in 1..9) mail("d$i", "heron$i", 10_000L - i, bo, "heron", labels = if (i % 2 == 0) listOf("INBOX") else listOf("INBOX", "UNREAD"), account = if (i % 3 == 0) work else acct)
         mail("e1", "moved", 8_000, bo, "heron")

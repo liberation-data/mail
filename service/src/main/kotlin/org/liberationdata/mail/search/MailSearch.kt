@@ -228,22 +228,24 @@ class MailSearch(
     /**
      * Best first: each thread by its best message ([newest]: newest first, by its newest). Every match, when nothing
      * narrows; narrowed, the index's best [candidates] of the dates asked for, or newest first, the newest of all its
-     * matches that are from the sender and in the threads asked for ([among]): an unread one of a common word may be far down.
+     * matches that are [asked] for, however many others are passed over: an unread one of a common word may be far down.
      */
     private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long, newest: Boolean, keep: Boolean): List<Found> {
         val index = index ?: return emptyList()
         return page(listOf(accounts, words, narrow, now, newest), limit, offset, keep) {
-            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest).let { if (newest) it.among(asked(accounts, narrow)) else it } }
-            val theirs by lazy { if (newest) null else sentBy(accounts, narrow) }
-            val marked by lazy { if (newest) null else markedOnly(accounts, narrow) }
+            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest) }
+            val theirs by lazy { sentBy(accounts, narrow) }
+            val asked = asked(accounts, narrow)
             var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
             Reading(narrow, joined = false) { most ->
-                val n = minOf(most, left)
-                left -= n
-                val some = if (n > 0) ranking.next(n)?.filter { h -> theirs?.contains(h.messageId) != false } else null
+                val n = if (newest) most else minOf(most, left)
+                val some = if (left > 0) ranking.next(n) else null
                 some?.let {
-                    val threads = threadsOf(store.messagesToNarrow(it.map { h -> h.messageId }).filter { m -> marked?.contains(m.threadId) != false }, accounts, narrow)
-                    it.mapNotNull { h -> threads[h.messageId]?.let { t -> Found(t, h.score, h.messageId, h.passage) } }
+                    val threads = if (newest) asked(it.map { h -> h.messageId })
+                    else threadsOf(store.messagesToNarrow(it.map { h -> h.messageId }.filter { id -> theirs?.contains(id) != false }), accounts, narrow)
+                    val found = it.mapNotNull { h -> threads[h.messageId]?.let { t -> Found(t, h.score, h.messageId, h.passage) } }.take(left)
+                    left -= if (newest) found.size else n
+                    found
                 }
             }
         }
@@ -266,35 +268,22 @@ class MailSearch(
     }
 
     /**
-     * Gives which of some messages are from the sender and in the unread or flagged threads asked for, a list after
-     * another: the first [lookUp] looked up as they come, and on while half of them are, enough for a rare word or
-     * where much is unread; only then are the ids of all there are read ([only]), which takes a second with tens of
-     * thousands unread.
+     * As [threadsOf], of some messages' ids, a list after another: the first [lookUp] are looked up as they come, and on
+     * while half of them match, enough for a rare word or where much is unread; only then are the ids of all there are
+     * read ([only]), which takes a second with tens of thousands unread, and no others looked up.
      */
-    private fun asked(accounts: Set<String>, narrow: Narrow): (List<String>) -> Set<String> {
-        if (narrow.from.isEmpty() && !narrow.unread && !narrow.flagged) return { it.toHashSet() }
+    private fun asked(accounts: Set<String>, narrow: Narrow): (List<String>) -> Map<String, ThreadNode> {
         val ids by lazy { only(accounts, narrow) }
         var looked = 0
         var were = 0
         return { some ->
-            if (looked < lookUp || were * 2 > looked) threadsOf(store.messagesToNarrow(some), accounts, narrow).keys.also {
+            val all = looked < lookUp || were * 2 > looked
+            val threads = threadsOf(store.messagesToNarrow(if (all) some else some.filter { ids?.contains(it) != false }), accounts, narrow)
+            if (all) {
                 looked += some.size
-                were += it.size
+                were += threads.size
             }
-            else some.filterTo(HashSet()) { ids?.contains(it) != false }
-        }
-    }
-
-    /** The matches that are [asked] for, however many others are passed over. */
-    private fun Ranking.among(asked: (List<String>) -> Set<String>): Ranking {
-        val ready = ArrayDeque<SearchHit>()
-        return Ranking { n ->
-            while (ready.size < n) {
-                val some = next(batch) ?: break
-                val theirs = asked(some.map { it.messageId })
-                some.filterTo(ready) { it.messageId in theirs }
-            }
-            if (ready.isEmpty()) null else List(minOf(n, ready.size)) { ready.removeFirst() }
+            threads
         }
     }
 
@@ -313,15 +302,16 @@ class MailSearch(
         val most = if (narrow == Narrow.NOTHING && !newest) limit * 3 else candidates
         val theirs = if (newest) null else sentBy(accounts, narrow)
         val asked = asked(accounts, narrow)
-        val marked = if (newest) null else markedOnly(accounts, narrow)
+        fun <T> Sequence<List<T>>.newest(id: (T) -> String): List<T> =
+            flatMap { some -> asked(some.map(id)).let { threads -> some.filter { id(it) in threads } } }.take(most).toList()
         val byName = index?.searchFiles(words, if (newest) scan else most, narrow.since, narrow.until, narrow.names, newest).orEmpty()
-            .let { all -> if (newest) all.asSequence().chunked(batch).flatMap { some -> asked(some.map { it.messageId }).let { ids -> some.filter { it.messageId in ids } } }.take(most).toList() else all }
+            .let { all -> if (newest) all.asSequence().chunked(batch).newest { it.messageId } else all }
         val byText = (
-            if (newest) index?.ranking(words, 0, narrow.since, narrow.until, narrow.names, newest = true)?.among(asked)?.next(most)
+            if (newest) index?.ranking(words, 0, narrow.since, narrow.until, narrow.names, newest = true)?.let { r -> generateSequence { r.next(batch) }.newest { it.messageId } }
             else index?.best(words, most, narrow.since, narrow.until, narrow.names)
         ).orEmpty()
         val ids = (byName.map { it.messageId } + byText.map { it.messageId }).distinct().filter { theirs?.contains(it) != false }
-        val matching = store.messagesToNarrow(ids).filter { narrow.takes(it) && marked?.contains(it.threadId) != false }
+        val matching = store.messagesToNarrow(ids).filter(narrow::takes)
         val files = store.attachmentsOf(matching.map { it.id }).mapValues { (_, all) -> all.filter((narrow.kind ?: HasFile.ATTACHMENT)::takes).map { it.id } }.filterValues { it.isNotEmpty() }
         val threads = threadsOf(matching.filter { it.id in files }, accounts, narrow)
         val at = matching.associate { it.id to (it.at ?: 0) }
