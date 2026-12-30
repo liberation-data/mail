@@ -168,6 +168,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `
+  const saysTheLast = / the last (?:week|month|year) /.test(q)
   const take: Take = (re, ok = () => true) => {
     const m = q.match(re)
     if (!m || !ok(m)) return null
@@ -225,7 +226,13 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   const unread = Boolean(take(/ (unread|new|haven['’]?t read) /))
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   // A date and nothing else ("unread 5 June", "photos on 5 June") is the mail of that day.
-  const since = whenAsked(take, came || Boolean(from) || DATE_ALONE.test(q), SEVERAL_DATES.test(q))
+  const asked = () => whenAsked(take, came || Boolean(from) || DATE_ALONE.test(q), SEVERAL_DATES.test(q))
+  // "The pictures Ada sent last year": what was between them is taken out by now, and "the last year" is the one up to now.
+  if (!saysTheLast) q = q.replace(/ the (?=last (?:week|month|year) )/, ' ')
+  // "June last year" is that June. Where that isn't read as a date ("flight on 5 June last year"), the year still is.
+  const typed = q
+  q = withYear(q)
+  const since = asked() ?? ((q = typed), asked())
   const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
   const topic = from || (since && came) ? words.filter(w => !CAME_WORDS.has(w)) : words
   // "Photos from June", "what came in June": nothing said that a month could be for, so it is when they came.
@@ -243,6 +250,17 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 
 /** Takes what a pattern finds out of the words, unless it isn't `ok`: then it stays. */
 type Take = (re: RegExp, ok?: (m: RegExpMatchArray) => boolean) => RegExpMatchArray | null
+
+// More than one space: a sender taken out from between leaves two ("in June from Ada Lindgren last year").
+const MONTH_OF_YEAR = new RegExp(` ((?:${MONTHS.join('|')})(?: (?:the )?${DAY_OF_MONTH})?) +(?:of )?(last|this) year(?= )`, 'g')
+const YEAR_THEN_MONTH = new RegExp(` (last|this) year in (${MONTHS.join('|')})(?= )`, 'g')
+
+/** "June last year" and "last year in June" with the year's number, and "last year and this year" as since last year. */
+const withYear = (q: string) =>
+  q
+    .replace(YEAR_THEN_MONTH, ' in $2 $1 year')
+    .replace(MONTH_OF_YEAR, (_, date: string, which: string) => ` ${date} ${currentTime().getFullYear() - (which === 'last' ? 1 : 0)}`)
+    .replace(new RegExp(` (?:(?:from|between) )?(?:last year ${JOINED} this year|this year (?:and|or) last year)(?= )`), ' since last year')
 
 /**
  * When the words say the mail came, which `take` takes out of them; `came`: they say that something
@@ -278,6 +296,11 @@ function whenAsked(take: Take, came: boolean, several: boolean): Filters['since'
     const at = month(NOW.getMonth() - 1)
     return span(m[1], titleCase(MONTHS[at.getMonth()]!), at, month(NOW.getMonth()))
   }
+  // "This year's receipts" are those that came in it; last year's tax return, or one for last year, may have come since (#772).
+  const within = '(?:(?:during|over|within|earlier) )?'
+  if ((m = when(`${within}this year(?:['’]?s)?`))) return span(m[1], 'This year', month(0), undefined, 'this year')
+  if ((m = when(`${within}(?:the last|the past|past) year`))) return span(m[1], 'Last 12 months', new Date(NOW.getFullYear() - 1, NOW.getMonth(), NOW.getDate()), undefined, 'the last 12 months')
+  if ((m = when(`${within}(?<! (?:about|for) )last year`))) return span(m[1], 'Last year', new Date(NOW.getFullYear() - 1, 0, 1), month(0), 'last year')
   if (several) return undefined
   // After "about" or "for" it is what the mail is about: "what did Ada say about the party on Saturday", "tickets from Ada
   // for the match on Sunday". Looked for only once a day is found, or a long text pasted here would be slow.
