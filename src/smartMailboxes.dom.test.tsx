@@ -317,12 +317,27 @@ describe('smart mailboxes, in the made-up mail', () => {
       await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
     })
 
-    it.each(['ada@example.org>', 'ada@example.org:'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
+    it.each(['ada@example.org>', 'ada@example.org:', '“ada@example.org”', 'mailto:ada@example.org?subject=Hi', '\u2066ada@example.org\u2069', '\u200bada@example.org'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
       await openRule('photos')
       choose(/^Add to what it finds/, 'From someone…')
       fireEvent.keyDown(await from(typed), { key: 'Enter' })
       expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
       expect(field('Search').value).toBe('photos')
+    })
+
+    it('one suggested whose address isn’t a valid one: their name says it', async () => {
+      const ada = knownPeople().find(p => p.name === 'Ada Lindqvist')!
+      const { email } = ada
+      Object.assign(ada, { email: 'ada@localhost' })
+      try {
+        await openRule('photos')
+        choose(/^Add to what it finds/, 'From someone…')
+        await from('ada')
+        fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+        await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+      } finally {
+        Object.assign(ada, { email })
+      }
     })
 
     it('two people pasted are refused: it is from one', async () => {
