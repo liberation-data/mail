@@ -111,11 +111,11 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
   const dates = useMemo(() => dateOptions([...DATES, ...months()]), [day])
   const toDate = (label: string) => {
     const date = dates.find(d => d.label === label)
-    if (date && label !== f.since?.label) make({ part: 'since', phrases: [date.phrase], is: g => g.since?.label === label })
+    if (date) make({ part: 'since', phrases: [date.phrase], is: g => g.since?.label === label })
   }
   const toKind = (has: string) => {
     const kind = KINDS.find(k => k.has === has)
-    if (kind && has !== f.has) make({ part: 'has', phrases: [kind.phrase], is: g => g.has === has })
+    if (kind) make({ part: 'has', phrases: [kind.phrase], is: g => g.has === has })
   }
   const shown = PARTS.filter(p => asksFor(f, p) || (p === 'from' && choosing))
   const dated = f.since && !dates.some(d => d.label === f.since!.label) ? [{ value: f.since.label, label: f.since.label }] : []

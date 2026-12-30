@@ -229,6 +229,21 @@ describe('smart mailboxes, in the made-up mail', () => {
       expect(field('Search').value).toBe('pictures from last year')
     })
 
+    it('who it is already from, chosen again, closes the list and leaves the words as they were typed', async () => {
+      await openRule('photos from ada pictures')
+      fireEvent.click(part('Remove Has photos'))
+      expect(screen.getByRole('alert')).toBeTruthy()
+      fireEvent.click(part(/^From: Ada/))
+      fireEvent.keyDown(await from('ada'), { key: 'Enter' })
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.click(part(/^From: Ada/))
+      await from('ada')
+      fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(field('Search').value).toBe('photos from ada pictures')
+    })
+
     it('with nothing left to add, a part changed keeps the keyboard on it', async () => {
       await openRule('unread flagged photos from tess this week')
       choose('Date Last 7 days', 'This year')
