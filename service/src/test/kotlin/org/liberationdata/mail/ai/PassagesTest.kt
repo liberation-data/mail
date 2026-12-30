@@ -4,17 +4,21 @@ import org.drivine.manager.PersistenceManager
 import org.drivine.query.QueryLanguage
 import org.drivine.query.QuerySpecification
 import org.drivine.query.Statement
+import org.liberationdata.mail.aside
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.summaries.OwnMessage
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 
@@ -145,6 +149,45 @@ class PassagesTest {
         } finally {
             ai.close()
         }
+    }
+
+    /** An [Ai] with its passages in [file], ready, whose read of a conversation's messages waits for [go] once [reading] is counted down. */
+    private class Keeping(file: Path, closeWait: java.time.Duration) {
+        val reading = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        lateinit var passages: Passages
+        val ai = Ai(FakeModels(), messagesOf = { reading.countDown(); go.await(); listOf(OwnMessage("m1", "Ada", 1, "The plumber can come on Thursday.")) },
+            openPassages = { Passages(file).also { passages = it } }, accounts = { emptyList() }, closeWait = closeWait).start {}
+        init { ai.loaded.get(60, TimeUnit.SECONDS) }
+    }
+
+    @Test
+    fun `closing waits for a write of the passages in progress, then closes them, and nothing is written after`() {
+        val k = Keeping(file, java.time.Duration.ofSeconds(60))
+        val keeping = aside { k.ai.keepPassages("t1") }
+        assertTrue(k.reading.await(10, TimeUnit.SECONDS))
+        val closing = aside { k.ai.close() }
+        Thread.sleep(300)
+        assertFalse(closing.isDone, "not closed under the write")
+        k.go.countDown()
+        keeping.get(10, TimeUnit.SECONDS)
+        closing.get(10, TimeUnit.SECONDS)
+        assertFails("closed once the write ended") { k.passages.search("plumber") }
+        assertEquals("Mail is closing.", assertFailsWith<Ai.NotReady> { k.ai.keepPassages("t1") }.message)
+        assertEquals(0, k.ai.forgetAccount("a"), "a sign-out after it writes nothing")
+        Passages(file).use { p -> assertEquals(listOf("t1"), p.search("plumber").map { it.thread }, "the write in progress was kept") }
+    }
+
+    @Test
+    fun `a write that outlasts closing's wait closes the passages itself as it ends`() {
+        val k = Keeping(file, java.time.Duration.ofMillis(100))
+        val keeping = aside { k.ai.keepPassages("t1") }
+        assertTrue(k.reading.await(10, TimeUnit.SECONDS))
+        k.ai.close()
+        assertEquals(emptyList(), k.passages.search("plumber"), "still open, as the write goes on: closing didn't wait for it")
+        k.go.countDown()
+        keeping.get(10, TimeUnit.SECONDS)
+        assertFails("closed by the write as it ended") { k.passages.search("plumber") }
     }
 
     @Test

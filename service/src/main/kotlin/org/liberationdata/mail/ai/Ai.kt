@@ -3,7 +3,11 @@ package org.liberationdata.mail.ai
 import org.liberationdata.mail.models.Models
 import org.liberationdata.mail.models.Priority
 import org.liberationdata.mail.summaries.OwnMessage
+import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * Mail's AI over the mail (#714): Embabel's agent platform and Dice, in the service, loaded on a low-priority thread of
@@ -28,6 +32,8 @@ class Ai(
      * No default: one left out would read as no accounts, and every passage would go at each open.
      */
     private val accounts: () -> Collection<String>,
+    /** How long [close] waits for a write of the passages in progress before it leaves their closing to that write. */
+    private val closeWait: Duration = Duration.ofSeconds(1),
 ) : AutoCloseable {
     /** How it is: not started, loading, ready, or failed (with why, in plain words). */
     sealed class State(val name: String) {
@@ -47,8 +53,14 @@ class Ai(
     val loaded = CompletableFuture<Unit>()
 
     @Volatile private var closed = false
-    /** Held to write passages, and as they are made ready: an account signed out of is forgotten by them, or by [forgetAccount]. */
-    private val writing = Any()
+    /**
+     * Held to write passages, as they are made ready, and to close: an account signed out of is forgotten by them, or by
+     * [forgetAccount], and nothing is closed under a write. Taken under Accounts' lock (a sign-out's [forgetAccount]), and
+     * under it only the account list's and the store's are: never Accounts' own.
+     */
+    private val writing = ReentrantLock()
+    /** Whether the platform and passages have been closed: under [writing]. */
+    private var shut = false
     private var thread: Thread? = null
 
     val ready: Boolean get() = state is State.Ready
@@ -83,7 +95,7 @@ class Ai(
                     throw e
                 }
                 // Before anything else is written or read: a sign-out before this reads the accounts after its own is gone, and one after waits.
-                synchronized(writing) {
+                writing.withLock {
                     try {
                         if (!closed) passages?.keepAccounts(accounts())
                     } catch (e: Throwable) {
@@ -130,17 +142,25 @@ class Ai(
      * them when it isn't one Mail would show ([messagesOf] null). One write, no model yet. Throws [NotReady] until ready.
      * Not called yet but by tests. An account's go as it is signed out of ([forgetAccount]).
      */
-    fun keepPassages(threadId: String) = synchronized(writing) {
-        val passages = passages()
-        messagesOf(threadId)?.let { passages.keep(threadId, it) } ?: passages.forget(threadId)
+    fun keepPassages(threadId: String) = writing.withLock {
+        try {
+            val passages = passages()
+            messagesOf(threadId)?.let { passages.keep(threadId, it) } ?: passages.forget(threadId)
+        } finally {
+            if (closed) shut()
+        }
     }
 
     /**
      * Forgets [account]'s passages, as it is signed out of, once it is off Mail's list ([accounts]): at once when they are
      * open, else as they are ([start]). How many messages'.
      */
-    fun forgetAccount(account: String): Int = synchronized(writing) {
-        (state as? State.Ready)?.passages?.forgetAccount(account) ?: 0
+    fun forgetAccount(account: String): Int = writing.withLock {
+        try {
+            if (closed) 0 else (state as? State.Ready)?.passages?.forgetAccount(account) ?: 0
+        } finally {
+            if (closed) shut()
+        }
     }
 
     /** The passages kept that hold [words], the best [most] first ([Passages.search]). Throws [NotReady] until ready. */
@@ -149,12 +169,32 @@ class Ai(
     private fun platform(): AiPlatform = (state as? State.Ready)?.platform ?: throw NotReady(reason ?: "Mail’s AI isn’t ready.")
 
     private fun passages(): Passages {
+        if (closed) throw NotReady("Mail is closing.")
         val ready = state as? State.Ready ?: throw NotReady(reason ?: "Mail’s AI isn’t ready.")
         return ready.passages ?: throw NotReady("Mail’s AI keeps no passages here.")
     }
 
+    /**
+     * Closes the platform and the passages, never under a write of them. Mail's quitting has a few seconds (its shutdown
+     * hook), so a write in progress (a long [keepPassages], a sign-out's [forgetAccount]) is waited for at most [closeWait]:
+     * then that write closes them as it ends ([shut]), and the process may end first, which leaves SQLite's file as its last
+     * whole transaction. A bounded wait rather than an interrupt: Drivine's SQLite write isn't cancelled by one, only left
+     * in an unknown state.
+     */
     override fun close() {
         closed = true
+        if (!writing.tryLock(closeWait.toMillis(), TimeUnit.MILLISECONDS)) return
+        try {
+            shut()
+        } finally {
+            writing.unlock()
+        }
+    }
+
+    /** Closes the platform and the passages once, under [writing]. */
+    private fun shut() {
+        if (shut) return
+        shut = true
         (state as? State.Ready)?.let { ready ->
             ready.passages?.let { runCatching { it.close() } }
             runCatching { ready.platform.close() }

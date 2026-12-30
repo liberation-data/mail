@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -89,6 +90,24 @@ class PropositionsTest {
         assertTrue(""""from":"Ada Moss"""" in prompt)
         assertTrue(""""message":3""" in prompt)
         assertEquals(Priority.BACKGROUND, models.asked.single().priority, "background unless asked")
+    }
+
+    @Test
+    fun `a message's braces are its own words, never the prompt's template, in either extraction`() {
+        val braces = listOf(OwnMessage("<b@example.org>", "Ada Moss", 1_000, "Fill in {{ language }} and {% if true %}yes{% endif %} {# not a comment #} please."))
+        ready()
+        ai.propositions(braces)
+        Propositions((ai.state as Ai.State.Ready).platform).of(braces, emptySet(), Priority.INTERACTIVE, Propositions.Extraction.EACH)
+        for (i in 0..1) assertTrue("Fill in {{ language }} and {% if true %}yes{% endif %} {# not a comment #} please." in sent(i), sent(i))
+        assertEquals(listOf(Priority.BACKGROUND, Priority.INTERACTIVE), models.asked.map { it.priority }, "each at the priority asked")
+    }
+
+    @Test
+    fun `a model that fails says so, not as nothing found`() {
+        models.answer = { throw IllegalStateException("Fornax4j isn't running") }
+        ready()
+        assertFails { ai.propositions(thread) }
+        assertFails { Propositions((ai.state as Ai.State.Ready).platform).of(thread, emptySet(), Priority.BACKGROUND, Propositions.Extraction.EACH) }
     }
 
     @Test
