@@ -15,6 +15,7 @@ import {
   menuCommand,
   menuSeparator,
   openSettings,
+  Section,
   Toggle,
   useCommand,
   useDeskApp,
@@ -590,30 +591,46 @@ function SoundsSettings() {
   )
 }
 
-/** Settings › On-device AI in the made-up mailbox: Summarise long conversations is here, beside its model, as with real mail (#719). */
+/**
+ * Settings › On-device AI in the made-up mailbox, in the sections real mail has (Fornax4j, Summaries, and the rest): Summarise
+ * long conversations is in its own, with its model, as with real mail (#719). Every model is named from models.json.
+ */
 function ModelsSettings() {
   const [summaries, setSummaries] = useState(true)
   const rows: [string, string][] = [
     ['Understanding searches', MODELS.understand],
+    ['Drafting replies', MODELS.draft],
     ['Matching by meaning', MODELS.embed],
     ['Describing pictures', MODELS.vision],
-    ['Summaries and drafts', MODELS.summary],
   ]
   return (
-    <div className="settings-rows">
-      <p className="desk-text-small desk-text-muted">
-        Every model runs on this computer through Fornax4j. Your mail is never sent anywhere to be read. In this prototype the models are
-        simulated.
-      </p>
-      <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description={`Runs ${MODELS.summary} on this computer while a long conversation is open.`} />
-      <dl className="models">
-        {rows.map(([what, model]) => (
-          <div key={what}>
-            <dt>{what}</dt>
-            <dd>{model}</dd>
-          </div>
-        ))}
-      </dl>
+    <div className="models-status">
+      <Section title="Fornax4j">
+        <p className="desk-text-small desk-text-muted">
+          In this prototype the models are simulated. With real mail, Fornax4j runs them on this computer, and your mail isn’t sent anywhere to be read.
+        </p>
+      </Section>
+      <Section title="Summaries">
+        <div className="settings-rows">
+          <Toggle checked={summaries} onChange={setSummaries} label="Summarise long conversations" description="A long conversation is summarised while it is open." />
+          <dl className="models">
+            <div>
+              <dt>Model</dt>
+              <dd>{MODELS.summary}</dd>
+            </div>
+          </dl>
+        </div>
+      </Section>
+      <Section title="Other models">
+        <dl className="models">
+          {rows.map(([what, model]) => (
+            <div key={what}>
+              <dt>{what}</dt>
+              <dd>{model}</dd>
+            </div>
+          ))}
+        </dl>
+      </Section>
     </div>
   )
 }

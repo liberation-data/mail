@@ -1274,7 +1274,7 @@ export function MailWindow({
           </button>
           <InfoTip label="Why are these in Quiet?" align="end">
             {modelDoes('quiet')
-              ? `${MODELS.quiet}, on this computer, moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the Inbox, so the Inbox is people writing to you.`
+              ? `${MODELS.quiet} moves mail that a sender sends to many people (newsletters, receipts, alerts) out of the Inbox, so the Inbox is people writing to you.`
               : 'Gmail puts these in its Promotions, Social, Updates and Forums categories, and Mail keeps those out of the Inbox.'}{' '}
             Nothing is hidden or deleted: Quiet keeps them, and Move to Inbox, at the top of one opened, brings it back.
           </InfoTip>
