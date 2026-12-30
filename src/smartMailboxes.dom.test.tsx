@@ -301,7 +301,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
     })
 
-    it.each(['<ada@example.org>', 'Ada Lindqvist <ada@example.org>', 'mailto:ada@example.org'])('who it is from, by an address pasted as another app copies it: %s', async pasted => {
+    it.each(['<ada@example.org>', 'Ada Lindqvist <ada@example.org>', 'mailto:ada@example.org', '“ada@example.org”', '«ada@example.org»', 'mailto:ada@example.org?subject=Hi', 'mailto:ada%40example.org', '\u200bada@example.org\u200f'])('who it is from, by an address pasted as another app copies it: %s', async pasted => {
       await openRule('photos')
       choose(/^Add to what it finds/, 'From someone…')
       const input = await from(pasted)
@@ -317,7 +317,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
     })
 
-    it.each(['ada@example.org>', 'ada@example.org:', '“ada@example.org”', 'mailto:ada@example.org?subject=Hi', '\u2066ada@example.org\u2069', '\u200bada@example.org'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
+    it.each(['ada@example.org>', 'ada@example.org:', '\u2066ada@example.org\u2069', 'ad\u200ba@example.org', 'mailto:ada@example.org%0D%0Abcc:eve@example.net'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
       await openRule('photos')
       choose(/^Add to what it finds/, 'From someone…')
       fireEvent.keyDown(await from(typed), { key: 'Enter' })

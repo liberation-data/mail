@@ -8,20 +8,56 @@
 
 /** Kotlin's Char.isWhitespace, which the service trims by: JavaScript's \s has U+FEFF and lacks U+001C to U+001F. */
 const SPACE = /[\t\n\v\f\r\x1c-\x1f\p{Zs}\u2028\u2029]/u
+/**
+ * Marks that don't show, copied with an address (#776), Headers.UNSEEN: the soft hyphen, the Arabic letter mark, the
+ * Mongolian vowel separator, the zero-width space, non-joiner and joiner, the left-to-right and right-to-left marks, the
+ * word joiner and the invisible operators, and the byte order mark. At an entry's or an address's ends they are space.
+ */
+const UNSEEN = '\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064\ufeff'
+/** Quote marks an address is copied in (#776), Headers.QUOTES: straight, curly, low, angle, corner and full-width. */
+const QUOTES = '\'"\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u203a\u300c\u300d\u300e\u300f\u301d\u301e\u301f\uff02\uff07'
+const blank = (c: string): boolean => SPACE.test(c) || UNSEEN.includes(c)
 const trim = (s: string): string => {
   let from = 0
   let to = s.length
-  while (from < to && SPACE.test(s[from]!)) from++
-  while (to > from && SPACE.test(s[to - 1]!)) to--
+  while (from < to && blank(s[from]!)) from++
+  while (to > from && blank(s[to - 1]!)) to--
   return s.slice(from, to)
 }
-const trimChars = (s: string, chars: string): string => {
+/** [s] without its space, then without the quote marks and marks that don't show at its ends (#776): a space inside the quotes stays. */
+const bare = (s: string): string => {
+  s = trim(s)
+  const off = (c: string) => UNSEEN.includes(c) || QUOTES.includes(c)
   let from = 0
   let to = s.length
-  while (from < to && chars.includes(s[from]!)) from++
-  while (to > from && chars.includes(s[to - 1]!)) to--
+  while (from < to && off(s[from]!)) from++
+  while (to > from && off(s[to - 1]!)) to--
   return s.slice(from, to)
 }
+
+/** Whether [s] begins with a mail link's scheme, in any case: `mailto:` (RFC 6068). */
+const isMailto = (s: string): boolean => s.slice(0, 7).toLowerCase() === 'mailto:'
+
+/**
+ * The address of a mail link, [link] after its `mailto:` (#776): up to its `?`, whose subject, cc, bcc and body are never
+ * read (no one is added that the field doesn't show), with its %-escapes read as UTF-8. Null for an escape that isn't
+ * one. A line break or comma escaped in it is read as one, so it isn't an address.
+ */
+function mailtoAddress(link: string): string | null {
+  const q = link.indexOf('?')
+  const to = q < 0 ? link : link.slice(0, q)
+  try {
+    return decodeURIComponent(to)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
+ * (#776). An entry with one anywhere, name or address, isn't an address (Addresses.REORDERS).
+ */
+const REORDERS = /[\u202a-\u202e\u2066-\u2069]/
 
 /**
  * The one scanner of an address list (#671), Headers.splitList's: entries part at top-level commas and semicolons (and a
@@ -67,7 +103,8 @@ function scan(value: string, lines = false): { readonly entries: string[]; reado
       cur += c
     } else if (angle > 0) cur += c
     // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
-    else if (c === ':' && !at) cur = ''
+    // A mail link's `mailto:` is no group: its entry keeps it, so its `?…` and %-escapes are read as a link's (#776).
+    else if (c === ':' && !at) cur = isMailto(`${bare(cur)}:`) ? cur + c : ''
     else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
       out.push(cur)
       cur = ''
@@ -116,16 +153,32 @@ function mailbox(text: string): string | null {
     const gt = text.indexOf('>', lt)
     raw = text.slice(lt + 1, gt > lt ? gt : text.length)
   } else raw = withoutComments(text)
-  let email = trim(raw)
-  if (email.startsWith('mailto:')) email = email.slice(7)
-  email = trimChars(trim(email), '\'"').toLowerCase()
+  // As copied (#776): in quote marks of any kind, with marks that don't show at its ends, or as a mail link.
+  let email: string | null = bare(raw)
+  if (isMailto(email)) {
+    email = mailtoAddress(email.slice(7))
+    if (email === null) return null
+    email = bare(email)
+  }
+  email = email.toLowerCase()
   if (!email.includes('@') || email.startsWith('@') || email.endsWith('@') || [...email].some(c => SPACE.test(c))) return null
   return email
 }
 
-/** Addresses.valid: Java's \s is these six alone. */
-const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\]+$/
-const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
+/** Addresses.valid: Java's \s is these six alone. A domain has no `?` (a link's subject left on it, #776). */
+const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\?]+$/
+/**
+ * In an address, what doesn't show (format characters) and quote marks other than ASCII's (#776). Control characters are
+ * the service's to name as it sends (a misread address, a character Outlook can't take).
+ */
+const HIDDEN = /[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]/u
+const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email) && !HIDDEN.test(email)
+
+/** The address of one entry, as Addresses.parse reads it: null for none, or one reordered as it is shown. */
+const addressOf = (entry: string): string | null => {
+  const email = REORDERS.test(entry) ? null : mailbox(entry)
+  return email !== null && valid(email) ? email : null
+}
 
 /**
  * A field as the service reads it to send (Addresses.parse): the addresses it goes to, each once, and the entries that
@@ -137,8 +190,8 @@ export function readField(field: string): { readonly emails: readonly string[]; 
   // Addresses.parse first makes each ';' a ','; splitList parts at either alike, so who it goes to is the same, and
   // an entry is named as written, as its token holds it.
   for (const part of scan(field).entries) {
-    const email = mailbox(part)
-    if (email === null || !valid(email)) bad.push(part)
+    const email = addressOf(part)
+    if (email === null) bad.push(part)
     else emails.add(email)
   }
   return { emails: [...emails], bad }
@@ -208,12 +261,12 @@ export const fieldOf = (entries: readonly string[], typed = ''): string => [...e
 
 /** An entry's name and address: the name before `<address>` (unquoted), or of `address (Name)`; the address as readField reads it, null for none. */
 export function entryParts(entry: string): { readonly name: string | null; readonly email: string | null } {
-  const email = mailbox(entry)
+  const email = addressOf(entry)
   const lt = lastOutsideQuotes(entry, '<')
   let name = lt >= 0 ? trim(entry.slice(0, lt)) : commentName(entry)
   if (name.length > 1 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1).replace(/\\(.)/g, '$1')
   name = trim(name)
-  return { name: name || null, email: email !== null && valid(email) ? email : null }
+  return { name: name || null, email }
 }
 
 /**

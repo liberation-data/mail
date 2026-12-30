@@ -81,6 +81,29 @@ describe('a field as tokens (#671)', () => {
   })
 })
 
+describe('an address pasted as it was copied (#776)', () => {
+  it('is a token that is the address: quote marks, marks that don’t show and a mail link’s scheme and query aside', () => {
+    expect(entryParts('“Ada@Example.org”')).toEqual({ name: null, email: 'ada@example.org' })
+    expect(entryParts('\u200b«ada@example.org»\u200f')).toEqual({ name: null, email: 'ada@example.org' })
+    expect(entryParts('Ada Lindqvist <mailto:ada%40example.org?subject=Hi>')).toEqual({ name: 'Ada Lindqvist', email: 'ada@example.org' })
+    // The token keeps the link as pasted: its scheme is no group's name, so its query is read as a link's.
+    expect(enteredOf('mailto:ada@example.org?subject=Hi')).toEqual(['mailto:ada@example.org?subject=Hi'])
+    expect(entryParts('mailto:ada@example.org?subject=Hi')).toEqual({ name: null, email: 'ada@example.org' })
+  })
+  it('adds no one a link’s query names: they are not in the field’s tokens, so not sent to', () => {
+    const field = 'mailto:ada@example.org?cc=eve@example.net&bcc=mallory@example.net'
+    expect(enteredOf(field)).toEqual([field])
+    expect(recipients(field, '', 'mailto:bo@example.net?bcc=eve@example.net')).toEqual(['ada@example.org', 'bo@example.net'])
+    // A comma in the query parts the field there, as it does anywhere: the address after it is a token of its own, shown.
+    expect(enteredOf('mailto:ada@example.org?cc=eve@example.net,bo@example.net')).toEqual(['mailto:ada@example.org?cc=eve@example.net', 'bo@example.net'])
+  })
+  it('is no address when what is inside it doesn’t show or reorders it as shown, or a line break is escaped in it', () => {
+    for (const entry of ['ad\u200ba@example.org', 'ada@\u202egro.elpmaxe', 'Ada \u2067 <ada@example.org>', 'o’brien@example.org', 'mailto:ada@example.org%0D%0ABcc:eve@example.net']) {
+      expect([entry, notAddress(entry), entryParts(entry).email]).toEqual([entry, true, null])
+    }
+  })
+})
+
 describe('a field’s tokens, read together as the service reads the field (#671)', () => {
   it('a bracket left open is no token yet: its comma is its own, so it never swallows the next token', () => {
     expect(enteredOf('ada@example.org (Ada')).toEqual([])

@@ -73,9 +73,27 @@ data class OutgoingFile(val name: String, val type: String, val charset: String?
  * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest).
  */
 object Addresses {
-    private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\]+\.[^\s@<>(),;:"\[\]\\]+$""")
+    /** A domain has no `?`: a mail link's subject left on it (#776). */
+    private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\?]+\.[^\s@<>(),;:"\[\]\\?]+$""")
 
-    fun valid(email: String): Boolean = email.length <= 254 && EMAIL.matches(email)
+    /**
+     * In an address, what doesn't show (format characters) and quote marks other than ASCII's (#776). Control characters
+     * are named as it is sent, more nearly: a misread address (Sending), a character Outlook can't take (GraphOutbox).
+     */
+    private val HIDDEN = Regex("""[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
+
+    /**
+     * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
+     * (#776). An entry with one anywhere, name or address, isn't an address.
+     */
+    private val REORDERS = Regex("""[\u202a-\u202e\u2066-\u2069]""")
+
+    /** An address Mail would send to, with nothing in it that doesn't show. */
+    fun valid(email: String): Boolean = email.length <= 254 && EMAIL.matches(email) && !HIDDEN.containsMatchIn(email)
+
+    /** The address of one entry of a field: null for none, or for one reordered as it is shown. */
+    private fun addressOf(part: String): Address? =
+        if (REORDERS.containsMatchIn(part)) null else Headers.mailbox(part)?.takeIf { valid(it.email) }
 
     /**
      * `someone@example.com` or `Some One <someone@example.com>`, split by commas or semicolons (a quoted name may
@@ -85,7 +103,7 @@ object Addresses {
     fun parse(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
         for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
-            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: throw IllegalArgumentException("not an email address: $part")
+            val a = addressOf(part) ?: throw IllegalArgumentException("not an email address: $part")
             seen.putIfAbsent(a.email, a)
         }
         return seen.values.toList()
@@ -98,7 +116,7 @@ object Addresses {
     fun lenient(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
         for (part in Headers.splitList(field.replace(';', ',')).map { it.trim() }.filter { it.isNotEmpty() }) {
-            val a = Headers.mailbox(part)?.takeIf { valid(it.email) } ?: continue
+            val a = addressOf(part) ?: continue
             seen.putIfAbsent(a.email, a)
         }
         return seen.values.toList()

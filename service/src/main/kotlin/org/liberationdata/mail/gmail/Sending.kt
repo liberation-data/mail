@@ -115,13 +115,18 @@ fun SendRequest.recipients(): Recipients =
  * calls the To field: "Guests" for an invitation, which has no To (#245).
  */
 fun SendRequest.addressed(toNamed: String = "To"): Recipients {
+    fun misread(which: String, email: String): Nothing =
+        throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
     fun read(field: String, which: String): List<Address> = try {
         Addresses.parse(field)
     } catch (e: IllegalArgumentException) {
-        throw SendRefusedException("$which has something that isn't an email address: ${e.message?.substringAfter(": ")}")
+        val entry = e.message?.substringAfter(": ")
+        // Misread letters may hold a mark that doesn't show (a soft hyphen, of the byte 0xAD), which makes it no address (#776): said as misread, as it is.
+        entry?.let(Headers::mailbox)?.takeIf { Misread.looksSo(it.email) }?.let { misread(which, it.email) }
+        throw SendRefusedException("$which has something that isn't an email address: $entry")
     }.onEach {
         // From mail stored before its letters were read right (#599), or a draft or suggestion made from it.
-        if (Misread.looksSo(it.email)) throw SendRefusedException("$which has an address whose letters Mail read wrongly, so nothing was sent: ${it.email.filterNot(Char::isISOControl)}. Type it again, or open the message it is from and reply once more.")
+        if (Misread.looksSo(it.email)) misread(which, it.email)
     }
     return Recipients(read(to, toNamed), cc?.let { read(it, "Cc") }.orEmpty(), bcc?.let { read(it, "Bcc") }.orEmpty())
 }
