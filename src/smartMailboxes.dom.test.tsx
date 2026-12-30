@@ -24,7 +24,7 @@ const menu = (of: RegExp, item: string) => {
 /** Saves the search [words] as a smart mailbox called [name]. */
 const keep = async (words: string, name: string) => {
   type('Search mail', words)
-  press('Save as smart mailbox…')
+  fireEvent.click(await screen.findByRole('button', { name: 'Save as smart mailbox…' }))
   await waitFor(() => expect(field('Search').value).toBe(words))
   type('Name', name)
   press('Save')
@@ -129,6 +129,34 @@ describe('smart mailboxes, in the made-up mail', () => {
     await waitFor(() => expect(section()).toBeNull())
   })
 
+  it('while one is made or edited, the menu bar’s are off, so what is typed isn’t kept as another', async () => {
+    await keep('has photos', 'Photos')
+    menu(/^Photos/, 'Edit…')
+    await waitFor(() => expect(field('Name').value).toBe('Photos'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    for (const name of ['New smart mailbox…', 'Edit smart mailbox…', 'Delete smart mailbox']) expect(screen.getByRole('menuitem', { name }).getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    press('Cancel')
+  })
+
+  it('in its sheet, Ctrl+A and Ctrl+Backspace are the field’s: the message selected stays', async () => {
+    await keep('has photos', 'Photos')
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = screen.getAllByRole('option').length
+    menu(/^Photos/, 'Edit…')
+    await waitFor(() => expect(field('Name').value).toBe('Photos'))
+    for (const name of ['Search', 'Name']) {
+      field(name).focus()
+      for (const key of ['a', 'Backspace']) expect(fireEvent.keyDown(field(name), { key, ctrlKey: true })).toBe(true)
+    }
+    // Nor on its buttons, where it is no field's key.
+    const save = screen.getByRole('button', { name: 'Save' })
+    save.focus()
+    fireEvent.keyDown(save, { key: 'Backspace', ctrlKey: true })
+    expect(screen.getAllByRole('option')).toHaveLength(before)
+    press('Cancel')
+  })
+
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
     const file = (name: string) => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
@@ -218,6 +246,23 @@ describe('a smart mailbox open, and what is behind it', () => {
     // So too the Inbox's own: what was read there went as it was left.
     fireEvent.click(place(/^Inbox/))
     expect(rows()).toEqual([])
+  })
+
+  it('Unread counts above the list what is left to read, as any mailbox does', () => {
+    const count = () => screen.getByRole('heading', { level: 2, name: /^Receipts/ }).querySelector('.list-count')?.textContent
+    expect(count()).toBe('4')
+    show('Unread')
+    choose('a')
+    expect(rows()).toEqual(['a', 'b', 'c'])
+    expect(count()).toBe('2')
+  })
+
+  it('opened over Media, its rows show no files, as over any other place', () => {
+    act(() => mergeThreads([made('p', 50, { messages: [{ ...made('p', 50).messages[0]!, attachments: [{ id: 'p:f', name: 'receipt.pdf', kind: 'pdf', size: '1 KB', tags: [] }] }] })]))
+    fireEvent.click(place(/^Media/))
+    fireEvent.click(place(/^Receipts/))
+    expect(rows()).toContain('p')
+    expect(document.querySelector('.row-files')).toBeNull()
   })
 
   it('new mail that matches comes in above what is chosen, which stays', () => {
