@@ -41,11 +41,13 @@ const dateOptions = (phrases: readonly string[]) =>
 
 const CANT = 'Couldn’t change this one. Edit the words above.'
 
-export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
+export function RuleChips({ words, saved = [], longest = Infinity, photo, onWords, onChoosing }: {
   readonly words: string
-  readonly saved: readonly SavedPerson[]
+  readonly saved?: readonly SavedPerson[] | undefined
   /** The most letters the words may have. */
-  readonly longest: number
+  readonly longest?: number
+  /** Of the one person it is from, in the address books. */
+  readonly photo?: string | undefined
   readonly onWords: (words: string) => void
   /** Someone is being chosen, so who is in the address books matters. */
   readonly onChoosing: (choosing: boolean) => void
@@ -133,6 +135,7 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
           trigger={props => (
             // Pressed to close it: the focus going there would take what is half typed as who it is, and the press then open it again.
             <button {...props} type="button" className="desk-popup-button" data-size="small" onMouseDown={e => choosing && e.preventDefault()}>
+              {photo && f.from && <Avatar id={f.from.ids[0]!} size={16} photo={photo} />}
               <span className="desk-popup-value">{label || 'From: …'}</span>
               <span className="desk-popup-chevron" aria-hidden="true">⌄</span>
             </button>
@@ -167,7 +170,8 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
   }
 
   return (
-    <div ref={box} className="rule">
+    // What is typed in who it is from isn't a key of the list these are over, drawn elsewhere though it is.
+    <div ref={box} className="rule" onKeyDown={e => choosing && e.stopPropagation()}>
       <div className="chips" role="group" aria-label="What it finds">
         {shown.map((part, at) => (
           <Chip key={part} className="rule-chip" {...(asksFor(f, part) ? { onRemove: () => remove(part, at), removeLabel: `Remove ${partLabel(f, part)}` } : {})}>

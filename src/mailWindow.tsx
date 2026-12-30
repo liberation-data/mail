@@ -46,6 +46,7 @@ import { useNarrowedMedia } from './mediaQuery'
 import { anchorLeaving, anchorOn, cameBack, choosing, leavingBehind, listKey, opening, placeId, placeOfId, rowsPending as pendingRows, selectedIn, settled, unchosen } from './selection'
 import { isFieldKey } from './mailHtml'
 import { useOutbox } from './outbox'
+import { RuleChips } from './ruleChips'
 import { MOST_FILES } from './sendFiles'
 import { keepWhereLeft, keptSinceStart, whereLeft } from './whereLeft'
 import { answerRoute, newMessageRoute } from './compose'
@@ -247,8 +248,9 @@ export function MailWindow({
   // A smart mailbox is its words' search, shown as a mailbox: what is typed searches all mail, as from any place.
   const inSmart = query.trim() ? undefined : smartOpen
   const words = inSmart?.words ?? query
-  const people = useSavedPeople(asksFrom(words), words)
-  const saved = asksFrom(words) ? people : undefined
+  const [choosingFrom, setChoosingFrom] = useState(false)
+  const people = useSavedPeople(asksFrom(words) || choosingFrom, words)
+  const saved = asksFrom(words) || choosingFrom ? people : undefined
   const day = today()
   // The smart mailbox's stay as they are behind a search typed over it, so leaving that shows it as it was.
   const smartRead = useSmartFilters(smartOpen, smartOpen && asksFrom(smartOpen.words) ? people : undefined)
@@ -1076,6 +1078,15 @@ export function MailWindow({
     </div>
   )
 
+  const searchFor = (words: string) => {
+    theirs()
+    setQuery(words)
+    if (words.trim()) return
+    // A new search starts on All. Its last part taken away, the chips go: the keyboard goes to the words.
+    setScope('all')
+    searchField.current?.focus()
+  }
+
   const header = (
     <div className="list-head">
       <div className="search">
@@ -1086,12 +1097,7 @@ export function MailWindow({
           aria-label="Search mail"
           placeholder={SOURCE === 'service' ? 'Search' : 'Search in plain words'}
           value={query}
-          onChange={e => {
-            theirs()
-            setQuery(e.target.value)
-            // A new search starts on All.
-            if (!e.target.value.trim()) setScope('all')
-          }}
+          onChange={e => searchFor(e.target.value)}
           onKeyDown={e => {
             if (isFieldKey(e)) return e.stopPropagation()
             // A search window has no Open in window: it is one already.
@@ -1140,10 +1146,10 @@ export function MailWindow({
           </div>
         </div>
       ) : filters ? (
-        <div className="understood" aria-live="polite">
+        <div className="understood">
           <div className="list-title">
             {/* What was searched: every account's mail, whichever mailbox the search began in. */}
-            <h2>
+            <h2 aria-live="polite">
               All mail
               {listCount(!nothingYet, foundLabel(scope, files.length, found))}
             </h2>
@@ -1160,15 +1166,8 @@ export function MailWindow({
             />
           </div>
           <div className="list-title">
-            <div className="chips">
-              {chips(filters).map((c, i) => (
-                <span key={c} className="chip">
-                  {/* "From" one person in your contacts: their photo there (#481), as the address book has it. */}
-                  {i === 0 && filters.from && fromPhoto && <Avatar id={filters.from.ids[0]!} size={16} photo={fromPhoto} />}
-                  {c}
-                </span>
-              ))}
-            </div>
+            {/* "From" one person in your contacts: their photo there (#481), as the address book has it. */}
+            <RuleChips words={query} saved={saved} photo={fromPhoto} onWords={searchFor} onChoosing={setChoosingFrom} />
             {!opened && (
               <div className="understood-actions">
                 {smartMailboxes && (
