@@ -90,10 +90,12 @@ class AiTest {
     fun `closed while it waits, never loaded`() {
         val loaded = AtomicBoolean()
         val pages = CountDownLatch(1)
+        val before = Thread.getAllStackTraces().keys
         val ai = Ai(FakeModels(), log = { logs += it }, load = { loaded.set(true); error("not here") }, accounts = { emptyList() }).start { pages.await() }
         ai.close()
         pages.countDown()
-        Thread.sleep(300)
+        // Its thread ended: it looked, and loaded nothing.
+        startedSince(before).filter { it.name == "ai" }.forEach { it.join(60_000) }
         assertFalse(loaded.get())
         assertEquals(emptyList(), logs.toList())
     }

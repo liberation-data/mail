@@ -91,7 +91,7 @@ class Ai(
                 val passages = try {
                     openPassages()
                 } catch (e: Throwable) {
-                    platform.close()
+                    closeBoth(platform, null)
                     throw e
                 }
                 // Before anything else is written or read: a sign-out before this reads the accounts after its own is gone, and one after waits.
@@ -99,11 +99,10 @@ class Ai(
                     try {
                         if (!closed) passages?.keepAccounts(accounts())
                     } catch (e: Throwable) {
-                        passages?.close()
-                        platform.close()
+                        closeBoth(platform, passages)
                         throw e
                     }
-                    if (closed) return@start platform.close().also { passages?.close() }
+                    if (closed) return@start closeBoth(platform, passages)
                     state = State.Ready(platform, passages)
                 }
                 log("Mail’s AI is ready (${(System.nanoTime() - started) / 1_000_000} ms to load)")
@@ -195,9 +194,12 @@ class Ai(
     private fun shut() {
         if (shut) return
         shut = true
-        (state as? State.Ready)?.let { ready ->
-            ready.passages?.let { runCatching { it.close() } }
-            runCatching { ready.platform.close() }
-        }
+        (state as? State.Ready)?.let { closeBoth(it.platform, it.passages) }
+    }
+
+    /** Closes [passages], then [platform], each whatever the other's closing threw: what stopped the start, if anything, is what is said. */
+    private fun closeBoth(platform: AiPlatform, passages: Passages?) {
+        passages?.let { runCatching { it.close() } }
+        runCatching { platform.close() }
     }
 }

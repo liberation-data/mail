@@ -191,6 +191,26 @@ class PassagesTest {
     }
 
     @Test
+    fun `closed while the opening forgets accounts signed out of, past closing's wait, the opening closes them and is never ready`() {
+        val reading = CountDownLatch(1)
+        val go = CountDownLatch(1)
+        lateinit var passages: Passages
+        val before = Thread.getAllStackTraces().keys
+        val ai = Ai(FakeModels(), openPassages = { Passages(file).also { passages = it } },
+            accounts = { reading.countDown(); go.await(); emptyList() }, closeWait = java.time.Duration.ofMillis(100)).start {}
+        val opening = Thread.getAllStackTraces().keys.single { it.name == "ai" && it !in before }
+        assertTrue(reading.await(60, TimeUnit.SECONDS))
+        ai.close()
+        assertEquals(emptyList(), passages.search("plumber"), "still open, as the opening goes on: closing didn't wait for it")
+        go.countDown()
+        opening.join(10_000)
+        assertFalse(opening.isAlive)
+        assertFalse(ai.ready)
+        assertFalse(ai.loaded.isDone)
+        assertFails("closed by the opening as it ended") { passages.search("plumber") }
+    }
+
+    @Test
     fun `with none opened, or none opening, there are no passages, and why is said`() {
         val none = Ai(FakeModels(), accounts = { emptyList() }).start {}
         try {
