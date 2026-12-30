@@ -244,6 +244,17 @@ describe('smart mailboxes, in the made-up mail', () => {
       expect(field('Search').value).toBe('photos from ada pictures')
     })
 
+    it('someone else with the same first name is not who it is from already: said there, and nothing changes', async () => {
+      await openRule('photos from ada')
+      fireEvent.click(part(/^From: Ada/))
+      const input = await from('ada berg')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos from ada')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      if (input.isConnected) fireEvent.keyDown(input, { key: 'Escape' })
+    })
+
     it('with nothing left to add, a part changed keeps the keyboard on it', async () => {
       await openRule('unread flagged photos from tess this week')
       choose('Date Last 7 days', 'This year')

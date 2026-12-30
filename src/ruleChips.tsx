@@ -188,7 +188,12 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
 
 /** The words for one person: their name where it is read as them alone, else their address. Someone typed is whoever that names. */
 function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): PartChange {
-  if (!email.includes('@')) return { part: 'from', phrases: [`from ${email}`], is: f => Boolean(f.from) }
+  if (!email.includes('@')) {
+    const phrase = `from ${email}`
+    // All of it names them: of "ada berg", where only another Ada is known, "berg" would be what the mail is about.
+    const asks = understand(phrase, saved)
+    return { part: 'from', phrases: PARTS.some(p => p !== 'from' && asksFor(asks, p)) ? [] : [phrase], is: f => Boolean(f.from) }
+  }
   const address = email.toLowerCase()
   // Them and no one else: another may have the name too. All their addresses, where the address books know them.
   const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].map(personAt))
