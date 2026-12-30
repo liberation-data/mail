@@ -206,10 +206,31 @@ describe('understand', () => {
       expect(await read('reply before friday')).toEqual({ topic: ['reply', 'before', 'friday'] })
       expect(await read('meeting after monday')).toEqual({ topic: ['meeting', 'after', 'monday'] })
       expect(await read('renew before june')).toEqual({ topic: ['renew', 'before', 'june'] })
+      // Mail is what came.
+      expect(await read('emails on monday')).toMatchObject({ since: { label: 'Monday' }, topic: [] })
+      expect(await read('unread mail before june')).toMatchObject({ unread: true, since: { label: 'Before June' }, topic: [] })
+      // A day beside "about" is what it is about.
+      expect((await read('from:ada@example.org about the party on saturday')).topic).toEqual(['party', 'saturday'])
+      expect(await read('what came about the lease before june')).toEqual({ topic: ['came', 'lease', 'before', 'june'] })
+      expect(await read('from:ada@example.org since sunday about the party')).toMatchObject({ since: { label: 'Since Sunday' }, topic: ['party'] })
       // Who it is from says that it came.
       expect(await read('from:ada@example.org on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
       expect(await read('from:ada@example.org before june')).toMatchObject({ since: { label: 'Before June' }, topic: [] })
       expect((await read('when does the plumber come on monday')).since).toBeUndefined()
+      // Still to be sent, or to come.
+      expect(await read('invoices to send before friday')).toEqual({ topic: ['invoices', 'send', 'before', 'friday'] })
+      expect((await read('invoices to be sent before friday')).since).toBeUndefined()
+      expect((await read('what have i got on monday')).since).toBeUndefined()
+      expect((await read('i have got to pay before friday')).since).toBeUndefined()
+      expect(await read('send money in june')).toMatchObject({ since: { label: 'June' }, topic: ['send', 'money'] })
+      expect(await read('what did they send on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: ['they'] })
+      expect(await read('what i got on monday')).toMatchObject({ since: { label: 'Monday' }, topic: [] })
+    })
+
+    it('leaves a day with its date to the month, and "from Monday to Friday" to the words', async () => {
+      expect(await read('sent on sunday 7 june')).toMatchObject({ since: { label: 'June' }, topic: ['sunday', '7'] })
+      expect(await read('sent on sunday june 7')).toMatchObject({ since: { label: 'June' }, topic: ['sunday', '7'] })
+      expect(await read('open from monday to friday')).toEqual({ topic: ['open', 'monday', 'friday'] })
       // "may" alone is a word, not a month.
       expect((await read('may')).since).toBeUndefined()
     })
@@ -259,6 +280,16 @@ describe('understand', () => {
     it('takes no word that only starts a name', () => {
       const people = ['Ben Hall', 'Notion', 'Justin Case', 'Helen Ray'].map(name => ({ name, also: [], addresses: [`${name.split(' ')[0]!.toLowerCase()}@example.org`] }))
       for (const q of ['invoice to be sent', 'invoice not sent', 'invoice just sent', 'what did he send']) expect(understand(q, people).from).toBeUndefined()
+    })
+
+    it('takes a small word or a thing for who sent it only as part of a whole name', () => {
+      const people = ['Just Eat', 'City Tickets', 'New Example Times', 'Sunday Times', 'Example Bank'].map((name, i) => ({ name, also: [], addresses: [`p${i}@example.org`] }))
+      for (const q of ['invoice just sent', 'the contract Ann just sent', 'tickets sent', 'anything new sent today', 'money sent by bank transfer']) expect(understand(q, people).from).toBeUndefined()
+      for (const [q, name] of [['what did Just Eat send', 'Just Eat'], ['city tickets sent', 'City Tickets'], ['Sunday Times sent', 'Sunday Times'], ['sent by Just Eat', 'Just Eat']] as const) expect(understand(q, people)).toMatchObject({ from: { label: name }, topic: [] })
+    })
+
+    it('reads "sent by" after a "from" that says when', () => {
+      expect(understand('photos from last week sent by zelda lindgren', saved)).toEqual({ from: zelda, has: 'photo', since: expect.objectContaining({ label: 'Last week' }), topic: [] })
     })
 
     it('reads a name with an accent, an apostrophe or a hyphen, and one that is a month or a small word', () => {

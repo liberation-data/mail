@@ -67,6 +67,8 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 /** What one does with mail: with who or when it came, these say no more about it ("the pictures Ada sent on Sunday"). */
 const CAME = 'sent|send|got|received|came|arrived|emailed|wrote'
 const CAME_WORDS = new Set(CAME.split('|'))
+/** One of them saying that it did: "to send", "to be sent" and "what have I got on Monday" are still to come. */
+const DID_COME = / (?:(?<! be )(?:sent|received|came|arrived|emailed|wrote)|(?<! have (?:i |we )?)got(?! to )|did (?:\S+ ){1,3}send|(?:e?mails?|messages?)(?= (?:on|last|after|before) )) /
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 /** "two days ago", as it is mostly written. */
@@ -80,7 +82,9 @@ const plain = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : folde
 const NOT_NAMES = new Set(['this', 'last', 'past', 'today', 'yesterday', 'the', 'a', 'an', 'my'])
 
 /** Things sent, not who sent them: "photos sent in June" isn't Google Photos. */
-const THINGS = new Set('photo photos picture pictures pic pics image images pdf pdfs document documents file files attachment attachments invoice invoices receipt receipts bill bills letter letters contract contracts order orders parcel parcels reply replies one ones'.split(' '))
+const THINGS = new Set('photo photos picture pictures pic pics image images pdf pdfs document documents file files attachment attachments invoice invoices receipt receipts bill bills letter letters contract contracts order orders parcel parcels ticket tickets payment payments statement statements reply replies one ones'.split(' '))
+/** Words beside "sent" that name no one alone: "invoice just sent" isn't Just Eat, though "Just Eat sent" is. */
+const BESIDE = new Set('just not never already also only now finally recently be been new first he she they'.split(' '))
 
 /** Words that may as well be the rest of the search: "from march", "from zelda in may", "from zelda new photos". */
 const isSmall = (word: string) => MONTHS.includes(word) || STOP.has(word) || word === 'new'
@@ -99,7 +103,7 @@ function sendersNamed(typed: string, saved: readonly SavedPerson[], byName = fal
   const w = plain(typed)
   const words = wordsOf(w)
   // Will is a name beside such a verb.
-  if (byName && (!words.length || words.some(x => NOT_NAMES.has(x) || (STOP.has(x) && x !== 'will') || THINGS.has(x) || DAYS.includes(x)))) return null
+  if (byName && (!words.length || words.some(x => NOT_NAMES.has(x) || (STOP.has(x) && x !== 'will')) || words.every(x => THINGS.has(x) || BESIDE.has(x) || DAYS.includes(x)))) return null
   const parts = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
   // A name that is an address (someone not named yet) is no name.
   const isNamed = (name: string) => (byName ? !name.includes('@') && parts(w).every(x => parts(plain(name)).includes(x)) : named(plain(name), words))
@@ -148,13 +152,21 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     return m
   }
   // Before "sent" goes with who sent it: it says that a day is when the mail came.
-  const came = new RegExp(` (?:${CAME}) `).test(q)
-  // "sent by Ada" is "from Ada"; "sent by Friday" and "sent by email" are not who.
-  if (!from) q = q.replace(/ (?:sent|written) by ((?:(?:the|a|an|my) )?)(\S+)(?= )/, (m, article: string, w: string) => (/^(me|myself)$/.test(w) || sendersNamed(w, saved, true) ? ` from ${article}${w}` : m))
+  const came = DID_COME.test(q)
+  // "sent by Ada" is "from Ada", whatever another "from" before it says ("from last week sent by Ada"); "sent by Friday",
+  // "sent by email" and "sent by bank transfer" are not who.
+  let by = 0
+  if (!from) {
+    q = q.replace(/ (?:sent|written) by (?!bank transfer )((?:(?:the|a|an|my) )?)(\S+)(?=((?: \S+)?) )/, (m, article: string, w: string, next: string, at: number) => {
+      if (!/^(me|myself)$/.test(w) && !sendersNamed(w + next, saved, true) && !sendersNamed(w, saved, true)) return m
+      by = at
+      return ` from ${article}${w}`
+    })
+  }
   // "from me": the mail you sent, not a name with "me" in it (James).
   if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
-  const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
+  const f = from ? null : q.slice(by).match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
   if (f) {
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").
@@ -191,7 +203,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   const since = whenAsked(take, came || Boolean(from))
   const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
-  const topic = from || since ? words.filter(w => !CAME_WORDS.has(w)) : words
+  const topic = from || (since && came) ? words.filter(w => !CAME_WORDS.has(w)) : words
   return {
     ...(from ? { from } : {}),
     ...(has ? { has } : {}),
@@ -235,7 +247,12 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
     const at = month(NOW.getMonth() - 1)
     return span(m[1], titleCase(MONTHS[at.getMonth()]!), at, month(NOW.getMonth()))
   }
-  const d = take(new RegExp(` (${came ? 'since|from|after|before|on last|on|last' : 'since|from'}) (?:last )?(${DAYS.join('|')})(?= )`))
+  // Not a day with its date ("on Sunday 5 June": the month is read below), nor the first of several ("from Monday to Friday").
+  const alone = `(?= )(?! (?:the )?\\d| (?:${MONTHS.join('|')}) | (?:to|till|until) (?:${DAYS.join('|')}) )`
+  const d =
+    take(new RegExp(` (since|from) (?:last )?(${DAYS.join('|')})${alone}`)) ??
+    // Beside "about" it is what the mail is about: "what did Ada say about the party on Saturday".
+    (came ? take(new RegExp(`(?<! about .*) (after|before|on last|on|last) (?:last )?(${DAYS.join('|')})${alone}`)) : null)
   if (d) {
     // The latest one: today, if it is that day, unless it says last.
     const back = (NOW.getDay() - DAYS.indexOf(d[2]!) + 7) % 7
@@ -245,7 +262,8 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
   // "since June" is from June on; "in June", "for June", "from June", "during June" or "June" alone is the month.
   // A bare "may" is mostly the verb: that month needs its "in" (or for, since…).
   m =
-    take(new RegExp(` (${came ? 'before|' : ''}since|after|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
+    (came ? take(new RegExp(`(?<! about .*) (before) (${MONTHS.join('|')})(?= )`)) : null) ??
+    take(new RegExp(` (since|after|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
     take(new RegExp(`(?<! before) ()(${MONTHS.filter(n => n !== 'may').join('|')})(?= )`))
   if (!m) return undefined
   // The latest one begun: a month after this one is last year's.
