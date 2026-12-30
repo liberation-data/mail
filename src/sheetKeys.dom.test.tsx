@@ -12,7 +12,8 @@ import { allThreads, replaceThreads } from './store'
 /*
  * A sheet over the mail: Ctrl+Backspace on its buttons trashed the message behind it (#770). Compose's sheets are pressed
  * the same where each is asked (compose, bccService and tooLargeDraft's tests), and the smart mailbox's in its own.
- * Settings, which the sign-in and Sign out questions are over, has no commands of its own.
+ * Settings, which the sign-in and Sign out questions are over, has no commands of its own; its rule sheet (Quiet) is pressed
+ * in quietRules' tests.
  */
 
 const state = (threads: readonly Thread[]) => threads.map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet])
