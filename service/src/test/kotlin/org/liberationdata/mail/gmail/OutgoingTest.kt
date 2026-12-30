@@ -88,6 +88,8 @@ class OutgoingTest {
             assertFailsWith<IllegalArgumentException>(bad) { Outgoing.rfc5322(message(to = listOf(Address(bad, null))), date) }
             // A draft's field keeps it, and its copy at the provider goes without it.
             assertEquals(listOf("tess@example.com"), Addresses.lenient("tess@example.com, $bad").map { it.email }, bad)
+            // So the copy isn't the draft: it is never taken for it, and the draft is kept here (#341).
+            assertTrue(Addresses.halfTyped("tess@example.com, $bad"), bad)
         }
     }
 

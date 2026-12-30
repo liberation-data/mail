@@ -137,8 +137,8 @@ object Addresses {
         return seen.values.toList()
     }
 
-    /** Whether [field] holds something that isn't an address (yet), which [lenient] leaves out. */
-    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.isFailure
+    /** Whether [field] holds something that isn't an address (yet), or can't go into a header ([whole]): what [lenient] leaves out. */
+    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.getOrNull()?.all { whole(it.email) } != true
 }
 
 object Outgoing {
