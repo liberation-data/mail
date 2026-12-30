@@ -70,14 +70,22 @@ if [ "$found" != "$modules" ]; then
   echo "Update mailService.jre.modules in package.json to jdeps' list, sorted." >&2
   exit 1
 fi
-# Modules the service loads by name, which jdeps can't see: package.json's mailService.jre.runtimeModules (jdk.naming.dns,
-# the DNS client sender pictures look BIMI records up with: pictures/Dns.kt).
+# Modules the service loads by name, which jdeps can't see: package.json's mailService.jre.runtimeModules (jdk.charsets,
+# the charsets outside java.base that mail comes in, ISO-2022-JP among them: #758; jdk.naming.dns, the DNS client sender
+# pictures look BIMI records up with: pictures/Dns.kt).
 extra="$(node -p "(require(process.argv[1]).mailService.jre.runtimeModules || []).join(',')" "$here/package.json" | tr -d '\r')"
 "$jdk/bin/jlink" --add-modules "$modules${extra:+,$extra}" --strip-debug --no-man-pages --no-header-files --compress zip-6 --output "$out/jre"
 # jlink writes the runtime's legal/ files read-only. Squirrel.Mac takes the quarantine attribute off every file of an
 # update it installs, fails (EACCES) on one its owner can't write, and gives the update up: the old version opens again
 # (#715). Made writable here, before anything signs the runtime; release.yml checks it (electron/check-writable.mjs).
 chmod -R u+w "$out/jre"
+# The runtime must read mail in the charsets jdk.charsets brings, through the service's own decoding: checked here, as no
+# test on a full JDK can see the module missing (electron/RuntimeCharsets.java, not packed: #758). The class path is
+# given in the JDK's own form: Git Bash on Windows would not convert one of two entries.
+classpath() { if command -v cygpath > /dev/null; then cygpath -wp "$1"; else printf '%s' "$1"; fi; }
+mkdir "$classes/check"
+"$jdk/bin/javac" --release 21 -cp "$(classpath "$out/lib/*")" -d "$classes/check" "$here/electron/RuntimeCharsets.java"
+"$out/jre/bin/java" -cp "$(classpath "$classes/check:$out/lib/*")" RuntimeCharsets | tr -d '\r'
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
 printf '%s\n' "$from" > "$staged"

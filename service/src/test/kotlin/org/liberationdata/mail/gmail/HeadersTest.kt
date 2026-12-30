@@ -42,6 +42,7 @@ class HeadersTest {
     fun `encoded words`() {
         assertEquals("Grüße", Headers.decodeWords("=?UTF-8?B?R3LDvMOfZQ==?="))
         assertEquals("Café au lait", Headers.decodeWords("=?ISO-8859-1?Q?Caf=E9_au_lait?="))
+        assertEquals("こんにちは", Headers.decodeWords("=?ISO-2022-JP?B?GyRCJDMkcyRLJEEkTxsoQg==?="))
         // Whitespace between two encoded words goes; elsewhere it stays.
         assertEquals("ab c", Headers.decodeWords("=?UTF-8?Q?a?= =?UTF-8?Q?b?= c"))
         assertEquals(listOf(a("j@example.org", "Jürgen")), Headers.addresses("=?utf-8?q?J=C3=BCrgen?= <j@example.org>"))

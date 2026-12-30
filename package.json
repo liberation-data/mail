@@ -94,6 +94,7 @@
         "jdk.unsupported"
       ],
       "runtimeModules": [
+        "jdk.charsets",
         "jdk.naming.dns"
       ]
     },

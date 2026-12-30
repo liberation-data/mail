@@ -113,6 +113,8 @@ class MimeTest {
         assertEquals("café", Mime.decodeText("café".toByteArray(Charsets.UTF_8), null))
         assertEquals("café", Mime.decodeText("café".toByteArray(Charsets.ISO_8859_1), null))
         assertEquals("café", Mime.decodeText("café".toByteArray(Charsets.UTF_8), "x-unknown"))
+        // Japanese mail's usual charset, from jdk.charsets: the packaged runtime's check is electron/RuntimeCharsets.java (#758).
+        assertEquals("日本語", Mime.decodeText("日本語".toByteArray(charset("ISO-2022-JP")), "iso-2022-jp"))
     }
 
     @Test
