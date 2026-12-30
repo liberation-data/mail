@@ -218,6 +218,16 @@ describe('savePreferences', () => {
   })
 })
 
+describe('a write', () => {
+  it('outlives the page only where a browser sends it so: a long list goes all the same', async () => {
+    const { write } = await import('./accounts')
+    const fetcher = vi.fn(async (_: string, __?: RequestInit) => new Response('{}'))
+    await write(fetcher as unknown as typeof fetch, 'PUT', '/api/quiet-rules', ['short'])
+    await write(fetcher as unknown as typeof fetch, 'PUT', '/api/quiet-rules', ['x'.repeat(65_536)])
+    expect(fetcher.mock.calls.map(c => c[1]!.keepalive)).toEqual([true, undefined])
+  })
+})
+
 describe('signing out at Google', () => {
   it('says where to remove access when Mail couldn’t withdraw it', async () => {
     const { signOut, NOT_REVOKED } = await import('./accounts')

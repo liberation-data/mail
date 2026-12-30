@@ -5,6 +5,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.gmail.Mapping
 import org.liberationdata.mail.gmail.ParsedMessage
 import org.liberationdata.mail.store.Changes
+import org.liberationdata.mail.store.QuietRule
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -42,6 +43,15 @@ class NewMailTest {
     fun `several messages are told together, once`() {
         newMail.roundDone(before)
         assertEquals(listOf(setOf(Ids.thread(acct, "t-a"), Ids.thread(acct, "t-b"))), arrived(msg("a"), msg("b")))
+    }
+
+    @Test
+    fun `mail filed for Quiet that a rule keeps in the Inbox is new mail (#428)`() {
+        val ruled = NewMail(changes, { listOf(QuietRule("r", "tess@example.org")) }) { emptySet() }
+        ruled.roundDone(before)
+        told.clear()
+        ruled.arrived(listOf(msg("a", labels = listOf("INBOX", "UNREAD", "CATEGORY_UPDATES")), msg("b", from = "bob@example.org", labels = listOf("INBOX", "UNREAD", "CATEGORY_UPDATES"))))
+        assertEquals(listOf(setOf(Ids.thread(acct, "t-a"))), told.toList())
     }
 
     @Test

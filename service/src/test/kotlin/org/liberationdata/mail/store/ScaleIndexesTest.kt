@@ -213,7 +213,6 @@ class ScaleIndexesTest {
             store.findsBy("drivine_uq2_Messageid_", MailStore.NAMES_IN_MESSAGES, mapOf("ids" to listOf("m1", "m2")))
             // As mail is stored: the threads' people and messages, the sent ones' To and Cc, and the correspondents by id.
             store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_OF_THREADS, mapOf("ids" to listOf("t1", "t2")))
-            store.findsBy("drivine_uq2_ThreadPeopleid_", MailStore.PEOPLE_KEPT_OF, mapOf("ids" to listOf("t1", "t2")))
             store.searchesBy("MessagethreadId", MailStore.MESSAGES_FOR_PEOPLE, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
             store.findsBy("drivine_edge_src", MailStore.SENT_TO, mapOf("ids" to listOf("m1", "m2")))
             store.findsBy("drivine_uq2_Correspondentid_", MailStore.CORRESPONDENTS_BY_ID, mapOf("ids" to listOf("c1", "c2")))
@@ -239,6 +238,11 @@ class ScaleIndexesTest {
             store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
             // By any index that starts with the account: each finds the same threads.
             store.findsBy("drivine_ix2_Threadaccount", MailStore.THREADS_TO_LIST, mapOf("a" to acct))
+            // The rules over Quiet (#428): an account's Inbox, and the messages of its threads.
+            store.findsBy("drivine_ix2_Threadaccountmailbox", MailStore.SORTED_BY_QUIET, mapOf("a" to acct))
+            // Its groups are read whole, once they are counted: only the threads are to be found by the index.
+            store.planOf(MailStore.KEPT_BY_RULES, mapOf("a" to acct)).let { plan -> assertTrue(plan.any { "SEARCH" in it && "USING INDEX drivine_ix2_Threadaccountmailbox" in it }, plan.joinToString("\n")) }
+            store.searchesBy("MessagethreadId", MailStore.MESSAGES_TO_SORT, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
         }
     }
 

@@ -37,7 +37,7 @@ import { QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
-import { modelDoes } from './models'
+import { QuietRulesSettings } from './quietRules'
 import { archiveKey, attachKey, BCC_KEY, Commands, isEditing, MODELS, SEND_KEY, TO_INBOX_KEY } from './ui'
 import { bccFieldShown, useBccFields } from './bccField'
 import { openedElsewhere, originalRoute, outbox, setComposeOpener, takenBack, tellCameBack } from './outbox'
@@ -582,20 +582,6 @@ function PrivacySettings() {
   )
 }
 
-function QuietSettings() {
-  const [on, setOn] = useState(true)
-  return (
-    <div className="settings-rows">
-      <Toggle
-        checked={on}
-        onChange={setOn}
-        label="Move newsletters and notifications to Quiet"
-        description={`${MODELS.quiet}, on this computer, decides from the sender and the message. Nothing is deleted.`}
-      />
-    </div>
-  )
-}
-
 function SoundsSettings() {
   return (
     <div className="settings-rows">
@@ -672,8 +658,7 @@ const APP: DeskApp = {
     sections: [
       { id: 'accounts', title: 'Accounts', group: 'Liberation Mail', icon: <Icon name="person" />, content: SOURCE === 'service' ? <ServiceAccountsSettings /> : <AccountsSettings /> },
       { id: 'reading', title: 'Reading', group: 'Liberation Mail', icon: <Icon name="inbox" />, content: <ReadingSettings /> },
-      // With real mail Gmail sorts Quiet, and there is nothing to set.
-      ...(modelDoes('quiet') ? [{ id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietSettings /> }] : []),
+      { id: 'quiet', title: 'Quiet', group: 'Liberation Mail', icon: <Icon name="quiet" />, content: <QuietRulesSettings /> },
       { id: 'sounds', title: 'Sounds', group: 'Liberation Mail', icon: <Icon name="sound" />, content: <SoundsSettings /> },
       { id: 'models', title: 'On-device AI', group: 'Liberation Mail', icon: <Icon name="sparkle" />, content: SOURCE === 'service' ? <ServiceModelsSettings /> : <ModelsSettings /> },
       { id: 'privacy', title: 'Privacy', group: 'Liberation Mail', icon: <Icon name="lock" />, content: <PrivacySettings /> },

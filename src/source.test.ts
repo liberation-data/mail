@@ -94,6 +94,12 @@ describe('the Mail service as a source', () => {
     expect(threads.map(t => t.id)).toEqual(['gmail:me@example.com:t:1'])
   })
 
+  it('says who has a conversation in Quiet, as the service sorts it, you as Me (#428)', () => {
+    const from = (email: string) => toThreads([{ me: 'me@example.com', threads: [thread({ quiet: 'newsletter', quietFrom: { email, name: 'Cy' } })], next: null }]).threads[0]!.quietFrom
+    expect(from('Cy@example.net')).toBe('cy@example.net')
+    expect(from('me@example.com')).toBe(ME)
+  })
+
   it('a thread without its messages shows its latest; a missing sender or recipient still names someone', () => {
     const { threads, people } = toThreads([
       { me: null, threads: [thread({ messages: [], latest: { id: null, from: null, to: [], at: null, snippet: null }, quiet: 'newsletter' })], next: null },

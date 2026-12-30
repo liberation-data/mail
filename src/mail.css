@@ -888,6 +888,7 @@ textarea {
 /* Why a conversation is in Quiet, and Move to Inbox (#427): the top of the reader's head band, a rule under it. */
 .quiet-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--desk-space-2);
   padding: var(--desk-space-2) var(--desk-space-4);
@@ -901,14 +902,16 @@ textarea {
   color: var(--desk-muted);
 }
 
+/* On a line with its icon, however narrow; the buttons go under them. */
 .quiet-bar p {
-  flex: 1;
+  flex: 1 1 min(12rem, 100% - 2.5rem);
   margin: 0;
 }
 
 .quiet-bar-actions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
   gap: var(--desk-space-2);
 }
 
@@ -2145,6 +2148,35 @@ button.attached-open:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--desk-space-4);
+}
+
+/* Settings › Quiet: each rule, with its buttons at the end. */
+.quiet-rules {
+  display: grid;
+  gap: var(--desk-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quiet-rules li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--desk-space-2);
+}
+
+.quiet-rule-actions {
+  display: flex;
+  gap: var(--desk-space-2);
+}
+
+.quiet-rule {
+  display: grid;
+  flex: 1 1 16rem;
+  gap: var(--desk-space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .models {

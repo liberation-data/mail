@@ -283,11 +283,12 @@ export async function signIn(
 /** Asks the service for a change: its answer, or why not in words ([said]: by status, where the service says it another way). */
 export async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, said: Readonly<Record<number, string>> = {}): Promise<Response | string> {
   try {
+    const text = body === undefined ? undefined : JSON.stringify(body)
     const res = await fetcher(path, {
       method,
-      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does.
-      ...(method === 'PUT' ? { keepalive: true } : {}),
-      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      // A setting saved as the page goes (pagehide) still reaches the service, as a draft does; a long list can't be sent so.
+      ...(method === 'PUT' && (text?.length ?? 0) < 60_000 ? { keepalive: true } : {}),
+      ...(text === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: text }),
     })
     if (res.ok) return res
     const answer = (await res.json().catch(() => null)) as { error?: string } | null
