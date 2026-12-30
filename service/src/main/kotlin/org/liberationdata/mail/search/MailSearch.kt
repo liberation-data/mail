@@ -61,7 +61,8 @@ data class Narrow(
         return (m.facts().live() || inTrash(m)) && (from.isEmpty() || m.fromEmail in from) && earliest.let { it == null || at >= it } && latest.let { it == null || at < it }
     }
 
-    private fun inTrash(m: MessageNode): Boolean = trash && m.labelIds.orEmpty().let { Gmail.TRASH in it && Gmail.SPAM !in it }
+    /** Spam moved to the Trash may have both labels: it is in the Trash, as its thread is. */
+    private fun inTrash(m: MessageNode): Boolean = trash && Gmail.TRASH in m.labelIds.orEmpty()
 
     fun takes(t: ThreadNode): Boolean =
         t.mailbox != null && (trash || t.mailbox != "trash") && t.mailbox != "spam" && (!unread || t.unread == true) && (!flagged || t.flagged == true)
@@ -248,7 +249,7 @@ class MailSearch(
             val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names, newest) }
             val theirs by lazy { sentBy(accounts, narrow) }
             val asked = asked(accounts, narrow)
-            var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
+            var left = if (narrow.narrows) candidates else Int.MAX_VALUE
             Reading(narrow, joined = false) { most ->
                 val n = if (newest) most else minOf(most, left)
                 val some = if (left > 0) ranking.next(n) else null
@@ -311,7 +312,7 @@ class MailSearch(
      * [newest]: newest first, of the newest [candidates] of each that are [asked] for.
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, newest: Boolean = false): List<Found> {
-        val most = if (narrow == Narrow.NOTHING && !newest) limit * 3 else candidates
+        val most = if (!narrow.narrows && !newest) limit * 3 else candidates
         val theirs = if (newest) null else sentBy(accounts, narrow)
         val asked = asked(accounts, narrow)
         fun <T> Sequence<List<T>>.newest(id: (T) -> String): List<T> =

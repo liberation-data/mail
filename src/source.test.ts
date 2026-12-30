@@ -1315,7 +1315,7 @@ describe('the service, live', () => {
     expect(asked.at(-1)).toBe('/api/search?q=&limit=200&since=2026-06-01T00%3A00%3A00.000Z')
     const nothing = { label: 'Someone', ids: ['p-1'] }
     expect([{ topic: ['kiwi'] }, { topic: [], unread: true }, { topic: [], flagged: true }, { topic: [], since: june }, { topic: [], has: 'pdf' as const }, { topic: [], from: ada }].map(source.asksService)).toEqual(Array(6).fill(true))
-    expect([{ topic: [] }, { topic: [], from: nothing }].map(source.asksService)).toEqual([false, false])
+    expect([{ topic: [] }, { topic: [], from: nothing }, { topic: [], trash: true }].map(source.asksService)).toEqual([false, false, false])
   })
 
   it("a month a thing may be for goes with its names, and what the service finds from around then stays (#6)", async () => {

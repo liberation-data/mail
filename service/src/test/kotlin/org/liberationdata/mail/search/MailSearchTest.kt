@@ -301,6 +301,31 @@ class MailSearchTest {
     }
 
     @Test
+    fun `with the Trash too, every match of the words is still found, not only the newest or best few (#7)`() {
+        for (i in 1..6) mail("t$i", "heron$i", i * 1000L, ada, "heron", "heron$i.pdf" to "application/pdf", labels = listOf(if (i == 1) "TRASH" else "INBOX"))
+        val few = MailSearch(store, index, candidates = 2)
+        for (newest in listOf(true, false)) assertEquals(6, few.find(setOf(acct), "heron", Narrow(trash = true), 50, newest = newest).size, "newest: $newest")
+        assertEquals(6, few.count(setOf(acct), "heron", Narrow(trash = true), 50))
+        assertEquals(6, few.find(setOf(acct), "heron", Narrow(trash = true), 50, files = true).size)
+    }
+
+    @Test
+    fun `a conversation in the Trash that was Spam too is found there each way, but not by a message only in Spam (#7)`() {
+        mail("both", "both", 9_000, ada, "heron", "a.pdf" to "application/pdf", labels = listOf("TRASH", "SPAM", "UNREAD"))
+        mail("mixed1", "mixed", 9_100, bo, "heron", labels = listOf("TRASH"))
+        mail("mixed2", "mixed", 9_200, bo, "egret", labels = listOf("SPAM"))
+        val trash = Narrow(trash = true)
+        assertEquals(setOf("both", "mixed"), found("heron", trash).toSet())
+        assertEquals(emptyList(), found("egret", trash))
+        assertEquals(listOf("both"), found("heron", trash.copy(unread = true)))
+        assertEquals(listOf("both"), found("heron", trash, files = true))
+        assertEquals("both", found("", trash.copy(unread = true)).first())
+        assertEquals("both", found("", trash.copy(from = setOf(ada))).first())
+        assertEquals("both", found("", trash.copy(kind = HasFile.PDF)).first())
+        for (words in listOf("heron", "")) assertTrue(found(words, Narrow(since = 9_000)).isEmpty(), words)
+    }
+
+    @Test
     fun `newest first with a month's names, mail that names it is in its own place (#7)`() {
         val day = 24L * 60 * 60 * 1000
         mail("in", "in", 100 * day, ada, "heron")
