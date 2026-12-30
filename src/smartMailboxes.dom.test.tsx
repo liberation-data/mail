@@ -1139,6 +1139,15 @@ describe('smart mailboxes, with the service', () => {
       await waitFor(() => expect(left().place).toBe('archive'))
     })
 
+    it('remembers the one chosen there when it is opened over Media too, which itself keeps none', async () => {
+      await start()
+      fireEvent.click(place(/^Media/))
+      fireEvent.click(place(/^Receipts/))
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [id(2)] }))
+    })
+
     it('one on a page further down is looked for there', async () => {
       const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
       answer = pages(many, [thread(80), thread(81, true)])
