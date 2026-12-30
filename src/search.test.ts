@@ -315,8 +315,14 @@ describe('understand', () => {
       ['receipts over the past year', 'Last 12 months', at(2025, 12, 30), undefined, ['receipts']],
       ['receipts earlier this year', 'This year', at(2026, 1, 1), undefined, ['receipts']],
       ['this years receipts', 'This year', at(2026, 1, 1), undefined, ['receipts']],
+      // "The" went with "photos", which is taken out of the words: not "the last year".
+      ['the photos last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), []],
+      ['the photos from the last year', 'Last 12 months', at(2025, 12, 30), undefined, []],
+      ['the photos last month', 'November', at(2026, 11, 1), at(2026, 12, 1), []],
+      ['the photos last week', 'Last week', at(2026, 12, 21), at(2026, 12, 28), []],
+      ['the photos from the last week', 'Last 7 days', at(2026, 12, 23), undefined, []],
     ] as const)('reads a year beside other words: "%s"', async (q, label, from, until, topic) => {
-      const { since, ...rest } = await read(q)
+      const { since, has: _, ...rest } = await read(q)
       expect([since?.label, since?.at, since?.until, rest]).toEqual([label, from, until, { topic }])
     })
 

@@ -168,6 +168,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `
+  const saysTheLast = / the last (?:week|month|year) /.test(q)
   const take: Take = (re, ok = () => true) => {
     const m = q.match(re)
     if (!m || !ok(m)) return null
@@ -226,6 +227,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   const flagged = Boolean(take(/ (flagged|important|starred) /))
   // A date and nothing else ("unread 5 June", "photos on 5 June") is the mail of that day.
   const asked = () => whenAsked(take, came || Boolean(from) || DATE_ALONE.test(q), SEVERAL_DATES.test(q))
+  // "The pictures Ada sent last year": what was between them is taken out by now, and "the last year" is the one up to now.
+  if (!saysTheLast) q = q.replace(/ the (?=last (?:week|month|year) )/, ' ')
   // "June last year" is that June. Where that isn't read as a date ("flight on 5 June last year"), the year still is.
   const typed = q
   q = withYear(q)
