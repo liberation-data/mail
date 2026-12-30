@@ -138,6 +138,11 @@ class OwnWordsTest {
         // A whole message run into its header's line can't be told from it, so it is kept.
         val run = "From: Ada Sent: Monday 3:30 PM To: Bo Subject: The hall " + "$first ".repeat(5).trim()
         assertEquals(run, OwnWords().of(run, null, true))
+        // Nor are words on that line above it dropped, in any script.
+        for (words in listOf("Thanks!", "Спасибо!", "好的。")) {
+            val line = "$words From: Ada Sent: Monday 3:30 PM To: Bo Subject: The hall"
+            assertEquals(line, OwnWords().of(line, null, true))
+        }
     }
 
     @Test

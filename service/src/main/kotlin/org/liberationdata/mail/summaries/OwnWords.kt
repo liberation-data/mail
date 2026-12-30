@@ -51,7 +51,7 @@ class OwnWords {
 
         // The header Outlook puts above what it quotes, in the languages of its larger versions: a From, then a date with its time and a subject close by.
         private fun label(words: String, then: String = "") = Regex("(?iu)(?:^\\*{0,2}|[\\s*])(?:$words)\\*{0,2}\\s?:$then")
-        private val from = Regex("(?iu)^\\W*(?:from|von|de|da|van|från|fra|od)\\*{0,2}\\s?:\\*?\\s*\\S.*")
+        private val from = Regex("(?iu)^[^\\p{L}\\p{N}]*(?:from|von|de|da|van|från|fra|od)\\*{0,2}\\s?:\\*?\\s*\\S.*")
         private const val DATED = "sent|date|gesendet|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|inviato|data|verzonden|skickat|sendt|dato|wysłano"
         private val dated = label(DATED)
         /** Mail always says the time it was sent; a form or a memo ("Date: 4 May") seldom does. */
