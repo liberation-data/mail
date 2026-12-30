@@ -135,10 +135,11 @@ import java.util.concurrent.TimeUnit
  *                                       kind, in a thread that is unread, flagged. No words: newest first
  *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
  *                                       or, with words, from around those times and saying one of these phrases (#6)
+ *   GET /api/search?…&trash=1           conversations in the Trash too, as a smart mailbox may ask (#7)
  *   GET /api/search?…&order=newest      newest first with words too, as a smart mailbox lists them (#7)
  *   GET /api/search?…&count=1           how many threads order=newest finds, 999 at most, and no hits: {query, count, more}
  *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,
- *                                       name, words}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
+ *                                       name, words, trash}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
  *                                       of them in place of those (409, with those kept: changed since by another window)
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest

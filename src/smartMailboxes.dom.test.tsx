@@ -5,10 +5,11 @@ import { App, desk } from './app'
 import { THREADS } from './data'
 import type { Thread } from './data'
 import type { ThreadJson } from './source'
-import { mergeThreads, replaceThreads } from './store'
+import { mergeThreads, replaceThreads, threadById } from './store'
 
 /* Smart mailboxes (#7): searches kept as mailboxes, in the app's own window. */
 
+const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init })
 const places = () => screen.getByRole('navigation', { name: 'Mailboxes' })
 const place = (name: RegExp) => within(places()).getByRole('button', { name })
 const section = () => places().querySelector('[data-section="searches"]')
@@ -157,6 +158,27 @@ describe('smart mailboxes, in the made-up mail', () => {
     press('Cancel')
   })
 
+  it('leaves the Trash out unless asked for, and says so when it is in', async () => {
+    const all = () => screen.getAllByRole('option').length
+    await keep('has photos', 'Photos')
+    const without = all()
+    const binned = screen.getAllByRole('option')[0]!.getAttribute('data-thread')
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    act(() => void screen.getByRole('listbox').focus())
+    key({ key: 'Backspace' })
+    await waitFor(() => expect(all()).toBe(without - 1))
+    menu(/^Photos/, 'Edit…')
+    const box = await waitFor(() => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Include messages from Trash' }))
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await waitFor(() => expect(screen.getByText(`${without} conversations`)).toBeTruthy())
+    press('Save')
+    await waitFor(() => expect(all()).toBe(without))
+    expect(document.querySelector(`[data-thread="${binned}"]`)).toBeTruthy()
+    expect(screen.getByText('Including Trash')).toBeTruthy()
+    press('Undo')
+  })
+
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
     const file = (name: string) => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
@@ -228,6 +250,39 @@ describe('a smart mailbox open, and what is behind it', () => {
     type('Search mail', '')
     expect(rows()).toEqual(['z', 'a', 'c'])
     expect(selected()).toEqual(['c'])
+  })
+
+  it('with the Trash too, what is deleted, there or in a search typed over it, stays and stays chosen; Move to Inbox brings it back', async () => {
+    menu(/^Receipts/, 'Edit…')
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Include messages from Trash' }))
+    press('Save')
+    await waitFor(() => expect(screen.getByText('Including Trash')).toBeTruthy())
+    // What it finds is the same words: only the Trash was changed.
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
+    const del = () => {
+      act(() => screen.getByRole('listbox').focus())
+      fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Backspace' })
+    }
+    const all = ['z', 'a', 'b', 'c']
+    choose('a')
+    del()
+    expect(threadById('a')?.mailbox).toBe('trash')
+    expect(rows()).toEqual(all)
+    expect(selected()).toEqual(['a'])
+    choose('b')
+    type('Search mail', 'from tess')
+    // A search typed never shows the Trash.
+    expect(rows()).toEqual(['z', 'n', 'b', 'c'])
+    del()
+    expect(rows()).toEqual(['z', 'n', 'c'])
+    type('Search mail', '')
+    expect(rows()).toEqual(all)
+    expect(selected()).toEqual(['b'])
+    fireEvent.contextMenu(document.getElementById('row-a')!)
+    expect(screen.queryByRole('menuitem', { name: /^Move to Trash/ })).toBeNull()
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Move to Inbox/ }))
+    expect(threadById('a')?.mailbox).toBe('inbox')
+    expect(rows()).toEqual(all)
   })
 
   it('Unread keeps what is read there through a search typed over it, and lets go of it once left', () => {
@@ -448,6 +503,54 @@ describe('smart mailboxes, with the service', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /^Unflag/ }))
     expect(rows()).toEqual(['Receipt 2'])
     expect(screen.getAllByRole('option', { selected: true })).toHaveLength(1)
+  })
+
+  it('one unflagged in a search typed over it: left, the row that took its place is chosen', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'To pay', words: 'flagged receipt' }] }
+    found = [1, 2, 3].map(n => ({ ...thread(n), flagged: true }))
+    await start()
+    await waitFor(() => expect(named()).toEqual(['To pay']))
+    fireEvent.click(place(/^To pay/))
+    await waitFor(() => expect(rows()).toHaveLength(3))
+    fireEvent.click(screen.getAllByRole('option')[1]!)
+    type('Search mail', 'receipt')
+    await waitFor(() => expect(screen.getByText('About: receipt')).toBeTruthy())
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?ids=')) return byId(found.filter(t => url.includes(t.id)))
+      if (url !== '/api/threads/change') return undefined
+      found = found.map(t => (t.id === thread(2).id ? { ...t, flagged: false } : t))
+      return Response.json({ failed: [] })
+    }
+    const row = screen.getAllByRole('option').find(r => r.textContent?.includes('Receipt 2'))!
+    fireEvent.click(row)
+    fireEvent.contextMenu(row)
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Unflag/ }))
+    type('Search mail', '')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 3']))
+    expect(screen.getByRole('option', { selected: true }).textContent).toContain('Receipt 3')
+  })
+
+  it('with the Trash too: the service is asked for it, to list and to count, and what it finds there is shown', async () => {
+    found = [{ ...thread(1, true), mailbox: 'trash' }, thread(2)]
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    fireEvent.click(place(/^Receipts/))
+    // Left out though a service gave it, unless asked for.
+    await waitFor(() => expect(rows()).toEqual(['Receipt 2']))
+    expect(asked.some(a => a.includes('trash='))).toBe(false)
+    menu(/^Receipts/, 'Edit…')
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Include messages from Trash' }))
+    press('Save')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 2']))
+    expect(kept.mailboxes).toEqual([{ id: 'r', name: 'Receipts', words: 'receipt', trash: true }])
+    for (const how of ['order=newest', 'unread=1']) await waitFor(() => expect(asked.some(a => a.includes('trash=1') && a.includes(how))).toBe(true))
+    // Edited again, it says so, and can be left out again.
+    menu(/^Receipts/, 'Edit…')
+    const box = await screen.findByRole<HTMLInputElement>('checkbox', { name: 'Include messages from Trash' })
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    press('Save')
+    await waitFor(() => expect(rows()).toEqual(['Receipt 2']))
   })
 
   it('“from” someone is read as them once mail from them has come', async () => {

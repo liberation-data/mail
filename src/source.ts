@@ -854,13 +854,14 @@ const narrowing = (filters: Filters): string => {
     unread: filters.unread && '1',
     flagged: filters.flagged && '1',
     kind: filters.has,
+    trash: filters.trash && '1',
   })
     .map(([name, value]) => (value ? `&${name}=${encodeURIComponent(value)}` : ''))
     .join('')
 }
 
-/** Whether there is anything to ask the service for: words, or what narrows a search. */
-export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing(filters) !== ''
+/** Whether there is anything to ask the service for: words, or what narrows a search (the Trash too is only more to look in). */
+export const asksService = (filters: Filters): boolean => filters.topic.length > 0 || narrowing({ ...filters, trash: false }) !== ''
 
 /** A page of the service's search: its hits, and where the next page starts (null: no more). */
 export interface SearchPage {
@@ -934,7 +935,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
   for (const h of hits) {
     // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
     const thread = threadById(h.thread.id)
-    if (!thread || thread.mailbox === 'trash') continue
+    if (!thread || (thread.mailbox === 'trash' && !filters.trash)) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN

@@ -14,10 +14,10 @@ import java.nio.file.StandardCopyOption
 
 /**
  * A search kept as a mailbox (#7): its [name] in the sidebar and its [words] as typed, which the app reads afresh each
- * time it is opened, so "this year" moves on.
+ * time it is opened, so "this year" moves on. [trash]: it lists conversations in the Trash too.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-data class SmartMailbox(val id: String, val name: String, val words: String)
+data class SmartMailbox(val id: String, val name: String, val words: String, val trash: Boolean = false)
 
 /** The [mailboxes] in the sidebar's order, as of [rev], one more with each change. */
 @JsonIgnoreProperties(ignoreUnknown = true)

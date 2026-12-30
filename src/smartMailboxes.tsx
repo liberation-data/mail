@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { Button, Sheet, TextField } from '@liberation-data/desk/react'
+import { Button, Checkbox, Sheet, TextField } from '@liberation-data/desk/react'
 import { askSetting, write } from './accounts'
 import { currentTime, peopleChanged, subscribePeople } from './data'
 import type { Thread } from './data'
@@ -22,6 +22,8 @@ export interface SmartMailbox {
   readonly name: string
   /** What it finds, as typed in a search. */
   readonly words: string
+  /** Conversations in the Trash too, which are otherwise left out. */
+  readonly trash?: boolean
 }
 
 interface Kept {
@@ -80,8 +82,12 @@ export const asksFrom = (words: string): boolean => /\bfrom\b/i.test(words)
 /** Today, for what reads "this week" from the clock: another value tomorrow, though nothing was typed. */
 export const today = (): string => currentTime().toDateString()
 
-/** What [words] mean in a mailbox: listed newest first, not best first. */
-export const smartFilters = (words: string, saved?: Parameters<typeof understand>[1]): Filters => ({ ...understand(words, saved), newest: true })
+/** What [words] mean in a mailbox: listed newest first, not best first, and with the Trash's where asked. */
+export const smartFilters = ({ words, trash }: Pick<SmartMailbox, 'words' | 'trash'>, saved?: Parameters<typeof understand>[1]): Filters => ({
+  ...understand(words, saved),
+  newest: true,
+  ...(trash ? { trash } : {}),
+})
 
 /** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
 const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
@@ -92,12 +98,12 @@ function useSame<T>(value: T): T {
   return useMemo(() => value, [JSON.stringify(value)])
 }
 
-/** What the open one's [words] mean, read afresh as days pass and people become known; null with none open. */
-export function useSmartFilters(words: string | undefined, saved?: Parameters<typeof understand>[1]): Filters | null {
+/** What the [open] one's words mean, read afresh as days pass and people become known; null with none open. */
+export function useSmartFilters(open: SmartMailbox | undefined, saved?: Parameters<typeof understand>[1]): Filters | null {
   const known = usePeopleKnown()
   const day = today()
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useSame(useMemo(() => (words === undefined ? null : smartFilters(words, saved)), [words, saved, known, day]))
+  return useSame(useMemo(() => (open ? smartFilters(open, saved) : null), [open, saved, known, day]))
 }
 
 /** How long after mail changes it is counted again, so a burst is counted once (ms). */
@@ -176,7 +182,7 @@ export function useSmartUnread(mailboxes: readonly SmartMailbox[] | null): Reado
   const day = today()
   const read = useSame(
     useMemo(
-      () => (mailboxes ?? []).map(m => [m.id, { ...smartFilters(m.words, people), unread: true }] as const),
+      () => (mailboxes ?? []).map(m => [m.id, { ...smartFilters(m, people), unread: true }] as const),
       // `day`: what "this week" means changes with it; `known`: whom "from Tess" names.
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [mailboxes, people, known, day],
@@ -203,7 +209,7 @@ export function SmartMailboxSheet({
   /** The one being changed, or the words a new one starts from. */
   readonly mailbox: SmartMailbox | { readonly words: string }
   /** Keeps it; gives an error in words. */
-  readonly onSave: (name: string, words: string) => Promise<string | null>
+  readonly onSave: (said: Omit<SmartMailbox, 'id'>) => Promise<string | null>
   readonly onDone: () => void
 }) {
   const changing = 'id' in mailbox
@@ -211,6 +217,7 @@ export function SmartMailboxSheet({
   // Named after its words until the person names it.
   const [named, setNamed] = useState(changing)
   const [words, setWords] = useState(mailbox.words)
+  const [trash, setTrash] = useState(changing && Boolean(mailbox.trash))
   const [tried, setTried] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -221,14 +228,14 @@ export function SmartMailboxSheet({
     const timer = setTimeout(() => setSettled(words), 300)
     return () => clearTimeout(timer)
   }, [words])
-  const asked = useMemo(() => new Map(settled.trim() ? [[settled, smartFilters(settled, people)]] : []), [settled, people])
-  const found = useFound(asked).get(settled)
+  const asked = useMemo(() => new Map(settled.trim() ? [[`${trash}|${settled}`, smartFilters({ words: settled, trash }, people)]] : []), [settled, trash, people])
+  const found = useFound(asked).get(`${trash}|${settled}`)
   const save = async () => {
     setTried(true)
     if (!name.trim() || !words.trim() || busy) return
     setBusy(true)
     setError(null)
-    const failed = await onSave(name.trim(), words.trim())
+    const failed = await onSave({ name: name.trim(), words: words.trim(), trash })
     setBusy(false)
     if (failed) setError(failed)
     else onDone()
@@ -274,7 +281,7 @@ export function SmartMailboxSheet({
           {words.trim() && (
             <div className="smart-understood" aria-live="polite">
               <div className="chips">
-                {chips(smartFilters(words, people)).map(c => (
+                {chips(smartFilters({ words }, people)).map(c => (
                   <span key={c} className="chip">{c}</span>
                 ))}
               </div>
@@ -292,6 +299,7 @@ export function SmartMailboxSheet({
           }}
           error={tried && !name.trim() ? 'Give it a name.' : undefined}
         />
+        <Checkbox label="Include messages from Trash" checked={trash} onChange={setTrash} />
         {error && <p role="alert" className="signin-status bad">{error}</p>}
       </form>
     </Sheet>
