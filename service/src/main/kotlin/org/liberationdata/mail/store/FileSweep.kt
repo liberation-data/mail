@@ -91,7 +91,7 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
      * closing any descriptor of a file drops them all: a look at the store's `-shm` took away the service's hold on it,
      * and another program opening the store (Drivine Studio, #297) then found it unheld, cut it short and rebuilt it,
      * while the service still had it mapped: a SIGBUS, and the service gone. Nor is the store opened, nor the index, nor
-     * either's `-shm`, under another name: by its identity on the disk (a second link, or `Mail.db` on a Mac's folder,
+     * the AI's passages ([PASSAGES]), nor their `-shm`, under another name: by its identity on the disk (a second link, or `Mail.db` on a Mac's folder,
      * which ignores case, for a store opened as `mail.db`), as a close of any of them drops those locks just the same.
      * Their identity is taken at each look, through links. On Windows there is none (fileKey null), and no need: SQLite's
      * locks there are the handle's own, which a close of another handle leaves, so a second name is only looked into.
@@ -101,8 +101,8 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
      */
     private fun anotherStore(): Boolean {
         val lock = StoreLock.fileFor(store.path)
-        val ours = setOf(store.path.fileName.toString(), SEARCH, lock.fileName.toString())
-        val held = (listOf(store.path, files.root.resolve(SEARCH)).flatMap { db -> listOf(db, db.resolveSibling("${db.fileName}-shm")) } + listOf(lock))
+        val ours = setOf(store.path.fileName.toString(), SEARCH, PASSAGES, lock.fileName.toString())
+        val held = (listOf(store.path, files.root.resolve(SEARCH), files.root.resolve(PASSAGES)).flatMap { db -> listOf(db, db.resolveSibling("${db.fileName}-shm")) } + listOf(lock))
             .mapNotNull { runCatching { Files.readAttributes(it, BasicFileAttributes::class.java).fileKey() }.getOrNull() }.toSet()
         return Files.newDirectoryStream(files.root).use { all ->
             all.any { f ->
@@ -122,6 +122,8 @@ class FileSweep(private val store: MailStore, private val files: ContentFiles, p
 
         /** The search index, beside the store. */
         private const val SEARCH = "search.db"
+        /** The AI's passages, beside the store: [org.liberationdata.mail.ai.Passages.FILE]. */
+        internal const val PASSAGES = "passages.db"
         private val SQLITE = "SQLite format 3\u0000".toByteArray()
         /** SQLite's files beside a database: its log, the log's index (shared memory, mapped), its rollback journal. */
         private val SIDE = listOf("-wal", "-shm", "-journal")

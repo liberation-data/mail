@@ -173,6 +173,13 @@ class Summaries(
     private fun preparing(asked: Asked): Want? =
         current?.takeIf { it.ahead && it.run == run && it.node.id == asked.id && it.node.covers == asked.messages.map(::keyOf) }
 
+    /**
+     * The messages of [thread]'s conversation a summary would be written from, in their own words ([OwnWords]), oldest
+     * first: none where it wouldn't be (summaries off, Quiet, Spam, the Trash). For Mail's AI ([org.liberationdata.mail.ai.Ai]).
+     */
+    fun ownMessages(thread: ThreadNode, shown: Set<String>, mine: Set<String>, only: String? = null): List<OwnMessage> =
+        asked(thread, shown, only).messages.takeIf { it.isNotEmpty() }?.let { texts(it, mine) }.orEmpty()
+
     /** The messages read are each there once, however many accounts and folders hold them. A summary of one account's part of a conversation is kept beside the whole's. */
     private fun asked(thread: ThreadNode, shown: Set<String>, only: String?): Asked {
         if (!preferences.get().wantsSummaries() || thread.quiet != null || thread.mailbox == "trash" || thread.mailbox == "spam") return Asked(thread, thread.conversationOf, emptyList())

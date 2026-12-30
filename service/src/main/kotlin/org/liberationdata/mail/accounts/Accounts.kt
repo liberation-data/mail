@@ -560,6 +560,11 @@ class Accounts(
     private val copyDraftsWithin: Duration = Duration.ofSeconds(10),
     /** The people in this computer's own address books, for Compose's suggestions; null: none on this system, or in tests. */
     val computerContacts: ComputerContacts? = null,
+    /**
+     * Told an account's id once it is off the list as it is signed out of, to forget what else is kept of it: Mail's AI's
+     * passages ([org.liberationdata.mail.ai.Ai.forgetAccount]), which aren't in the store. One that throws is logged.
+     */
+    private val signedOut: (String) -> Unit = {},
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -1572,6 +1577,8 @@ class Accounts(
                 index?.removeAccount(entry.id)
                 list.update { now -> now.filterNot { it.email == entry.email } }
             }
+            // Off the list: what else is kept of it goes, outside the store's lock (the AI's passages are written apart).
+            runCatching { signedOut(entry.id) }.onFailure { log("What Mail's AI kept of an account couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
             left += files.deleteEach(kept)
