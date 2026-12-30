@@ -67,6 +67,24 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
     return (phrases ?? []).flatMap(ends).map(w => w.join(' ')).find(text => right(text, is ?? gone)) ?? null
   }
   if (part === 'topic') return withoutTopic(words, before, saved)
+  const other = (f: Filters) => (is ?? gone)(f) && said(f, part) !== said(before, part)
+  /** The words with a phrase in place of [length] of them from [at], if that is read as asked. */
+  const put = (at: number, length: number) => {
+    const [start, end] = [words.slice(0, at), words.slice(at + length)]
+    if (losesTopic(before.topic, words.slice(at, at + length), [...start, ...end])) return undefined
+    return phrases?.map(p => [...start, p, ...end].join(' ')).find(text => right(text, other))
+  }
+  /** Each run of the words a phrase may take the place of, the shortest first. */
+  const runs = Array.from({ length: phrases ? Math.min(LONGEST_RUN, words.length) : 0 }, (_, i) => words.slice(i).map((_, at) => [at, i + 1] as const)).flat()
+  // A date is changed where it is: taken away, "sent" would go too, which says nothing more only beside one.
+  if (part === 'since') {
+    for (const [at, length] of runs) {
+      let way = put(at, length)
+      if (!way) continue
+      for (let n = 1, led; LEADS.has(words[at - n]?.toLowerCase() ?? '') && (led = put(at - n, length + n)); n++) way = led
+      return way
+    }
+  }
   for (let length = 1; length <= Math.min(LONGEST_RUN, words.length); length++) {
     for (let at = 0; at + length <= words.length; at++) {
       let [start, end] = [words.slice(0, at), words.slice(at + length)]
@@ -86,15 +104,12 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
     }
   }
   // What the rest hangs on can't go, but another can be put where it is: "before October" is when it came only with who it is from.
-  // The longest run first, or "what did Ada send on Sunday" would be "what did from Tess send on Sunday".
-  const other = (f: Filters) => (is ?? gone)(f) && said(f, part) !== said(before, part)
-  for (let length = Math.min(LONGEST_RUN, words.length); phrases && length > 0; length--) {
-    for (let at = 0; at + length <= words.length; at++) {
-      const [start, end] = [words.slice(0, at), words.slice(at + length)]
-      if (losesTopic(before.topic, words.slice(at, at + length), [...start, ...end])) continue
-      const way = phrases.map(p => [...start, p, ...end].join(' ')).find(text => right(text, other))
-      if (way) return way
-    }
+  // For who it is from, "from Sam" if there is one; else the longest run, or "what did Ada send on Sunday" would be "what did from Tess send on Sunday".
+  const isFrom = ([at, length]: readonly [number, number]) => /^(from:\S|(from|by) \S)/i.test(words.slice(at, at + length).join(' '))
+  const places = part === 'from' ? [...runs.filter(isFrom), ...runs.toSorted((a, b) => b[1] - a[1])] : part === 'since' ? [] : runs
+  for (const [at, length] of places) {
+    const way = put(at, length)
+    if (way) return way
   }
   return null
 }

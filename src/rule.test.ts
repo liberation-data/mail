@@ -68,6 +68,11 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     expect(from('from Sam Whitlock before October', 'Ada')).toBe('from Ada before October')
     expect(from('what did Ada send on Sunday', 'Tess')).toBe('from Tess on Sunday')
     expect(when('who sent the invoice last week', 'this year')).toBe('who sent the invoice this year')
+    // Only the words that said it go: "with" and "emailed me" stay with what they are about.
+    expect(from('emails from Ada with attachments before October', 'Tess')).toBe('emails from Tess with attachments before October')
+    expect(from('from me before October', 'Tess')).toBe('from Tess before October')
+    expect(when('who emailed me yesterday', 'this year')).toBe('who emailed me this year')
+    expect(when('mail that came in the last week', 'in October')).toBe('mail that came in October')
     // No one is "with": put beside Ada, it would leave her and pass for the change.
     expect(from('what did Ada send me before October', 'with')).toBeNull()
   })
