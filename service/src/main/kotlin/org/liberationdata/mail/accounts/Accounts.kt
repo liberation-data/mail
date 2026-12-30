@@ -62,6 +62,7 @@ import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.OutgoingFiles
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.OwnerOnly
@@ -72,6 +73,7 @@ import org.liberationdata.mail.sync.Looks
 import org.liberationdata.mail.sync.MailSync
 import org.liberationdata.mail.sync.NamesAgain
 import org.liberationdata.mail.sync.NewMail
+import org.liberationdata.mail.sync.QuietAtGmail
 import org.liberationdata.mail.sync.HeadersAgain
 import org.liberationdata.mail.sync.SendersAgain
 import org.liberationdata.mail.sync.SyncEngine
@@ -215,6 +217,8 @@ class AccountRun(
     private val names: NamesAgain? = null,
     /** A Gmail account's older mail, its sender checked again, or an IMAP one's, its addresses read again, on threads of its own: while the sync rests, and as it is opened. */
     private val senders: HeadersAgain<*>? = null,
+    /** A Gmail account's: its mail filed there by the rules over Quiet (#428), on a thread of its own while the sync rests. */
+    internal val quiet: QuietAtGmail? = null,
 ) {
     @Volatile var stopped = false
         private set
@@ -333,6 +337,7 @@ class AccountRun(
             if (stopped) throw SyncStoppedException()
         }
         names?.let { threads += worker("names") { it.run({ stopped }, rest) } }
+        quiet?.let { threads += worker("quiet rules") { it.run(rest) } }
         senders?.let {
             threads += worker("senders") { it.run({ stopped }, rest) }
             threads += worker("senders opened") { it.whenOpened { stopped } }
@@ -522,6 +527,8 @@ class Accounts(
     },
     /** The user's settings that the service acts on. */
     val preferences: Preferences = Preferences(null),
+    /** What the rules over Quiet moved in Gmail, to put back. */
+    val quietMoved: QuietMoved = QuietMoved(null),
     /**
      * Withdraws Mail's access at Google on signing out, given the saved token ([GoogleRevoke]); true when done. Null:
      * none (tests, which never reach Google). Main gives the real one.
@@ -880,7 +887,8 @@ class Accounts(
         val aliases = learnAliases(id, gmail::otherAddresses)
         val pictures = picturesAfterSync(id)
         val drafts = DraftUploader(id, store, GmailDrafts(gmail), nameFor = { nameOf(it, id) }, forget = ::forgetMessages, log = log, filesOf = outgoing::forSending)
-        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, afterSync = { stop -> aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
+        val quiet = QuietAtGmail(store, id, ThreadChanges(store, gmail, waited = false), quietMoved, log)
+        run = AccountRun(id, email, engine, content, outbox, ThreadChanges(store, gmail), syncNow, everyMillis, log, quiet = quiet, afterSync = { stop -> quiet.wake(); aliases(stop); pictures(stop) }, afterLook = aliases, startAfter = { firstPages.await(it) }, newMail = newMail, drafts = drafts, stateChanged = tellAccount(id), google = gmail.token, waitForKeyring = keyring::await, names = NamesAgain(store, id, GmailNames(gmail), log), senders = SendersAgain(store, id, gmail::senderHeaders, sendersOpened(id), log))
         replaceWork(entry, run)
     }
 
@@ -1157,6 +1165,9 @@ class Accounts(
 
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
+
+    /** The rules over Quiet changed: each Gmail account is changed as they say now. */
+    fun quietRulesChanged() = runs.values.forEach { it.quiet?.wake() }
 
     /**
      * The Bcc of [message], a draft made elsewhere, read from its server now ([DraftUploader.bccOf], #254): null when it

@@ -122,17 +122,23 @@ class ApiAccountsTest {
         val tess = "tess@example.org"
         store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("q1", "tq", listOf("INBOX", "CATEGORY_UPDATES"), "hi", 3000L, 100, "text/plain", mapOf("from" to tess, "to" to "ada@example.org", "subject" to "Accounts", "message-id" to "<q1@example.org>")))))
         @Suppress("UNCHECKED_CAST") fun inbox() = (call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>).map { it["id"] }
-        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "rules" to emptyList<Any>()), call("GET", path, withSecret = false))
-        val one = "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"$tess\",\"madeAt\":7}]}"
+        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "back" to 0, "rules" to emptyList<Any>()), call("GET", path, withSecret = false))
+        val one = "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"$tess\",\"madeAt\":7,\"gmail\":true}]}"
+        // Asked about before it is kept: that changes nothing.
+        assertEquals(403, call("POST", "$path/change", one, withSecret = false).first)
+        for (bad in listOf("{}", "{\"rules\":[{\"id\":\"a\"}]}", "{\"rules\":[null]}")) assertEquals(400, call("POST", "$path/change", bad).first, bad)
+        assertEquals(200 to mapOf<String, Any?>("moves" to 1, "back" to 0), call("POST", "$path/change", one))
+        assertEquals(200 to mapOf<String, Any?>("moves" to 0, "back" to 0), call("POST", "$path/change", one.replace(tess, "@shop.example")))
+        assertEquals(0, call("GET", path).second["rev"])
         assertEquals(403, call("PUT", path, one, withSecret = false).first)
         for (bad in listOf("{}", "{\"rev\":0}", "{\"rev\":0,\"rules\":[{\"id\":\"a\"}]}", one.replace(tess, "tess"))) assertEquals(400, call("PUT", path, bad).first, bad)
         assertEquals(false, Ids.thread(ada, "tq") in inbox())
-        val kept = mapOf<String, Any?>("rev" to 1, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "keeps" to 1)))
+        val kept = mapOf<String, Any?>("rev" to 1, "back" to 0, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "gmail" to true, "keeps" to 1, "waiting" to 1)))
         assertEquals(200 to kept, call("PUT", path, one))
         assertEquals(true, Ids.thread(ada, "tq") in inbox())
         assertEquals(409 to kept, call("PUT", path, "{\"rev\":0,\"rules\":[]}"))
         assertEquals(200 to kept, call("GET", path))
-        assertEquals(200 to mapOf<String, Any?>("rev" to 2, "rules" to emptyList<Any>()), call("PUT", path, "{\"rev\":1,\"rules\":[]}"))
+        assertEquals(200 to mapOf<String, Any?>("rev" to 2, "back" to 0, "rules" to emptyList<Any>()), call("PUT", path, "{\"rev\":1,\"rules\":[]}"))
         assertEquals(false, Ids.thread(ada, "tq") in inbox())
     }
 

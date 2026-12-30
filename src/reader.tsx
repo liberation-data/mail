@@ -291,7 +291,7 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
 /**
  * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
  * purpose, rather than on every row of the list. Its buttons sit together at the end: Move to Inbox for this one, and
- * Always keep in Inbox for all its sender's mail, a rule (#428).
+ * Always keep in Inbox for all its sender's mail, a rule (#428): with real mail it asks first, as that changes Gmail.
  */
 export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void }) {
   const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
@@ -305,7 +305,7 @@ export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNull
       <Icon name="quiet" />
       <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet}, on this computer, takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
       <div className="quiet-bar-actions">
-        {onAlways && <Button size="small" onClick={toList(onAlways)}>Always keep in Inbox</Button>}
+        {onAlways && <Button size="small" onClick={toList(onAlways)}>{SOURCE === 'service' ? 'Always keep in Inbox…' : 'Always keep in Inbox'}</Button>}
         <Button size="small" onClick={toList(onInbox)}>Move to Inbox</Button>
       </div>
     </div>

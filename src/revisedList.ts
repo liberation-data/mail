@@ -4,10 +4,11 @@ import { SOURCE } from './source'
 
 /** How long until a service that couldn't be asked (it is starting) is asked again (ms). */
 const AGAIN = 5000
+const NOTHING = {}
 
 export interface RevisedList<T> {
-  /** The list, null while the service is asked or when it keeps none; and a setter that keeps it whole, giving an error in words. */
-  readonly use: () => readonly [readonly T[] | null, (list: readonly T[]) => Promise<string | null>]
+  /** The list, null while the service is asked or when it keeps none; a setter that keeps it whole, giving an error in words; and all the service said with it. */
+  readonly use: () => readonly [readonly T[] | null, (list: readonly T[]) => Promise<string | null>, Readonly<Record<string, unknown>>]
   /** The list as it is shown now, for a change made later than the draw it was offered in, by a window that may have closed. */
   readonly now: () => readonly T[]
 }
@@ -21,9 +22,10 @@ export function revisedList<T>(path: string, field: string, changed: string, mad
   interface Kept {
     readonly list: readonly T[]
     readonly rev?: number
+    readonly said?: Readonly<Record<string, unknown>>
   }
   type Said = { readonly rev?: number } & Readonly<Record<string, readonly T[]>>
-  const read = (said: Said): Kept => ({ list: said[field] ?? [], rev: said.rev ?? 0 })
+  const read = (said: Said): Kept => ({ list: said[field] ?? [], rev: said.rev ?? 0, said })
   let made: Kept = { list: [] }
   /** What the list shown was read as. */
   let rev = 0
@@ -55,5 +57,11 @@ export function revisedList<T>(path: string, field: string, changed: string, mad
     list = shown.list
   })
   const save = (list: readonly T[]) => kept.save({ list })
-  return { use: () => [kept.use()?.list ?? null, save], now: () => list }
+  return {
+    use: () => {
+      const shown = kept.use()
+      return [shown?.list ?? null, save, shown?.said ?? NOTHING]
+    },
+    now: () => list,
+  }
 }

@@ -9,9 +9,10 @@ import java.text.Normalizer
 /**
  * Mail the person keeps in the Inbox though it is filed for Quiet (#428): that [from] an address, or from anyone at a
  * domain and those under it ("@example.org"), with every word of [subject] in its subject (blank: any). Made at [madeAt].
+ * [gmail]: Gmail is changed too ([org.liberationdata.mail.sync.QuietAtGmail]); false for one made when rules were Mail's alone, until it is saved again.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-data class QuietRule(val id: String, val from: String, val subject: String = "", val madeAt: Long = 0) {
+data class QuietRule(val id: String, val from: String, val subject: String = "", val madeAt: Long = 0, val gmail: Boolean = false) {
     private val sender = from.lowercase()
     private val words = wordsOf(subject)
 
@@ -32,6 +33,9 @@ data class QuietRule(val id: String, val from: String, val subject: String = "",
         fun wordsOf(text: String): List<String> = Normalizer.normalize(text, Normalizer.Form.NFKD).replace(MARKS, "").lowercase().split(BETWEEN).filter { it.isNotEmpty() }
     }
 }
+
+/** The one of these rules that has mail from [email] about [subject] moved in Gmail too, or null. */
+fun List<QuietRule>.atGmail(email: String?, subject: String?): QuietRule? = firstOrNull { it.gmail && it.keeps(email, subject) }
 
 /** The [rules] in the order made, as of [rev], one more with each change. */
 @JsonIgnoreProperties(ignoreUnknown = true)

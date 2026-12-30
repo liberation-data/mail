@@ -6,6 +6,9 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.QuietMoved
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.sync.QuietAtGmail
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.util.Collections
@@ -110,6 +113,28 @@ class ThreadChangesTest {
     }
 
     private fun shown() = store.thread(thread)!!
+
+    @Test
+    fun `a rule over Quiet moves it to Primary in Gmail, and once it goes puts back just that (#428)`() {
+        var rules = listOf(QuietRule("r", "@example.org", gmail = true))
+        store.quietRules = { rules }
+        store.applyQuietRules()
+        val moved = QuietMoved(dir.resolve(QuietMoved.FILE))
+        val worker = QuietAtGmail(store, acct, changes(), moved)
+        val before = gmail.mapValues { it.value.toSet() }
+        worker.pass {}
+        assertEquals(mapOf("gm1" to setOf("INBOX", "CATEGORY_PERSONAL"), "gm2" to setOf("INBOX", "UNREAD", "CATEGORY_PERSONAL")), gmail.toMap())
+        assertEquals(1, requests.count { it == "POST /threads/gt1/modify" })
+        assertNull(shown().quiet)
+        // Read meanwhile: it stays read.
+        changes().apply(thread, ThreadChange(unread = false))
+        rules = emptyList()
+        store.applyQuietRules()
+        worker.pass {}
+        assertEquals<Map<String, Set<String>>>(before.mapValues { it.value - "UNREAD" }, gmail.toMap())
+        assertEquals("newsletter", shown().quiet)
+        assertEquals(emptyList(), moved.all())
+    }
 
     @Test
     fun `read marks every message read, unread only the latest, in Gmail and then in Mail`() {

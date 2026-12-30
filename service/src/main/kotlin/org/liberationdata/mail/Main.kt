@@ -54,6 +54,7 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.QuietMoved
 import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
@@ -179,6 +180,7 @@ fun main(args: Array<String>) {
                 secrets = keyring,
                 list = list,
                 preferences = preferences,
+                quietMoved = QuietMoved(dataDir.resolve(QuietMoved.FILE)),
                 revoke = GoogleRevoke(),
                 // Senders' pictures: BIMI records through the system's DNS, mark certificates over HTTPS, their CAs'
                 // CRLs over http:// (Settings › Privacy).
