@@ -72,6 +72,10 @@ class MailStore(
 
     /** The accounts' aliases, lowercased, the person's own as their addresses are (#275): kept with the accounts, not here, so Accounts sets it. */
     @Volatile var aliases: () -> Set<String> = { emptySet() }
+
+    /** The rules over Quiet (#428), kept in a file of their own ([QuietRules]), which who makes the store sets. After a change: [applyQuietRules]. */
+    @Volatile var quietRules: () -> List<QuietRule> = { emptyList() }
+
     /**
      * One write at a time, in the order they came. A lock that isn't fair goes back to the thread that has just let it go, so a
      * sync's short writes, one after another, would keep a change made in the window waiting for many of them (#665).
@@ -2062,13 +2066,14 @@ class MailStore(
     private fun refresh(threadIds: Set<String>) {
         if (threadIds.isEmpty()) return
         val byThread = messagesOf(threadIds).groupBy { it.threadId }
+        val rules = quietRules()
         val empty = threadIds.filter { byThread[it].isNullOrEmpty() && !hasStubs(it) }
         // Saved with NullPolicy.CLEAR, so what isn't worked out from the messages is carried over.
         val conversations = byThread.keys.chunked(500).flatMap { batch ->
             pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", batch)
         }.toMap()
         val summaries = byThread.mapNotNull { (tid, ms) ->
-            val s = summarise(ms.map { it.facts() }) ?: return@mapNotNull null
+            val s = summarise(ms.map { it.facts() }, rules) ?: return@mapNotNull null
             val first = ms.first()
             ThreadNode(
                 id = tid,
@@ -2079,6 +2084,7 @@ class MailStore(
                 inSent = s.inSent,
                 inDrafts = s.inDrafts,
                 quiet = s.quiet,
+                keptBy = s.keptBy,
                 unread = s.unread,
                 flagged = s.flagged,
                 hasAttachments = s.hasAttachments,
@@ -2100,6 +2106,37 @@ class MailStore(
         keepPeopleOf(threadIds)
         keepReadsOf(threadIds)
     }
+
+    /**
+     * Sorts the Inbox by [quietRules] as they are now: a conversation in Quiet one keeps comes out, and one kept by a rule
+     * that no longer does goes back. After a change to them, and at each start, as an older Mail doesn't know them and
+     * a change may have been cut short. Gives how many it moved, each told on [changes].
+     */
+    fun applyQuietRules(batch: Int = PASS): Int {
+        var moved = 0
+        for (a in accounts()) {
+            val held = rows(SORTED_BY_QUIET, mapOf("a" to a.id)).associate { it["id"] as String to (it["q"] as String? to it["k"] as String?) }
+            val rules = quietRules()
+            if (held.isEmpty() || (rules.isEmpty() && held.values.all { it.second == null })) continue
+            val off = held.keys.sorted().chunked(batch).flatMap { some ->
+                val facts = rows(MESSAGES_TO_SORT, mapOf("ids" to some)).groupBy({ it["t"] as String }) { m ->
+                    MessageFacts(
+                        id = m["id"] as String, at = (m["at"] as Number?)?.toLong() ?: 0, labelIds = (m["l"] as List<*>?).orEmpty().mapTo(HashSet()) { it as String },
+                        subject = m["s"] as String?, fromEmail = m["e"] as String?, fromName = null, toEmails = emptyList(), snippet = null, hasAttachments = false,
+                    )
+                }
+                facts.filter { (t, ms) -> summarise(ms, rules)?.let { it.quiet to it.keptBy } != held[t] }.keys
+            }
+            // Few of those looked at move: together, not some with each batch read.
+            off.chunked(batch).forEach { refreshThreads(it.toSet()) }
+            moved += off.size
+        }
+        return moved
+    }
+
+    /** How many conversations of [accounts] each rule keeps in the Inbox now, by its id: none for one that keeps none. */
+    fun keptByRules(accounts: Collection<String>): Map<String, Int> =
+        accounts.flatMap { rows(KEPT_BY_RULES, mapOf("a" to it)) }.groupingBy { it["k"] as String }.fold(0) { n, r -> n + (r["n"] as Number).toInt() }
 
     // ---- who the mail is from and to (#360) -------------------------------------------------------------------------
     //
@@ -2242,9 +2279,20 @@ class MailStore(
     /**
      * Who [account]'s mail is from and to, for Compose's suggestions: [heardFrom] and [writtenTo], read from the
      * correspondents kept (mail heard from that MailContacts leaves out isn't among them, and the labels aren't
-     * given), or before they are, from every message. Each in the order of its address and name.
+     * given), or before they are, from every message. Each in the order of its address and name. Mail from an address a
+     * rule keeps in the Inbox ([quietRules]) counts though it is filed for Quiet.
      */
     fun correspondents(account: String): Pair<List<Heard>, List<WrittenTo>> {
+        val (heard, written) = correspondentsFiled(account)
+        val wanted = quietRules().map { it.from.lowercase() }.filterTo(HashSet()) { !it.startsWith("@") }
+        if (wanted.isEmpty()) return heard to written
+        val all = wanted.flatMap { rows(HEARD_OF, mapOf("a" to account, "e" to it)) }.map(::peopleMessage).filter { People.received(it.labels) }
+        val counted = all.groupBy { it.fromEmail!! to it.fromName }.map { (who, ms) -> Heard(who.first, who.second, emptyList(), ms.size, ms.maxOf { it.at ?: 0 }) }
+        return (heard.filter { it.email !in wanted } + counted).sortedWith(HEARD_ORDER) to written
+    }
+
+    /** [correspondents] as the mail is filed, without the rules over Quiet. */
+    private fun correspondentsFiled(account: String): Pair<List<Heard>, List<WrittenTo>> {
         if (!peopleKept) return heardFrom(account).sortedWith(HEARD_ORDER) to writtenTo(account).sortedBy { it.email }
         // Read as plain rows, which is several times quicker than as nodes.
         val kept = rows(CORRESPONDENT_ROWS, mapOf("a" to account))
@@ -3324,6 +3372,13 @@ class MailStore(
         internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean, trash: Boolean = false) =
             "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE t.mailbox <> 'spam'${if (trash) "" else " AND t.mailbox <> 'trash'"}" +
                 "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
+
+        /** An account's threads that rules over Quiet may move, by the index on account and mailbox ([applyQuietRules]). */
+        internal const val SORTED_BY_QUIET = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.quiet IS NOT NULL OR t.keptBy IS NOT NULL RETURN {id: t.id, q: t.quiet, k: t.keptBy}"
+        /** What says whether the threads `$ids` are in Quiet, as [messagesOf] reads them. */
+        internal const val MESSAGES_TO_SORT = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) WHERE m.fetched = true RETURN {id: m.id, t: m.threadId, at: m.at, l: m.labelIds, e: m.fromEmail, s: m.subject}"
+        /** [keptByRules]. */
+        internal const val KEPT_BY_RULES = "MATCH (t:Thread {account: \$a, mailbox: 'inbox'}) WHERE t.keptBy IS NOT NULL WITH t.keptBy AS k, count(t) AS n RETURN {k: k, n: n}"
 
         /** [messageIdsIn]. */
         internal const val MESSAGE_IDS_IN = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN m.id"

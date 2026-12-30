@@ -25,6 +25,7 @@ import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.FolderNode
 import org.liberationdata.mail.store.FolderRole
 import org.liberationdata.mail.search.SmartMailboxes
+import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.MessageNode
 import java.net.InetSocketAddress
@@ -69,7 +70,8 @@ class ApiAccountsTest {
     private val port = ServerSocket(0).use { it.localPort }
     /** How often the service was asked to stop. */
     private val stops = java.util.concurrent.atomic.AtomicInteger()
-    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, smartMailboxes = SmartMailboxes(null), stopService = { stops.incrementAndGet() })
+    private val rules = QuietRules(null).also { r -> store.quietRules = { r.get().rules } }
+    private val server = ApiServer(store, null, port, files = files, secret = secret, accounts = accounts, smartMailboxes = SmartMailboxes(null), quietRules = rules, stopService = { stops.incrementAndGet() })
 
     init {
         accounts.migrate(dir.resolve("no-token.json"))
@@ -112,6 +114,26 @@ class ApiAccountsTest {
         assertEquals(200 to kept, call("GET", path))
         val too = call("PUT", path, one.replace("\"rev\":0", "\"rev\":1").replace("}]", ",\"trash\":true}]")).second
         @Suppress("UNCHECKED_CAST") assertEquals(listOf(true), (too["mailboxes"] as List<Map<String, Any?>>).map { it["trash"] })
+    }
+
+    @Test
+    fun `rules over Quiet are kept as put, by the app alone, and the lists sorted by them as it answers (#428)`() {
+        val path = "/api/quiet-rules"
+        val tess = "tess@example.org"
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("q1", "tq", listOf("INBOX", "CATEGORY_UPDATES"), "hi", 3000L, 100, "text/plain", mapOf("from" to tess, "to" to "ada@example.org", "subject" to "Accounts", "message-id" to "<q1@example.org>")))))
+        @Suppress("UNCHECKED_CAST") fun inbox() = (call("GET", "/api/threads?place=inbox").second["threads"] as List<Map<String, Any?>>).map { it["id"] }
+        assertEquals(200 to mapOf<String, Any?>("rev" to 0, "rules" to emptyList<Any>()), call("GET", path, withSecret = false))
+        val one = "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"$tess\",\"madeAt\":7}]}"
+        assertEquals(403, call("PUT", path, one, withSecret = false).first)
+        for (bad in listOf("{}", "{\"rev\":0}", "{\"rev\":0,\"rules\":[{\"id\":\"a\"}]}", one.replace(tess, "tess"))) assertEquals(400, call("PUT", path, bad).first, bad)
+        assertEquals(false, Ids.thread(ada, "tq") in inbox())
+        val kept = mapOf<String, Any?>("rev" to 1, "rules" to listOf(mapOf("id" to "a", "from" to tess, "subject" to "", "madeAt" to 7, "keeps" to 1)))
+        assertEquals(200 to kept, call("PUT", path, one))
+        assertEquals(true, Ids.thread(ada, "tq") in inbox())
+        assertEquals(409 to kept, call("PUT", path, "{\"rev\":0,\"rules\":[]}"))
+        assertEquals(200 to kept, call("GET", path))
+        assertEquals(200 to mapOf<String, Any?>("rev" to 2, "rules" to emptyList<Any>()), call("PUT", path, "{\"rev\":1,\"rules\":[]}"))
+        assertEquals(false, Ids.thread(ada, "tq") in inbox())
     }
 
     @Test

@@ -1,0 +1,171 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { App, desk } from './app'
+import type { Thread } from './data'
+import { keeps, quietSender, ruleWords } from './quietRules'
+import type { QuietRule } from './quietRules'
+import { allThreads } from './store'
+
+/* Rules that keep mail in the Inbox though it is filed for Quiet (#428). */
+
+const rule = (from: string, subject = ''): QuietRule => ({ id: from, from, subject, madeAt: 0 })
+
+describe('a rule', () => {
+  it('is one address, or everyone at a domain and under it', () => {
+    expect(keeps(rule('ada@example.org'), 'Ada@Example.org', '')).toBe(true)
+    expect(keeps(rule('ada@example.org'), 'xada@example.org', '')).toBe(false)
+    for (const e of ['a@shop.example', 'a@mail.shop.example']) expect(keeps(rule('@shop.example'), e, ''), e).toBe(true)
+    for (const e of ['a@myshop.example', 'a@shop.example.org']) expect(keeps(rule('@shop.example'), e, ''), e).toBe(false)
+  })
+
+  it('may need words, each the start of one in the subject, whatever their case and accents', () => {
+    const r = rule('@shop.example', 'café order')
+    expect(keeps(r, 'a@shop.example', 'Orders at the Cafe')).toBe(true)
+    expect(keeps(r, 'a@shop.example', 'Reorder, cafe')).toBe(false)
+  })
+
+  it('says itself in a sentence', () => {
+    expect(ruleWords(rule('ada@example.org'))).toBe('Keep mail from ada@example.org in the Inbox')
+    expect(ruleWords(rule('@example.org', 'receipt'))).toBe('Keep mail from anyone at example.org with “receipt” in the subject in the Inbox')
+  })
+
+  it('is about whoever wrote last, not you', () => {
+    const t = (...from: string[]) => ({ messages: from.map(f => ({ from: f })) }) as unknown as Thread
+    expect(quietSender(t('tess', 'noah', 'me'))?.email).toBe('noah@northwind.example')
+    expect(quietSender(t('me'))).toBeNull()
+  })
+})
+
+const mailbox = (name: RegExp) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Mailboxes' })).getByRole('button', { name }))
+const quiet = () => allThreads().filter(t => t.quiet && t.mailbox === 'inbox').map(t => t.id)
+const rules = () => within(screen.getByRole('list', { name: 'Rules' })).getAllByRole('listitem')
+const showSettings = async () => {
+  fireEvent.keyDown(document.body, { key: ',', code: 'Comma', ctrlKey: true })
+  // Settings’ own, not the mailbox behind it.
+  const places = screen.getByRole('navigation', { name: 'Mailboxes' })
+  fireEvent.click(await waitFor(() => screen.getAllByRole('button', { name: 'Quiet' }).find(b => !places.contains(b)) ?? Promise.reject(new Error('no Quiet in Settings'))))
+}
+
+describe('Always keep in Inbox, in the made-up mail', () => {
+  beforeEach(() => {
+    render(<App />)
+    act(() => desk.focus('mail'))
+  })
+  afterEach(cleanup)
+
+  const always = async (id: string) => {
+    mailbox(/^Quiet/)
+    fireEvent.click(document.getElementById(`row-${id}`)!)
+    fireEvent.click(within(screen.getByRole('group', { name: 'Quiet' })).getByRole('button', { name: 'Always keep in Inbox' }))
+    await waitFor(() => expect(quiet()).not.toContain(id))
+  }
+
+  it('keeps the sender’s mail there, the keyboard in the list, and Undo takes the rule back', async () => {
+    const before = quiet()
+    expect(before).toContain('t-trip')
+    await always('t-trip')
+    expect(document.activeElement).toBe(screen.getByRole('listbox'))
+    expect(await screen.findByText(/^Mail from .+ stays in your Inbox\.$/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(quiet()).toEqual(before))
+  })
+
+  it('is listed in Settings › Quiet, edited there and removed', async () => {
+    const before = quiet()
+    await always('t-trip')
+    await showSettings()
+    expect(rules()).toHaveLength(1)
+    expect(rules()[0]!.textContent).toMatch(/^Keep mail from .+@.+ in the Inbox1 conversation in the Inbox now · Made on .*2026/)
+    fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Edit/ }))
+    const [from, subject] = [screen.getByLabelText<HTMLInputElement>('From'), screen.getByLabelText<HTMLInputElement>('Subject has')]
+    const domain = from.value.slice(from.value.indexOf('@'))
+    fireEvent.change(from, { target: { value: 'nobody' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(document.activeElement).toBe(from)
+    expect(screen.getByText(/^Type a whole address/)).toBeTruthy()
+    fireEvent.change(from, { target: { value: domain } })
+    fireEvent.change(subject, { target: { value: '?!' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(document.activeElement).toBe(subject)
+    // Words its subject hasn't: it goes back to Quiet.
+    fireEvent.change(subject, { target: { value: 'invoice' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(screen.queryByLabelText('Subject has')).toBeNull())
+    expect(rules()[0]!.textContent).toContain(`anyone at ${domain.slice(1)} with “invoice” in the subject in the Inbox0 conversations`)
+    expect(quiet()).toEqual(before)
+    fireEvent.click(within(rules()[0]!).getByRole('button', { name: /^Remove/ }))
+    expect(await screen.findByText(/^No rules yet\./)).toBeTruthy()
+    // Not nowhere: Settings is still what the keyboard is in.
+    expect(document.activeElement).not.toBe(document.body)
+  })
+})
+
+describe('Always keep in Inbox, with the service', () => {
+  let kept: { rev: number; rules: QuietRule[] }
+  let refuse: boolean
+  let app: typeof import('./app')
+  let store: typeof import('./store')
+  const put = vi.fn()
+
+  beforeEach(async () => {
+    kept = { rev: 3, rules: [] }
+    refuse = false
+    put.mockClear()
+    vi.stubEnv('VITE_MAIL_SOURCE', 'service')
+    vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+      if (String(input) !== '/api/quiet-rules') return new Response('{}', { status: 503 })
+      if (init?.method !== 'PUT') return Response.json(kept)
+      const body = JSON.parse(init.body as string) as typeof kept
+      put(body)
+      if (refuse || body.rev !== kept.rev) return Response.json(kept, { status: 409 })
+      kept = { rev: kept.rev + 1, rules: body.rules.map(r => ({ ...r, keeps: 2 })) }
+      return Response.json(kept)
+    })
+    vi.resetModules()
+    app = await import('./app')
+    store = await import('./store')
+    const { addPeople } = await import('./data')
+    addPeople([{ id: 'news@shop.example', name: 'The Shop', email: 'news@shop.example', hue: 10 }])
+    const t = (id: string): Thread => ({ id, subject: id, mailbox: 'inbox', quiet: 'newsletter', unread: false, flagged: false, messages: [{ id: `${id}:1`, from: 'news@shop.example', to: ['me'], at: '2026-12-14T02:00:00.000Z', body: 'Hello.' }] })
+    store.replaceThreads([t('q'), t('r')])
+    render(<app.App />)
+    act(() => app.desk.focus('mail'))
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  const choose = async () => {
+    mailbox(/^Quiet/)
+    fireEvent.click(await waitFor(() => document.getElementById('row-q')!))
+    return screen.findByRole('button', { name: 'Always keep in Inbox' })
+  }
+
+  it('sends the rule on top of those kept, offers it once, and Undo sends it taken away', async () => {
+    fireEvent.click(await choose())
+    expect(await screen.findByText('Mail from The Shop stays in your Inbox.')).toBeTruthy()
+    expect(put.mock.calls[0]![0]).toMatchObject({ rev: 3, rules: [{ from: 'news@shop.example', subject: '' }] })
+    // Until the service sends the threads as they now are, there is nothing more to ask of this sender.
+    expect(screen.queryByRole('button', { name: 'Always keep in Inbox' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(kept).toEqual({ rev: 5, rules: [] }))
+  })
+
+  it('refused over another window’s change, it says so', async () => {
+    const button = await choose()
+    refuse = true
+    fireEvent.click(button)
+    expect(await screen.findByText('Your rules were changed in another window. Try again.')).toBeTruthy()
+    expect(screen.queryByText(/stays in your Inbox/)).toBeNull()
+  })
+
+  it('has its page in Settings with real mail too', async () => {
+    kept = { rev: 1, rules: [{ ...rule('@shop.example'), keeps: 2 }] }
+    await showSettings()
+    await waitFor(() => expect(rules()[0]!.textContent).toContain('Keep mail from anyone at shop.example in the Inbox2 conversations in the Inbox now'))
+  })
+})

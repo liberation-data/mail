@@ -29,7 +29,10 @@ object People {
 
     /** Whether mail with [labels] counts as heard from its sender: what MailContacts leaves out of who wrote is not counted. */
     fun heardCounts(labels: Collection<String>): Boolean =
-        labels.none { it == Gmail.SENT || it == Gmail.DRAFT || it == Gmail.SPAM } && quietOf(labels.toSet()) == null
+        received(labels) && quietOf(labels.toSet()) == null
+
+    /** Whether mail with [labels] came from its sender: neither sent, a draft nor Spam. */
+    fun received(labels: Collection<String>): Boolean = labels.none { it == Gmail.SENT || it == Gmail.DRAFT || it == Gmail.SPAM }
 
     private val json = jacksonObjectMapper()
 

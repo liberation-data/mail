@@ -74,6 +74,9 @@ import org.liberationdata.mail.store.Gmail
 import org.liberationdata.mail.store.FileKind
 import org.liberationdata.mail.store.PageCache
 import org.liberationdata.mail.store.PageCursor
+import org.liberationdata.mail.store.QuietRule
+import org.liberationdata.mail.store.QuietRuleList
+import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.SendNode
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
@@ -141,6 +144,9 @@ import java.util.concurrent.TimeUnit
  *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,
  *                                       name, words, trash}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
  *                                       of them in place of those (409, with those kept: changed since by another window)
+ *   GET /api/quiet-rules                what keeps mail in the Inbox though it is filed for Quiet (#428): {rev, rules: [{id,
+ *                                       from, subject, madeAt, keeps}]} ([QuietRules]; `keeps`: how many conversations now); PUT
+ *                                       as smart mailboxes are
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -303,6 +309,8 @@ data class MessageJson(
 /** The message a draft made elsewhere answers, and the thread it is in, by their ids. */
 data class AnsweredJson(val id: String, val thread: String)
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
+/** A [QuietRule], and how many conversations it keeps in the Inbox now ([keeps]). */
+data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val keeps: Int)
 data class ThreadJson(
     val id: String,
     val subject: String?,
@@ -435,6 +443,7 @@ class ApiServer(
     private val summaries: Summaries? = null,
     /** The searches kept as mailboxes; null: this service keeps none. */
     private val smartMailboxes: SmartMailboxes? = null,
+    private val quietRules: QuietRules? = null,
     /** Told of each list page read (GET /api/threads?place=…), so the start's work waits for the window's first ones. */
     private val firstPages: FirstPages? = null,
     /** The files to send; null: this service keeps none. */
@@ -560,6 +569,7 @@ class ApiServer(
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/conversations/rejoin") return rejoinConversation(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/preferences") return putPreferences(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/smart-mailboxes") return putSmartMailboxes(ex)
+        if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/quiet-rules") return putQuietRules(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
@@ -575,6 +585,7 @@ class ApiServer(
         if (segments == listOf("api", "sync", "status")) return send(ex, 200, status(shown.firstOrNull(), shown, light = q["light"] == "1"))
         if (segments == listOf("api", "events")) return events(ex)
         if (segments == listOf("api", "smart-mailboxes")) return smartMailboxes?.let { send(ex, 200, it.get()) } ?: send(ex, 404, mapOf("error" to "This Mail service keeps no smart mailboxes."))
+        if (segments == listOf("api", "quiet-rules")) return quietRules?.let { send(ex, 200, rulesJson(it.get())) } ?: send(ex, 404, mapOf("error" to "This Mail service keeps no rules over Quiet."))
         if (segments == listOf("api", "accounts")) return send(ex, 200, accountsJson())
         if (segments == listOf("api", "accounts", "gnome")) return send(ex, 200, gnomeJson())
         if (segments == listOf("api", "contacts", "computer")) return send(ex, 200, accounts?.computerContactsView() ?: ComputerContactsView(available = false))
@@ -967,20 +978,37 @@ class ApiServer(
      * PUT /api/smart-mailboxes: JSON {rev, mailboxes: [{id, name, words}]}, all of them in order, in place of those of
      * `rev`; gives them with their new one. 409, with those kept, where another window has changed them since. Needs the secret.
      */
-    private fun putSmartMailboxes(ex: HttpExchange) {
-        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change smart mailboxes."))
-        val kept = smartMailboxes ?: return send(ex, 503, mapOf("error" to "This Mail service keeps no smart mailboxes."))
+    private fun putSmartMailboxes(ex: HttpExchange) =
+        putRevised(ex, "smart mailboxes", smartMailboxes, "mailboxes", SmartMailbox::class.java, { rev, all -> put(rev, all) }, { get() })
+
+    /**
+     * PUT /api/quiet-rules: JSON {rev, rules: [{id, from, subject, madeAt}]}, kept as smart mailboxes are, and the Inbox
+     * and Quiet sorted by them before it answers, as GET does. Needs the secret.
+     */
+    private fun putQuietRules(ex: HttpExchange) =
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> put(rev, all)?.also { store.applyQuietRules() }?.let(::rulesJson) }, { rulesJson(get()) })
+
+    /** The rules, each with how many conversations it keeps in the Inbox now (`keeps`). */
+    private fun rulesJson(list: QuietRuleList): Map<String, Any> {
+        val kept = store.keptByRules(shown())
+        return mapOf("rev" to list.rev, "rules" to list.rules.map { QuietRuleJson(it.id, it.from, it.subject, it.madeAt, kept[it.id] ?: 0) })
+    }
+
+    /** A PUT of JSON {rev, [field]: [[type]]}, all of [what] in place of those of `rev`: [put] by [kept], null where they have changed since `rev`, and then 409 with those there are ([now]). */
+    private fun <K : Any, T : Any> putRevised(ex: HttpExchange, what: String, kept: K?, field: String, type: Class<T>, put: K.(Long, List<T>) -> Any?, now: K.() -> Any) {
+        if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change $what."))
+        kept ?: return send(ex, 503, mapOf("error" to "This Mail service keeps no $what."))
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
-        val body = runCatching { json.readTree(ex.requestBody.readNBytes(MOST_SMART_BYTES)) }.getOrNull()
+        val body = runCatching { json.readTree(ex.requestBody.readNBytes(MOST_LIST_BYTES)) }.getOrNull()
         val rev = body?.path("rev")?.takeIf { it.isIntegralNumber }?.asLong()
-        val all = body?.path("mailboxes")?.takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, SmartMailbox::class.java)) } }.getOrNull() }
+        val all = body?.path(field)?.takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, type)) } }.getOrNull() }
         if (rev == null || all == null) return send(ex, 400, mapOf("error" to "Not something Mail understands."))
         val next = try {
             kept.put(rev, all)
         } catch (e: IllegalArgumentException) {
             return send(ex, 400, mapOf("error" to e.message))
         }
-        if (next == null) send(ex, 409, kept.get()) else send(ex, 200, next)
+        if (next == null) send(ex, 409, kept.now()) else send(ex, 200, next)
     }
 
     /**
@@ -2100,7 +2128,7 @@ class ApiServer(
         /** The most threads a search's count says (?count=1): a badge has no room for more. */
         private const val MOST_COUNTED = 999
         /** The most of a list of smart mailboxes read: more than the longest there may be. */
-        private const val MOST_SMART_BYTES = 512 * 1024
+        private const val MOST_LIST_BYTES = 512 * 1024
         /** A word of the API's own in a path, for the log ([asked]): an id has more than letters. */
         private val WORD = Regex("[a-z]{1,20}")
         /** A PDF to send as a picture: `<id>/thumb`, `<id>/pages` or `<id>/pages/<n>`. */

@@ -30,6 +30,7 @@ import type { RowAction } from './swipe'
 import { filesIn, filesMatching, foundIn, MediaGrid, mediaEmpty, threadsOf } from './others'
 import type { Found, MediaKind } from './others'
 import { Reader } from './reader'
+import { quietSender, ruleFor, useQuietRules } from './quietRules'
 import { contactPhoto, useSavedPeople } from './savedPeople'
 import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
@@ -199,6 +200,7 @@ export function MailWindow({
   // The smart mailbox open (#7), over `view`, by its id: gone (deleted, in another window too), what is behind it shows.
   const [smart, setSmart] = useState<string | null>(left?.smart ?? null)
   const [smartMailboxes, saveSmart] = useSmartMailboxes()
+  const [quietRules, saveQuietRules] = useQuietRules()
   const smartOpen = smartMailboxes?.find(m => m.id === smart)
   const [scope, setScope] = useState<Scope>('all')
   // Which conversation is chosen; the selection itself is worked out from the list (see selection.ts).
@@ -710,6 +712,30 @@ export function MailWindow({
   const toInbox = (t: Thread, row?: string) => {
     leaving(t, row)
     announce(backToInbox(rowThreads(t)))
+  }
+
+  // Always keep in Inbox (#428): a rule for all the sender's mail, this one's too; Undo, and Settings › Quiet, take it back.
+  const canAlways = (t: Thread) => {
+    const who = quietSender(t)
+    return Boolean(who && quietRules && !quietRules.some(r => r.from === who.email.toLowerCase() && !r.subject))
+  }
+  const rulesNow = useLatest(quietRules)
+  const alwaysInbox = async (t: Thread) => {
+    const who = quietSender(t)
+    if (!who) return
+    const rule = ruleFor(who.email.toLowerCase())
+    leaving(t)
+    const failed = await saveQuietRules([...(rulesNow.current ?? []), rule])
+    if (failed) return toast.show({ message: failed, tone: 'bad' })
+    toast.show({
+      id: 'quiet-rule',
+      message: `Mail from ${who.name || who.email} stays in your Inbox.`,
+      action: {
+        label: 'Undo',
+        onSelect: () => void saveQuietRules((rulesNow.current ?? []).filter(r => r.id !== rule.id)).then(no => no && toast.show({ message: no, tone: 'bad' })),
+      },
+      duration: 7000,
+    })
   }
 
   // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
@@ -1387,6 +1413,7 @@ export function MailWindow({
         onSplit={splitMessage}
         onMoveBack={moveMessageBack}
         onQuietToInbox={t => toInbox(t)}
+        onAlwaysInbox={inReader && canAlways(inReader) ? t => void alwaysInbox(t) : undefined}
         actions={cardActions}
         back={mediaPlace ? { label: filters ? 'Matching Media' : 'Media', onBack: () => setReading(false) } : undefined}
         // The list is loading its first page: the reader stays blank until it has a row to show (issue #37),

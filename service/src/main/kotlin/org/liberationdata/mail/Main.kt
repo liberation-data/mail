@@ -54,6 +54,7 @@ import org.liberationdata.mail.store.FileSweep
 import org.liberationdata.mail.store.Thumbs
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.OwnerOnly
+import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
 import org.liberationdata.mail.summaries.Summaries
@@ -215,7 +216,7 @@ fun main(args: Array<String>) {
             runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
             runCatching { summaries.dropOld() }.onSuccess { if (it > 0) say("Removed $it summaries another model wrote, or an older Mail: they are written again") }
                 .onFailure { say("Summaries of another model stay until the next start: ${it.javaClass.simpleName}") }
-            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, smartMailboxes = SmartMailboxes(dataDir.resolve(SmartMailboxes.FILE)), firstPages = firstPages, log = ::say,
+            val api = ApiServer(store, null, port, files = files, search = index, secret = secret, accounts = accounts, models = models, summaries = summaries, smartMailboxes = SmartMailboxes(dataDir.resolve(SmartMailboxes.FILE)), quietRules = quietRules, firstPages = firstPages, log = ::say,
                 // The shutdown hook below runs, as on SIGTERM. On a thread of its own: exit waits for the hook.
                 stopService = { Thread.ofPlatform().name("stop").start { exitProcess(0) } })
             api.start()
@@ -240,6 +241,13 @@ fun main(args: Array<String>) {
                     SnippetRepair(store, files, index, ::say).run()
                 }
                     .onFailure { say("Making old snippets again stopped: ${it.javaClass.simpleName}") }
+            }
+            // The Inbox and Quiet by the person's rules (#428), which a Mail from before them sorts without.
+            Thread.ofPlatform().daemon().name("quiet-rules").priority(Thread.MIN_PRIORITY).start {
+                runCatching {
+                    firstPages.await()
+                    store.applyQuietRules().takeIf { it > 0 }?.let { say("Sorted $it conversations again by the rules over Quiet") }
+                }.onFailure { say("Sorting by the rules over Quiet stopped: ${it.javaClass.simpleName}") }
             }
             // Each place's listings, for a store from before them (#359): made once, in the background; till then each list page reads every thread of its place.
             // Once made, checked at each start against the threads, which a Mail from before them may have changed.
@@ -354,10 +362,14 @@ private var storeLock: StoreLock? = null
 /** What the service exits with when another has the store; the app tells it by this (STORE_IN_USE in electron/service.cjs). */
 private const val STORE_IN_USE = 75
 
+/** What keeps mail out of Quiet (#428), beside the store. */
+private val quietRules by lazy { QuietRules(dataDir.resolve(QuietRules.FILE)) }
+
 private fun openStore(): MailStore {
     val dir = dbFile.toAbsolutePath().parent
     OwnerOnly.dir(dir)
-    return MailStore(dbFile, ::say)
+    // Not known, as the disk doesn't give them: sorted as filed till they are asked for again.
+    return MailStore(dbFile, ::say).also { it.quietRules = { runCatching { quietRules.get().rules }.getOrDefault(emptyList()) } }
 }
 
 /** The models on the Fornax4j server found on this computer, each role's model as preferences.json says, else the default. */
