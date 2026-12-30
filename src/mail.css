@@ -2360,10 +2360,10 @@ button.attached-open:focus-visible {
    narrow sidebar) wraps onto the next, between words or within an address, rather than being cut or scrolling the
    sidebar sideways (#709): the sidebar is as wide as the person left it, whatever the text size.
    And as they are written, not in capitals (#710): an account's name is one ("Northwind", "Gmail · ada.lovelace"), as
-   long as its address makes it, and capitals are for short labels only (HIG §2 Type). Desk's Sidebar has no way to mark
-   one section's heading, so Mailboxes and Sorted for you are as written too, and the sidebar's headings read alike, as
-   Apple Mail's do. Still headings: Desk's caption size and muted colour, at a title's weight (HIG: bold is for
-   figures), without the tracking that goes with capitals. */
+   long as its address makes it, and capitals are for short labels only (HIG §2 Type). Desk's asWritten marks an
+   account's heading so (mailWindow.tsx); Mailboxes and Sorted for you are as written too, here, so the sidebar's
+   headings read alike, as Apple Mail's do. Still headings: Desk's caption size and muted colour, at a title's weight
+   (HIG: bold is for figures), without the tracking that goes with capitals. */
 .mail-side .desk-sidebar-heading {
   overflow-wrap: anywhere;
   text-transform: none;
