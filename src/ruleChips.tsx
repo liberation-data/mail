@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
+import { entryParts } from './addresses'
 import { currentTime, ME, ownAddresses } from './data'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
@@ -225,7 +226,8 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
         onChange={next => setWho(next.slice(-1))}
         // Someone else is being typed: the one that couldn't be isn't to be chosen now, should the address books come and know them.
         onTextChange={text => text && setWho([])}
-        parse={text => (text.trim() ? [{ name: null, email: text.trim() }] : [])}
+        // An address as another app copies it too: "Ada <ada@example.org>", "mailto:ada@example.org".
+        parse={text => (text.trim() ? [{ name: null, email: entryParts(text).email ?? text.trim() }] : [])}
         format={p => p.name ?? p.email}
         fullText={p => p.email}
         validate={p => (can(p) ? null : p.email.includes('@') ? CANT : 'Not someone in your mail. Try another name, or a whole address.')}

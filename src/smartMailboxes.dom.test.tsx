@@ -301,6 +301,14 @@ describe('smart mailboxes, in the made-up mail', () => {
       await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
     })
 
+    it.each(['<ada@example.org>', 'Ada Lindqvist <ada@example.org>', 'mailto:ada@example.org'])('who it is from, by an address pasted as another app copies it: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from(pasted)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
     it('one the words can’t say is refused in place, until they are edited', async () => {
       await openRule('photos from tess pictures')
       const remove = part('Remove Has photos')
