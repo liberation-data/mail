@@ -24,6 +24,7 @@ import org.liberationdata.mail.gmail.Outbox
 import org.liberationdata.mail.gmail.Outgoing
 import org.liberationdata.mail.gmail.Recipients
 import org.liberationdata.mail.gmail.SendRefusedException
+import org.liberationdata.mail.gmail.unsendable
 import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendTime
 import org.liberationdata.mail.gmail.SendTooSlowException
@@ -179,9 +180,7 @@ class ImapOutbox(
         val sent = message.copy(from = wire(listOf(message.from)).single(), to = wire(message.to), cc = wire(message.cc), bcc = wire(message.bcc))
         // The account's own too, the envelope's sender, where From is an alias.
         val everyone = listOf(message.from.email, email) + recipients.everyone.map { it.email }
-        everyone.firstOrNull { !SmtpAddress.whole(it) }?.let {
-            throw SendRefusedException("The address ${it.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.")
-        }
+        unsendable(everyone)
         val beyondAscii = everyone.firstOrNull { SmtpAddress.needsUtf8(SmtpAddress.of(it)) }
         val mail = Outgoing.written(sent, date, boundary, bcc = false)
         // IMAP turned the password down already: SMTP, with the same one, would too.

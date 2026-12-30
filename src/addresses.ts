@@ -174,9 +174,11 @@ const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+\.[
  * the service's to name as it sends (a misread address, a character Outlook can't take).
  */
 const HIDDEN = /[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]/u
-const valid = (email: string): boolean => email.length <= 254 && EMAIL.test(email) && !HIDDEN.test(email)
-/** Whether [email] is one whole address and no more. */
-export const isAddress = valid
+/** Addresses.written: an address as a header has it, read as written, which may hold what doesn't show. */
+const written = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
+const valid = (email: string): boolean => written(email) && !HIDDEN.test(email)
+/** Whether [email] is one whole address and no more, as written (a sender's, a Quiet rule's: Addresses.written). */
+export const isAddress = written
 
 /** The address of one entry, as Addresses.parse reads it: null for none, or one reordered as it is shown. */
 const addressOf = (entry: string): string | null => {

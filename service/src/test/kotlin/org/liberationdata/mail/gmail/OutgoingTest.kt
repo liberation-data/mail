@@ -83,6 +83,15 @@ class OutgoingTest {
     }
 
     @Test
+    fun `an address with a control character or half a letter goes into no header, wherever it came from (#776)`() {
+        for (bad in listOf("t\u0000ess@example.org", "te\u0085ss@example.org", "tess@exa\u007fmple.org", "te\u0001ss@example.org", "te\uD83Dss@example.org")) {
+            assertFailsWith<IllegalArgumentException>(bad) { Outgoing.rfc5322(message(to = listOf(Address(bad, null))), date) }
+            // A draft's field keeps it, and its copy at the provider goes without it.
+            assertEquals(listOf("tess@example.com"), Addresses.lenient("tess@example.com, $bad").map { it.email }, bad)
+        }
+    }
+
+    @Test
     fun `words outside ASCII are encoded, and long ones split between characters`() {
         val subject = "Café on Saturday — ☕ and a long, long, long subject line"
         val raw = Outgoing.rfc5322(message(subject = subject, to = listOf(Address("zoe@example.org", "Zoë"))), date)

@@ -110,6 +110,16 @@ fun SendRequest.recipients(): Recipients =
     addressed().also { if (it.to.isEmpty() && it.cc.isEmpty() && it.bcc.isEmpty()) throw SendRefusedException("Add someone to send this to, in To, Cc or Bcc.") }
 
 /**
+ * Refuses, in words, the first of [emails] that can't go into a header as it is ([Addresses.whole]): a control character
+ * pasted raw (NUL, U+0085), or half of a letter (#776). After [recipients], so a misread one is said as misread.
+ */
+fun unsendable(emails: List<String>) {
+    emails.firstOrNull { !Addresses.whole(it) }?.let {
+        throw SendRefusedException("The address ${it.filterNot(Char::isISOControl)} has a character Mail can't send, so nothing was sent. Type it again.")
+    }
+}
+
+/**
  * The To, Cc and Bcc of [this], each address checked as [recipients] checks them, perhaps no one: for an invitation,
  * whose guests are its To, and which says in its own words that it has no one to invite. [toNamed] is what the refusal
  * calls the To field: "Guests" for an invitation, which has no To (#245).
@@ -258,6 +268,7 @@ class GmailOutbox(
         val started = System.nanoTime()
         val acct = store.account(account) ?: throw SendRefusedException("This account isn't set up yet.")
         val recipients = request.recipients()
+        unsendable(listOf(request.fromAddress ?: acct.email) + recipients.everyone.map { it.email })
         val files = filesOf(request.attachments)
         val total = files.sumOf { it.size }
         if (total > FILE_LIMIT) throw SendRefusedException("The files are ${megabytes(total)} together, and Gmail takes ${megabytes(FILE_LIMIT)} at most, so nothing was sent. Remove one, or send it another way.")

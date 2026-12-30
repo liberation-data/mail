@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import cases from '../service/src/test/resources/address-cases.json'
-import { enteredOf, entriesOf, entryParts, fieldOf, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
+import { enteredOf, entriesOf, entryParts, fieldOf, isAddress, noOneWords, notAddress, notAddressWords, open, readField, recipients } from './addresses'
 
 /* The table the service's own test reads too (AddressCasesTest.kt): Compose and the service read a field alike (#235). */
 describe('a To or Cc field, read as the service reads it to send', () => {
@@ -101,6 +101,13 @@ describe('an address pasted as it was copied (#776)', () => {
     for (const entry of ['ad\u200ba@example.org', 'ada@\u202egro.elpmaxe', 'Ada \u2067 <ada@example.org>', 'o’brien@example.org', 'mailto:ada@example.org%0D%0ABcc:eve@example.net']) {
       expect([entry, notAddress(entry), entryParts(entry).email]).toEqual([entry, true, null])
     }
+  })
+})
+
+describe('a sender’s address, as a Quiet rule has it (Addresses.written)', () => {
+  it('is read as written: a mark inside it that doesn’t show doesn’t make it none, as it does a pasted one (#776)', () => {
+    for (const from of ['ad\u200ba@example.org', 'o’brien@example.org']) expect([from, isAddress(from), notAddress(from)]).toEqual([from, true, true])
+    for (const from of ['ada@example.org?x', 'ada', 'ada@example.org>']) expect([from, isAddress(from)]).toEqual([from, false])
   })
 })
 
