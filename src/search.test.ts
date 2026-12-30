@@ -297,6 +297,36 @@ describe('understand', () => {
       expect(chips(understand('last year’s tax return'))).toEqual(['About: last year’s tax return'])
     })
 
+    it.each([
+      ['invoices June last year', 'June 2025', at(2025, 6, 1), at(2025, 7, 1), ['invoices']],
+      ['invoices last year in June', 'June 2025', at(2025, 6, 1), at(2025, 7, 1), ['invoices']],
+      ['invoices in may of last year', 'May 2025', at(2025, 5, 1), at(2025, 6, 1), ['invoices']],
+      ['invoices since June last year', 'Since June 2025', at(2025, 6, 1), undefined, ['invoices']],
+      ['invoices for june this year', 'June 2026', at(2026, 6, 1), at(2026, 7, 1), ['invoices']],
+      ['5 June last year', '5 June 2025', at(2025, 6, 5), at(2025, 6, 6), []],
+      ['came on June the 5th last year', 'June 5 2025', at(2025, 6, 5), at(2025, 6, 6), []],
+      // Not a date that is read, but the year still is.
+      ['flight on 5 June last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['flight', '5', 'june']],
+      ['came on 29 February last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['29', 'february']],
+      ['receipts this year or last year', 'Since last year', at(2025, 1, 1), undefined, ['receipts']],
+      ['receipts from last year and this year', 'Since last year', at(2025, 1, 1), undefined, ['receipts']],
+      ['between last year and this year', 'Since last year', at(2025, 1, 1), undefined, []],
+      ['receipts during last year', 'Last year', at(2025, 1, 1), at(2026, 1, 1), ['receipts']],
+      ['receipts over the past year', 'Last 12 months', at(2025, 12, 30), undefined, ['receipts']],
+      ['receipts earlier this year', 'This year', at(2026, 1, 1), undefined, ['receipts']],
+      ['this years receipts', 'This year', at(2026, 1, 1), undefined, ['receipts']],
+    ] as const)('reads a year beside other words: "%s"', async (q, label, from, until, topic) => {
+      const { since, ...rest } = await read(q)
+      expect([since?.label, since?.at, since?.until, rest]).toEqual([label, from, until, { topic }])
+    })
+
+    it('leaves what is for or about last year to the words, as last year’s is', async () => {
+      expect(await read('tax return for last year')).toEqual({ topic: ['tax', 'return', 'last', 'year'] })
+      expect(await read('from:ada@example.org about last year')).toMatchObject({ topic: ['last', 'year'] })
+      expect((await read('every year')).since).toBeUndefined()
+      expect(await read('from:ada@example.org last year')).toMatchObject({ since: { label: 'Last year' }, topic: [] })
+    })
+
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
       const jan = new Date(2027, 0, 1, 9)
       expect((await read('last month', jan)).since).toEqual({ label: 'December', at: at(2026, 12, 1), until: at(2027, 1, 1) })
