@@ -35,8 +35,7 @@ class OwnWords {
         return paragraphs.filter { p ->
             if (p == QUOTE) quoting = true
             val new = said.add(key(p))
-            // Inside a quote, the line that leads to an older one ("On … Ada wrote:") says nothing either.
-            p != QUOTE && (new || !quoting && key(p).length < SHORT) && !(quoting && leads.matches(p))
+            p != QUOTE && (new || !quoting && key(p).length < SHORT)
         }.joinToString("\n").trim()
     }
 
@@ -49,11 +48,6 @@ class OwnWords {
 
         /** A time of day, and no part of a date ("14.12.2026", "14.12."). */
         private const val CLOCK = "(?<![\\d./])\\d{1,2}[:.h]\\d\\d(?![\\d./])"
-        /**
-         * A line that says whose words follow: a date with its year, a time or an address, and a colon at its end. Not one
-         * with less, nor with a sentence before it: that may be someone's answer.
-         */
-        private val leads = Regex("(?=.{0,300}(?:\\b\\d{4}\\b|\\d[./-]\\d{1,2}[./-]\\d\\d))(?=.{0,300}(?:$CLOCK|@))(?!.{0,300}(?:\\p{L}{4}\\.|[!?]) ).{1,300}:")
 
         // The header Outlook puts above what it quotes, in the languages of its larger versions: a From, then a date with its time and a subject close by.
         private fun label(words: String, then: String = "") = Regex("(?iu)(?:^\\*{0,2}|[\\s*])(?:$words)\\*{0,2}\\s?:$then")

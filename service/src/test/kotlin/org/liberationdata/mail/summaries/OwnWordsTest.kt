@@ -82,7 +82,7 @@ class OwnWordsTest {
             fun of(t: String, held: Boolean = true) = if (html) own.of(null, t.split('\n').joinToString("") { "<div>${it.replace("<", "&lt;").ifEmpty { "<br>" }}</div>" }, held) else own.of(t, null, held)
             of("Hi Bo,\n\n$first\n\nThanks,\n\nAda", held = false)
             assertEquals("Hi Ada,\nThe tenth.\nThanks,\nBo", of("Hi Ada,\n\nThe tenth.\n\nThanks,\n\nBo\n\n$head\n\nHi Bo,\n\n$first\n\nForty people.\n\nThanks,\n\nAda").replace("\nForty people.", ""), head)
-            assertEquals("Good.\nThanks,\nAda", of("Good.\n\nThanks,\n\nAda\n\n$head\n\nHi Ada,\n\nThe tenth.\n\nThanks,\n\nBo\n\nOn 14/12/26 15:30, Ada wrote:\n\nHi Bo,\n\nForty people.\n\nThanks,\n\nAda"), head)
+            assertEquals("Good.\nThanks,\nAda", of("Good.\n\nThanks,\n\nAda\n\n$head\n\nHi Ada,\n\nThe tenth.\n\nThanks,\n\nBo\n\nHi Bo,\n\nForty people.\n\nThanks,\n\nAda"), head)
         }
     }
 
@@ -141,12 +141,13 @@ class OwnWordsTest {
     }
 
     @Test
-    fun `an answer inside the quote that ends with a colon stays, and only a line that leads to a quote goes (#745)`() {
+    fun `an answer inside the quote that ends with a colon stays, as does a line that leads to an older quote, once (#745)`() {
         val head = "From: Ada\nSent: Monday 3:30 PM\nTo: Bo\nSubject: The hall"
-        for (line in listOf("We open at 10:30, so please bring:", "Write to tess@example.org about:", "Paid on 14.12.2026:", "The tenth is fine. On 14/12/26 15:30, Ada wrote:"))
-            assertEquals("Yes.\n$line", OwnWords().of("Yes.\n\n$head\n\n$line", null, true))
-        for (line in listOf("On Mon, 14 Dec 2026 at 3:30 pm, Ada Example\n<ada@example.org> wrote:", "Am 14. Dezember 2026 um 15:30 schrieb Ada:", "Ada Example <ada@example.org> schrieb am Mo., 14. Dez. 2026, 15:30:"))
-            assertEquals("Yes.", OwnWords().of("Yes.\n\n$head\n\n$line", null, true))
+        for (line in listOf("We open at 10:30, so please bring:", "On 14 December 2026 at 10:30 we need:", "Yes, do. On 14/12/26 15:30, Ada wrote:")) {
+            val own = OwnWords()
+            assertEquals("Yes.\n$line", own.of("Yes.\n\n$head\n\n$line", null, true))
+            assertEquals("Good.", own.of("Good.\n\n$head\n\nYes.\n\n$head\n\n$line", null, true))
+        }
     }
 
     @Test
