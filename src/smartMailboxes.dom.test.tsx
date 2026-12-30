@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
-import { setOwnAddresses, THREADS } from './data'
+import { knownPeople, setOwnAddresses, THREADS } from './data'
 import type { Thread } from './data'
 import { setSavedPeople } from './savedPeople'
 import type { ThreadJson } from './source'
@@ -214,6 +214,26 @@ describe('smart mailboxes, in the made-up mail', () => {
       choose(/^Add to what it finds/, 'Flagged')
       expect(field('Search').value).toBe('flagged PDFs from tess this year')
       expect(within(rule()).getByText('Flagged')).toBeTruthy()
+      choose('Date This year', 'October')
+      expect(field('Search').value).toBe('flagged PDFs from tess in October')
+      expect(screen.getByText('From: Tess Calder, Has PDFs, Flagged, October')).toBeTruthy()
+      // The last ×: the keyboard goes to the one before it.
+      fireEvent.click(part('Remove October'))
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove Flagged')))
+    })
+
+    it('what is already so, chosen again, leaves the words as they were typed', async () => {
+      await openRule('pictures from last year')
+      choose('Kind of file Has photos', 'Has photos')
+      choose('Date Last year', 'Last year')
+      expect(field('Search').value).toBe('pictures from last year')
+    })
+
+    it('with nothing left to add, a part changed keeps the keyboard on it', async () => {
+      await openRule('unread flagged photos from tess this week')
+      choose('Date Last 7 days', 'This year')
+      expect(field('Search').value).toBe('unread flagged photos from tess this year')
+      expect(document.activeElement).toBe(part('Date This year'))
     })
 
     it('Add offers only what isn’t there yet, and a date not in the list is kept in it', async () => {
@@ -239,6 +259,9 @@ describe('smart mailboxes, in the made-up mail', () => {
       fireEvent.keyDown(input, { key: 'Enter' })
       expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
       expect(field('Search').value).toBe('photos')
+      // Not an address a search reads: the words can't say it.
+      fireEvent.keyDown(await from('root@localhost'), { key: 'Enter' })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
       fireEvent.keyDown(await from('tess'), { key: 'Enter' })
       await waitFor(() => expect(field('Search').value).toBe('photos from tess'))
       expect(part(/^From: Tess Calder/)).toBeTruthy()
@@ -335,6 +358,20 @@ describe('smart mailboxes, in the made-up mail', () => {
         act(() => setSavedPeople([{ name: 'Mum', also: ['Anna Berg'], addresses: ['anna@example.org', 'lena.vos@example.net'] }]))
         await waitFor(() => expect(field('Search').value).toBe('photos from mum'))
         expect(part(/^From: Mum/)).toBeTruthy()
+      } finally {
+        act(() => setSavedPeople([]))
+      }
+    })
+
+    it('one suggested who has other addresses in the address books: their name, for all of them', async () => {
+      const ada = knownPeople().find(p => p.name === 'Ada Lindqvist')!.email.toLowerCase()
+      try {
+        act(() => setSavedPeople([{ name: 'Ada Lindqvist', also: [], addresses: [ada, 'ada@home.example'] }]))
+        await openRule('photos')
+        choose(/^Add to what it finds/, 'From someone…')
+        await from('ada')
+        fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+        await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
       } finally {
         act(() => setSavedPeople([]))
       }

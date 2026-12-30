@@ -357,13 +357,15 @@ textarea {
   gap: var(--desk-space-2);
 }
 
-/* What a smart mailbox's words were understood as, and how many conversations they find. */
+/* What a smart mailbox's words were understood as, and below it how many conversations they find: its line is kept while they are counted, so the sheet doesn't jump. */
 .smart-understood {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: var(--desk-space-2);
+}
+
+.smart-found {
+  min-height: 1lh;
 }
 
 /* The parts of a rule (#766): Desk's chips, a pop-up button in one that can be changed without an edge of its own. */

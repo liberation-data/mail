@@ -283,7 +283,7 @@ export function SmartMailboxSheet({
           />
           <div className="smart-understood">
             <RuleChips words={words} saved={people} longest={LONGEST_WORDS} onWords={say} onChoosing={setChoosing} />
-            <span className="desk-text-small desk-text-muted" aria-live="polite">
+            <span className="smart-found desk-text-small desk-text-muted" aria-live="polite">
               {settled === words && found !== undefined && (found === 1 ? '1 conversation' : `${countWords(found)} conversations`)}
             </span>
           </div>

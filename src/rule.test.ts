@@ -37,6 +37,17 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     ['mail from marco in the last week about bikes', 'topic', 'mail from marco in the last week'],
     ['dogs and photos of cats', 'topic', 'photos'],
     ['anything from Sam Whitlock before October', 'since', 'anything from Sam Whitlock'],
+    // "The last week" would be another date: "the" goes with what it was said of.
+    ['the party last week', 'topic', 'last week'],
+    ['photos of the kids at the beach last year', 'topic', 'photos last year'],
+    // Not "june 5", which is that day.
+    ['june tickets 5', 'topic', 'june'],
+    ['photos of Dogs, cats', 'topic', 'photos'],
+    ['photos, dogs', 'topic', 'photos'],
+    ['invoice for November', 'topic', 'for November'],
+    ['photos from tess about tess', 'from', 'photos about tess'],
+    ['photos sent by me', 'from', 'photos'],
+    ['photos since Sunday the 5th of June 2025', 'since', 'photos'],
   ])('%s, without its %s: %s', (query, part, expected) => {
     expect(without(query, part)).toBe(expected)
   })
@@ -54,6 +65,8 @@ describe('a search’s parts, changed one at a time (#766)', () => {
   it('a part added is said where it is read', () => {
     expect(kind('from tess', 'photo', 'photos')).toBe('photos from tess')
     expect(when('receipts', 'this month')).toBe('receipts this month')
+    // At the end it would be a second "from", which isn't read.
+    expect(rewritten('receipts from this year', { part: 'from', phrases: ['from Ada'], is: f => f.from?.label === 'Ada Lindqvist' })).toBe('from Ada receipts from this year')
     expect(rewritten('', { part: 'unread', phrases: ['unread'], is: f => f.unread === true })).toBe('unread')
   })
 

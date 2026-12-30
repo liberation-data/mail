@@ -101,9 +101,16 @@ function withoutTopic(words: readonly string[], before: Filters, saved: readonly
       const without = understand(ws.join(' '), saved)
       return without.topic.length <= most && rest(without) === rest(before)
     }
-    let at = left.findIndex((w, i) => topicWords([w]).some(x => f.topic.includes(x)) && right(left.toSpliced(i, 1), f.topic.length - 1))
-    if (at < 0) return null
-    left = left.toSpliced(at, 1)
+    /** Where to take out from, up to the word at [i]: it alone, else with those that led to it ("the party last week": "the last week" is another date); -1 for nowhere. */
+    const startFor = (i: number) => {
+      let start = i
+      while (!right(left.toSpliced(start, i - start + 1), f.topic.length - 1)) if (!JOINS.has(left[--start]?.toLowerCase() ?? '')) return -1
+      return start
+    }
+    let at = -1
+    const last = left.findIndex((w, i) => topicWords([w]).some(x => f.topic.includes(x)) && (at = startFor(i)) >= 0)
+    if (last < 0) return null
+    left = left.toSpliced(at, last - at + 1)
     while (JOINS.has(left[at - 1]?.toLowerCase() ?? '') && right(left.toSpliced(at - 1, 1), f.topic.length - 1)) left = left.toSpliced(--at, 1)
     if (!at && left[0]?.toLowerCase() === 'and' && right(left.slice(1), f.topic.length - 1)) left = left.slice(1)
   }
