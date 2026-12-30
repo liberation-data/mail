@@ -280,7 +280,6 @@ export async function signIn(
   return { error: 'The sign-in took too long. Try again.' }
 }
 
-/** A change the service makes: its answer, or an error in words. */
 /** Asks the service for a change: its answer, or why not in words ([said]: by status, where the service says it another way). */
 export async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, said: Readonly<Record<number, string>> = {}): Promise<Response | string> {
   try {

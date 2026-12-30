@@ -911,6 +911,20 @@ export const withNextPage = (had: readonly Hit[], page: readonly Hit[]): Hit[] =
   return [...had, ...page.filter(h => !ids.has(h.thread.id))]
 }
 
+/**
+ * A smart mailbox's hits, its first page [found] again over what it [had]: what was read of an unread one stays ([keep]),
+ * and so do the pages below, with where they go on from. Those begin after the last row both have: one above it that isn't
+ * found now no longer matches. With none in both, there may be mail between them, so it is paged afresh.
+ */
+export function foundAgain(had: SearchPage, found: SearchPage, keep: ReadonlySet<string>): SearchPage {
+  const ids = new Set(had.hits.map(h => h.thread.id))
+  const last = found.next === null ? undefined : found.hits.findLast(h => ids.has(h.thread.id))
+  const at = last ? had.hits.findIndex(h => h.thread.id === last.thread.id) + 1 : had.hits.length
+  const read = (h: Hit) => keep.has(h.thread.id) && threadById(h.thread.id)?.unread === false
+  const stay = had.hits.filter((h, i) => read(h) || (i >= at && threadById(h.thread.id)))
+  return { hits: withNextPage(found.hits, stay), next: had.hits.some((h, i) => i >= at && !read(h)) ? had.next : found.next }
+}
+
 /** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []

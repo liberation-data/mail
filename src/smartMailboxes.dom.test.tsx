@@ -2,7 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
+import { THREADS } from './data'
+import type { Thread } from './data'
 import type { ThreadJson } from './source'
+import { mergeThreads, replaceThreads } from './store'
 
 /* Smart mailboxes (#7): searches kept as mailboxes, in the app's own window. */
 
@@ -147,6 +150,84 @@ describe('smart mailboxes, in the made-up mail', () => {
   })
 })
 
+describe('a smart mailbox open, and what is behind it', () => {
+  const made = (id: string, minute: number, more: Partial<Thread> = {}): Thread => ({
+    id, subject: `Receipt ${id}`, mailbox: 'inbox', unread: true, flagged: false,
+    messages: [{ id: `${id}:1`, from: 'tess', to: ['me'], at: `2026-12-14T02:${String(minute).padStart(2, '0')}:00.000Z`, body: `A receipt, ${id}.` }],
+    ...more,
+  })
+  const rows = () => screen.queryAllByRole('option').map(o => (o as HTMLElement).dataset.thread)
+  const selected = () => screen.queryAllByRole('option', { selected: true }).map(o => (o as HTMLElement).dataset.thread)
+  const choose = (id: string) => fireEvent.click(document.getElementById(`row-${id}`)!)
+  const show = (which: 'All' | 'Unread') => fireEvent.click(screen.getByRole('radio', { name: which }))
+  beforeEach(async () => {
+    // Between two that match, one of the Inbox that doesn't.
+    replaceThreads([made('z', 59, { unread: false }), made('a', 40), made('n', 35, { subject: 'Lunch', messages: [{ ...made('n', 35).messages[0]!, body: 'At noon?' }] }), made('b', 30), made('c', 20, { mailbox: 'archive' })])
+    render(<App />)
+    act(() => desk.focus('mail'))
+    await keep('receipt', 'Receipts')
+  })
+  afterEach(async () => {
+    if (section()) menu(/^Receipts/, 'Delete')
+    await waitFor(() => expect(section()).toBeNull())
+    cleanup()
+    replaceThreads(THREADS)
+  })
+
+  it('is kept while the page lasts, though the window closes', async () => {
+    cleanup()
+    render(<App />)
+    act(() => desk.focus('mail'))
+    await act(() => new Promise(r => setTimeout(r, 0)))
+    expect(named()).toEqual(['Receipts'])
+  })
+
+  it('is left for the place of a message asked for on a person’s page', () => {
+    expect(titles().some(t => t?.startsWith('Receipts'))).toBe(true)
+    act(() => void desk.open('person', { route: 'tess' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Lunch/ }))
+    expect(titles().some(t => t?.startsWith('Inbox'))).toBe(true)
+    expect(selected()).toEqual(['n'])
+  })
+
+  it('a search typed over it and left: what was deleted in the search gives way to the one below it here', () => {
+    choose('b')
+    type('Search mail', 'from tess')
+    expect(selected()).toEqual(['b'])
+    act(() => screen.getByRole('listbox').focus())
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Backspace' })
+    expect(rows()).toEqual(['z', 'a', 'n', 'c'])
+    type('Search mail', '')
+    expect(rows()).toEqual(['z', 'a', 'c'])
+    expect(selected()).toEqual(['c'])
+  })
+
+  it('Unread keeps what is read there through a search typed over it, and lets go of it once left', () => {
+    show('Unread')
+    expect(rows()).toEqual(['a', 'b', 'c'])
+    choose('a')
+    choose('b')
+    type('Search mail', 'lunch')
+    type('Search mail', '')
+    expect(rows()).toEqual(['a', 'b', 'c'])
+    fireEvent.click(place(/^Inbox/))
+    expect(rows()).toEqual(['n'])
+    choose('n')
+    fireEvent.click(place(/^Receipts/))
+    expect(rows()).toEqual(['c'])
+    // So too the Inbox's own: what was read there went as it was left.
+    fireEvent.click(place(/^Inbox/))
+    expect(rows()).toEqual([])
+  })
+
+  it('new mail that matches comes in above what is chosen, which stays', () => {
+    choose('a')
+    act(() => mergeThreads([made('y', 58)]))
+    expect(rows()).toEqual(['z', 'y', 'a', 'b', 'c'])
+    expect(selected()).toEqual(['a'])
+  })
+})
+
 const ADA = 'ada@example.org'
 const thread = (n: number, unread = false): ThreadJson => {
   const from = { email: `shop${n}@example.com`, name: `Shop ${n}` }
@@ -165,6 +246,8 @@ describe('smart mailboxes, with the service', () => {
   let asked: string[] = []
   let events: Record<string, (e: { data: string }) => void> = {}
   let refuse = false
+  /** Answers in place of those below, where it gives one. */
+  let answer: (method: string, url: string) => Response | Promise<Response> | undefined = () => undefined
   let stop = () => {}
   const start = async () => {
     vi.resetModules()
@@ -184,10 +267,13 @@ describe('smart mailboxes, with the service', () => {
     asked = []
     events = {}
     refuse = false
+    answer = () => undefined
     vi.stubGlobal('EventSource', class { addEventListener(name: string, l: (e: { data: string }) => void) { events[name] = l } close() {} })
     vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
       const url = decodeURIComponent(input)
       asked.push(`${init?.method ?? 'GET'} ${url}`)
+      const instead = answer(init?.method ?? 'GET', url)
+      if (instead) return instead
       if (url === '/api/accounts') return Response.json({ accounts: [{ id: `gmail:${ADA}`, email: ADA, name: null, state: 'signed-in' }], canSignIn: true, signIn: null })
       if (url.startsWith('/api/threads?')) return Response.json({ me: ADA, mine: [ADA], threads: [], next: null, total: 0, totals: {} })
       if (url === '/api/drafts') return Response.json({ drafts: [] })
@@ -211,6 +297,10 @@ describe('smart mailboxes, with the service', () => {
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
   })
+  const hit = (t: ThreadJson) => ({ thread: t, score: 1, messageId: t.latest!.id, passage: null, from: null, at: null, files: null })
+  /** The service says mail came or changed: [t], as it then is. */
+  const mail = (...ts: ThreadJson[]) => act(() => events['threads']!({ data: JSON.stringify({ kind: 'mail', ids: ts.map(t => t.id) }) }))
+  const byId = (ts: ThreadJson[]) => Response.json({ me: ADA, mine: [ADA], threads: ts, next: null, total: 0, totals: {} })
   const rows = () => screen.queryAllByRole('option').map(r => /Receipt \d/.exec(r.textContent ?? '')?.[0])
 
   it('asks for it newest first, shows the service’s unread count, and opens there the next time', async () => {
@@ -244,5 +334,193 @@ describe('smart mailboxes, with the service', () => {
     menu(/^Receipts/, 'Delete')
     await waitFor(() => expect(screen.getByText(/changed in another window/)).toBeTruthy())
     await waitFor(() => expect(named()).toEqual(['Receipts']), { timeout: 4000 })
+  })
+
+  it('opens on nothing until the service has answered, so no row found here meanwhile is read unasked', async () => {
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    // Here already, and matching here, but not to the service.
+    const near = { ...thread(5, true), subject: 'Receipt 5', mailbox: 'inbox' } as ThreadJson
+    answer = (_, url) => {
+      if (url.startsWith('/api/threads?place=inbox')) return Response.json({ me: ADA, mine: [ADA], threads: [near], next: null, total: 1, totals: {} })
+      if (url.includes('order=newest')) return said.then(() => Response.json({ query: 'receipt', hits: found.map(hit), next: null }))
+    }
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    // Not the Inbox's, which Mail opened on.
+    fireEvent.click(place(/^Sent/))
+    fireEvent.click(place(/^Receipts/))
+    await waitFor(() => expect(asked.some(a => a.includes('order=newest'))).toBe(true))
+    expect(screen.queryAllByRole('option', { selected: true })).toHaveLength(0)
+    say()
+    await waitFor(() => expect(screen.getAllByRole('option', { selected: true }).map(r => /Receipt \d/.exec(r.textContent!)?.[0])).toEqual(['Receipt 1']))
+  })
+
+  it('Unread keeps one read there when it is found again, though only the service knows why it matched', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Shops', words: 'zebra' }] }
+    found = [thread(1, true), thread(2, true)]
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Shops']))
+    fireEvent.click(place(/^Shops/))
+    fireEvent.click(screen.getByRole('radio', { name: 'Unread' }))
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 2']))
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    const before = asked.length
+    found = [thread(1), thread(2, true)]
+    answer = (_, url) => (url.startsWith('/api/threads?ids=') ? byId([thread(1)]) : undefined)
+    mail(thread(1))
+    await waitFor(() => expect(asked.slice(before).some(a => a.includes('order=newest'))).toBe(true), { timeout: 5000 })
+    await act(() => new Promise(r => setTimeout(r, 30)))
+    expect(rows()).toEqual(['Receipt 1', 'Receipt 2'])
+  })
+
+  it('New message from one opened over an account’s own mailbox is from no account in particular', async () => {
+    const other = 'work@example.org'
+    answer = (_, url) => (url === '/api/accounts' ? Response.json({ accounts: [ADA, other].map(email => ({ id: `gmail:${email}`, email, name: null, state: 'signed-in' })), canSignIn: true, signIn: null }) : undefined)
+    await start()
+    const { desk } = await import('./app')
+    const open = vi.spyOn(desk, 'open')
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    const inboxes = within(places()).getAllByRole('button', { name: /^Inbox/ })
+    expect(inboxes).toHaveLength(3)
+    fireEvent.click(inboxes[2]!)
+    press('New message')
+    expect(open.mock.lastCall![1]).toMatchObject({ route: 'new:work@example.org' })
+    act(() => desk.focus('mail'))
+    fireEvent.click(place(/^Receipts/))
+    press('New message')
+    expect(open.mock.lastCall![1]).toMatchObject({ route: 'new' })
+  })
+
+  it('one unflagged leaves a smart mailbox of flagged mail at once', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'To pay', words: 'flagged receipt' }] }
+    found = [{ ...thread(1), flagged: true }, { ...thread(2), flagged: true }]
+    await start()
+    await waitFor(() => expect(named()).toEqual(['To pay']))
+    fireEvent.click(place(/^To pay/))
+    await waitFor(() => expect(rows()).toEqual(['Receipt 1', 'Receipt 2']))
+    fireEvent.contextMenu(screen.getAllByRole('option')[0]!)
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Unflag/ }))
+    expect(rows()).toEqual(['Receipt 2'])
+    expect(screen.getAllByRole('option', { selected: true })).toHaveLength(1)
+  })
+
+  it('“from” someone is read as them once mail from them has come', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Shop', words: 'from shop' }] }
+    await start()
+    await waitFor(() => expect(asked.some(a => a.includes('q=shop&count=1'))).toBe(true))
+    fireEvent.click(place(/^Shop/))
+    expect(screen.getByText('About: shop')).toBeTruthy()
+    const before = asked.length
+    answer = (_, url) => (url.startsWith('/api/threads?ids=') ? byId([thread(1, true)]) : undefined)
+    mail(thread(1))
+    await waitFor(() => expect(screen.getByText('From: Shop 1')).toBeTruthy())
+    await waitFor(() => expect(asked.slice(before).some(a => a.includes('count=1') && a.includes('from=shop1@example.com'))).toBe(true))
+  })
+
+  it('a count still being made when mail comes is not begun again, but made once more after', async () => {
+    kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Receipts', words: 'receipt' }, { id: 's', name: 'Slow', words: 'other' }] }
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    answer = (_, url) => (url.includes('q=other&count=1') ? said.then(() => Response.json({ query: 'other', count: 4, more: false })) : undefined)
+    await start()
+    const counted = () => asked.filter(a => a.includes('q=receipt&count=1')).length
+    await waitFor(() => expect(asked.some(a => a.includes('q=other&count=1'))).toBe(true))
+    expect(counted()).toBe(1)
+    mail(thread(1))
+    await act(() => new Promise(r => setTimeout(r, 1300)))
+    expect(counted()).toBe(1)
+    say()
+    await waitFor(() => expect(place(/^Slow/).textContent).toBe('Slow4'))
+    await waitFor(() => expect(counted()).toBe(2))
+  })
+
+  it('left in one, and the service slow to say which there are: what is done meanwhile stands', async () => {
+    localStorage.setItem('mail.whereLeft', JSON.stringify({ place: 'smart:r', threads: [] }))
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    answer = (_, url) => (url === '/api/smart-mailboxes' ? said.then(() => Response.json(kept)) : undefined)
+    await start()
+    fireEvent.click(screen.getByRole('radio', { name: 'Unread' }))
+    say()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    expect(place(/^Inbox/).getAttribute('aria-current')).toBe('page')
+  })
+
+  it('a service still starting is asked for them again', async () => {
+    let up = false
+    answer = (_, url) => (url === '/api/smart-mailboxes' && !up ? Response.json({ error: 'The Mail service is starting' }, { status: 503 }) : undefined)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await start()
+      expect(section()).toBeNull()
+      up = true
+      await act(() => vi.advanceTimersByTimeAsync(5000))
+      expect(named()).toEqual(['Receipts'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('an answer from before a change, come after it, doesn’t have the next one refused', async () => {
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    const old = structuredClone(kept)
+    let say = () => {}
+    const said = new Promise<void>(done => (say = done))
+    answer = (method, url) => (method === 'GET' && url === '/api/smart-mailboxes' ? said.then(() => Response.json(old)) : undefined)
+    // The window opened again asks for them again.
+    cleanup()
+    const app = await import('./app')
+    render(<app.App />)
+    const rename = async (from: RegExp, to: string) => {
+      menu(from, 'Edit…')
+      await waitFor(() => expect(field('Name')).toBeTruthy())
+      type('Name', to)
+      press('Save')
+      await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
+    }
+    await rename(/^Receipts/, 'Paid')
+    say()
+    await act(() => new Promise(r => setTimeout(r, 10)))
+    await rename(/^Paid/, 'Bills')
+    expect(kept).toMatchObject({ rev: 5, mailboxes: [{ name: 'Bills' }] })
+  })
+
+  it('Save pressed again, the first one’s answer lost, makes no second one', async () => {
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^New smart mailbox/ }))
+    await waitFor(() => expect(field('Search').value).toBe(''))
+    type('Search', 'invoice')
+    let lost = false
+    const plain = globalThis.fetch
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      const res = await plain(url, init)
+      if (init?.method !== 'PUT' || lost) return res
+      lost = true
+      throw new TypeError('Failed to fetch')
+    })
+    press('Save')
+    await waitFor(() => expect(screen.getByText('Mail couldn’t reach its service.')).toBeTruthy())
+    await waitFor(() => expect(named()).toEqual(['Receipts', 'Invoice']))
+    press('Save')
+    await waitFor(() => expect(screen.queryByLabelText('Name')).toBeNull())
+    expect(kept.mailboxes.map(m => m.name)).toEqual(['Receipts', 'Invoice'])
+  })
+
+  it('words that ask for nothing are given no count, as the service finds nothing for them', async () => {
+    await start()
+    await waitFor(() => expect(named()).toEqual(['Receipts']))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^New smart mailbox/ }))
+    await waitFor(() => expect(field('Search').value).toBe(''))
+    type('Search', 'receipt')
+    await waitFor(() => expect(screen.getByText('2 conversations')).toBeTruthy())
+    type('Search', 'all my mail')
+    await act(() => new Promise(r => setTimeout(r, 350)))
+    expect(screen.queryByText(/conversations?$/)).toBeNull()
+    expect(asked.some(a => a.includes('q=&count=1'))).toBe(false)
   })
 })

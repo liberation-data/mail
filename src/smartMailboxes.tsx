@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Button, Sheet, TextField } from '@liberation-data/desk/react'
 import { askSetting, write } from './accounts'
-import { currentTime } from './data'
+import { currentTime, peopleChanged, subscribePeople } from './data'
 import type { Thread } from './data'
 import { useSavedPeople } from './savedPeople'
 import { chips, search, understand } from './search'
 import type { Filters } from './search'
 import { serviceSetting } from './serviceSetting'
-import { countService, SOURCE, subscribeMail } from './source'
+import { asksService, countService, SOURCE, subscribeMail } from './source'
 import { useThreads } from './store'
 
 /*
@@ -33,26 +33,35 @@ interface Kept {
 const LONGEST_NAME = 100
 const LONGEST_WORDS = 500
 
-/** What is kept as of the last answer: a change is sent on top of it. */
+/** How long until a service that couldn't be asked (it is starting) is asked again (ms). */
+const AGAIN = 5000
+
+/** What the list shown was read as: a change is sent on top of it. */
 let rev = 0
-const keptAs = (kept: Kept): Kept => {
-  rev = kept.rev ?? 0
-  return kept
-}
+/** The made-up mail's, while the page lasts. */
+let madeUp: Kept = { mailboxes: [] }
 
 const kept = serviceSetting<Kept>(
   async () => {
-    if (SOURCE !== 'service') return { mailboxes: [] }
-    const found = await askSetting<Kept>('/api/smart-mailboxes')
-    return found && keptAs(found)
+    if (SOURCE !== 'service') return madeUp
+    // Until it says: nothing else asks again, and the sidebar would be without them until the window is next opened.
+    for (;;) {
+      try {
+        return await askSetting<Kept>('/api/smart-mailboxes')
+      } catch {
+        await new Promise(done => setTimeout(done, AGAIN))
+      }
+    }
   },
   async ({ mailboxes }) => {
-    if (SOURCE !== 'service') return { mailboxes: mailboxes ?? [] }
+    if (SOURCE !== 'service') return (madeUp = { mailboxes: mailboxes ?? [] })
     const res = await write(fetch, 'PUT', '/api/smart-mailboxes', { rev, mailboxes }, { 409: 'Your smart mailboxes were changed in another window. Try again.' })
     if (typeof res === 'string') return res
-    return (res.json() as Promise<Kept>).then(keptAs).catch(() => 'Mail couldn’t reach its service.')
+    return (res.json() as Promise<Kept>).catch(() => 'Mail couldn’t reach its service.')
   },
 )
+// Not of each answer as it comes: one from before a change, or while one is on its way, isn't what is shown.
+kept.watch(shown => void (rev = shown.rev ?? 0))
 
 /** The smart mailboxes in the sidebar's order, null while the service is asked or when it keeps none; and a setter that keeps them all, giving an error in words. */
 export const useSmartMailboxes = (): readonly [readonly SmartMailbox[] | null, (mailboxes: readonly SmartMailbox[]) => Promise<string | null>] =>
@@ -73,41 +82,73 @@ export const today = (): string => currentTime().toDateString()
 /** What [words] mean in a mailbox: listed newest first, not best first. */
 export const smartFilters = (words: string, saved?: Parameters<typeof understand>[1]): Filters => ({ ...understand(words, saved), newest: true })
 
+/** How many times who is known has changed: a name is only read as one ("from Tess") once mail from them, or the address books, came. */
+const usePeopleKnown = (): number => useSyncExternalStore(subscribePeople, peopleChanged, peopleChanged)
+
+/** The same object until it says something else, so what is read afresh to the same isn't asked for again. */
+function useSame<T>(value: T): T {
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => value, [JSON.stringify(value)])
+}
+
+/** What the open one's [words] mean, read afresh as days pass and people become known; null with none open. */
+export function useSmartFilters(words: string | undefined, saved?: Parameters<typeof understand>[1]): Filters | null {
+  const known = usePeopleKnown()
+  const day = today()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useSame(useMemo(() => (words === undefined ? null : smartFilters(words, saved)), [words, saved, known, day]))
+}
+
 /** How long after mail changes it is counted again, so a burst is counted once (ms). */
 const COUNT_WAIT = 1000
 
-/** Counts again [often] mail changes, a moment after: a number that goes up each time. */
-export function useMailTick(wait = COUNT_WAIT): number {
-  const [tick, setTick] = useState(0)
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const stop = subscribeMail(() => {
-      timer ??= setTimeout(() => {
-        timer = undefined
-        setTick(n => n + 1)
-      }, wait)
-    })
-    return () => {
-      stop()
-      clearTimeout(timer)
+/**
+ * Does [work], which never throws, now and again a moment after mail changes, one at a time: mail that comes meanwhile has
+ * it done once more after, so a long sync's changes neither pile up nor keep it from ending. Gives what stops it.
+ */
+export function asMailChanges(work: () => Promise<void>, wait = COUNT_WAIT): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let going = false
+  let again = false
+  let stopped = false
+  const run = async () => {
+    again = true
+    if (going) return
+    going = true
+    while (again && !stopped) {
+      again = false
+      await work()
     }
-  }, [wait])
-  return tick
+    going = false
+  }
+  void run()
+  const stop = subscribeMail(() => {
+    timer ??= setTimeout(() => {
+      timer = undefined
+      void run()
+    }, wait)
+  })
+  return () => {
+    stopped = true
+    stop()
+    clearTimeout(timer)
+  }
 }
 
 /**
  * How many conversations each of [asked] finds, by its key: what is here for the made-up mail; the service's count of
- * all of it for real mail, one asked for at a time, and again as mail changes. None for one not counted yet.
+ * all of it for real mail, one asked for at a time, and again as mail changes. None for one not counted yet,
+ * nor for words that ask for nothing ("all my mail"), which the service finds nothing for.
  */
 export function useFound(asked: ReadonlyMap<string, Filters>): ReadonlyMap<string, number> {
   const threads = useThreads()
-  const tick = useMailTick()
   const [counted, setCounted] = useState<ReadonlyMap<string, number>>(new Map())
   useEffect(() => {
     if (SOURCE !== 'service' || !asked.size) return
     const abort = new AbortController()
-    void (async () => {
+    const stop = asMailChanges(async () => {
       for (const [key, filters] of asked) {
+        if (!asksService(filters)) continue
         try {
           const n = await countService(filters, fetch, abort.signal)
           setCounted(was => (was.get(key) === n ? was : new Map(was).set(key, n)))
@@ -116,9 +157,12 @@ export function useFound(asked: ReadonlyMap<string, Filters>): ReadonlyMap<strin
           if (abort.signal.aborted) return
         }
       }
-    })()
-    return () => abort.abort()
-  }, [asked, tick])
+    })
+    return () => {
+      stop()
+      abort.abort()
+    }
+  }, [asked])
   return useMemo(() => (SOURCE === 'service' ? counted : new Map([...asked].map(([key, f]) => [key, countHere(threads, f)]))), [asked, counted, threads])
 }
 
@@ -127,14 +171,17 @@ const countHere = (threads: readonly Thread[], f: Filters): number => search(thr
 /** The unread count of each smart mailbox, by its id. */
 export function useSmartUnread(mailboxes: readonly SmartMailbox[] | null): ReadonlyMap<string, number> {
   const people = useSavedPeople(mailboxes?.some(m => asksFrom(m.words)) ?? false)
+  const known = usePeopleKnown()
   const day = today()
-  const asked = useMemo(
-    () => new Map((mailboxes ?? []).map(m => [m.id, { ...smartFilters(m.words, people), unread: true }])),
-    // `day`: what "this week" means changes with it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mailboxes, people, day],
+  const read = useSame(
+    useMemo(
+      () => (mailboxes ?? []).map(m => [m.id, { ...smartFilters(m.words, people), unread: true }] as const),
+      // `day`: what "this week" means changes with it; `known`: whom "from Tess" names.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [mailboxes, people, known, day],
+    ),
   )
-  return useFound(asked)
+  return useFound(useMemo(() => new Map(read), [read]))
 }
 
 /** A name from the words, to start from: "Receipts from this year". */
