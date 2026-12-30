@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
-import { entryParts } from './addresses'
+import { notAddress, readField } from './addresses'
 import { currentTime, ME, ownAddresses } from './data'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
@@ -140,7 +140,8 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
           )}
         >
           <WhoFrom
-            can={who => changed(fromPerson(who, saved))}
+            // What has an "@" and isn't an address (a stray ">" or ":") would be searched for as one, and find nothing.
+            can={who => (who.email.includes('@') && notAddress(who.email) ? null : changed(fromPerson(who, saved)))}
             onChoose={next => {
               setRefused(null)
               give('from', next)
@@ -205,6 +206,12 @@ function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): 
   }
 }
 
+/** The one address typed or pasted, as another app copies it too ("Ada <ada@example.org>;", "mailto:ada@example.org"); else the text. */
+function entered(text: string): string {
+  const { emails, bad } = readField(text)
+  return emails.length === 1 && !bad.length ? emails[0]! : text.trim()
+}
+
 /** Who it is from, suggested as in To. [can]: the words with them, null when they can't say it. */
 function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string | null; readonly onChoose: (words: string) => void }) {
   const [who, setWho] = useState<readonly Suggested[]>([])
@@ -226,8 +233,7 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
         onChange={next => setWho(next.slice(-1))}
         // Someone else is being typed: the one that couldn't be isn't to be chosen now, should the address books come and know them.
         onTextChange={text => text && setWho([])}
-        // An address as another app copies it too: "Ada <ada@example.org>", "mailto:ada@example.org".
-        parse={text => (text.trim() ? [{ name: null, email: entryParts(text).email ?? text.trim() }] : [])}
+        parse={text => (text.trim() ? [{ name: null, email: entered(text) }] : [])}
         format={p => p.name ?? p.email}
         fullText={p => p.email}
         validate={p => (can(p) ? null : p.email.includes('@') ? CANT : 'Not someone in your mail. Try another name, or a whole address.')}

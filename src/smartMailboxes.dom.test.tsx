@@ -309,6 +309,30 @@ describe('smart mailboxes, in the made-up mail', () => {
       await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
     })
 
+    it.each(['ada@example.org;', 'ada@example.org, ', 'mailto:ada@example.org;'])('who it is from, by an address pasted with the separator of its list: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      // Pasted: a typed separator never reaches the field.
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => pasted } })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
+    it.each(['ada@example.org>', 'ada@example.org:'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from(typed), { key: 'Enter' })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+    })
+
+    it('two people pasted are refused: it is from one', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => 'Ada <ada@example.org>, Bo <bo@example.net>' } })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+    })
+
     it('one the words can’t say is refused in place, until they are edited', async () => {
       await openRule('photos from tess pictures')
       const remove = part('Remove Has photos')
