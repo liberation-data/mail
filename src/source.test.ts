@@ -1260,6 +1260,34 @@ describe('the service, live', () => {
     expect((await source.searchService({ topic: ['kiwi'], has: 'pdf' }, undefined, f)).hits.length).toBe(0)
   })
 
+  it('a smart mailbox found again keeps the pages below and what was read there, not a row above that is no longer found', async () => {
+    const { f } = fakeFetch({ '/api/search': () => ({ hits: ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'].map(id => ({ thread: thread({ id, unread: id !== 'f1' }), score: 1, messageId: `${id}-m1`, passage: null, from: { email: 'ada@example.org', name: 'Ada' }, at: null })), next: null }) })
+    const { hits } = await source.searchService({ topic: ['kiwi'] }, undefined, f)
+    const pick = (...ns: number[]) => ns.map(n => hits[n - 1]!)
+    const again = (had: number[], next: string | null, found: number[], more: string | null, keep: string[] = []) => {
+      const page = source.foundAgain({ hits: pick(...had), next }, { hits: pick(...found), next: more }, new Set(keep))
+      return [page.hits.map(h => h.thread.id).join(' '), page.next]
+    }
+    // Scrolled to f5: f3 is no longer found, f6 is new.
+    expect(again([1, 2, 3, 4, 5], 'below 5', [6, 1, 2, 4], 'below 4')).toEqual(['f6 f1 f2 f4 f5', 'below 5'])
+    // Its one page, all of it again.
+    expect(again([1, 2], 'below 2', [1, 2], 'afresh')).toEqual(['f1 f2', 'afresh'])
+    // All there is now, or none in both: what it had is let go of.
+    expect(again([1, 2, 3], null, [1, 3], null)).toEqual(['f1 f3', null])
+    expect(again([1, 2], 'below 2', [5, 6], 'below 6')).toEqual(['f5 f6', 'below 6'])
+    // Read since in an unread one: it stays, and moves no page.
+    expect(again([1, 2], null, [2], null, ['f1', 'f2'])).toEqual(['f2 f1', null])
+    expect(again([2, 3, 1], null, [2, 3], 'below 3', ['f1'])).toEqual(['f2 f3 f1', 'below 3'])
+    // A page of new mail down to f3, which a reply moved up: f1 and f2 are below it now, not gone, so it is paged afresh.
+    const f3 = pick(3)[0]!
+    const moved = { ...f3, thread: { ...f3.thread, messages: [...f3.thread.messages, { ...f3.thread.messages.at(-1)!, id: 'f3-m9' }] } }
+    const afresh = source.foundAgain({ hits: pick(1, 2, 3, 4), next: 'below 4' }, { hits: [...pick(6), moved], next: 'below 3' }, new Set())
+    expect([afresh.hits.map(h => h.thread.id).join(' '), afresh.next]).toEqual(['f6 f3', 'below 3'])
+    // Gone from the mail here since.
+    store.replaceThreads(store.allThreads().filter(t => t.id !== 'f5'))
+    expect(again([1, 2, 4, 5, 6], 'below 6', [1, 2], 'below 2')).toEqual(['f1 f2 f4 f6', 'below 6'])
+  })
+
   it('a search by sender alone asks the service for their mail', async () => {
     const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [] }) })
     await source.searchService({ from: { label: 'ada@example.org', ids: ['ada@example.org'] }, topic: [] }, undefined, f)
