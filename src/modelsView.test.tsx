@@ -154,6 +154,13 @@ describe('Settings › On-device AI', () => {
     expect(windows.html).toContain('Check again</button>')
   })
 
+  it('offers a model several jobs share once, in the first of their sections (#782)', () => {
+    const status = { ...running, roles: running.roles.map(r => (r.model === 'qwen3-4b' ? { ...r, available: false, loaded: false } : r)) }
+    const { text } = render(status, { jobs: ['summary', 'draft'] })
+    expect(text.match(/fornax pull qwen3-4b/g)).toHaveLength(1)
+    expect(text).toMatch(/Summaries Model Qwen3 4B Not downloaded To download Qwen3 4B[^]*fornax pull qwen3-4b[^]*Drafting replies Model Qwen3 4B Not downloaded/)
+  })
+
   it('shows the switches for what the models do just above the models, whether or not Fornax4j is running (#719)', () => {
     const switches = <p>The summaries switch</p>
     for (const s of [running, notRunning]) {
