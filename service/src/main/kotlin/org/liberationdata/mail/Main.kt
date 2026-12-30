@@ -224,10 +224,11 @@ fun main(args: Array<String>) {
             accounts.startAll()
             // Mail's AI (#714): Embabel and Dice, loaded at the lowest priority once the window's first pages are out, as
             // the start's other background work. Nothing waits for it; no feature uses it yet beyond Ai.propositions (#713).
+            // The reader's own addresses in [ids]' accounts, in lower case: who a summary, or the AI, calls "you".
+            val mine = { ids: Collection<String> -> (ids.map(Ids::emailOf) + ids.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() } }
             val ai = Ai(models, messagesOf = { id ->
                 val shown = accounts.ids().toSet()
-                val mine = (shown.map(Ids::emailOf) + shown.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() }
-                store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine) }
+                store.thread(id)?.takeIf { it.account in shown && it.mailbox != null }?.let { summaries.ownMessages(it, shown, mine(shown)) }
             }, log = ::say, openPassages = { Passages(dataDir.resolve(Passages.FILE)) }, accounts = accounts::ids).also(aiMade::set).start { firstPages.await() }
             // New mail wakes each account's content fetch, so a body is there by the time it is opened.
             store.changes.listen { kind, _ -> if (kind == Changes.Kind.MAIL) accounts.runs().forEach { it.content.wake() } }
@@ -313,7 +314,7 @@ fun main(args: Array<String>) {
             val watch = ModelsWatch(models, found = modelWork::wake).start()
             // Recent long conversations summarised before they are opened, from five minutes after the start (#659).
             val ahead = SummariesAhead(store, summaries, shown = { accounts.ids().toSet() },
-                mine = { ids -> (ids.map(Ids::emailOf) + ids.flatMap(accounts::aliasesOf)).mapTo(HashSet()) { it.lowercase() } }, log = ::say).start()
+                mine = mine, log = ::say).start()
             Runtime.getRuntime().addShutdownHook(Thread {
                 // Quitting (the app's SIGTERM, or POST /api/stop on Windows, 5 s before it kills): drafts not yet in their accounts' Drafts go now (#43).
                 runCatching { accounts.flushDrafts(3_000) }

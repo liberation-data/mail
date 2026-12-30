@@ -197,7 +197,8 @@ class PassagesTest {
      * embabel-agent-rag-graph#91: storing a document reads its chunks by `root_document_id`, which rag-graph's own indexes
      * don't serve on SQLite, so each read went through every chunk in the store. The very read rag-graph makes as it stores
      * a message, planned by SQLite: by Mail's index ([Passages.CHUNK_BY_DOCUMENT]), and without it, as rag-graph alone has
-     * it, through every chunk.
+     * it, through every chunk. And rag-graph#97: the lookup by uri a changed message's document is replaced from, by
+     * [Passages.BY_URI], and without it through every document.
      */
     @Test
     fun `storing a message reads its own chunks by an index, not every chunk in the store (rag-graph#91)`() {
@@ -217,9 +218,24 @@ class PassagesTest {
             // Every chunk: SQLite reads them all, through whichever of rag-graph's chunk indexes covers every one.
             assertTrue(without.single().startsWith("SCAN n_"), "without it, every chunk: $without")
             println("rag-graph#91, the read of a document's chunks as it is stored:\n  with Mail's index: $withIndex\n  rag-graph's own:   $without")
+
+            // embabel-agent-rag-graph#97: a message whose words changed has its document replaced, found by its uri first.
+            asked.clear()
+            p.keep("t1", plumbing.take(1) + plumbing[1].copy(text = "Friday instead, the valve is late."))
+            val byUri = asked.filter { it.statement?.text.orEmpty().let { s -> "\"ContentElement\"" in s && "uri" in s } }
+            assertTrue(byUri.isNotEmpty(), "a lookup by uri as a changed message is replaced: ${asked.map { it.statement?.text }}")
+            val uriWithIndex = planOfSql(p.pm, byUri.first())
+            assertTrue(uriWithIndex.any { it.startsWith("SEARCH n_ USING INDEX drivine_ix2_ContentElementuri_") } && uriWithIndex.none { it.startsWith("SCAN") }, "by Mail's index: $uriWithIndex")
+            assertTrue(p.pm.indexes.drop(Passages.BY_URI))
+            val uriWithout = planOfSql(p.pm, byUri.first())
+            assertTrue(uriWithout.any { it.startsWith("SCAN n_") }, "without it, every element: $uriWithout")
+            println("rag-graph#97, the lookup of a document by its uri as it is replaced:\n  with Mail's index: $uriWithIndex\n  rag-graph's own:   $uriWithout")
         }
         // Made again when opened.
-        Passages(file).use { p -> assertTrue(p.pm.indexes.find(Passages.CHUNK_BY_DOCUMENT) != null) }
+        Passages(file).use { p ->
+            assertTrue(p.pm.indexes.find(Passages.CHUNK_BY_DOCUMENT) != null)
+            assertTrue(p.pm.indexes.find(Passages.BY_URI) != null)
+        }
     }
 
     /** What is kept of a conversation is found by its own index ([Passages.BY_THREAD]), not by reading every message's document. */

@@ -74,6 +74,8 @@ class Passages internal constructor(
         // rag-graph's indexes, then those it misses here: kept as they are when there already.
         store.provision()
         pm.indexes.ensure(CHUNK_BY_DOCUMENT)
+        // Goes once embabel-agent-rag-graph#98 is released: rag-graph then declares it itself.
+        pm.indexes.ensure(BY_URI)
         pm.indexes.ensure(BY_THREAD)
     }
 
@@ -183,6 +185,13 @@ class Passages internal constructor(
          * until rag-graph declares it itself (PassagesTest checks it is used).
          */
         internal val CHUNK_BY_DOCUMENT = RangeIndexSpec("Chunk", listOf("root_document_id"))
+
+        /**
+         * rag-graph's lookup of a document by its uri, as a changed message's is replaced ([store]'s deleteRootAndDescendants
+         * starts from it), has no index on SQLite: every element in the store was read for each (embabel-agent-rag-graph#97).
+         * Declared here until rag-graph's fix (#98) is released, then it goes (PassagesTest checks it is used).
+         */
+        internal val BY_URI = RangeIndexSpec("ContentElement", listOf("uri"))
     }
 }
 

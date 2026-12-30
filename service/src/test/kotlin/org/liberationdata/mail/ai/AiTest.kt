@@ -98,6 +98,30 @@ class AiTest {
         assertEquals(emptyList(), logs.toList())
     }
 
+    /** Threads now running that weren't in [before]. */
+    private fun startedSince(before: Set<Thread>): List<Thread> = Thread.getAllStackTraces().keys.filter { it.isAlive && it !in before }
+
+    @Test
+    fun `closed while it loads, the platform is closed as it is loaded, the passages never opened, and none of its threads stay`() {
+        val before = Thread.getAllStackTraces().keys
+        val made = java.util.concurrent.atomic.AtomicReference<Ai>()
+        val opened = AtomicBoolean()
+        val ai = Ai(FakeModels(), log = { logs += it }, load = { models ->
+            AiPlatform.load(models).also { made.get().close() }
+        }, openPassages = { opened.set(true); null }, accounts = { emptyList() })
+        made.set(ai)
+        ai.start {}
+        startedSince(before).filter { it.name == "ai" }.forEach { it.join(60_000) }
+        assertFalse(opened.get())
+        assertFalse(ai.ready)
+        assertFalse(ai.loaded.isDone)
+        assertEquals(emptyList(), logs.toList())
+        // Spring's and Embabel's threads, if it made any, gone with its context.
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (startedSince(before).isNotEmpty() && System.nanoTime() < deadline) Thread.sleep(50)
+        assertEquals(emptyList(), startedSince(before).map { it.name })
+    }
+
     @Test
     fun `it loads only after the window's first page has been served, and pages are answered while it loads`() {
         val dir = Files.createTempDirectory("ai-first-pages")

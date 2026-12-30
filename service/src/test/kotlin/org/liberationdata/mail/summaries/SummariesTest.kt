@@ -408,6 +408,26 @@ class SummariesTest {
         assertEquals(listOf(words("two", 150), words("other", 60) + "\n" + words("three", 150)), sent.drop(1).map { it.path("text").asText() })
     }
 
+    /** What Mail's AI is given of a conversation ([Summaries.ownMessages]): what a summary would be written from, however short. */
+    @Test
+    fun `a conversation's own messages for Mail's AI - each once, oldest first, as a summary would read them, none where none would be`() {
+        put(2, "Thursday works.", from = "Ada <ada@example.org>", acct = ada)
+        put(1, "The plumber can come.", acct = ada)
+        put(1, "The plumber can come.", acct = bob)
+        put(3, "a draft", labels = listOf("DRAFT"))
+        put(4, "Shall we have a picnic?", thread = "one")
+        for (n in 5..6) put(n, thread = "quiet", labels = listOf("INBOX", "CATEGORY_PROMOTIONS"))
+        put(7, thread = "trash", labels = listOf("TRASH"))
+        val mine = setOf("ada@example.org")
+        val own = summaries.ownMessages(node(), setOf(ada, bob), mine)
+        assertEquals(listOf("1@x" to "Tess", "2@x" to "you"), own.map { it.key to it.from })
+        assertEquals(listOf("The plumber can come.", "Thursday works."), own.map { it.text })
+        assertEquals(listOf("Shall we have a picnic?"), summaries.ownMessages(node("one"), setOf(ada), mine).map { it.text }, "one message is enough")
+        for (t in listOf("quiet", "trash")) assertEquals(emptyList(), summaries.ownMessages(node(t), setOf(ada), mine), t)
+        summaries.set(false)
+        assertEquals(emptyList(), summaries.ownMessages(node(), setOf(ada, bob), mine), "summaries off")
+    }
+
     @Test
     fun `turned off, or signed out of, while it is written - it isn't kept`() {
         for (n in 1..3) put(n)
