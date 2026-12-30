@@ -23,7 +23,7 @@ describe('isGlide', () => {
   })
 })
 
-import { lockAxis, newGesture, spend } from './swipe'
+import { brushed, lockAxis, newGesture, spend } from './swipe'
 
 describe('lockAxis', () => {
   const row = {}
@@ -64,6 +64,27 @@ describe('lockAxis', () => {
     expect(lockAxis(v, 42, 0, 0, row, 48)).toBeNull()
     expect(lockAxis(v, 42, 0, 11, row, 48)).toBeNull()
     expect(lockAxis(v, 0, 48, 22, row, 0)).toBe('y')
+  })
+  it('a few quick notches and nothing more are a brush of the mouse’s surface (#750); slower, more, or not notches, a swipe', () => {
+    const steps = (...s: [number, number][]) => {
+      const g = newGesture()
+      for (const [t, d] of s) lockAxis(g, d, 0, t, row)
+      return g
+    }
+    // As recorded: 48, 48, 48 within 33 ms; -48, -96 within 35 ms.
+    expect(brushed(steps([0, 48], [16, 48], [33, 48]))).toBe(true)
+    expect(brushed(steps([0, -48], [35, -96]))).toBe(true)
+    // A meant short swipe (capture 53), a quick one going on past four notches, a trackpad's steps.
+    expect(brushed(steps([0, -48], [45, -48], [100, -48]))).toBe(false)
+    expect(brushed(steps([0, 48], [11, 48], [22, 48], [33, 48]))).toBe(false)
+    expect(brushed(steps([0, 40], [8, 52], [16, 44]))).toBe(false)
+    // A gesture's time is from its own first step: one after a commit's glide has run out is timed afresh, and can be
+    // a brush.
+    const g = steps([0, -48], [11, -96])
+    spend(g, -1)
+    for (const [t, d] of [[2700, -48], [2716, -48], [2733, -48]] as const) lockAxis(g, d, 0, t, row)
+    expect(g.began).toBe(2700)
+    expect(brushed(g)).toBe(true)
   })
   it('after a commit, only a new gesture the same way within the glide’s time is past the three notches: turned back, or long after, two are stray still (#488)', () => {
     const committed = () => {

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SwipeRow, logSwipesTo } from './swipe'
-import { WIDTH, type Wheel, freshTime, play, replay, swipeRecords } from './swipeTesting'
+import { WIDTH, type Wheel, freshTime, play, replay, rowEl, shownX, swipeRecords } from './swipeTesting'
 
 /*
  * The swipe log (#220): with MAIL_SWIPE_LOG=1 the app records each wheel step a row gets, and what the swipe made of
@@ -484,5 +484,58 @@ describe('a stray flick of two notches (#488)', () => {
     expect(ran.recorded).toEqual(['Trash b', 'Trash a', 'Trash d', 'Trash e', 'Trash c', 'Trash z'])
     expect(ran.done).toEqual(ran.recorded)
     expect(ran.done.filter((_, i) => ran.when[i]! >= at(log, 3482000))).toEqual([expect.stringMatching(/^Trash /)])
+  })
+})
+
+/*
+ * A brush of the mouse's surface (#750), from the swipe log of a Magic Mouse on Linux: the pointer passed over rows
+ * and a finger touched the surface as the mouse moved, so each row got a few sideways notches, quickly, and nothing
+ * more: 48, 48, 48 within 33 ms (the row ended open to Flag, at -90), and -48, -96 within 35 ms (open, at 86). A meant
+ * swipe of only three notches takes longer (90 and 100 ms, captures 6b and 53); a quick one goes on past them.
+ */
+describe('a brush of the mouse’s surface, a few quick notches (#750)', () => {
+  const brushes: Wheel[][] = [
+    [{ t: 0, dx: 48 }, { t: 16, dx: 48 }, { t: 33, dx: 48 }],
+    [{ t: 0, dx: -48 }, { t: 35, dx: -96 }],
+  ]
+  it.each(brushes.map(b => [b.map(w => w.dx).join(', '), b] as const))('%s opens no row: it springs back closed', (_, brush) => {
+    const lines: string[] = []
+    logSwipesTo(line => lines.push(line))
+    const ran = play(brush)
+    expect(ran.done).toEqual([])
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('rest')
+    expect(shownX(rowEl('a')!)).toBe(0)
+    expect(ran.moved).toMatchObject({ b: 0, c: 0, d: 0 })
+    // The log says so.
+    expect(swipeRecords(lines.join('\n')).filter(r => r.k === 'end')).toEqual([expect.objectContaining({ brush: true })])
+  })
+
+  it.each([140, 180, 250, 400])('...and a second brush %i ms after the first, the row still springing back closed, opens it no more', gap => {
+    const ran = play([0, 16, 33, 33 + gap, 49 + gap, 66 + gap].map(t => ({ t, dx: 48 })))
+    expect(ran.done).toEqual([])
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('rest')
+  })
+
+  it('...and one on a row already open, on past its button, leaves it open', () => {
+    const ran = play([...[0, 45, 100].map(t => ({ t, dx: -48 })), ...[2000, 2016, 2033].map(t => ({ t, dx: -48 }))])
+    expect(ran.done).toEqual([])
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
+  })
+
+  it('...but three notches as slowly as a meant short swipe (capture 53) open the row to its button', () => {
+    const ran = play([{ t: 0, dx: -48 }, { t: 45, dx: -48 }, { t: 100, dx: -48 }])
+    expect(ran.moved.a).toBeGreaterThanOrEqual(84)
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
+  })
+
+  it('...and a quick swipe that goes on past three notches opens it, all its travel counting', () => {
+    const ran = play([0, 11, 22, 33, 44].map(t => ({ t, dx: 48 })))
+    expect(ran.moved.a).toBeGreaterThanOrEqual(84)
+    expect(document.querySelector('.swipe')!.getAttribute('data-phase')).toBe('open')
+  })
+
+  it('...and a long run of quick notches still sends the row away', () => {
+    const ran = play(Array.from({ length: 24 }, (_, i) => ({ t: 11 * i, dx: 48 })))
+    expect(ran.done).toEqual(['Trash a'])
   })
 })

@@ -200,6 +200,18 @@ const BATCH = 1
  * isn't a notch (a trackpad's) ends the wait.
  */
 const MOVE_NOTCHES = 3
+/**
+ * A swipe begun with the row not open (at rest, or springing back to it) that ends a brush of the mouse's surface
+ * springs back closed: in notches, all of it within BRUSH_MS of its first step, and less than one notch past
+ * MOVE_NOTCHES (`brushed`). A finger touching the surface as the mouse moves, the pointer passing over rows, sends a few
+ * notches quickly and nothing more (#750: 48, 48, 48 within 33 ms; -48, -96 within 35), and each opened its row to Flag.
+ * A meant swipe of only three notches came slower in every recording (90 and 100 ms, captures 6b and 53: fingers start
+ * slowly), and every quick one went on past four notches (src/fixtures). Springing back, not holding the swipe for a
+ * fourth notch: held, a quick swipe's row began a step later, and at MAIL_SWIPE_STRESS=4 two more of 1845 meant swipes
+ * fell short of the latch (capture-24, everything). A meant quick flick of three notches only opens nothing: it can't
+ * be told from a brush.
+ */
+const BRUSH_MS = 50
 const NOTCH_PX = 30 // px: under the 48 px notches recorded; a smooth glide's smaller whole-px steps (8, 16, 8) are often whole multiples too
 /**
  * After a stall, fingers that touched down then and speed up can read as no faster than the glide was (a gentle second
@@ -260,6 +272,8 @@ export interface Gesture {
   dx: number
   n: number
   last: number
+  /** When its first step came (BRUSH_MS); -Infinity in one that takes up a spent gesture's steps. */
+  began: number
   /** Travel across so far, px before wheelStep, for MOVE_NOTCHES: Infinity in one begun soon after a commit (see MOVE_NOTCHES). */
   across: number
   /** The row the gesture began on: only it swipes. */
@@ -320,7 +334,7 @@ interface Spent {
   fresh: { steps: number; notches: number; sure: boolean; at: number } | null
 }
 
-export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, across: 0, last: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
+export const newGesture = (): Gesture => ({ axis: null, ax: 0, ay: 0, dx: 0, n: 0, across: 0, last: -Infinity, began: -Infinity, row: null, lastD: 0, lastDt: Infinity, prevD: 0, prevDt: Infinity, prev2Dt: Infinity, pace: 0, stalled: false, notched: null, notches: 0, smooth: false, tail: [], spent: null })
 
 /**
  * The gesture committed its row, going `dir` (the sign of its steps across), at `made` on the wheel's clock (its last
@@ -506,7 +520,7 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
     // fingers drifting back as they lift, as stray as any (#488).
     const { dx: cdx, ax, ay, n } = g.spent?.carry ?? { dx: 0, ax: 0, ay: 0, n: 0 }
     const same = g.notched === true && now - g.last <= SPENT_MAX_MS
-    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, across: g.spent && now - g.spent.at <= SPENT_MAX_MS && raw * g.spent.dir > 0 ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
+    Object.assign(g, newGesture(), { row, dx: cdx, ax, ay, n, began: n ? -Infinity : now, across: g.spent && now - g.spent.at <= SPENT_MAX_MS && raw * g.spent.dir > 0 ? Infinity : 0, notched: same ? true : null, smooth: g.smooth, tail: g.tail })
   }
   if (raw && g.notched === null && dt >= MIN_DT) {
     if (!isNotch(raw)) g.notched = false
@@ -535,6 +549,12 @@ export function lockAxis(g: Gesture, dx: number, dy: number, now: number, row: o
   else if (g.n >= 2 && g.ax >= 16 && g.ax >= 2 * g.ay && (g.notched === false || g.across >= MOVE_NOTCHES * NOTCH - NOTCH_SLACK)) g.axis = 'x'
   return g.axis
 }
+
+/**
+ * Whether the gesture so far is a brush of the mouse's surface (BRUSH_MS): in notches, all of its steps across within
+ * BRUSH_MS of its first, and less than one notch past MOVE_NOTCHES. A swipe that ends so springs back closed.
+ */
+export const brushed = (g: Gesture) => g.notched !== false && g.last - g.began < BRUSH_MS && g.across < (MOVE_NOTCHES + 1) * NOTCH - NOTCH_SLACK
 
 const gesture = newGesture()
 
@@ -642,6 +662,9 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   const wheelAt = useRef(-Infinity)
   // This swipe's sideways steps, and whether its glide is being swallowed until the wheel goes quiet.
   const steps = useRef<number[]>([])
+  // Whether this swipe began with the row not open (`fromRest`), and is a brush of the mouse's surface so far (BRUSH_MS).
+  const fromRest = useRef(false)
+  const brush = useRef(false)
   const gliding = useRef(false)
   const touch = useRef<{ x: number; y: number; raw: number; id: number; decided: boolean } | null>(null)
 
@@ -890,7 +913,8 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
   // The click a touch swipe ends in is not a choice of the row (Apple Mail selects nothing on a swipe).
   const swiped = useRef(false)
 
-  const release = (byWheel = false, made?: number) => {
+  /** `brush`: a wheel swipe that was only a brush of the mouse's surface (BRUSH_MS), which opens nothing. */
+  const release = (byWheel = false, made?: number, brush = false) => {
     swiped.current = true
     window.setTimeout(() => (swiped.current = false), 0)
     const l = live.current
@@ -908,7 +932,7 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
     l.target = l.raw
     const toward = (fingers || l.x) < 0 ? -1 : 1
     if (l.latched || Math.abs(fingers) >= latchTravel(width())) commit(toward < 0 ? trailing : leading, toward, byWheel, made)
-    else if (Math.abs(shown) >= OPEN * 0.6) {
+    else if (!brush && Math.abs(shown) >= OPEN * 0.6) {
       setPhase('open')
       l.v = Math.max(-MAX_CARRY, Math.min(MAX_CARRY, l.v * CARRY))
       springTo(Math.sign(shown) * OPEN)
@@ -944,9 +968,12 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
       wheel.current = 0
       wheelEnd.current = 0
       steps.current = []
-      if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current })
+      // A glide let the row go already: not as a brush.
+      const brushOnly = brush.current && !gliding.current
+      brush.current = false
+      if (swipeLog) record({ k: 'end', t: round(performance.now()), row: rowNo(row.current), x: round(live.current.x), fingers: round(live.current.target), latched: live.current.latched, gliding: gliding.current, ...(brushOnly && { brush: true }) })
       if (gliding.current) gliding.current = false
-      else release(true, wheelAt.current + WHEEL_END_MS)
+      else release(true, wheelAt.current + WHEEL_END_MS, brushOnly)
     }
     /** One wheel step; what it did, for the swipe log. */
     const onWheel = (e: WheelEvent): string => {
@@ -984,7 +1011,10 @@ export function SwipeRow({ leading, trailing, children }: { readonly leading: Ro
         live.current.raw = live.current.target = live.current.reach = unresist(live.current.x)
         live.current.reachAt = e.timeStamp
         steps.current = []
+        // At rest or on its way there (a spring back has a long tail: still 3 px out 400 ms after a brush): not open.
+        fromRest.current = live.current.open === 0
       }
+      brush.current = fromRest.current && brushed(gesture)
       steps.current.push(dx)
       // A mouse whose glide is smooth: a notch is fingers, never its glide.
       if (!(gesture.notched && gesture.smooth && isNotch(e.deltaX * unit)) && isGlide(steps.current)) {
