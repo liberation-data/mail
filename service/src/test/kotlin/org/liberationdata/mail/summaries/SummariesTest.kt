@@ -97,7 +97,7 @@ class SummariesTest {
         assertEquals(1, summaries.dropOld(), "from before it was kept")
         assertNull(read().summary)
         written()
-        preferences.update { it.copy(models = mapOf("summary" to "gemma4-e4b-q4")) }
+        preferences.update { it.copy(models = mapOf("summary" to "qwen3-4b")) }
         assertEquals(1, summaries.dropOld(), "another model's")
         assertTrue(read().due)
         written()

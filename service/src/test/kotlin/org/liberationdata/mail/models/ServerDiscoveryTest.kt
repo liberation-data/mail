@@ -39,7 +39,7 @@ class ServerDiscoveryTest {
     @Volatile private var serving = token
     private val attestor get() = FakeAttestor(serving)
     @Volatile private var attesting = true
-    @Volatile private var version = "0.4.9"
+    @Volatile private var version = "0.4.11"
     /** Every request: its path, and its Authorization header. */
     private val asked = ConcurrentLinkedQueue<Pair<String, String?>>()
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
@@ -92,7 +92,7 @@ class ServerDiscoveryTest {
     private val file: Path get() = Fornax4jDiscovery.file(dir)
 
     private fun json(pid: Long = ProcessHandle.current().pid(), t: String = token, p: Int = port) =
-        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "0.4.9", "token": "$t", "started": "2026-12-18T05:12:09Z", "pidStarted": "2026-12-18T05:12:07.412Z"}"""
+        """{"format": 1, "url": "http://127.0.0.1:$p", "port": $p, "pid": $pid, "version": "$version", "token": "$t", "started": "2026-12-18T05:12:09Z", "pidStarted": "2026-12-18T05:12:07.412Z"}"""
 
     /** As the server writes it: owner-only (0600), in this machine's folder. */
     private fun write(text: String = json(), perms: String = "rw-------"): Path {
@@ -108,9 +108,9 @@ class ServerDiscoveryTest {
      * notes its arguments and runs [then] (by default, writes the discovery file of the made-up server, as a server
      * started by `fornax server --detach` would, and exits 0).
      */
-    private fun installLauncher(then: String? = null, mode: String = "rwx------"): Path {
+    private fun installLauncher(then: String? = null, mode: String = "rwx------", recorded: String = "0.4.11"): Path {
         val prepared = Files.writeString(dir.resolve("prepared.json"), json())
-        val bin = Files.createDirectories(install.resolve("fornax-cli-0.4.9/bin"))
+        val bin = Files.createDirectories(install.resolve("fornax-cli-0.4.11/bin"))
         val launcher = bin.resolve("fornax")
         Files.writeString(launcher, """
             |#!/bin/sh
@@ -119,7 +119,7 @@ class ServerDiscoveryTest {
             |""".trimMargin())
         Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString(mode))
         Files.writeString(install.resolve("install.json"),
-            """{"format": 1, "launcher": "$launcher", "version": "0.4.9", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
+            """{"format": 1, "launcher": "$launcher", "version": "$recorded", "installedBy": "install.sh", "installedAt": "2026-12-23T01:02:03Z"}""")
         return launcher
     }
 
@@ -130,7 +130,7 @@ class ServerDiscoveryTest {
         write()
         val found = assertIs<Found.Running>(discovery().find())
         assertEquals(port, found.server.port)
-        assertEquals("0.4.9", found.server.version)
+        assertEquals("0.4.11", found.server.version)
         assertEquals(ProcessHandle.current().pid(), found.server.pid)
         assertEquals("Bearer $token", found.server.key.bearer())
         assertFalse(found.startedByMail)
@@ -242,7 +242,7 @@ class ServerDiscoveryTest {
         installLauncher()
         val d = ServerDiscovery(env = emptyMap<String, String>()::get, log = { logs += it })
         assertEquals(Found.NotRunning(ServerDiscovery.TESTS), d.find(Start.ALLOWED))
-        assertFalse(d.stillRunning(FornaxServer(java.net.URI.create("http://127.0.0.1:$port"), port, ProcessHandle.current().pid(), "0.4.9", FornaxKey(token))))
+        assertFalse(d.stillRunning(FornaxServer(java.net.URI.create("http://127.0.0.1:$port"), port, ProcessHandle.current().pid(), "0.4.11", FornaxKey(token))))
         assertTrue(asked.isEmpty(), "asked the account's shared server")
         assertEquals(emptyList(), runs())
         // Outside the tests the same look joins it.
@@ -292,7 +292,7 @@ class ServerDiscoveryTest {
         val current = Files.createSymbolicLink(install.resolve("current"), old)
         val d = discovery()
         assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).stuck)
-        val new = Files.createDirectories(install.resolve("fornax-cli-0.4.10/bin")).resolve("fornax")
+        val new = Files.createDirectories(install.resolve("fornax-cli-0.4.12/bin")).resolve("fornax")
         Files.move(old.resolve("bin/fornax"), new)
         Files.writeString(new, Files.readString(new).replace("exit 2", "umask 077; mkdir -p '${file.parent}' && cp '${dir.resolve("prepared.json")}' '$file' && exit 0"))
         Files.delete(current)
@@ -407,20 +407,94 @@ class ServerDiscoveryTest {
     }
 
     @Test
+    fun `an older Fornax4j that Mail starts is too old as well, and is started once`() {
+        version = "0.4.10"
+        installLauncher()
+        // A record needn't say its version: only the server started does.
+        val record = install.resolve("install.json")
+        Files.writeString(record, Files.readString(record).replace("\"version\": \"0.4.11\", ", ""))
+        assertFalse("version" in Files.readString(record))
+        val d = discovery()
+        repeat(2) { assertIs<Found.NotRunning>(d.find(Start.ALLOWED)).let { assertEquals(Stuck.TOO_OLD to "0.4.10", it.stuck to it.version) } }
+        assertEquals(1, runs().size)
+        // Updated and restarted: used, with nobody asking.
+        version = "0.4.11"
+        write()
+        assertIs<Found.Running>(d.find(Start.IF_CHANGED))
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `an older Fornax4j the install record names is never started, and its update is, by itself (#663)`() {
+        installLauncher(recorded = "0.4.10")
+        val d = discovery()
+        var found = d.findAndSay(null, Start.ALLOWED)
+        repeat(2) { found = d.findAndSay(found, Start.IF_CHANGED) }
+        assertIs<Found.NotRunning>(found).let { assertEquals(Stuck.TOO_OLD to null, it.stuck to it.version) }
+        assertEquals(1, logs.size, logs.toString())
+        assertEquals(emptyList(), runs())
+        installLauncher()
+        assertTrue(assertIs<Found.Running>(d.find(Start.IF_CHANGED)).startedByMail)
+        assertEquals(1, runs().size)
+    }
+
+    @Test
+    fun `an older launcher recorded that fornax-api wouldn't run doesn't stop the one it runs instead (#663)`() {
+        val unusable = mapOf<String, (Path) -> Unit>(
+            "gone" to { Files.delete(it) },
+            "not executable" to { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rw-------")) },
+            "a folder" to { Files.delete(it); Files.createDirectory(it) },
+            "others could change it" to { Files.setPosixFilePermissions(it, PosixFilePermissions.fromString("rwxrwxr-x")) },
+        )
+        for ((why, spoil) in unusable) {
+            val recorded = installLauncher(recorded = "0.4.10")
+            val other = Files.createDirectories(home.resolve(".local/bin")).resolve("fornax")
+            Files.copy(recorded, other, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
+            spoil(recorded)
+            assertTrue(assertIs<Found.Running>(discovery().find(Start.ALLOWED), why).startedByMail, why)
+            assertEquals(1, runs().size, why)
+            Files.delete(launched)
+            Files.delete(file)
+            home.resolve(".local").toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `of two install records, the version of the first counts, as fornax-api goes by it (#663)`() {
+        // One where FORNAX_HOME points, beside the account's own, which comes first.
+        val launcher = installLauncher(recorded = "0.4.10")
+        val elsewhere = Files.createDirectories(home.resolve(".local/elsewhere"))
+        Files.move(install.resolve("install.json"), elsewhere.resolve("install.json"))
+        val env = mapOf("FORNAX_HOME" to elsewhere.toString())
+        assertEquals(Stuck.TOO_OLD, assertIs<Found.NotRunning>(discovery(env).find(Start.ALLOWED)).stuck)
+        assertEquals(emptyList(), runs())
+        assertEquals(launcher, installLauncher())
+        assertIs<Found.Running>(discovery(env).find(Start.ALLOWED))
+        assertEquals(1, runs().size)
+    }
+
+    @Test
     fun `a server of a newer line needs an update of Mail, one older isn't used, and the server is left running`() {
         write()
         version = "0.5.0"
         assertEquals(Found.NeedsUpdate("0.5.0"), discovery().find())
+        // Of the same line, but before the model for summaries was in its catalogue (#663).
+        version = "0.4.10"
+        write()
+        assertIs<Found.NotRunning>(discovery().find()).let { assertEquals(Stuck.TOO_OLD to "0.4.10", it.stuck to it.version) }
         version = "0.3.16"
         assertIs<Found.NotRunning>(discovery().find()).also {
             assertTrue("older" in it.why, it.why)
             assertEquals(Stuck.TOO_OLD to "0.3.16", it.stuck to it.version)
         }
-        version = "0.4.5"
+        version = "0.4.11"
+        write()
         assertIs<Found.Running>(discovery().find())
         assertTrue(ServerDiscovery.newer("1.0.0"))
         assertTrue(ServerDiscovery.newer("0.5.0-SNAPSHOT"))
         assertFalse(ServerDiscovery.newer("0.4.12"))
+        for (v in listOf("0.4.10", "0.4.0", "0.4.10-rc1")) assertTrue(ServerDiscovery.older(v), v)
+        for (v in listOf("0.4.11", "0.4.12", "0.4.100", "0.5.0", "dev")) assertFalse(ServerDiscovery.older(v), v)
         assertFalse(ServerDiscovery.newer("dev"))
     }
 
@@ -432,7 +506,7 @@ class ServerDiscoveryTest {
         val running = d.findAndSay(none)
         d.findAndSay(running)
         assertEquals(2, logs.size, logs.toString())
-        assertTrue(logs.last().startsWith("Models: Fornax4j 0.4.9 (pid "), logs.last())
+        assertTrue(logs.last().startsWith("Models: Fornax4j 0.4.11 (pid "), logs.last())
     }
 
     @Test

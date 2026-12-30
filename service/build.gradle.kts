@@ -87,7 +87,7 @@ dependencies {
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
     // Finding (and, with its install's launcher, starting) the Fornax4j server this user's apps share: Fornax4j's own
     // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22.
-    implementation("org.fornax4j:fornax-api:0.4.9")
+    implementation("org.fornax4j:fornax-api:0.4.11")
     // AI over the mail (#714): Embabel's agent platform, and Dice, which finds what a thread's messages say (its
     // propositions). Loaded in the background once the window's first pages are out (ai/Ai.kt); models only through Mail's
     // own client (ai/MailChatModel.kt). What they bring that Mail never loads is left out: aiLeftOut, below.

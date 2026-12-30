@@ -144,7 +144,7 @@ class FornaxModels(
             },
             version = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version,
             stuck = (f as? Found.NotRunning)?.stuck?.json,
-            needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { if (it.version != null) ServerDiscovery.VERSIONS else ServerDiscovery.STARTS_FROM },
+            needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { ServerDiscovery.STARTS_FROM },
             startedByMail = (f as? Found.Running)?.startedByMail == true,
             roles = Role.entries.map { role ->
                 val id = roles[role]
