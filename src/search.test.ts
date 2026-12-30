@@ -198,6 +198,7 @@ describe('understand', () => {
       ['June 5th, 2025', 'June 5 2025', at(2025, 6, 5), at(2025, 6, 6)],
       ['came on the 5th of june', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
       ['since 5 june', 'Since 5 June', at(2026, 6, 5), undefined],
+      ['since june the 5th', 'Since June 5', at(2026, 6, 5), undefined],
       ['came after june 5', 'Since June 5', at(2026, 6, 5), undefined],
       ['came before 5 june', 'Before 5 June', new Date(0), at(2026, 6, 5)],
       ['came before 31 december', 'Before 31 December', new Date(0), at(2026, 12, 31)],
@@ -232,6 +233,7 @@ describe('understand', () => {
     it.each([
       ['flight on 5 june', ['flight', '5', 'june']],
       ['june 5 flight', ['june', '5', 'flight']],
+      ['june the 5th party', ['june', '5th', 'party']],
       ['the 5th of june party', ['5th', 'june', 'party']],
       ['emails on 31 june', ['31', 'june']],
       ['came on 29 february 2025', ['came', '29', 'february', '2025']],
@@ -270,6 +272,7 @@ describe('understand', () => {
 
     it('reads "what did I get on" a day', async () => {
       expect(await read('what did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
+      expect(await read('which emails did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
       expect(await read('what did I get on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
       expect(await read('what photos did we get on sunday')).toMatchObject({ has: 'photo', since: { label: 'Sunday' }, topic: [] })
       // The tickets may be for that day.

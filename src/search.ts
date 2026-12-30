@@ -68,7 +68,7 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 const CAME = 'sent|send|got|received|came|arrived|emailed|wrote'
 const CAME_WORDS = new Set(CAME.split('|'))
 /** One of them saying that it did: "to send", "to be sent" and "what have I got on Monday" are still to come, and "did I get tickets on Friday" may be. */
-const DID_COME = / (?:(?<! be )(?:sent|received|came|arrived|emailed|wrote)|(?<! have (?:i |we )?)got(?! to )|did (?:\S+ ){1,3}send|what (?:\S+ )?did (?:i|we) get|(?:e?mails?|messages?)(?= (?:on|last|after|before) )) /
+const DID_COME = / (?:(?<! be )(?:sent|received|came|arrived|emailed|wrote)|(?<! have (?:i |we )?)got(?! to )|did (?:\S+ ){1,3}send|(?:what|which) (?:\S+ )?did (?:i|we) get|(?:e?mails?|messages?)(?= (?:on|last|after|before) )) /
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 /** "two days ago", as it is mostly written. */
@@ -77,8 +77,8 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 /** One mail can have come in: "photos from 1985" and "trains after 1900" are not when it did. */
 const YEAR = '(?:199\\d|20\\d\\d)'
 const DAY_OF_MONTH = '(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?'
-/** A whole date: "5 June", "Sunday the 5th of June", "June 5 2025". Its groups: day and month, or month and day, then the year. */
-const DATE = `(?:(?:${DAYS.join('|')}) )?(?:the )?(?:(${DAY_OF_MONTH}) (?:of )?(${MONTHS.join('|')})|(${MONTHS.join('|')}) (${DAY_OF_MONTH}))(?: (${YEAR}))?`
+/** A whole date: "5 June", "Sunday the 5th of June", "June the 5th", "June 5 2025". Its groups: day and month, or month and day, then the year. */
+const DATE = `(?:(?:${DAYS.join('|')}) )?(?:the )?(?:(${DAY_OF_MONTH}) (?:of )?(${MONTHS.join('|')})|(${MONTHS.join('|')}) (?:the )?(${DAY_OF_MONTH}))(?: (${YEAR}))?`
 /** A date and nothing else, but for words that only say it is mail: "5 June", "show me emails of 5 June". */
 const DATE_ALONE = new RegExp(`^ *(?:(?:show|find|me|my|all|any|the|e?mails?|messages?|on|of) )*${DATE} *$`)
 const DATE_OR_YEAR = `(?:${DATE}|(?:${MONTHS.join('|')}) ${YEAR}|${YEAR})`
@@ -303,7 +303,7 @@ function whenAsked(take: Take, came: boolean, several: boolean): Filters['since'
   // A bare "may" is mostly the verb: that month needs its "in" (or for, since…) or its year. Not one of a whole date.
   const begun = (y: string | undefined, n = 0) => !y || new Date(Number(y), n, 1) <= NOW
   const monthBegun = (m: RegExpMatchArray) => begun(m[3], MONTHS.indexOf(m[2]!))
-  const monthOf = (names: readonly string[]) => `(?<! ${DAY_OF_MONTH} (?:of )?)(${names.join('|')})(?! ${DAY_OF_MONTH} )`
+  const monthOf = (names: readonly string[]) => `(?<! ${DAY_OF_MONTH} (?:of )?)(${names.join('|')})(?! (?:the )?${DAY_OF_MONTH} )`
   m =
     (came ? take(new RegExp(` (before) ${monthOf(MONTHS)}(?: (${YEAR}))?${notTopic}(?= )`), monthBegun) : null) ??
     take(new RegExp(` (since|after|in|for|from|during|of) ${monthOf(MONTHS)}(?: (${YEAR}))?(?= )`), monthBegun) ??
