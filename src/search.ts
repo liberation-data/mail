@@ -74,6 +74,10 @@ const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 
 /** "two days ago", as it is mostly written. */
 const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+const YEAR = '(?:19|20)\\d\\d'
+const DAY_OF_MONTH = '(0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?'
+/** A whole date: "5 June", "Sunday the 5th of June", "June 5 2025". Its groups: day and month, or month and day, then the year. */
+const DATE = `(?:(?:${DAYS.join('|')}) )?(?:the )?(?:${DAY_OF_MONTH} (?:of )?(${MONTHS.join('|')})|(${MONTHS.join('|')}) ${DAY_OF_MONTH})(?: (${YEAR}))?`
 
 /** [s] with no case or accents, and one kind of apostrophe: most names are plain letters already. */
 const plain = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : folded(s.replace(/’/g, "'")).text)
@@ -146,9 +150,10 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
   let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `
-  const take = (re: RegExp): RegExpMatchArray | null => {
+  const take: Take = (re, ok = () => true) => {
     const m = q.match(re)
-    if (m) q = q.replace(m[0], ' ')
+    if (!m || !ok(m)) return null
+    q = q.replace(m[0], ' ')
     return m
   }
   // Before "sent" goes with who sent it: it says that a day is when the mail came.
@@ -201,7 +206,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   else if (take(/ (attachments?|files?) /)) has = 'attachment'
   const unread = Boolean(take(/ (unread|new|haven['’]?t read) /))
   const flagged = Boolean(take(/ (flagged|important|starred) /))
-  const since = whenAsked(take, came || Boolean(from))
+  // A date and nothing else ("unread 5 June", "photos on 5 June") is the mail of that day.
+  const since = whenAsked(take, came || Boolean(from) || new RegExp(`^ (?:on )?${DATE} $`).test(q))
   const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
   const topic = from || (since && came) ? words.filter(w => !CAME_WORDS.has(w)) : words
   return {
@@ -214,13 +220,16 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   }
 }
 
+/** Takes what a pattern finds out of the words, unless it isn't `ok`: then it stays. */
+type Take = (re: RegExp, ok?: (m: RegExpMatchArray) => boolean) => RegExpMatchArray | null
+
 /**
  * When the words say the mail came, which `take` takes out of them; `came`: they say that something
  * was sent or came, or who from, without which a day to come ("dinner on Sunday", "reply before Friday") isn't when it did.
  * Days, weeks (from Monday) and months are the reader's own, from midnight where they are: "last month" is all of
  * November, "yesterday" none of today. "In the last week" is the 7 days up to now, though.
  */
-function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean): Filters['since'] {
+function whenAsked(take: Take, came: boolean): Filters['since'] {
   const NOW = currentTime()
   /** Midnight, `n` days before today's (not 24 hours each: a day is 23 or 25 where the clocks change). */
   const day = (n: number) => new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - n)
@@ -247,11 +256,30 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
     const at = month(NOW.getMonth() - 1)
     return span(m[1], titleCase(MONTHS[at.getMonth()]!), at, month(NOW.getMonth()))
   }
-  // Not a day with its date ("on Sunday 5 June": the month is read below), nor the first of several ("from Monday to Friday").
-  const alone = `(?= )(?! (?:the )?\\d| (?:${MONTHS.join('|')}) | (?:to|till|until) (?:${DAYS.join('|')}) )`
   // After "about" or "for" it is what the mail is about: "what did Ada say about the party on Saturday", "tickets from Ada
   // for the match on Sunday". Looked for only once a day is found, or a long text pasted here would be slow.
   const notTopic = '(?<! (?:about|for) .*)'
+  // A whole date, as a day of the week: with "since" or "from", or where something came; else it may be the match's.
+  // No mail has come from a day that isn't, or that is still to come: those stay words ("31 June", "June 2027").
+  let whole: Filters['since']
+  const dated = ([, word, d1, m1, m2, d2, year]: RegExpMatchArray) => {
+    const [date, inMonth] = [Number(d1 ?? d2), MONTHS.indexOf((m1 ?? m2)!)]
+    /** That day of a year; "before" may be a day still to come, of a month that isn't. */
+    const of = (y: number) => {
+      const at = new Date(y, inMonth, date)
+      return at.getMonth() === inMonth && (word === 'before' ? new Date(y, inMonth, 1) : at) <= NOW ? at : undefined
+    }
+    // With no year, the latest: 29 February is in one year of four, or of eight.
+    const at = year ? of(Number(year)) : Array.from({ length: 9 }, (_, i) => of(NOW.getFullYear() - i)).find(Boolean)
+    const label = [...(m1 ? [date, titleCase(m1)] : [titleCase(m2!), date]), ...(year ? [year] : [])].join(' ')
+    whole = at && span(/since|after|before/.exec(word ?? '')?.[0], label, at, new Date(at.getFullYear(), inMonth, date + 1))
+    return Boolean(whole)
+  }
+  take(new RegExp(` (since|from) ${DATE}(?= )(?! (?:to|till|until) )`), dated) ??
+    (came ? take(new RegExp(` (?:(on|after|before) )?${DATE}${notTopic}(?= )`), dated) : null)
+  if (whole) return whole
+  // Not a day with its date ("dinner on Sunday 5 June"), nor the first of several ("from Monday to Friday").
+  const alone = `(?= )(?! (?:the )?\\d| (?:${MONTHS.join('|')}) | (?:to|till|until) (?:${DAYS.join('|')}) )`
   const d =
     take(new RegExp(` (since|from) (?:last )?(${DAYS.join('|')})${alone}`)) ??
     (came ? take(new RegExp(` (after|before|on|last) (?:last )?(${DAYS.join('|')})${notTopic}${alone}`)) : null)
@@ -262,17 +290,24 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
     return span(/since|after|before/.exec(d[1]!)?.[0], titleCase(d[2]!), day(n), day(n - 1))
   }
   // "since June" is from June on; "in June", "for June", "from June", "during June" or "June" alone is the month.
-  // A bare "may" is mostly the verb: that month needs its "in" (or for, since…).
+  // A bare "may" is mostly the verb: that month needs its "in" (or for, since…) or its year. Not one of a whole date.
+  const begun = (y: string | undefined, n = 0) => !y || new Date(Number(y), n, 1) <= NOW
+  const monthBegun = (m: RegExpMatchArray) => begun(m[3], MONTHS.indexOf(m[2]!))
+  const monthOf = (names: readonly string[]) => `(?<! ${DAY_OF_MONTH.replace('(', '(?:')} (?:of )?)(${names.join('|')})(?! ${DAY_OF_MONTH.replace('(', '(?:')} )`
   m =
-    (came ? take(new RegExp(` (before) (${MONTHS.join('|')})${notTopic}(?: ([12]?\\d|3[01])(?:st|nd|rd|th)?)?(?= )`)) : null) ??
-    take(new RegExp(` (since|after|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
-    take(new RegExp(`(?<! before) ()(${MONTHS.filter(n => n !== 'may').join('|')})(?= )`))
-  if (!m) return undefined
-  // The latest one begun: a month after this one is last year's.
-  const n = MONTHS.indexOf(m[2]!) - (MONTHS.indexOf(m[2]!) > NOW.getMonth() ? 12 : 0)
-  // "before June 5": that day.
-  if (m[3]) return span('before', `${titleCase(m[2]!)} ${m[3]}`, new Date(NOW.getFullYear(), n, Number(m[3])))
-  return span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!), month(n), month(n + 1))
+    (came ? take(new RegExp(` (before) ${monthOf(MONTHS)}(?: (${YEAR}))?${notTopic}(?= )`), monthBegun) : null) ??
+    take(new RegExp(` (since|after|in|for|from|during|of) ${monthOf(MONTHS)}(?: (${YEAR}))?(?= )`), monthBegun) ??
+    take(new RegExp(`(?<! before) ()${monthOf(MONTHS)} (${YEAR})(?= )`), monthBegun) ??
+    take(new RegExp(`(?<! before) ()${monthOf(MONTHS.filter(n => n !== 'may'))}(?= )(?! ${YEAR} )`))
+  if (m) {
+    const n = MONTHS.indexOf(m[2]!)
+    // With no year, the latest one begun: a month after this one is last year's.
+    const y = m[3] ? Number(m[3]) : NOW.getFullYear() - (n > NOW.getMonth() ? 1 : 0)
+    return span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!) + (m[3] ? ` ${m[3]}` : ''), new Date(y, n, 1), new Date(y, n + 1, 1))
+  }
+  // A year only after a word that says when: "tax return 2024" and "for 2024" are what it is about.
+  m = take(new RegExp(` (${came ? 'before|' : ''}since|after|in|from|during) (${YEAR})(?= )`), m => begun(m[2]))
+  return m ? span(/since|after|before/.exec(m[1]!)?.[0], m[2]!, new Date(Number(m[2]), 0, 1), new Date(Number(m[2]) + 1, 0, 1)) : undefined
 }
 
 /** Whether a time is in a since filter's span. */
