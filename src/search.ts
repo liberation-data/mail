@@ -151,46 +151,133 @@ function sendersNamed(typed: string, saved: readonly SavedPerson[], byName = fal
   return { label: names.length === 1 ? names[0]! : titleCase(typed), ids }
 }
 
+/** What a search can ask for, a part at a time. */
+export type Part = 'from' | 'has' | 'unread' | 'flagged' | 'since' | 'topic'
+
+/** A search read: what it asks for, and which of its words (from 0, as spaces part them) say each part; `came`, those that only say it is mail that came ("sent"). */
+export interface Reading {
+  readonly filters: Filters
+  readonly said: Readonly<Record<Part | 'came', ReadonlySet<number>>>
+}
+
+/** How many words are in [s]. */
+const countOf = (s: string) => s.split(/\s+/).filter(Boolean).length
+
+/**
+ * The words of a search while it is read: `q`, what no rule has taken yet, lower case and between spaces; and beside it,
+ * for each word in it, which of the words typed it is from.
+ */
+class Line {
+  q: string
+  private from: readonly (readonly number[])[]
+
+  constructor(query: string) {
+    const typed = query.toLowerCase().split(/\s+/).filter(Boolean)
+    this.from = typed.map((_, i) => [i])
+    this.q = ` ${typed.join(' ')} `
+  }
+
+  /** Full stops and commas are no more than spaces: "dogs, cats". Each word is still the one typed. */
+  withoutStops() {
+    const words = this.q.split(/\s+/).filter(Boolean).map(w => w.replace(/[?.,!]/g, ' '))
+    this.from = words.flatMap((w, i) => Array.from({ length: countOf(w) }, () => this.from[i]!))
+    this.q = ` ${words.join(' ')} `.replace(/\s+/g, ' ')
+  }
+
+  /** Puts [text] in place of `length` letters from `at`, a space first; gives the words typed that were there. */
+  put(at: number, length: number, text: string): readonly number[] {
+    // To the end of its word, so that each word is there whole or not at all.
+    const rest = /\s$/.test(this.q.slice(at, at + length)) ? '' : /^\S*/.exec(this.q.slice(at + length))![0]
+    const start = countOf(this.q.slice(0, at))
+    const end = start + countOf(this.q.slice(at, at + length) + rest)
+    const were = this.from.slice(start, end).flat()
+    this.from = [...this.from.slice(0, start), ...Array.from({ length: countOf(text + rest) }, () => were), ...this.from.slice(end)]
+    this.q = this.q.slice(0, at) + text + this.q.slice(at + length)
+    return were
+  }
+
+  /** Puts what [text] makes of each match of [re], a global one of whole words, in its place: in one go, as a long text may have many. */
+  replace(re: RegExp, text: (m: RegExpExecArray) => string) {
+    const from: (readonly (readonly number[])[])[] = []
+    let [q, at, word] = ['', 0, 0]
+    for (const m of this.q.matchAll(re)) {
+      const start = word + countOf(this.q.slice(at, m.index))
+      const end = start + countOf(m[0])
+      const instead = text(m)
+      const were = this.from.slice(start, end).flat()
+      from.push(this.from.slice(word, start), Array.from({ length: countOf(instead) }, () => were))
+      q += this.q.slice(at, m.index) + instead
+      ;[at, word] = [m.index + m[0].length, end]
+    }
+    this.q = q + this.q.slice(at)
+    this.from = [...from, this.from.slice(word)].flat()
+  }
+
+  /** The words as they are, for `back`. */
+  get now(): { readonly q: string; readonly from: readonly (readonly number[])[] } {
+    return { q: this.q, from: this.from }
+  }
+
+  back({ q, from }: Line['now']) {
+    this.q = q
+    this.from = from
+  }
+
+  /** Each word left, with the words typed it is from. */
+  left(): readonly (readonly [string, readonly number[]])[] {
+    return this.q.split(/\s+/).filter(Boolean).map((w, i) => [w, this.from[i]!])
+  }
+}
+
 /**
  * Plain words → filters. Whatever no rule takes is left as topic words. Stands in for Qwen3 4B (the address rule stays).
  * [saved]: who is in the person's address books.
  */
-export function understand(query: string, saved: readonly SavedPerson[] = []): Filters {
+export const understand = (query: string, saved: readonly SavedPerson[] = []): Filters => reading(query, saved).filters
+
+/** [understand], and which words say what: for changing one part of a search in its words (rule.ts, #766). */
+export function reading(query: string, saved: readonly SavedPerson[] = []): Reading {
+  const said: Record<Part | 'came', Set<number>> = { from: new Set(), has: new Set(), unread: new Set(), flagged: new Set(), since: new Set(), topic: new Set(), came: new Set() }
+  const say = (part: Part | 'came', words: readonly number[]) => words.forEach(i => said[part].add(i))
+  const line = new Line(query)
   let from: Filters['from']
   // "from:ada@example.org" (as Show mail from this sender writes it) or "from ada@example.org": that address
   // exactly, taken before the full stops in it are read as punctuation.
-  const address = / from:? *([^\s@]+@[^\s@]+\.[^\s@]+?)[?.,!]?(?= )/.exec(` ${query.toLowerCase()} `)
+  const address = / from:? *([^\s@]+@[^\s@]+\.[^\s@]+?)[?.,!]?(?= )/.exec(line.q)
   if (address) {
     const email = address[1]!
-    query = ` ${query.toLowerCase()} `.replace(address[0], ' ')
+    say('from', line.put(address.index, address[0].length, ' '))
     const ids = knownPeople().filter(p => p.email.toLowerCase() === email).map(p => p.id)
     // Real mail's people are their addresses, so one not met yet is still that address; your own are ME.
     from = { label: email, ids: ownAddresses().has(email) ? [ME] : ids.length ? ids : [email] }
   }
-  let q = ` ${query.toLowerCase().replace(/[?.,!]/g, ' ').replace(/\s+/g, ' ')} `
-  const saysTheLast = / the last (?:week|month|year) /.test(q)
-  const take: Take = (re, ok = () => true) => {
-    const m = q.match(re)
+  line.withoutStops()
+  const saysTheLast = / the last (?:week|month|year) /.test(line.q)
+  const takeFor = (part: Part): Take => (re, ok = () => true) => {
+    const m = re.exec(line.q)
     if (!m || !ok(m)) return null
-    q = q.replace(m[0], ' ')
+    say(part, line.put(m.index, m[0].length, ' '))
     return m
   }
   // Before "sent" goes with who sent it: it says that a day is when the mail came.
-  const came = DID_COME.test(q)
+  const came = DID_COME.test(line.q)
   // "sent by Ada" is "from Ada", whatever another "from" before it says ("from last week sent by Ada"); "sent by Friday",
   // "sent by email" and "sent by bank transfer" are not who.
   let by = 0
   if (!from) {
-    q = q.replace(/ (?:sent|written) by (?!bank transfer )((?:(?:the|a|an|my) )?)(\S+)(?=((?: \S+)?) )/, (m, article: string, w: string, next: string, at: number) => {
-      if (!/^(me|myself)$/.test(w) && !sendersNamed(w + next, saved, true) && !sendersNamed(w, saved, true)) return m
-      by = at
-      return ` from ${article}${w}`
-    })
+    const m = / (?:sent|written) by (?!bank transfer )((?:(?:the|a|an|my) )?)(\S+)(?=((?: \S+)?) )/.exec(line.q)
+    if (m) {
+      const [all, article, w, next] = [m[0], m[1]!, m[2]!, m[3]!]
+      if (/^(me|myself)$/.test(w) || sendersNamed(w + next, saved, true) || sendersNamed(w, saved, true)) {
+        by = m.index
+        line.put(by, all.length, ` from ${article}${w}`)
+      }
+    }
   }
   // "from me": the mail you sent, not a name with "me" in it (James).
-  if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
+  if (!from && takeFor('from')(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
-  const f = from ? null : q.slice(by).match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
+  const f = from ? null : line.q.slice(by).match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
   if (f) {
     const words = f[1]!.split(' ')
     // Try the two words, then the first alone ("from marco about…").
@@ -198,7 +285,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
       const sender = sendersNamed(w, saved)
       if (sender) {
         // Only the sender's words go; a second word stays where it was, so "from tess this week" still reads "this week".
-        q = q.replace(f[0], ` ${w === words.join(' ') ? '' : words.slice(1).join(' ')}`)
+        const second = w === words.join(' ') ? '' : words.slice(1).join(' ')
+        say('from', line.put(by + f.index!, f[0].length - (second ? second.length + 1 : 0), second ? '' : ' '))
         from = sender
         break
       }
@@ -207,8 +295,8 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   // "what did Ada send", "the pictures Ada sent": who it is from, where the words before the verb name someone.
   if (!from) {
     const name = "([\\p{L}\\p{M}&'’.-]+(?: [\\p{L}\\p{M}&'’.-]+)?)"
-    const asked = new RegExp(` (?:did|has) ${name} (?:send|sent|write|written|say|said|ask|asked|want|email|emailed|reply|replied)(?= )`, 'u').exec(q)
-    const told = asked ?? new RegExp(` ${name} (?:sent|wrote|emailed|replied)(?= )`, 'u').exec(q)
+    const asked = new RegExp(` (?:did|has) ${name} (?:send|sent|write|written|say|said|ask|asked|want|email|emailed|reply|replied)(?= )`, 'u').exec(line.q)
+    const told = asked ?? new RegExp(` ${name} (?:sent|wrote|emailed|replied)(?= )`, 'u').exec(line.q)
     if (told) {
       const words = told[1]!.split(' ')
       const last = words.at(-1)!
@@ -216,29 +304,41 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
       const who = [...new Set([words.join(' '), last])].find(w => sendersNamed(w, saved, true))
       if (last === 'i' && words[0] !== 'was') from = { label: 'Me', ids: [ME] }
       else if (who) from = sendersNamed(who, saved, true)!
-      if (from) q = q.replace(told[0], who === words.join(' ') || words.length === 1 ? ' ' : ` ${words[0]}`)
+      if (from) {
+        const first = who === words.join(' ') || words.length === 1 ? '' : words[0]!
+        // The first word stays, from between "did" and the name.
+        const at = told.index + told[0].indexOf(` ${told[1]!}`)
+        const to = told.index + told[0].length
+        const name = first ? at + 1 + first.length : at
+        say('from', line.put(name, to - name, first ? '' : ' '))
+        if (at > told.index) say('from', line.put(told.index, at - told.index, ''))
+      }
     }
   }
   let has: Filters['has']
+  const take = takeFor('has')
   if (take(/ (photos?|pictures?|pics|images?)( of| with)? /)) has = 'photo'
   else if (take(/ (pdfs?|documents?) /)) has = 'pdf'
   else if (take(/ (attachments?|files?) /)) has = 'attachment'
-  const unread = Boolean(take(/ (unread|new|haven['’]?t read) /))
-  const flagged = Boolean(take(/ (flagged|important|starred) /))
+  const unread = Boolean(takeFor('unread')(/ (unread|new|haven['’]?t read) /))
+  const flagged = Boolean(takeFor('flagged')(/ (flagged|important|starred) /))
   // A date and nothing else ("unread 5 June", "photos on 5 June") is the mail of that day.
-  const asked = () => whenAsked(take, came || Boolean(from) || DATE_ALONE.test(q), SEVERAL_DATES.test(q))
+  const asked = () => whenAsked(takeFor('since'), came || Boolean(from) || DATE_ALONE.test(line.q), SEVERAL_DATES.test(line.q))
   // "The pictures Ada sent last year": what was between them is taken out by now, and "the last year" is the one up to now.
-  if (!saysTheLast) q = q.replace(/ the (?=last (?:week|month|year) )/, ' ')
+  const the = saysTheLast ? null : / the(?= last (?:week|month|year) )/.exec(line.q)
+  if (the) line.put(the.index, the[0].length, '')
   // "June last year" is that June. Where that isn't read as a date ("flight on 5 June last year"), the year still is.
-  const typed = q
-  q = withYear(q)
-  const since = asked() ?? ((q = typed), asked())
-  const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
-  const topic = from || (since && came) ? words.filter(w => !CAME_WORDS.has(w)) : words
+  const typed = line.now
+  withYear(line)
+  const since = asked() ?? (line.back(typed), asked())
+  const words = line.left().filter(([w]) => !STOP.has(w))
+  const saysCame = ([w]: (typeof words)[number]) => Boolean(from || (since && came)) && CAME_WORDS.has(w)
+  for (const word of words) say(saysCame(word) ? 'came' : 'topic', word[1])
+  const topic = words.filter(w => !saysCame(w)).map(([w]) => w)
   // "Photos from June", "what came in June": nothing said that a month could be for, so it is when they came.
   const { names, ...when } = since ?? {}
   const isFor = names && !came && topic.length > 0
-  return {
+  const filters: Filters = {
     ...(from ? { from } : {}),
     ...(has ? { has } : {}),
     ...(unread ? { unread } : {}),
@@ -246,6 +346,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     ...(since ? { since: isFor ? since : (when as typeof since) } : {}),
     topic,
   }
+  return { filters, said }
 }
 
 /** Takes what a pattern finds out of the words, unless it isn't `ok`: then it stays. */
@@ -254,13 +355,15 @@ type Take = (re: RegExp, ok?: (m: RegExpMatchArray) => boolean) => RegExpMatchAr
 // More than one space: a sender taken out from between leaves two ("in June from Ada Lindgren last year").
 const MONTH_OF_YEAR = new RegExp(` ((?:${MONTHS.join('|')})(?: (?:the )?${DAY_OF_MONTH})?) +(?:of )?(last|this) year(?= )`, 'g')
 const YEAR_THEN_MONTH = new RegExp(` (last|this) year in (${MONTHS.join('|')})(?= )`, 'g')
+const BOTH_YEARS = new RegExp(` (?:(?:from|between) )?(?:last year ${JOINED} this year|this year (?:and|or) last year)(?= )`)
 
 /** "June last year" and "last year in June" with the year's number, and "last year and this year" as since last year. */
-const withYear = (q: string) =>
-  q
-    .replace(YEAR_THEN_MONTH, ' in $2 $1 year')
-    .replace(MONTH_OF_YEAR, (_, date: string, which: string) => ` ${date} ${currentTime().getFullYear() - (which === 'last' ? 1 : 0)}`)
-    .replace(new RegExp(` (?:(?:from|between) )?(?:last year ${JOINED} this year|this year (?:and|or) last year)(?= )`), ' since last year')
+function withYear(line: Line) {
+  line.replace(YEAR_THEN_MONTH, m => ` in ${m[2]} ${m[1]} year`)
+  line.replace(MONTH_OF_YEAR, m => ` ${m[1]} ${currentTime().getFullYear() - (m[2] === 'last' ? 1 : 0)}`)
+  const both = BOTH_YEARS.exec(line.q)
+  if (both) line.put(both.index, both[0].length, ' since last year')
+}
 
 /**
  * When the words say the mail came, which `take` takes out of them; `came`: they say that something

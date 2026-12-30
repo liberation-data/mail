@@ -206,4 +206,4 @@ export const detailOf = ({ name, email, foundBy }: Suggested): string =>
   !name ? '' : `${foundBy ? `(\u2068${foundBy}\u2069) ` : ''}\u2066${email}\u2069`
 
 /** Whose circle a suggestion has: the one the mail knows at the address (the made-up mail's people have ids of their own), else the address. */
-const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email
+export const personAt = (email: string): string => knownPeople().find(p => p.email.toLowerCase() === email.toLowerCase())?.id ?? email

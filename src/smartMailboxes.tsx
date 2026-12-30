@@ -5,7 +5,8 @@ import { currentTime, peopleChanged, subscribePeople } from './data'
 import type { Thread } from './data'
 import { isFieldKey } from './mailHtml'
 import { useSavedPeople } from './savedPeople'
-import { chips, search, understand } from './search'
+import { RuleChips } from './ruleChips'
+import { search, understand } from './search'
 import type { Filters } from './search'
 import { serviceSetting } from './serviceSetting'
 import { asksService, countService, SOURCE, subscribeMail } from './source'
@@ -221,7 +222,8 @@ export function SmartMailboxSheet({
   const [tried, setTried] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const people = useSavedPeople(asksFrom(words), words)
+  const [choosing, setChoosing] = useState(false)
+  const people = useSavedPeople(asksFrom(words) || choosing, words)
   // A moment after typing stops: each count looks through all the mail.
   const [settled, setSettled] = useState(words)
   useEffect(() => {
@@ -230,6 +232,10 @@ export function SmartMailboxSheet({
   }, [words])
   const asked = useMemo(() => new Map(settled.trim() ? [[`${trash}|${settled}`, smartFilters({ words: settled, trash }, people)]] : []), [settled, trash, people])
   const found = useFound(asked).get(`${trash}|${settled}`)
+  const say = (next: string) => {
+    setWords(next)
+    if (!named) setName(nameFrom(next))
+  }
   const save = async () => {
     setTried(true)
     if (!name.trim() || !words.trim() || busy) return
@@ -272,22 +278,15 @@ export function SmartMailboxSheet({
             placeholder="receipts from this year"
             maxLength={LONGEST_WORDS}
             value={words}
-            onChange={e => {
-              setWords(e.target.value)
-              if (!named) setName(nameFrom(e.target.value))
-            }}
+            onChange={e => say(e.target.value)}
             error={tried && !words.trim() ? 'Say what belongs in it, as you would in search.' : undefined}
           />
-          {words.trim() && (
-            <div className="smart-understood" aria-live="polite">
-              <div className="chips">
-                {chips(smartFilters({ words }, people)).map(c => (
-                  <span key={c} className="chip">{c}</span>
-                ))}
-              </div>
-              {settled === words && found !== undefined && <span className="desk-text-small desk-text-muted">{found === 1 ? '1 conversation' : `${countWords(found)} conversations`}</span>}
-            </div>
-          )}
+          <div className="smart-understood">
+            <RuleChips words={words} saved={people} longest={LONGEST_WORDS} onWords={say} onChoosing={setChoosing} />
+            <span className="smart-found desk-text-small desk-text-muted" aria-live="polite">
+              {settled === words && found !== undefined && (found === 1 ? '1 conversation' : `${countWords(found)} conversations`)}
+            </span>
+          </div>
         </div>
         <TextField
           label="Name"

@@ -126,6 +126,18 @@ describe('understand', () => {
     })
   })
 
+  it('is quick with a long text pasted, however many dates it names', () => {
+    const text = 'june last year and last year in june '.repeat(2500)
+    const began = performance.now()
+    expect(understand(text).topic).toHaveLength(9998)
+    expect(performance.now() - began).toBeLessThan(1000)
+  })
+
+  it('reads the first of two spans of years as one; the other’s words are read as any', () => {
+    const twice = 'receipts from last year to this year, invoices last year and this year'
+    expect(understand(twice)).toMatchObject({ since: { label: 'This year' }, topic: ['receipts', 'since', 'last', 'year', 'invoices', 'last', 'year'] })
+  })
+
   it('puts back an unknown sender as topic words', () => {
     expect(understand('from zebra').from).toBeUndefined()
     expect(understand('from zebra').topic).toEqual(['zebra'])

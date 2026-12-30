@@ -357,13 +357,50 @@ textarea {
   gap: var(--desk-space-2);
 }
 
-/* What a smart mailbox's words were understood as, and how many conversations they find. */
+/* What a smart mailbox's words were understood as, and below it how many conversations they find: its line is kept while they are counted, so the sheet doesn't jump. */
 .smart-understood {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   gap: var(--desk-space-2);
+}
+
+.smart-found {
+  min-height: 1lh;
+}
+
+/* The parts of a rule (#766): Desk's chips, a pop-up button in one that can be changed without an edge of its own. */
+.rule {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-1);
+  min-width: 0;
+}
+
+.rule .chips {
+  align-items: center;
+}
+
+.rule-chip .desk-popup-button {
+  min-height: calc(var(--desk-control-height-small) - 2px);
+  padding: 0;
+  gap: var(--desk-space-1);
+  border: 0;
+  background: none;
+}
+
+.rule-from {
+  width: min(320px, 70vw);
+}
+
+/* Its lists over the sheet's and the popover's edges, which would cut them off (desk#529); a window too short for the sheet scrolls it. */
+.desk-popover:has(.rule-from) {
+  overflow: visible;
+}
+
+@media (min-height: 560px) {
+  .desk-sheet-body:has(.rule) {
+    overflow: visible;
+  }
 }
 
 /* A photo in a chip sits at its start, inside the chip's own curve. */

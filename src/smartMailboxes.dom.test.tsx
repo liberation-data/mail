@@ -2,8 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App, desk } from './app'
-import { THREADS } from './data'
+import { knownPeople, setOwnAddresses, THREADS } from './data'
 import type { Thread } from './data'
+import { setSavedPeople } from './savedPeople'
 import type { ThreadJson } from './source'
 import { mergeThreads, replaceThreads, threadById } from './store'
 
@@ -177,6 +178,308 @@ describe('smart mailboxes, in the made-up mail', () => {
     expect(document.querySelector(`[data-thread="${binned}"]`)).toBeTruthy()
     expect(screen.getByText('Including Trash')).toBeTruthy()
     press('Undo')
+  })
+
+  describe('its rule, a part at a time (#766)', () => {
+    const openRule = async (words: string) => {
+      type('Search mail', words)
+      fireEvent.click(await screen.findByRole('button', { name: 'Save as smart mailbox…' }))
+      await waitFor(() => expect(field('Search').value).toBe(words))
+    }
+    const rule = () => screen.getByRole('group', { name: 'What it finds' })
+    const part = (name: string | RegExp) => within(rule()).getByRole('button', { name })
+    const choose = (button: string | RegExp, option: string) => {
+      fireEvent.click(part(button))
+      fireEvent.click(within(rule()).getByRole('option', { name: option }))
+    }
+    const options = () => within(rule()).getAllByRole('option').map(o => o.textContent?.replace('✓', ''))
+    const from = async (typed: string) => {
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      fireEvent.change(input, { target: { value: typed } })
+      return input
+    }
+    afterEach(() => press('Cancel'))
+
+    it('taken away, changed and added, each in the words, with the name following and the keyboard kept', async () => {
+      await openRule('unread photos from tess this week')
+      fireEvent.click(part('Remove Unread'))
+      expect(field('Search').value).toBe('photos from tess this week')
+      expect(field('Name').value).toBe('Photos from tess this week')
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove Last 7 days')))
+      choose('Date Last 7 days', 'This year')
+      expect(field('Search').value).toBe('photos from tess this year')
+      expect(document.activeElement).toBe(part('Date This year'))
+      choose('Kind of file Has photos', 'Has PDFs')
+      expect(field('Search').value).toBe('PDFs from tess this year')
+      choose(/^Add to what it finds/, 'Flagged')
+      expect(field('Search').value).toBe('flagged PDFs from tess this year')
+      expect(within(rule()).getByText('Flagged')).toBeTruthy()
+      choose('Date This year', 'October')
+      expect(field('Search').value).toBe('flagged PDFs from tess in October')
+      expect(screen.getByText('From: Tess Calder, Has PDFs, Flagged, October')).toBeTruthy()
+      // The last ×: the keyboard goes to the one before it.
+      fireEvent.click(part('Remove October'))
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove Flagged')))
+    })
+
+    it('what is already so, chosen again, leaves the words as they were typed', async () => {
+      await openRule('pictures from last year')
+      choose('Kind of file Has photos', 'Has photos')
+      choose('Date Last year', 'Last year')
+      expect(field('Search').value).toBe('pictures from last year')
+    })
+
+    it('who it is already from, chosen again, closes the list and leaves the words as they were typed', async () => {
+      await openRule('photos from ada pictures')
+      fireEvent.click(part('Remove Has photos'))
+      expect(screen.getByRole('alert')).toBeTruthy()
+      fireEvent.click(part(/^From: Ada/))
+      fireEvent.keyDown(await from('ada'), { key: 'Enter' })
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(screen.queryByRole('alert')).toBeNull()
+      fireEvent.click(part(/^From: Ada/))
+      await from('ada')
+      fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+      await waitFor(() => expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull())
+      expect(field('Search').value).toBe('photos from ada pictures')
+    })
+
+    it('someone else with the same first name is not who it is from already: said there, and nothing changes', async () => {
+      await openRule('photos from ada')
+      fireEvent.click(part(/^From: Ada/))
+      const input = await from('ada berg')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos from ada')
+      fireEvent.keyDown(input, { key: 'Escape' })
+      if (input.isConnected) fireEvent.keyDown(input, { key: 'Escape' })
+    })
+
+    it('with nothing left to add, a part changed keeps the keyboard on it', async () => {
+      await openRule('unread flagged photos from tess this week')
+      choose('Date Last 7 days', 'This year')
+      expect(field('Search').value).toBe('unread flagged photos from tess this year')
+      expect(document.activeElement).toBe(part('Date This year'))
+    })
+
+    it('Add offers only what isn’t there yet, and a date not in the list is kept in it', async () => {
+      await openRule('flagged photos since june')
+      fireEvent.click(part(/^Add to what it finds/))
+      expect(options()).toEqual(['From someone…', 'Unread'])
+      fireEvent.click(part(/^Add to what it finds/))
+      fireEvent.click(part('Date Since June'))
+      expect(options()[0]).toBe('Since June')
+    })
+
+    it('the last one taken away leaves Add, with the keyboard on it', async () => {
+      await openRule('photos')
+      fireEvent.click(part('Remove Has photos'))
+      expect(field('Search').value).toBe('')
+      await waitFor(() => expect(document.activeElement).toBe(part(/^Add to what it finds/)))
+    })
+
+    it('who it is from, by a name typed; one nobody has is said there, and changes nothing', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from('zebediah')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+      // Not an address a search reads: the words can't say it.
+      fireEvent.keyDown(await from('root@localhost'), { key: 'Enter' })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      fireEvent.keyDown(await from('tess'), { key: 'Enter' })
+      await waitFor(() => expect(field('Search').value).toBe('photos from tess'))
+      expect(part(/^From: Tess Calder/)).toBeTruthy()
+    })
+
+    it('who it is from, by one suggested: their name, which finds them alone', async () => {
+      await openRule('photos from tess')
+      fireEvent.click(part(/^From: Tess/))
+      await from('ada')
+      fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+      await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+    })
+
+    it.each(['<ada@example.org>', 'Ada Lindqvist <ada@example.org>', 'mailto:ada@example.org'])('who it is from, by an address pasted as another app copies it: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from(pasted)
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
+    it.each(['ada@example.org;', 'ada@example.org, ', 'mailto:ada@example.org;'])('who it is from, by an address pasted with the separator of its list: %s', async pasted => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      // Pasted: a typed separator never reaches the field.
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => pasted } })
+      await waitFor(() => expect(field('Search').value).toBe('photos from:ada@example.org'))
+    })
+
+    it.each(['ada@example.org>', 'ada@example.org:', '“ada@example.org”', 'mailto:ada@example.org?subject=Hi', '\u2066ada@example.org\u2069', '\u200bada@example.org'])('what is nearly an address is refused, not searched for as one: %s', async typed => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from(typed), { key: 'Enter' })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+    })
+
+    it('one suggested whose address isn’t a valid one: their name says it', async () => {
+      const ada = knownPeople().find(p => p.name === 'Ada Lindqvist')!
+      const { email } = ada
+      Object.assign(ada, { email: 'ada@localhost' })
+      try {
+        await openRule('photos')
+        choose(/^Add to what it finds/, 'From someone…')
+        await from('ada')
+        fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+        await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+      } finally {
+        Object.assign(ada, { email })
+      }
+    })
+
+    it('two people pasted are refused: it is from one', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.paste(await from(''), { clipboardData: { getData: () => 'Ada <ada@example.org>, Bo <bo@example.net>' } })
+      expect(await screen.findByText(/Couldn’t change this one/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+    })
+
+    it('one the words can’t say is refused in place, until they are edited', async () => {
+      await openRule('photos from tess pictures')
+      const remove = part('Remove Has photos')
+      remove.focus()
+      fireEvent.click(remove)
+      expect(screen.getByRole('alert').textContent).toBe('Couldn’t change this one. Edit the words above.')
+      expect(field('Search').value).toBe('photos from tess pictures')
+      expect(document.activeElement).toBe(remove)
+      type('Search', 'photos from tess')
+      expect(screen.queryByRole('alert')).toBeNull()
+      // Said once: not again on typing the same words.
+      type('Search', 'photos from tess pictures')
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('no more is added than the words may have letters', async () => {
+      await openRule('photos')
+      const words = 'word '.repeat(100).slice(0, field('Search').maxLength)
+      type('Search', words)
+      choose(/^Add to what it finds/, 'Unread')
+      expect(screen.getByRole('alert').textContent).toMatch(/^Couldn’t change this one/)
+      expect(field('Search').value).toBe(words)
+    })
+
+    it('Escape closes a list, then who it is from, each leaving the sheet and the keyboard where it was; Return doesn’t save', async () => {
+      await openRule('photos')
+      const add = part(/^Add to what it finds/)
+      fireEvent.click(add)
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+      expect(within(rule()).queryByRole('listbox')).toBeNull()
+      expect(field('Search').value).toBe('photos')
+      expect(document.activeElement).toBe(add)
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      await waitFor(() => expect(document.activeElement).toBe(input))
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(within(rule()).getByText('From: …')).toBeTruthy()
+      fireEvent.keyDown(input, { key: 'Escape' })
+      expect(within(rule()).queryByText('From: …')).toBeNull()
+      expect(field('Search').value).toBe('photos')
+      await waitFor(() => expect(document.activeElement).toBe(part(/^Add to what it finds/)))
+      choose(/^Add to what it finds/, 'From someone…')
+      await screen.findByRole('combobox', { name: 'From' })
+      fireEvent.pointerDown(field('Name'))
+      expect(within(rule()).queryByText('From: …')).toBeNull()
+    })
+
+    it('the last there is to add takes Add away, with the keyboard on its own ×', async () => {
+      await openRule('unread photos from tess this week')
+      choose(/^Add to what it finds/, 'Flagged')
+      expect(within(rule()).queryByRole('button', { name: /^Add to what it finds/ })).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove Flagged')))
+      fireEvent.click(part('Remove From: Tess Calder'))
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from('tess'), { key: 'Enter' })
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove From: Tess Calder')))
+    })
+
+    it('one of two with the same name is said by their address, and your own address is you', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      await from('harbour bank')
+      fireEvent.click((await screen.findAllByRole('option', { name: /^Harbour Bank/ }))[0]!)
+      await waitFor(() => expect(field('Search').value).toMatch(/^photos from:\S+@harbourbank\S*\.example$/))
+      setOwnAddresses(['alex.work@example.com'])
+      try {
+        fireEvent.click(part(/^From: /))
+        fireEvent.keyDown(await from('alex.work@example.com'), { key: 'Enter' })
+        await waitFor(() => expect(field('Search').value).toBe('photos from:alex.work@example.com'))
+      } finally {
+        setOwnAddresses([])
+      }
+    })
+
+    it('someone in the address books, all their addresses; chosen as the books come, where they were typed before', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from('mum'), { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      try {
+        act(() => setSavedPeople([{ name: 'Mum', also: ['Anna Berg'], addresses: ['anna@example.org', 'lena.vos@example.net'] }]))
+        await waitFor(() => expect(field('Search').value).toBe('photos from mum'))
+        expect(part(/^From: Mum/)).toBeTruthy()
+      } finally {
+        act(() => setSavedPeople([]))
+      }
+    })
+
+    it('one suggested who has other addresses in the address books: their name, for all of them', async () => {
+      const ada = knownPeople().find(p => p.name === 'Ada Lindqvist')!.email.toLowerCase()
+      try {
+        act(() => setSavedPeople([{ name: 'Ada Lindqvist', also: [], addresses: [ada, 'ada@home.example'] }]))
+        await openRule('photos')
+        choose(/^Add to what it finds/, 'From someone…')
+        await from('ada')
+        fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+        await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+      } finally {
+        act(() => setSavedPeople([]))
+      }
+    })
+
+    it('someone else being typed as the address books come: the one refused before isn’t chosen', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from('mum'), { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      const input = await from('ad')
+      try {
+        act(() => setSavedPeople([{ name: 'Mum', also: [], addresses: ['anna@example.org'] }]))
+        expect(field('Search').value).toBe('photos')
+        expect(input.isConnected).toBe(true)
+        fireEvent.keyDown(input, { key: 'Escape' })
+        if (input.isConnected) fireEvent.keyDown(input, { key: 'Escape' })
+      } finally {
+        act(() => setSavedPeople([]))
+      }
+    })
+
+    it('its own button pressed closes who it is from, choosing no one half typed', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from('tess')
+      await waitFor(() => expect(document.activeElement).toBe(input))
+      const button = part(/^From: …/)
+      // As a browser does: the press moves the focus unless it is stopped, and the field looks a moment later whether it was left.
+      if (fireEvent.mouseDown(button)) act(() => button.focus())
+      await act(() => new Promise(done => setTimeout(done, 10)))
+      fireEvent.click(button)
+      expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull()
+      expect(field('Search').value).toBe('photos')
+    })
   })
 
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
