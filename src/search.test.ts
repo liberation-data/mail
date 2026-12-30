@@ -167,13 +167,23 @@ describe('understand', () => {
       ['in december', 'December', at(2026, 12, 1), at(2027, 1, 1)],
       ['since december', 'Since December', at(2026, 12, 1), undefined],
       ['after june', 'Since June', at(2026, 6, 1), undefined],
-      ['before june', 'Before June', new Date(0), at(2026, 6, 1)],
-      ['before may', 'Before May', new Date(0), at(2026, 5, 1)],
+      ['came before june', 'Before June', new Date(0), at(2026, 6, 1)],
+      ['came before may', 'Before May', new Date(0), at(2026, 5, 1)],
       ['since sunday', 'Since Sunday', at(2026, 12, 27), undefined],
-      ['before monday', 'Before Monday', new Date(0), at(2026, 12, 28)],
+      ['came before monday', 'Before Monday', new Date(0), at(2026, 12, 28)],
       ['came on sunday', 'Sunday', at(2026, 12, 27), at(2026, 12, 28)],
       ['came on wednesday', 'Wednesday', at(2026, 12, 30), at(2026, 12, 31)],
       ['came last wednesday', 'Wednesday', at(2026, 12, 23), at(2026, 12, 24)],
+      ['before yesterday', 'Before yesterday', new Date(0), at(2026, 12, 29)],
+      ['the day before yesterday', '2 days ago', at(2026, 12, 28), at(2026, 12, 29)],
+      ['since two days ago', 'Since 2 days ago', at(2026, 12, 28), undefined],
+      ['since last week', 'Since last week', at(2026, 12, 21), undefined],
+      ['before last week', 'Before last week', new Date(0), at(2026, 12, 21)],
+      ['since last month', 'Since November', at(2026, 11, 1), undefined],
+      ['before this week', 'Before the last 7 days', new Date(0), at(2026, 12, 23)],
+      ['since this month', 'Last 30 days', at(2026, 11, 30), undefined],
+      ['in the last week', 'Last 7 days', at(2026, 12, 23), undefined],
+      ['in the last month', 'Last 30 days', at(2026, 11, 30), undefined],
       ['came on last wednesday', 'Wednesday', at(2026, 12, 23), at(2026, 12, 24)],
     ] as const)('reads "%s"', async (q, label, from, until) => {
       expect(await read(q)).toEqual({ since: { label, at: from, ...(until ? { until } : {}) }, topic: [] })
@@ -192,6 +202,13 @@ describe('understand', () => {
     it('reads a day of the week as when it came only where something came', async () => {
       expect(await read('dinner on sunday')).toEqual({ topic: ['dinner', 'sunday'] })
       expect(await read('sunday ride')).toEqual({ topic: ['sunday', 'ride'] })
+      // Nor a day something is to be done by.
+      expect(await read('reply before friday')).toEqual({ topic: ['reply', 'before', 'friday'] })
+      expect(await read('meeting after monday')).toEqual({ topic: ['meeting', 'after', 'monday'] })
+      expect(await read('renew before june')).toEqual({ topic: ['renew', 'before', 'june'] })
+      // Who it is from says that it came.
+      expect(await read('from:ada@example.org on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
+      expect(await read('from:ada@example.org before june')).toMatchObject({ since: { label: 'Before June' }, topic: [] })
       expect((await read('when does the plumber come on monday')).since).toBeUndefined()
       // "may" alone is a word, not a month.
       expect((await read('may')).since).toBeUndefined()
@@ -228,6 +245,30 @@ describe('understand', () => {
       expect(understand('what did I send Zelda', saved)).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['zelda'] })
     })
 
+    it('reads the day beside "sent by"', () => {
+      expect(understand('contract sent by zelda on sunday', saved)).toMatchObject({ from: zelda, since: { label: 'Sunday' }, topic: ['contract'] })
+    })
+
+    it('takes "sent by" for who sent it only where it names someone', () => {
+      expect(understand('contract sent by me', saved).from).toEqual({ label: 'Me', ids: ['me'] })
+      // A deadline, and a way of sending: "example" is in most addresses here.
+      expect(understand('invoices to be sent by friday', saved)).toEqual({ topic: ['invoices', 'be', 'sent', 'by', 'friday'] })
+      expect(understand('sent by example', saved).from).toBeUndefined()
+    })
+
+    it('takes no word that only starts a name', () => {
+      const people = ['Ben Hall', 'Notion', 'Justin Case', 'Helen Ray'].map(name => ({ name, also: [], addresses: [`${name.split(' ')[0]!.toLowerCase()}@example.org`] }))
+      for (const q of ['invoice to be sent', 'invoice not sent', 'invoice just sent', 'what did he send']) expect(understand(q, people).from).toBeUndefined()
+    })
+
+    it('reads a name with an accent, an apostrophe or a hyphen, and one that is a month or a small word', () => {
+      const people = ['Zoë O’Neil', 'Anne-Marie Dupont', 'April Jones', 'Will Stone'].map((name, i) => ({ name, also: [], addresses: [`p${i}@example.org`] }))
+      for (const [q, name] of [['what did zoe send', 'Zoë O’Neil'], ["what did ZOË O'NEIL send", 'Zoë O’Neil'], ['the form anne-marie sent', 'Anne-Marie Dupont'], ['what did April send', 'April Jones'], ['what did Will send', 'Will Stone']] as const) {
+        expect(understand(q, people)).toMatchObject({ from: { label: name } })
+        expect(understand(q, people).since).toBeUndefined()
+      }
+    })
+
     it('takes no thing, day or unknown word for who sent it', () => {
       expect(understand('photos sent in june', saved).from).toBeUndefined()
       expect(understand('mail sent on sunday', saved)).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
@@ -235,7 +276,7 @@ describe('understand', () => {
       expect(understand('what did they send', saved).from).toBeUndefined()
       expect(understand('what did zebra send', saved)).toEqual({ topic: ['zebra', 'send'] })
       // Not by a part of a word or an address, as after "from": only a verb says it is a name.
-      expect(understand('zel sent', saved).from).toEqual(zelda)
+      expect(understand('zel sent', saved).from).toBeUndefined()
       expect(understand('elda sent', saved).from).toBeUndefined()
       expect(understand('harbourside sent', []).from).toBeUndefined()
     })

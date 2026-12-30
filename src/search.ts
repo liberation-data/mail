@@ -92,15 +92,19 @@ const named = (name: string, words: readonly string[]) =>
 /**
  * Who "from <typed>" names: everyone [saved], in the person's address books, by what they are called there, and everyone the
  * mail is from whose name, work or address holds it. Whoever is in the address books is all of their addresses, so mail
- * from any of them is found (#499). Null: no one. `byName`: only by the words of a name, as nothing but a verb
- * says that it is one ("the pictures Ada sent").
+ * from any of them is found (#499). Null: no one. `byName`: only by whole words of a name, as nothing but a verb
+ * says that it is one ("the pictures Ada sent"; "to be sent" isn't Ben).
  */
 function sendersNamed(typed: string, saved: readonly SavedPerson[], byName = false): Filters['from'] | null {
   const w = plain(typed)
   const words = wordsOf(w)
-  if (byName && (!words.length || words.some(x => NOT_NAMES.has(x) || STOP.has(x) || THINGS.has(x) || DAYS.includes(x) || MONTHS.includes(x)))) return null
-  const cards = words.length && !words.some(x => NOT_NAMES.has(x)) ? saved.filter(p => [p.name, ...p.also].some(s => named(plain(s), words))) : []
-  const heard = knownPeople().filter(p => (byName ? named(plain(p.name), words) : [p.name, p.org ?? '', p.role ?? '', p.email].some(s => plain(s).includes(w))))
+  // Will is a name beside such a verb.
+  if (byName && (!words.length || words.some(x => NOT_NAMES.has(x) || (STOP.has(x) && x !== 'will') || THINGS.has(x) || DAYS.includes(x)))) return null
+  const parts = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  // A name that is an address (someone not named yet) is no name.
+  const isNamed = (name: string) => (byName ? !name.includes('@') && parts(w).every(x => parts(plain(name)).includes(x)) : named(plain(name), words))
+  const cards = words.length && !words.some(x => NOT_NAMES.has(x)) ? saved.filter(p => [p.name, ...p.also].some(isNamed)) : []
+  const heard = knownPeople().filter(p => (byName ? isNamed(p.name) : [p.name, p.org ?? '', p.role ?? '', p.email].some(s => plain(s).includes(w))))
   // Named by the mail alone: their other addresses too, but where several share one (a family), the first's only, as savedAt.
   const covered = new Set(cards.flatMap(p => p.addresses))
   const holders = holdersOf(saved)
@@ -143,10 +147,12 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     if (m) q = q.replace(m[0], ' ')
     return m
   }
+  // Before "sent" goes with who sent it: it says that a day is when the mail came.
+  const came = new RegExp(` (?:${CAME}) `).test(q)
+  // "sent by Ada" is "from Ada"; "sent by Friday" and "sent by email" are not who.
+  if (!from) q = q.replace(/ (?:sent|written) by ((?:(?:the|a|an|my) )?)(\S+)(?= )/, (m, article: string, w: string) => (/^(me|myself)$/.test(w) || sendersNamed(w, saved, true) ? ` from ${article}${w}` : m))
   // "from me": the mail you sent, not a name with "me" in it (James).
   if (!from && take(/ from (me|myself)(?= )/)) from = { label: 'Me', ids: [ME] }
-  // "sent by Ada" is "from Ada".
-  if (!from) q = q.replace(/ (?:sent|written) by (?=\S)/, ' from ')
   // "from a friend", "from my brother": the sender is the word after the article, not "a" (in every name).
   const f = from ? null : q.match(/ from (?:(?:the|a|an|my) )?([\p{L}\p{M}&'’.-]+(?: [\p{L}\p{M}&'’.-]+)?)/u)
   if (f) {
@@ -162,7 +168,6 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
       }
     }
   }
-  const came = new RegExp(` (?:${CAME}) `).test(q)
   // "what did Ada send", "the pictures Ada sent": who it is from, where the words before the verb name someone.
   if (!from) {
     const name = "([\\p{L}\\p{M}&'’.-]+(?: [\\p{L}\\p{M}&'’.-]+)?)"
@@ -184,7 +189,7 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   else if (take(/ (attachments?|files?) /)) has = 'attachment'
   const unread = Boolean(take(/ (unread|new|haven['’]?t read) /))
   const flagged = Boolean(take(/ (flagged|important|starred) /))
-  const since = whenAsked(take, came)
+  const since = whenAsked(take, came || Boolean(from))
   const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
   const topic = from || since ? words.filter(w => !CAME_WORDS.has(w)) : words
   return {
@@ -198,54 +203,54 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
 }
 
 /**
- * When the words say the mail came, which `take` takes out of them; `came`: they say that something was sent or came. Days, weeks (from Monday) and months are the
- * reader's own, from midnight where they are: "last month" is all of November, "yesterday" none of today.
+ * When the words say the mail came, which `take` takes out of them; `came`: they say that something
+ * was sent or came, or who from, without which a day to come ("dinner on Sunday", "reply before Friday") isn't when it did.
+ * Days, weeks (from Monday) and months are the reader's own, from midnight where they are: "last month" is all of
+ * November, "yesterday" none of today. "In the last week" is the 7 days up to now, though.
  */
 function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean): Filters['since'] {
   const NOW = currentTime()
   /** Midnight, `n` days before today's (not 24 hours each: a day is 23 or 25 where the clocks change). */
   const day = (n: number) => new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - n)
   const month = (n: number) => new Date(NOW.getFullYear(), n, 1)
-  const before = (label: string, until: Date): Filters['since'] => ({ label: `Before ${label}`, at: new Date(0), until })
-  if (take(/ (?:since|after) yesterday(?= )/)) return { label: 'Since yesterday', at: day(1) }
-  if (take(/ today(?= )/)) return { label: 'Today', at: day(0) }
-  if (take(/ yesterday(?= )/)) return { label: 'Yesterday', at: day(1), until: day(0) }
-  const ago = take(new RegExp(` (\\d{1,3}|${NUMBERS.join('|')}) days? ago(?= )`))
-  if (ago) {
-    const n = NUMBERS.indexOf(ago[1]!) + 1 || Number(ago[1])
-    return { label: n === 1 ? 'Yesterday' : `${n} days ago`, at: day(n), until: day(n - 1) }
+  /** `at` until `until`, or with a word before it all since then or all before it: `said`, how the label goes on after that word. */
+  const span = (word: string | undefined, label: string, at: Date, until?: Date, said = label): Filters['since'] =>
+    word === 'before' ? { label: `Before ${said}`, at: new Date(0), until: at }
+      : word && until ? { label: `Since ${said}`, at }
+      : { label, at, ...(until ? { until } : {}) }
+  const when = (words: string) => take(new RegExp(` (?:(since|after|before) )?${words}(?= )`))
+  let m = take(/ day before yesterday(?= )/)
+  if (m) return span(undefined, '2 days ago', day(2), day(1))
+  if ((m = when('today'))) return span(m[1], 'Today', day(0), undefined, 'today')
+  if ((m = when('yesterday'))) return span(m[1], 'Yesterday', day(1), day(0), 'yesterday')
+  if ((m = when(`(\\d{1,3}|${NUMBERS.join('|')}) days? ago`))) {
+    const n = NUMBERS.indexOf(m[2]!) + 1 || Number(m[2])
+    return n === 1 ? span(m[1], 'Yesterday', day(1), day(0), 'yesterday') : span(m[1], `${n} days ago`, day(n), day(n - 1))
   }
+  if ((m = when('(?:this|past|the last|the past) week'))) return span(m[1], 'Last 7 days', day(7), undefined, 'the last 7 days')
+  if ((m = when('(?:this|past|the last|the past) month'))) return span(m[1], 'Last 30 days', day(30), undefined, 'the last 30 days')
   const monday = (NOW.getDay() + 6) % 7
-  if (take(/ last week(?= )/)) return { label: 'Last week', at: day(monday + 7), until: day(monday) }
-  if (take(/ (?:this|past) week(?= )/)) return { label: 'Last 7 days', at: day(7) }
-  if (take(/ last month(?= )/)) {
+  if ((m = when('last week'))) return span(m[1], 'Last week', day(monday + 7), day(monday), 'last week')
+  if ((m = when('last month'))) {
     const at = month(NOW.getMonth() - 1)
-    return { label: titleCase(MONTHS[at.getMonth()]!), at, until: month(NOW.getMonth()) }
+    return span(m[1], titleCase(MONTHS[at.getMonth()]!), at, month(NOW.getMonth()))
   }
-  if (take(/ (?:this|past) month(?= )/)) return { label: 'Last 30 days', at: day(30) }
-  // "on Sunday" is when it came only where something came: "dinner on Sunday" is about the dinner.
-  const d =
-    take(new RegExp(` (since|after|before|from) (?:last )?(${DAYS.join('|')})(?= )`)) ??
-    (came ? take(new RegExp(` (on last|on|last) (${DAYS.join('|')})(?= )`)) : null)
+  const d = take(new RegExp(` (${came ? 'since|from|after|before|on last|on|last' : 'since|from'}) (?:last )?(${DAYS.join('|')})(?= )`))
   if (d) {
     // The latest one: today, if it is that day, unless it says last.
     const back = (NOW.getDay() - DAYS.indexOf(d[2]!) + 7) % 7
     const n = back === 0 && d[0].includes(' last ') ? 7 : back
-    const name = titleCase(d[2]!)
-    if (d[1] === 'before') return before(name, day(n))
-    return d[1] === 'since' || d[1] === 'after' ? { label: `Since ${name}`, at: day(n) } : { label: name, at: day(n), until: day(n - 1) }
+    return span(/since|after|before/.exec(d[1]!)?.[0], titleCase(d[2]!), day(n), day(n - 1))
   }
   // "since June" is from June on; "in June", "for June", "from June", "during June" or "June" alone is the month.
   // A bare "may" is mostly the verb: that month needs its "in" (or for, since…).
-  const m =
-    take(new RegExp(` (since|after|before|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
-    take(new RegExp(` ()(${MONTHS.filter(n => n !== 'may').join('|')})(?= )`))
+  m =
+    take(new RegExp(` (${came ? 'before|' : ''}since|after|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
+    take(new RegExp(`(?<! before) ()(${MONTHS.filter(n => n !== 'may').join('|')})(?= )`))
   if (!m) return undefined
   // The latest one begun: a month after this one is last year's.
   const n = MONTHS.indexOf(m[2]!) - (MONTHS.indexOf(m[2]!) > NOW.getMonth() ? 12 : 0)
-  const name = titleCase(m[2]!)
-  if (m[1] === 'before') return before(name, month(n))
-  return m[1] === 'since' || m[1] === 'after' ? { label: `Since ${name}`, at: month(n) } : { label: name, at: month(n), until: month(n + 1) }
+  return span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!), month(n), month(n + 1))
 }
 
 /** Whether a time is in a since filter's span. */
