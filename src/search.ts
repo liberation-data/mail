@@ -20,7 +20,13 @@ export interface Filters {
   readonly unread?: boolean
   readonly flagged?: boolean
   /** From `at`, and before `until` when the words named a span ("in June": the month) or an end ("before June": `at` is 1970). */
-  readonly since?: { readonly label: string; readonly at: Date; readonly until?: Date }
+  readonly since?: {
+    readonly label: string
+    readonly at: Date
+    readonly until?: Date
+    /** What a month is called, where the words may mean the one a thing is for ("invoice for November"): mail from around then that says one of these is found too, first (#6). */
+    readonly names?: readonly string[]
+  }
   /** Words matched by meaning against subjects, bodies and picture captions. */
   readonly topic: readonly string[]
 }
@@ -218,12 +224,15 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
   const since = whenAsked(take, came || Boolean(from) || DATE_ALONE.test(q), SEVERAL_DATES.test(q))
   const words = q.split(/\s+/).filter(w => w && !STOP.has(w))
   const topic = from || (since && came) ? words.filter(w => !CAME_WORDS.has(w)) : words
+  // "Photos from June", "what came in June": nothing said that a month could be for, so it is when they came.
+  const { names, ...when } = since ?? {}
+  const isFor = names && !came && topic.length > 0
   return {
     ...(from ? { from } : {}),
     ...(has ? { has } : {}),
     ...(unread ? { unread } : {}),
     ...(flagged ? { flagged } : {}),
-    ...(since ? { since } : {}),
+    ...(since ? { since: isFor ? since : (when as typeof since) } : {}),
     topic,
   }
 }
@@ -299,7 +308,7 @@ function whenAsked(take: Take, came: boolean, several: boolean): Filters['since'
     const n = back === 0 && d[0].includes(' last ') ? 7 : back
     return span(/since|after|before/.exec(d[1]!)?.[0], titleCase(d[2]!), day(n), day(n - 1))
   }
-  // "since June" is from June on; "in June", "for June", "from June", "during June" or "June" alone is the month.
+  // "since June" is from June on; "in June", "for June", "from June", "during June", "June's" or "June" alone is the month.
   // A bare "may" is mostly the verb: that month needs its "in" (or for, since…) or its year. Not one of a whole date.
   const begun = (y: string | undefined, n = 0) => !y || new Date(Number(y), n, 1) <= NOW
   const monthBegun = (m: RegExpMatchArray) => begun(m[3], MONTHS.indexOf(m[2]!))
@@ -308,17 +317,42 @@ function whenAsked(take: Take, came: boolean, several: boolean): Filters['since'
     (came ? take(new RegExp(` (before) ${monthOf(MONTHS)}(?: (${YEAR}))?${notTopic}(?= )`), monthBegun) : null) ??
     take(new RegExp(` (since|after|in|for|from|during|of) ${monthOf(MONTHS)}(?: (${YEAR}))?(?= )`), monthBegun) ??
     take(new RegExp(`(?<! before) ()${monthOf(MONTHS)} (${YEAR})(?= )`), monthBegun) ??
-    take(new RegExp(`(?<! before) ()${monthOf(MONTHS.filter(n => n !== 'may'))}(?= )(?! ${YEAR} )`))
+    take(new RegExp(`(?<! before) ()${monthOf(MONTHS.filter(n => n !== 'may'))}(?:['’]s)?(?= )(?! ${YEAR} )`))
   if (m) {
     const n = MONTHS.indexOf(m[2]!)
     // With no year, the latest one begun: a month after this one is last year's.
     const y = m[3] ? Number(m[3]) : NOW.getFullYear() - (n > NOW.getMonth() ? 1 : 0)
-    return span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!) + (m[3] ? ` ${m[3]}` : ''), new Date(y, n, 1), new Date(y, n + 1, 1))
+    const inIt = span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!) + (m[3] ? ` ${m[3]}` : ''), new Date(y, n, 1), new Date(y, n + 1, 1))
+    // "Invoice for November", "November invoice": the month it is for, or it came in. "In" and "during" say when it came.
+    return inIt && /^(?:for|of|from|)$/.test(m[1]!) ? { ...inIt, names: monthNames(n, y) } : inIt
   }
   // A year only after a word that says when: "tax return 2024" and "for 2024" are what it is about.
   m = take(new RegExp(` (${came ? 'before|' : ''}since|after|in|from|during) (${YEAR})${notTopic}(?= )`), m => begun(m[2]))
   return m ? span(/since|after|before/.exec(m[1]!)?.[0], m[2]!, new Date(Number(m[2]), 0, 1), new Date(Number(m[2]) + 1, 0, 1)) : undefined
 }
+
+/** What mail calls month `n` of year `y`: its name, short too, and as dates and file names have it ("2026-11"). "May" alone is mostly the verb. */
+const monthNames = (n: number, y: number): readonly string[] => {
+  const name = MONTHS[n]!
+  const iso = `${y} ${String(n + 1).padStart(2, '0')}`
+  if (name === 'may') return ['for may', 'in may', 'of may', `may ${y}`, iso]
+  return [name, name.slice(0, 3), ...(name === 'september' ? ['sept'] : []), iso]
+}
+
+/** How long before a month and after it mail that names it is taken to mean that one, not another year's: the service's Narrow.EARLIER and LATER. */
+const EARLIER = 62 * 24 * 60 * 60 * 1000
+const LATER = 270 * 24 * 60 * 60 * 1000
+
+/** What a search asks for with a month's name taken as any time around it: for hits of the service, which has looked at what they say. */
+export const aroundMonth = (filters: Filters): Filters => {
+  const { since } = filters
+  if (!since?.names || !since.until) return filters
+  return { ...filters, since: { label: since.label, at: new Date(since.at.getTime() - EARLIER), until: new Date(since.until.getTime() + LATER) } }
+}
+
+/** Whether a text says one of a month's names, as whole words, whatever is between them. */
+const says = (text: string, names: readonly string[]) =>
+  names.some(n => new RegExp(`(?<![\\p{L}\\p{N}])${n.replace(' ', '[^\\p{L}\\p{N}]+')}(?![\\p{L}\\p{N}])`, 'iu').test(text))
 
 /** Whether a time is in a since filter's span. */
 export const inSpan = (t: Date, since: NonNullable<Filters['since']>) => t >= since.at && (!since.until || t < since.until)
@@ -386,7 +420,10 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
     if (thread.mailbox === 'trash') continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
-    const messages = matching(thread, filters)
+    const names = filters.since?.names
+    const naming = names ? matching(thread, aroundMonth(filters)).filter(m => says([thread.subject, m.body, ...(m.attachments ?? []).map(a => a.name)].join(' '), names)) : []
+    const inTime = matching(thread, filters)
+    const messages = naming.length ? thread.messages.filter(m => naming.includes(m) || inTime.includes(m)) : inTime
     if (!messages.length) continue
     const files = messages.flatMap(m => m.attachments ?? []).filter(a => !filters.has || filters.has === 'attachment' || a.kind === filters.has)
     if (filters.has && !files.length) continue
@@ -406,6 +443,8 @@ export function search(threads: readonly Thread[], filters: Filters, keep?: Read
     } else if (filters.has) {
       matched = files
     }
+    // Naming the month counts as a word of the topic does.
+    if (naming.length) score += 2
     hits.push({ thread, score, matched, passage: bestPassage(messages, filters.topic) })
   }
   return hits.sort((a, b) => b.score - a.score || newestFirst(a.thread, b.thread))

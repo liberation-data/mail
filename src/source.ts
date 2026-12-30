@@ -8,7 +8,7 @@ import type { Change, Failed, StepOf, ViewId } from './store'
 import type { Draft } from './drafts'
 import type { Filters, Hit } from './search'
 import type { MediaKind } from './others'
-import { matching } from './search'
+import { aroundMonth, matching } from './search'
 import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
@@ -850,6 +850,7 @@ const narrowing = (filters: Filters): string => {
     from: filters.topic.length && from.length > MOST_SENDERS ? '' : from.slice(0, MOST_SENDERS).join(','),
     since: since?.at.toISOString(),
     until: since?.until?.toISOString(),
+    names: since?.names?.join(','),
     unread: filters.unread && '1',
     flagged: filters.flagged && '1',
     kind: filters.has,
@@ -907,6 +908,7 @@ export const withNextPage = (had: readonly Hit[], page: readonly Hit[]): Hit[] =
 /** The service's hits as the UI's, narrowed as `search` does: an older service doesn't, nor does one know what changed here since. */
 export function toHits(hits: readonly HitJson[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const out: Hit[] = []
+  const asked = aroundMonth(filters)
   for (const h of hits) {
     // As the store has it, which took the hits: not there, it is in no list, or gone since it was searched for.
     const thread = threadById(h.thread.id)
@@ -914,7 +916,7 @@ export function toHits(hits: readonly HitJson[], filters: Filters, keep?: Readon
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const from = h.from ? ((h.from.email.toLowerCase() === me || mine.has(h.from.email.toLowerCase())) ? ME : h.from.email.toLowerCase()) : UNKNOWN
-    const messages = matching(thread, filters)
+    const messages = matching(thread, asked)
     if (!messages.length) continue
     const found = h.files ? new Set(h.files) : null
     const files = messages

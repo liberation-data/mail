@@ -612,6 +612,35 @@ describe('months', () => {
     expect(f.since?.label).toBe('June')
     expect(f.since?.until).toBeDefined()
     expect(f.topic).toEqual(['invoice'])
+    expect(f.since?.names).toEqual(['june', 'jun', `${f.since?.at.getFullYear()} 06`])
+  })
+  it('a month beside what it may be for has its names; one that says when mail came has none (#6)', async () => {
+    const { understand } = await import('./search')
+    for (const q of ['invoice for june', 'june invoice', "june's rent", 'invoice from june', 'bill for june 2025', 'from:ada@example.org invoice for june']) expect(understand(q).since?.names, q).toContain('june')
+    for (const q of ['photos from june', 'june', 'from:ada@example.org june', 'invoice in june', 'invoice since june', 'photos sent in june', 'what came for june']) {
+      expect(understand(q).since, q).toBeDefined()
+      expect(understand(q).since, q).not.toHaveProperty('names')
+    }
+    expect(understand('rent for may').since?.names).not.toContain('may')
+    expect(understand('bill for september 2025').since?.names).toEqual(['september', 'sep', 'sept', '2025 09'])
+  })
+  it('"for June" finds what names it and came around then, before what came in it (#6)', async () => {
+    const { search } = await import('./search')
+    const mail = (id: string, at: string, body: string, file?: string) => ({
+      id, subject: 'Heron', mailbox: 'inbox', unread: false, flagged: false, labels: [],
+      messages: [{ id: `m-${id}`, from: 'ada@example.org', to: [], at, body, attachments: file ? [{ id: `f-${id}`, name: file, kind: 'pdf', tags: [], size: '1 KB' }] : [] }],
+    })
+    const threads = [
+      mail('came', '2026-06-20T09:00:00Z', 'Your bill'),
+      mail('names', '2026-07-03T09:00:00Z', 'The bill for June'),
+      mail('file', '2026-07-04T09:00:00Z', 'The bill', 'bill_2026-06.pdf'),
+      mail('later', '2026-07-05T09:00:00Z', 'The bill for July, not Juneau'),
+      mail('lastyear', '2025-07-03T09:00:00Z', 'The bill for June'),
+    ] as unknown as Parameters<typeof search>[0]
+    const since = { label: 'June', at: new Date(2026, 5, 1), until: new Date(2026, 6, 1) }
+    const ids = (f: object) => search(threads, { topic: ['bill'], ...f }).map(h => h.thread.id)
+    expect(ids({ since: { ...since, names: ['june', '2026 06'] } })).toEqual(['file', 'names', 'came'])
+    expect(ids({ since })).toEqual(['came'])
   })
   it('"since June" runs on', async () => {
     const { understand } = await import('./search')

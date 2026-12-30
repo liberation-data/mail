@@ -1290,6 +1290,19 @@ describe('the service, live', () => {
     expect([{ topic: [] }, { topic: [], from: nothing }].map(source.asksService)).toEqual([false, false])
   })
 
+  it("a month a thing may be for goes with its names, and what the service finds from around then stays (#6)", async () => {
+    const at = (id: string, when: string): HitJson => ({
+      thread: thread({ id, messages: [{ ...thread({}).messages[0]!, id: `${id}-m`, at: when }] }), score: 1, messageId: `${id}-m`, passage: null, from: null, at: null,
+    })
+    const { f, asked } = fakeFetch({ '/api/search': () => ({ hits: [at('n1', '2026-07-03T09:00:00.000Z'), at('n2', '2026-06-10T09:00:00.000Z'), at('n3', '2025-07-03T09:00:00.000Z')] }) })
+    const june = { label: 'June', at: new Date('2026-06-01T00:00:00Z'), until: new Date('2026-07-01T00:00:00Z') }
+    const ids = async (since: object) => (await source.searchService({ topic: ['bill'], since: { ...june, ...since } }, undefined, f)).hits.map(h => h.thread.id)
+    expect(await ids({ names: ['june', 'jun', '2026 06'] })).toEqual(['n1', 'n2'])
+    expect(new URL(asked[0]!, 'http://mail').searchParams.get('names')).toBe('june,jun,2026 06')
+    expect(await ids({})).toEqual(['n2'])
+    expect(asked[1]).not.toContain('names')
+  })
+
   it('an older service, which narrows by none of it: its hits are narrowed here, one message meeting the sender, the date and the kind', async () => {
     const message = (id: string, email: string, at: string, kind?: string) => ({
       ...thread({}).messages[0]!, id, at, from: { email, name: null },

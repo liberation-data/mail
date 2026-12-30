@@ -31,7 +31,11 @@ enum class HasFile(val id: String, private val kind: FileKind?) {
     }
 }
 
-/** What narrows a search: [from] any of these addresses, from [since] and before [until] (epoch millis), and the rest. */
+/**
+ * What narrows a search: [from] any of these addresses, from [since] and before [until] (epoch millis), and the rest.
+ * [names]: what those times are called, for a search with words: "invoice for November" is one that came in November, or
+ * says so and came from [EARLIER] before it to [LATER] after (#6), the next November's not among them.
+ */
 data class Narrow(
     val from: Set<String> = emptySet(),
     val since: Long? = null,
@@ -39,11 +43,16 @@ data class Narrow(
     val unread: Boolean = false,
     val flagged: Boolean = false,
     val kind: HasFile? = null,
+    val names: List<String> = emptyList(),
 ) {
+    /** The first and last times a message found may have: the index has looked at what it names. */
+    val earliest: Long? get() = if (names.isEmpty()) since else since?.minus(EARLIER)
+    val latest: Long? get() = if (names.isEmpty()) until else until?.plus(LATER)
+
     /** Whether a message has the sender and the date, outside the Trash and Spam. */
     fun takes(m: MessageNode): Boolean {
         val at = m.at ?: return false
-        return m.facts().live() && (from.isEmpty() || m.fromEmail in from) && (since == null || at >= since) && (until == null || at < until)
+        return m.facts().live() && (from.isEmpty() || m.fromEmail in from) && earliest.let { it == null || at >= it } && latest.let { it == null || at < it }
     }
 
     fun takes(t: ThreadNode): Boolean =
@@ -54,6 +63,13 @@ data class Narrow(
 
         /** The most senders one search names: each is found by the index, and a company in an address book may be many (the app's own, src/source.ts). */
         const val MOST_SENDERS = 100
+
+        private const val DAY = 24L * 60 * 60 * 1000
+        /** How long before a month, and after it, mail that names it is taken to mean that one, not another year's (src/search.ts has the same). */
+        const val EARLIER = 62 * DAY
+        const val LATER = 270 * DAY
+        /** The most [names] one search has. */
+        private const val MOST_NAMES = 8
 
         /** As GET /api/search's parameters give it; an [IllegalArgumentException] names one it can't read, which would otherwise find too much. */
         fun of(q: Map<String, String>): Narrow {
@@ -66,7 +82,8 @@ data class Narrow(
                 unread = on(q, "unread"),
                 flagged = on(q, "flagged"),
                 kind = q["kind"]?.let { requireNotNull(HasFile.of(it)) { "unknown kind" } },
-            )
+                names = q["names"].orEmpty().split(',').map { it.trim() }.filter { queryWords(it).isNotEmpty() }.take(MOST_NAMES),
+            ).also { require(it.names.isEmpty() || (it.since != null && it.until != null)) { "names needs since and until" } }
         }
 
         private fun time(q: Map<String, String>, name: String): Long? =
@@ -116,7 +133,7 @@ class MailSearch(
         offset: Int = 0,
         now: Long = System.currentTimeMillis(),
     ): List<Found> = when {
-        words.isBlank() -> newest(accounts, narrow, limit, offset, now)
+        words.isBlank() -> newest(accounts, narrow.copy(names = emptyList()), limit, offset, now)
         files || narrow.kind != null -> withPassages(words, files(accounts, words, narrow, offset + limit).drop(offset))
         else -> withPassages(words, messages(accounts, words, narrow, limit, offset, now))
     }
@@ -198,7 +215,7 @@ class MailSearch(
     private fun messages(accounts: Set<String>, words: String, narrow: Narrow, limit: Int, offset: Int, now: Long): List<Found> {
         val index = index ?: return emptyList()
         return page(listOf(accounts, words, narrow, now), limit, offset) {
-            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until) }
+            val ranking by lazy { index.ranking(words, now, narrow.since, narrow.until, narrow.names) }
             val theirs by lazy { sentBy(accounts, narrow) }
             var left = if (narrow == Narrow.NOTHING) Int.MAX_VALUE else candidates
             Reading(narrow, joined = false) { most ->
@@ -216,7 +233,7 @@ class MailSearch(
     /** The ids of the messages with the sender and the date asked for, so no other match of the words is read; null with no sender, or more than are read ([scan]). */
     private fun sentBy(accounts: Set<String>, narrow: Narrow): Set<String>? =
         if (narrow.from.isEmpty()) null
-        else store.newestMessageIds(accounts, narrow.from, narrow.since, narrow.until, scan).takeIf { it.size < scan }?.mapTo(HashSet()) { it.first }
+        else store.newestMessageIds(accounts, narrow.from, narrow.earliest, narrow.latest, scan).takeIf { it.size < scan }?.mapTo(HashSet()) { it.first }
 
     /** [found], each with its best message's passage: made for these alone, not for every match looked through. */
     private fun withPassages(words: String, found: List<Found>): List<Found> {
@@ -230,8 +247,8 @@ class MailSearch(
      */
     private fun files(accounts: Set<String>, words: String, narrow: Narrow, limit: Int): List<Found> {
         val most = if (narrow == Narrow.NOTHING) limit * 3 else candidates
-        val byName = index?.searchFiles(words, most, narrow.since, narrow.until).orEmpty()
-        val byText = index?.best(words, most, narrow.since, narrow.until).orEmpty()
+        val byName = index?.searchFiles(words, most, narrow.since, narrow.until, narrow.names).orEmpty()
+        val byText = index?.best(words, most, narrow.since, narrow.until, narrow.names).orEmpty()
         val theirs = sentBy(accounts, narrow)
         val ids = (byName.map { it.messageId } + byText.map { it.messageId }).distinct().filter { theirs?.contains(it) != false }
         val matching = store.messagesToNarrow(ids).filter(narrow::takes)
