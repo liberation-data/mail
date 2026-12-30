@@ -1104,6 +1104,101 @@ describe('smart mailboxes, with the service', () => {
     expect(place(/^Inbox/).getAttribute('aria-current')).toBe('page')
   })
 
+  describe('left in one, on a message (#769)', () => {
+    const id = (n: number) => `gmail:${ADA}:t:${n}`
+    const leftOn = (n: number) => localStorage.setItem('mail.whereLeft', JSON.stringify({ place: 'smart:r', threads: [id(n)] }))
+    const left = () => JSON.parse(localStorage.getItem('mail.whereLeft')!) as { place: string; threads: string[] }
+    const chosen = () => screen.queryAllByRole('option', { selected: true }).map(o => (o as HTMLElement).dataset.thread)
+    const opened = () => asked.filter(a => /\/api\/threads\/|POST|PUT/.test(a))
+    /** The search's answer, a page at a time. */
+    const pages = (...all: ThreadJson[][]) => (_: string, url: string) => {
+      if (!url.startsWith('/api/search?') || url.includes('count=1')) return undefined
+      const at = Number(/after=(\d+)/.exec(url)?.[1] ?? 0)
+      return Response.json({ query: 'receipt', hits: all[at]!.map((t, i) => ({ thread: t, score: 9 - i, messageId: t.latest!.id, passage: null, from: null, at: null, files: null })), next: at + 1 < all.length ? String(at + 1) : null })
+    }
+
+    it('opens with it selected; one left unread stays unread until it is chosen', async () => {
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      const { threadById } = await import('./store')
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      expect(threadById(id(1))!.unread).toBe(true)
+      expect(left()).toEqual({ place: 'smart:r', threads: [id(1)] })
+      fireEvent.click(document.getElementById(`row-${id(1)}`)!)
+      await waitFor(() => expect(threadById(id(1))!.unread).toBe(false))
+    })
+
+    it('remembers the one chosen there, and nothing once it is left for a place', async () => {
+      await start()
+      fireEvent.click(place(/^Receipts/))
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [id(2)] }))
+      fireEvent.click(place(/^Archive/))
+      await waitFor(() => expect(left().place).toBe('archive'))
+    })
+
+    it('one on a page further down is looked for there', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      answer = pages(many, [thread(80), thread(81, true)])
+      leftOn(81)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(81)]))
+      expect(document.getElementById(`row-${id(10)}`)).toBeTruthy()
+    })
+
+    it('one it doesn’t find, or too far down: nothing is selected, and no more is asked for', async () => {
+      const many = (from: number) => Array.from({ length: 60 }, (_, i) => thread(from + i))
+      answer = pages(many(100), many(200), many(300), many(400), many(500), [thread(7)])
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(asked.filter(a => a.includes('after=3'))).toHaveLength(1))
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(asked.some(a => a.includes('after=4'))).toBe(false)
+      expect(chosen()).toEqual([])
+      expect(opened()).toEqual([])
+    })
+
+    it('a page that doesn’t come: nothing is selected, and Mail goes on', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      const those = pages(many, [thread(7)])
+      answer = (method, url) => (url.includes('after=') ? Response.json({ error: 'no' }, { status: 500 }) : those(method, url))
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(chosen()).toEqual([])
+    })
+
+    it('deleted since: the Inbox, with nothing selected', async () => {
+      kept = { rev: 4, mailboxes: [] }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'inbox', threads: [] }))
+      expect(chosen()).toEqual([])
+    })
+
+    it('another message chosen before its search has answered stands', async () => {
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      const those = pages([thread(2), thread(1)])
+      answer = (method, url) => {
+        if (url.startsWith('/api/threads?place=archive')) return byId([thread(2), thread(1)])
+        return url.startsWith('/api/search?') && !url.includes('count=1') ? said.then(() => those(method, url)!) : undefined
+      }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(document.getElementById(`row-${id(2)}`)).toBeTruthy())
+      expect(chosen()).toEqual([])
+      fireEvent.click(document.getElementById(`row-${id(2)}`)!)
+      expect(chosen()).toEqual([id(2)])
+      say()
+      await act(() => new Promise(r => setTimeout(r, 300)))
+      expect(chosen()).toEqual([id(2)])
+    })
+  })
+
   it('a service still starting is asked for them again', async () => {
     let up = false
     answer = (_, url) => (url === '/api/smart-mailboxes' && !up ? Response.json({ error: 'The Mail service is starting' }, { status: 503 }) : undefined)

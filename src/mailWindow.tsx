@@ -149,6 +149,9 @@ const QuietReason = ({ quiet }: { readonly quiet: NonNullable<Thread['quiet']> }
 /** No threads. */
 const NONE: ReadonlySet<string> = new Set()
 
+/** How many conversations of a smart mailbox Mail looks through, as it opens in it, for the one it was left on: the service's pages of a search hold 60, or 200. */
+const LOOKED_THROUGH = 200
+
 /** Where Mail was left, for a window with no thread asked for (whereLeft.ts): a place it no longer has is the Inbox, as is the Outbox, which starts empty. */
 function leftAt() {
   // The made-up mail always opens on its welcome.
@@ -157,7 +160,7 @@ function leftAt() {
   const { view, account } = placeOfId(left.place)
   // A smart mailbox opens over the Inbox, once the service has said which there are.
   const smart = smartIdOf(left.place)
-  if (smart) return { view: 'inbox' as const, account: null, threads: NONE, here: false, smart }
+  if (smart) return { view: 'inbox' as const, account: null, threads: new Set(left.threads), here: false, smart }
   return Object.hasOwn(VIEWS, view)
     ? { view: view as ViewId, account, threads: new Set(left.threads), here: keptSinceStart(), smart: null }
     : { view: 'inbox' as const, account: null, threads: NONE, here: false, smart: null }
@@ -219,18 +222,23 @@ export function MailWindow({
     const welcome = opened ? undefined : threadById('t-banksia')
     return welcome ? anchorInPlace(welcome) : opening(unchosen, listKey(placeId('inbox', null), opened, 'all', false))
   })
-  // The message Mail was left on is still to come with its place's first page: until then nothing is selected, and
-  // whatever the person does first stands (`theirs`).
+  // The message Mail was left on is still to come with its place's first page, or in what its smart mailbox finds: until
+  // then nothing is selected, and whatever the person does first stands (`theirs`).
   const [returning, setReturning] = useState(Boolean(left?.threads.size))
   // The threads of the message Mail opened on, until one is chosen: coming back is not reading, so it stays as it was left.
   const [back, setBack] = useState<ReadonlySet<string>>(left?.threads ?? NONE)
   const theirs = () => {
     // Nor does the smart mailbox Mail was left in open over what they do before the service has said there is one.
     if (!smartMailboxes) setSmart(null)
-    if (!returning) return
+    notHere()
+  }
+  /** The message Mail was left on is waited for no longer. */
+  const notHere = () => {
+    if (!returningNow.current) return
     setReturning(false)
     setBack(NONE)
   }
+  const returningNow = useLatest(returning)
   const onCompose = (route: string) => {
     theirs()
     openCompose(route)
@@ -346,7 +354,11 @@ export function MailWindow({
               setRemote(now => now && (now.filters === asked && now.next === next && now.hits ? { ...now, hits: withNextPage(now.hits, page.hits), next: page.next } : { ...now }))
             })
             // The next scroll to the end asks again.
-            .catch(e => abort.signal.aborted || console.warn('Search failed.', e))
+            .catch(e => {
+              if (abort.signal.aborted) return
+              console.warn('Search failed.', e)
+              notHere()
+            })
             .finally(() => {
               if (paging.current === abort) paging.current = null
             })
@@ -460,14 +472,17 @@ export function MailWindow({
   // search may have brought it, with the mail above it not here.
   // The window closed and opened again (`here`): chosen in that list since Mail started, so not only in a first page.
   // In an effect: an anchor set while rendering is lost when an update to it from before waits its turn (React).
+  // In a smart mailbox: once the service has said there is such a one and its search has answered, a page or two further
+  // down if need be.
   useLayoutEffect(() => {
-    if (!returning || !placeLoaded) return
-    const row = left?.here || placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
+    if (!returning || !placeLoaded || (left?.smart && (!smartMailboxes || searching))) return
+    const row = inSmart || left?.here || placeState(view)?.holdsLeft ? listed.find(t => rowKept(t, back)) : undefined
+    if (!row && inSmart && searchMore && remote!.hits!.length < LOOKED_THROUGH) return searchMore()
     setReturning(false)
     if (!row) setBack(NONE)
     setAnchor(anchorOn(row?.id ?? null, listName))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [returning, placeLoaded])
+  }, [returning, placeLoaded, smartMailboxes, searching, remote])
   // The list's rows are still to come: with real mail, a place's first page (an empty place the service counts none in
   // is empty; an unread list, which never picks a first row, never waits). No first row is picked meanwhile, and none read: see `settled` below. A search picks none at all.
   const rowsPending = inSmart ? searching : SOURCE === 'service' && pendingRows({ loaded: placeLoaded, rows: listed.length, total: placeTotal, searching: Boolean(filters), unreadOnly })
@@ -616,7 +631,7 @@ export function MailWindow({
     return Boolean(accounts && of && !signedIn.some(email => email.toLowerCase() === of))
   }
   const placeNow = showOutbox ? 'outbox' : place
-  const threadsNow = selectedRow && !showOutbox && !inSmart && view !== 'media' && view !== 'drafts' ? rowThreads(selectedRow).filter(id => !gone(id)).join('\n') : ''
+  const threadsNow = selectedRow && !showOutbox && (inSmart || (view !== 'media' && view !== 'drafts')) ? rowThreads(selectedRow).filter(id => !gone(id)).join('\n') : ''
   const keeps = SOURCE === 'service' && !opened && (!filters || Boolean(inSmart)) && !returning && placeLoaded && (smart === null || smartMailboxes !== null)
   useEffect(() => {
     if (keeps) keepWhereLeft({ place: placeNow, threads: threadsNow ? threadsNow.split('\n') : [] })
