@@ -156,7 +156,7 @@ describe('smart mailboxes, in the made-up mail', () => {
       for (const key of ['a', 'Backspace']) expect(fireEvent.keyDown(field(name), { key, ctrlKey: true })).toBe(true)
     }
     // Nor on its buttons, where it is no field's key.
-    await reachesNothingBehind(screen.getByRole('dialog'), () => allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet]))
+    await reachesNothingBehind(screen.getByRole('dialog'), () => [allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet]), desk.getState().stack])
     expect(screen.getAllByRole('option')).toHaveLength(before)
     press('Cancel')
   })

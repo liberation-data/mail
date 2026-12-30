@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PopUpButton } from '@liberation-data/desk/react'
 import { FornaxOffer, OFFER_AFTER_MS } from './fornaxOffer'
 import { NO_INSTALL } from './fornaxInstall'
 import type { InstallView } from './fornaxInstall'
@@ -125,6 +126,12 @@ describe('the offer to install Fornax4j', () => {
     await settle(4000)
     expect(title()).toBeNull()
     menu.remove()
+    // A pop-up button's list: it would stay over the sheet.
+    const list = render(<PopUpButton label="Kind" value={null} onChange={() => {}} options={[{ value: 'pdf', label: 'PDFs' }]} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Kind/ }))
+    await settle(8000)
+    expect(title()).toBeNull()
+    list.unmount()
     await settle(2000)
     expect(title()).toBeTruthy()
   })
