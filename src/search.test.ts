@@ -168,6 +168,8 @@ describe('understand', () => {
       ['since december', 'Since December', at(2026, 12, 1), undefined],
       ['after june', 'Since June', at(2026, 6, 1), undefined],
       ['came before june', 'Before June', new Date(0), at(2026, 6, 1)],
+      ['came before june 5', 'Before June 5', new Date(0), at(2026, 6, 5)],
+      ['came before june 21st', 'Before June 21', new Date(0), at(2026, 6, 21)],
       ['came before may', 'Before May', new Date(0), at(2026, 5, 1)],
       ['since sunday', 'Since Sunday', at(2026, 12, 27), undefined],
       ['came before monday', 'Before Monday', new Date(0), at(2026, 12, 28)],
@@ -183,6 +185,8 @@ describe('understand', () => {
       ['before this week', 'Before the last 7 days', new Date(0), at(2026, 12, 23)],
       ['since this month', 'Last 30 days', at(2026, 11, 30), undefined],
       ['in the last week', 'Last 7 days', at(2026, 12, 23), undefined],
+      ['in the past week', 'Last 7 days', at(2026, 12, 23), undefined],
+      ['from last monday', 'Monday', at(2026, 12, 28), at(2026, 12, 29)],
       ['in the last month', 'Last 30 days', at(2026, 11, 30), undefined],
       ['came on last wednesday', 'Wednesday', at(2026, 12, 23), at(2026, 12, 24)],
     ] as const)('reads "%s"', async (q, label, from, until) => {
@@ -212,6 +216,7 @@ describe('understand', () => {
       // A day beside "about" is what it is about.
       expect((await read('from:ada@example.org about the party on saturday')).topic).toEqual(['party', 'saturday'])
       expect(await read('what came about the lease before june')).toEqual({ topic: ['came', 'lease', 'before', 'june'] })
+      for (const q of ['about last friday', 'tickets for the match on sunday', 'form for the trip before june']) expect((await read(`from:ada@example.org ${q}`)).since).toBeUndefined()
       expect(await read('from:ada@example.org since sunday about the party')).toMatchObject({ since: { label: 'Since Sunday' }, topic: ['party'] })
       // Who it is from says that it came.
       expect(await read('from:ada@example.org on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
@@ -221,7 +226,7 @@ describe('understand', () => {
       expect(await read('invoices to send before friday')).toEqual({ topic: ['invoices', 'send', 'before', 'friday'] })
       expect((await read('invoices to be sent before friday')).since).toBeUndefined()
       expect((await read('what have i got on monday')).since).toBeUndefined()
-      expect((await read('i have got to pay before friday')).since).toBeUndefined()
+      for (const q of ['i have got to pay before friday', "i've got to pay before friday"]) expect((await read(q)).since).toBeUndefined()
       expect(await read('send money in june')).toMatchObject({ since: { label: 'June' }, topic: ['send', 'money'] })
       expect(await read('what did they send on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: ['they'] })
       expect(await read('what i got on monday')).toMatchObject({ since: { label: 'Monday' }, topic: [] })
@@ -252,6 +257,9 @@ describe('understand', () => {
       ['the contract zelda sent me', ['contract']],
       ['the contract zelda lindgren sent', ['contract']],
       ['contract sent by zelda', ['contract']],
+      ['contract written by zelda', ['contract']],
+      ['the contract zelda wrote', ['contract']],
+      ['zelda replied', []],
       ['the contract zelda emailed to Bo', ['contract', 'bo']],
     ] as const)('reads "%s"', (q, topic) => {
       expect(understand(q, saved)).toEqual({ from: zelda, topic })
@@ -264,6 +272,8 @@ describe('understand', () => {
     it('"I sent" is the mail you sent', () => {
       expect(understand('the contract I sent', saved)).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['contract'] })
       expect(understand('what did I send Zelda', saved)).toEqual({ from: { label: 'Me', ids: ['me'] }, topic: ['zelda'] })
+      // What came to you is not.
+      expect(understand('what was I sent on Sunday', saved)).toEqual({ since: expect.objectContaining({ label: 'Sunday' }), topic: [] })
     })
 
     it('reads the day beside "sent by"', () => {
@@ -274,7 +284,11 @@ describe('understand', () => {
       expect(understand('contract sent by me', saved).from).toEqual({ label: 'Me', ids: ['me'] })
       // A deadline, and a way of sending: "example" is in most addresses here.
       expect(understand('invoices to be sent by friday', saved)).toEqual({ topic: ['invoices', 'be', 'sent', 'by', 'friday'] })
+      expect(understand('invoices to be sent by sunday', saved).from).toBeUndefined()
       expect(understand('sent by example', saved).from).toBeUndefined()
+      // Someone whose only name is their address, and a dash.
+      expect(understand('info sent', [{ name: 'info@example.org', also: [], addresses: ['info@example.org'] }]).from).toBeUndefined()
+      expect(understand('invoice - sent', saved).from).toBeUndefined()
     })
 
     it('takes no word that only starts a name', () => {

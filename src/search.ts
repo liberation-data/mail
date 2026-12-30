@@ -103,7 +103,7 @@ function sendersNamed(typed: string, saved: readonly SavedPerson[], byName = fal
   const w = plain(typed)
   const words = wordsOf(w)
   // Will is a name beside such a verb.
-  if (byName && (!words.length || words.some(x => NOT_NAMES.has(x) || (STOP.has(x) && x !== 'will')) || words.every(x => THINGS.has(x) || BESIDE.has(x) || DAYS.includes(x)))) return null
+  if (byName && (words.some(x => STOP.has(x) && x !== 'will') || words.every(x => THINGS.has(x) || BESIDE.has(x) || DAYS.includes(x)))) return null
   const parts = (s: string) => s.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
   // A name that is an address (someone not named yet) is no name.
   const isNamed = (name: string) => (byName ? !name.includes('@') && parts(w).every(x => parts(plain(name)).includes(x)) : named(plain(name), words))
@@ -188,9 +188,9 @@ export function understand(query: string, saved: readonly SavedPerson[] = []): F
     if (told) {
       const words = told[1]!.split(' ')
       const last = words.at(-1)!
-      // The two words, then the one beside the verb alone ("the pictures Ada sent"); "I sent": your own.
+      // The two words, then the one beside the verb alone ("the pictures Ada sent"); "I sent": your own, but not "was I sent".
       const who = [...new Set([words.join(' '), last])].find(w => sendersNamed(w, saved, true))
-      if (last === 'i') from = { label: 'Me', ids: [ME] }
+      if (last === 'i' && words[0] !== 'was') from = { label: 'Me', ids: [ME] }
       else if (who) from = sendersNamed(who, saved, true)!
       if (from) q = q.replace(told[0], who === words.join(' ') || words.length === 1 ? ' ' : ` ${words[0]}`)
     }
@@ -239,8 +239,8 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
     const n = NUMBERS.indexOf(m[2]!) + 1 || Number(m[2])
     return n === 1 ? span(m[1], 'Yesterday', day(1), day(0), 'yesterday') : span(m[1], `${n} days ago`, day(n), day(n - 1))
   }
-  if ((m = when('(?:this|past|the last|the past) week'))) return span(m[1], 'Last 7 days', day(7), undefined, 'the last 7 days')
-  if ((m = when('(?:this|past|the last|the past) month'))) return span(m[1], 'Last 30 days', day(30), undefined, 'the last 30 days')
+  if ((m = when('(?:this|past|the last) week'))) return span(m[1], 'Last 7 days', day(7), undefined, 'the last 7 days')
+  if ((m = when('(?:this|past|the last) month'))) return span(m[1], 'Last 30 days', day(30), undefined, 'the last 30 days')
   const monday = (NOW.getDay() + 6) % 7
   if ((m = when('last week'))) return span(m[1], 'Last week', day(monday + 7), day(monday), 'last week')
   if ((m = when('last month'))) {
@@ -249,10 +249,12 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
   }
   // Not a day with its date ("on Sunday 5 June": the month is read below), nor the first of several ("from Monday to Friday").
   const alone = `(?= )(?! (?:the )?\\d| (?:${MONTHS.join('|')}) | (?:to|till|until) (?:${DAYS.join('|')}) )`
+  // After "about" or "for" it is what the mail is about: "what did Ada say about the party on Saturday", "tickets from Ada
+  // for the match on Sunday". Looked for only once a day is found, or a long text pasted here would be slow.
+  const notTopic = '(?<! (?:about|for) .*)'
   const d =
     take(new RegExp(` (since|from) (?:last )?(${DAYS.join('|')})${alone}`)) ??
-    // Beside "about" it is what the mail is about: "what did Ada say about the party on Saturday".
-    (came ? take(new RegExp(`(?<! about .*) (after|before|on last|on|last) (?:last )?(${DAYS.join('|')})${alone}`)) : null)
+    (came ? take(new RegExp(` (after|before|on|last) (?:last )?(${DAYS.join('|')})${notTopic}${alone}`)) : null)
   if (d) {
     // The latest one: today, if it is that day, unless it says last.
     const back = (NOW.getDay() - DAYS.indexOf(d[2]!) + 7) % 7
@@ -262,12 +264,14 @@ function whenAsked(take: (re: RegExp) => RegExpMatchArray | null, came: boolean)
   // "since June" is from June on; "in June", "for June", "from June", "during June" or "June" alone is the month.
   // A bare "may" is mostly the verb: that month needs its "in" (or for, since…).
   m =
-    (came ? take(new RegExp(`(?<! about .*) (before) (${MONTHS.join('|')})(?= )`)) : null) ??
+    (came ? take(new RegExp(` (before) (${MONTHS.join('|')})${notTopic}(?: ([12]?\\d|3[01])(?:st|nd|rd|th)?)?(?= )`)) : null) ??
     take(new RegExp(` (since|after|in|for|from|during|of) (${MONTHS.join('|')})(?= )`)) ??
     take(new RegExp(`(?<! before) ()(${MONTHS.filter(n => n !== 'may').join('|')})(?= )`))
   if (!m) return undefined
   // The latest one begun: a month after this one is last year's.
   const n = MONTHS.indexOf(m[2]!) - (MONTHS.indexOf(m[2]!) > NOW.getMonth() ? 12 : 0)
+  // "before June 5": that day.
+  if (m[3]) return span('before', `${titleCase(m[2]!)} ${m[3]}`, new Date(NOW.getFullYear(), n, Number(m[3])))
   return span(/since|after|before/.exec(m[1]!)?.[0], titleCase(m[2]!), month(n), month(n + 1))
 }
 
