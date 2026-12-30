@@ -6,11 +6,11 @@ import { currentTime, ME, ownAddresses, peopleChanged, subscribePeople } from '.
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
 import { asksFor, partLabel, PARTS, rewritten } from './rule'
-import type { Part, PartChange } from './rule'
+import type { PartChange } from './rule'
 import { holdersOf } from './savedPeople'
 import type { SavedPerson } from './savedPeople'
 import { chips, understand } from './search'
-import type { Filters } from './search'
+import type { Filters, Part } from './search'
 import { Avatar } from './ui'
 
 /*
