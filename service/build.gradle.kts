@@ -61,14 +61,14 @@ val aiNeeds = listOf("io.projectreactor", "org.reactivestreams")
 dependencies {
     // Drivine's POM gives Testcontainers' Neo4j module compile scope, and with it JUnit 4, Hamcrest and docker-java;
     // only Drivine's own test helpers (org.drivine.test) use them, and Mail runs no containers: left out (#9).
-    implementation("org.drivine:drivine4j:12.2.0") {
+    implementation("org.drivine:drivine4j:12.3.0") {
         exclude(group = "org.testcontainers")
         for (left in otherDatabaseStacks) {
             val (group, module) = left.split(":").let { it[0] to it.getOrNull(1) }
             if (module == null) exclude(group = group) else exclude(group = group, module = module)
         }
     }
-    // The SQLite backend: the version drivine4j 12.2.0 builds and tests against.
+    // The SQLite backend: the version drivine4j 12.3.0 builds and tests against.
     implementation("org.xerial:sqlite-jdbc:3.53.2.1")
     // drivine4j brings Jackson at runtime; the service uses it directly.
     // 2.21, as Embabel's Spring Boot 4 has it (#714): the version that runs either way.
@@ -105,7 +105,7 @@ dependencies {
     // when embabel-agent-rag-graph#92 ships.
     // Its Drivine comes as drivine4j's Spring Boot starter, which brings Drivine's own Spring autoconfiguration (that Embabel's
     // context would pick up), Spring transactions and its code generator, none used by rag-graph's classes: left out, for
-    // drivine4j itself, above, the same version.
+    // drivine4j itself, above (this build of rag-graph names 12.2.0).
     implementation("com.embabel.agent:embabel-agent-rag-graph:0.6.0-20261226.221552-26") {
         exclude(group = "org.drivine", module = "drivine4j-spring-boot-starter")
         exclude(group = "org.testcontainers")
