@@ -1330,6 +1330,9 @@ export function MailWindow({
     // Escape leaves the search from the field or the results.
     <div
       className="list-pane"
+      // A smart mailbox shows rows while the one Mail was left on is looked for further down: scrolled meanwhile, the list
+      // stays there, as selecting that one would bring it into sight.
+      onScrollCapture={inSmart && notHere}
       onKeyDown={e => {
         if (e.key !== 'Escape') return
         clearSearch()

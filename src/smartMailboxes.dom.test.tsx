@@ -749,7 +749,7 @@ const thread = (n: number, unread = false): ThreadJson => {
 }
 
 describe('smart mailboxes, with the service', () => {
-  let kept = { rev: 0, mailboxes: [] as { id: string; name: string; words: string }[] }
+  let kept = { rev: 0, mailboxes: [] as { id: string; name: string; words: string; trash?: boolean }[] }
   let found: ThreadJson[] = []
   let asked: string[] = []
   let events: Record<string, (e: { data: string }) => void> = {}
@@ -1169,6 +1169,72 @@ describe('smart mailboxes, with the service', () => {
       await start()
       await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
       expect(chosen()).toEqual([])
+    })
+
+    it('its search failing: nothing is selected, it says so, and Mail goes on', async () => {
+      answer = (_, url) => (url.startsWith('/api/search?') ? Response.json({ error: 'no' }, { status: 500 }) : undefined)
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(chosen()).toEqual([])
+      expect(screen.getByText(/couldn’t search all your mail/)).toBeTruthy()
+    })
+
+    it('one whose words ask the service for nothing is not waited for', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'All', words: 'all my mail' }] }
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(left()).toEqual({ place: 'smart:r', threads: [] }))
+      expect(asked.some(a => a.includes('order=newest'))).toBe(false)
+    })
+
+    it('the list scrolled while a further page is asked for stays where it is', async () => {
+      const many = Array.from({ length: 60 }, (_, i) => thread(i + 10))
+      const those = pages(many, [thread(7)])
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      answer = (method, url) => (url.includes('after=') ? said.then(() => those(method, url)!) : those(method, url))
+      leftOn(7)
+      await start()
+      await waitFor(() => expect(asked.some(a => a.includes('after='))).toBe(true))
+      fireEvent.scroll(screen.getByRole('listbox', { name: 'Receipts' }))
+      say()
+      await waitFor(() => expect(document.getElementById(`row-${id(7)}`)).toBeTruthy())
+      expect(chosen()).toEqual([])
+      expect(left()).toEqual({ place: 'smart:r', threads: [] })
+    })
+
+    it('“from” someone, the address books come after its search: asked again, it stays selected and unread', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Mum', words: 'from mum' }] }
+      let say = () => {}
+      const said = new Promise<void>(done => (say = done))
+      answer = (_, url) => (url === '/api/contacts' ? said.then(() => Response.json({ people: [{ name: 'Mum', also: [], addresses: ['shop1@example.com'] }] })) : undefined)
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      say()
+      await waitFor(() => expect(asked.some(a => a.includes('from=shop1@example.com') && a.includes('order=newest'))).toBe(true))
+      await act(() => new Promise(r => setTimeout(r, 100)))
+      expect(chosen()).toEqual([id(1)])
+      const { threadById } = await import('./store')
+      expect(threadById(id(1))!.unread).toBe(true)
+    })
+
+    it('one in the Trash, where that is asked for too; and again as the window is closed and opened', async () => {
+      kept = { rev: 1, mailboxes: [{ id: 'r', name: 'Receipts', words: 'receipt', trash: true }] }
+      found = [thread(2), { ...thread(1, true), mailbox: 'trash' }]
+      leftOn(1)
+      await start()
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      cleanup()
+      const app = await import('./app')
+      render(<app.App />)
+      await waitFor(() => expect(chosen()).toEqual([id(1)]))
+      await act(() => new Promise(r => setTimeout(r, 50)))
+      const { threadById } = await import('./store')
+      expect(threadById(id(1))!.unread).toBe(true)
+      expect(left()).toEqual({ place: 'smart:r', threads: [id(1)] })
     })
 
     it('deleted since: the Inbox, with nothing selected', async () => {
