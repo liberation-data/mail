@@ -9,6 +9,7 @@ import { mergeThreads, replaceThreads } from './store'
 
 /* Smart mailboxes (#7): searches kept as mailboxes, in the app's own window. */
 
+const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, { ctrlKey: true, ...init })
 const places = () => screen.getByRole('navigation', { name: 'Mailboxes' })
 const place = (name: RegExp) => within(places()).getByRole('button', { name })
 const section = () => places().querySelector('[data-section="searches"]')
@@ -155,6 +156,27 @@ describe('smart mailboxes, in the made-up mail', () => {
     fireEvent.keyDown(save, { key: 'Backspace', ctrlKey: true })
     expect(screen.getAllByRole('option')).toHaveLength(before)
     press('Cancel')
+  })
+
+  it('leaves the Trash out unless asked for, and says so when it is in', async () => {
+    const all = () => screen.getAllByRole('option').length
+    await keep('has photos', 'Photos')
+    const without = all()
+    const binned = screen.getAllByRole('option')[0]!.getAttribute('data-thread')
+    fireEvent.click(screen.getAllByRole('option')[0]!)
+    act(() => void screen.getByRole('listbox').focus())
+    key({ key: 'Backspace' })
+    await waitFor(() => expect(all()).toBe(without - 1))
+    menu(/^Photos/, 'Edit…')
+    const box = await waitFor(() => screen.getByRole<HTMLInputElement>('checkbox', { name: 'Include messages from Trash' }))
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    await waitFor(() => expect(screen.getByText(`${without} conversations`)).toBeTruthy())
+    press('Save')
+    await waitFor(() => expect(all()).toBe(without))
+    expect(document.querySelector(`[data-thread="${binned}"]`)).toBeTruthy()
+    expect(screen.getByText('Including Trash')).toBeTruthy()
+    press('Undo')
   })
 
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {

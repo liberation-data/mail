@@ -251,7 +251,7 @@ export function MailWindow({
   const saved = asksFrom(words) ? people : undefined
   const day = today()
   // The smart mailbox's stay as they are behind a search typed over it, so leaving that shows it as it was.
-  const smartRead = useSmartFilters(smartOpen?.words, smartOpen && asksFrom(smartOpen.words) ? people : undefined)
+  const smartRead = useSmartFilters(smartOpen, smartOpen && asksFrom(smartOpen.words) ? people : undefined)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const typed = useMemo(() => (query.trim() ? understand(query, saved) : null), [query, saved, day])
   const filters = inSmart ? smartRead : typed
@@ -347,7 +347,7 @@ export function MailWindow({
     // The threads as they are now (read since, flagged since), not as they were found; in the Trash since, not at all.
     // By id: the hits grow a page at a time (#285), so not a look through every thread for each.
     const current = new Map(threads.map(t => [t.id, t]))
-    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => h.thread.mailbox !== 'trash')
+    const inMail = remote.hits.map(h => ({ ...h, thread: current.get(h.thread.id) ?? h.thread })).filter(h => searchFilters.trash || h.thread.mailbox !== 'trash')
       // A smart mailbox is a mailbox: one unflagged leaves it at once, as it leaves Flagged.
       .filter(h => !searchFilters.newest || !searchFilters.flagged || h.thread.flagged)
     if (!searchFilters.unread) return inMail
@@ -389,7 +389,7 @@ export function MailWindow({
   useLayoutEffect(() => {
     if (inSmart) smartRows.current = listed
   })
-  const behindSearch = (): readonly Thread[] => (smartOpen && !inSmart ? smartRows.current.filter(t => (threadById(t.id)?.mailbox ?? 'trash') !== 'trash') : inPlace)
+  const behindSearch = (): readonly Thread[] => (smartOpen && !inSmart ? smartRows.current.filter(t => smartOpen.trash || (threadById(t.id)?.mailbox ?? 'trash') !== 'trash') : inPlace)
 
   const mediaPlace = filters ? scope === 'media' : view === 'media'
   // Media chosen in the sidebar, not a mail search's Media: the grid takes the list's place, with its own kind and
@@ -800,9 +800,9 @@ export function MailWindow({
   }
   // One for as long as the sheet is open: Save pressed again, as the answer to the first was lost, makes no second one.
   const nextId = useRef('')
-  const keepSmart = async (name: string, asked: string): Promise<string | null> => {
+  const keepSmart = async (said: Omit<SmartMailbox, 'id'>): Promise<string | null> => {
     const all = smartMailboxes ?? []
-    const one = { id: editing && 'id' in editing ? editing.id : nextId.current, name, words: asked }
+    const one = { id: editing && 'id' in editing ? editing.id : nextId.current, ...said }
     const failed = await saveSmart(all.some(m => m.id === one.id) ? all.map(m => (m.id === one.id ? one : m)) : [...all, one])
     if (!failed && !(editing && 'id' in editing)) {
       goToSmart(one.id)

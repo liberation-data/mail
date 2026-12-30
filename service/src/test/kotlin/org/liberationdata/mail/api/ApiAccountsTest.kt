@@ -106,10 +106,12 @@ class ApiAccountsTest {
         val one = """{"rev":0,"mailboxes":[{"id":"a","name":"Receipts","words":"receipts from this year"}]}"""
         assertEquals(403, call("PUT", path, one, withSecret = false).first)
         for (bad in listOf("[]", "{}", """{"rev":0}""", """{"rev":0,"mailboxes":[{"id":"a"}]}""", """{"rev":0,"mailboxes":[null]}""", """{"rev":0,"mailboxes":[{"id":"a","name":null,"words":"x"}]}""", """{"rev":"0","mailboxes":[]}""", one.replace("Receipts", " "))) assertEquals(400, call("PUT", path, bad).first, bad)
-        val kept = mapOf<String, Any?>("rev" to 1, "mailboxes" to listOf(mapOf("id" to "a", "name" to "Receipts", "words" to "receipts from this year")))
+        val kept = mapOf<String, Any?>("rev" to 1, "mailboxes" to listOf(mapOf("id" to "a", "name" to "Receipts", "words" to "receipts from this year", "trash" to false)))
         assertEquals(200 to kept, call("PUT", path, one))
         assertEquals(409 to kept, call("PUT", path, """{"rev":0,"mailboxes":[]}"""))
         assertEquals(200 to kept, call("GET", path))
+        val too = call("PUT", path, one.replace("\"rev\":0", "\"rev\":1").replace("}]", ",\"trash\":true}]")).second
+        @Suppress("UNCHECKED_CAST") assertEquals(listOf(true), (too["mailboxes"] as List<Map<String, Any?>>).map { it["trash"] })
     }
 
     @Test

@@ -29,6 +29,8 @@ export interface Filters {
   }
   /** Newest first with words too, not best first: a smart mailbox (#7). */
   readonly newest?: boolean
+  /** Conversations in the Trash too, which no search typed asks for: a smart mailbox may (#7). */
+  readonly trash?: boolean
   /** Words matched by meaning against subjects, bodies and picture captions. */
   readonly topic: readonly string[]
 }
@@ -419,7 +421,7 @@ export const matching = (thread: Thread, filters: Filters): readonly Message[] =
 export function search(threads: readonly Thread[], filters: Filters, keep?: ReadonlySet<string>): Hit[] {
   const hits: Hit[] = []
   for (const thread of threads) {
-    if (thread.mailbox === 'trash') continue
+    if (thread.mailbox === 'trash' && !filters.trash) continue
     if (filters.unread && !thread.unread && !keep?.has(thread.id)) continue
     if (filters.flagged && !thread.flagged) continue
     const names = filters.since?.names
@@ -545,6 +547,7 @@ export function chips(f: Filters): string[] {
     ...(f.flagged ? ['Flagged'] : []),
     ...(f.since ? [f.since.label] : []),
     ...(f.topic.length ? [`About: ${f.topic.join(' ')}`] : []),
+    ...(f.trash ? ['Including Trash'] : []),
   ]
 }
 

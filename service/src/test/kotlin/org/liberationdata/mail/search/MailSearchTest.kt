@@ -280,6 +280,27 @@ class MailSearchTest {
     }
 
     @Test
+    fun `the Trash too, when asked, but never Spam nor a trashed message of a conversation that isn't there (#7)`() {
+        mail("in", "in", 1_000, ada, "heron", "a.pdf" to "application/pdf", labels = listOf("INBOX", "UNREAD"))
+        mail("binned", "binned", 2_000, ada, "heron", "b.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
+        mail("spam", "spam", 3_000, ada, "heron", "c.pdf" to "application/pdf", labels = listOf("SPAM", "UNREAD"))
+        mail("part1", "part", 4_000, ada, "heron", "d.pdf" to "application/pdf", labels = listOf("TRASH", "UNREAD"))
+        mail("part2", "part", 500, ada, "other", labels = listOf("INBOX"))
+        fun of(words: String, narrow: Narrow, files: Boolean) = search.find(setOf(acct), words, narrow, 50, files, newest = true).map { it.thread.id.substringAfterLast(':') }.filter { it in setOf("in", "binned", "spam", "part") }
+        for (files in listOf(false, true)) for (narrow in listOf(Narrow(), Narrow(unread = true), Narrow(from = setOf(ada), since = 900))) {
+            assertEquals(listOf("in"), of("heron", narrow, files), "$narrow $files")
+            assertEquals(listOf("binned", "in"), of("heron", narrow.copy(trash = true), files), "$narrow $files")
+            assertEquals(2, search.count(setOf(acct), "heron", narrow.copy(trash = true), 50, files), "$narrow $files")
+        }
+        // With no words: by the thread's mark, the message's time, and the file.
+        for (narrow in listOf(Narrow(unread = true), Narrow(since = 900), Narrow(kind = HasFile.PDF))) {
+            assertEquals(listOf("in"), of("", narrow, false), "$narrow")
+            assertEquals(listOf("binned", "in"), of("", narrow.copy(trash = true), false), "$narrow")
+        }
+        assertEquals(emptyList<String>(), of("", Narrow(trash = true), false))
+    }
+
+    @Test
     fun `newest first with a month's names, mail that names it is in its own place (#7)`() {
         val day = 24L * 60 * 60 * 1000
         mail("in", "in", 100 * day, ada, "heron")
@@ -607,6 +628,7 @@ class MailSearchTest {
             MailStore.SENT_WITHIN to "Messageaccount",
             MailStore.MESSAGE_IDS_IN to "MessagethreadId",
             MailStore.markedThreadsCypher(unread = true, flagged = false) to "Threadaccountunread",
+            MailStore.markedThreadsCypher(unread = true, flagged = false, trash = true) to "Threadaccountunread",
             MailStore.markedThreadsCypher(unread = false, flagged = true) to "Threadaccountflagged",
             MailStore.markedThreadsCypher(unread = true, flagged = true) to "Threadaccountflagged",
         )

@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 class SmartMailboxesTest {
     private val file = Files.createTempDirectory("smart-mailboxes-test").resolve(SmartMailboxes.FILE)
     private val receipts = SmartMailbox("a", "Receipts", "receipts from this year")
-    private val ada = SmartMailbox("b", "Ada", "from ada")
+    private val ada = SmartMailbox("b", "Ada", "from ada", trash = true)
 
     @Test
     fun `kept in their order, for the next start too, readable by their owner alone`() {
@@ -93,6 +93,6 @@ class SmartMailboxesTest {
     @Test
     fun `what a later Mail adds is passed over`() {
         Files.writeString(file, """{"rev":4,"later":1,"mailboxes":[{"id":"b","name":"Ada","words":"from ada","later":true}]}""")
-        assertEquals(SmartMailboxList(4, listOf(ada)), SmartMailboxes(file).get())
+        assertEquals(SmartMailboxList(4, listOf(ada.copy(trash = false))), SmartMailboxes(file).get())
     }
 }
