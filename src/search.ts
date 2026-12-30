@@ -67,14 +67,15 @@ export const isQuestion = (query: string) => /\?\s*$/.test(query) || /^\s*(who|w
 /** What one does with mail: with who or when it came, these say no more about it ("the pictures Ada sent on Sunday"). */
 const CAME = 'sent|send|got|received|came|arrived|emailed|wrote'
 const CAME_WORDS = new Set(CAME.split('|'))
-/** One of them saying that it did: "to send", "to be sent" and "what have I got on Monday" are still to come. */
-const DID_COME = / (?:(?<! be )(?:sent|received|came|arrived|emailed|wrote)|(?<! have (?:i |we )?)got(?! to )|did (?:\S+ ){1,3}(?:send|get)|(?:e?mails?|messages?)(?= (?:on|last|after|before) )) /
+/** One of them saying that it did: "to send", "to be sent" and "what have I got on Monday" are still to come, and "did I get tickets on Friday" may be. */
+const DID_COME = / (?:(?<! be )(?:sent|received|came|arrived|emailed|wrote)|(?<! have (?:i |we )?)got(?! to )|did (?:\S+ ){1,3}send|what (?:\S+ )?did (?:i|we) get|(?:e?mails?|messages?)(?= (?:on|last|after|before) )) /
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
 /** "two days ago", as it is mostly written. */
 const NUMBERS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten']
 const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
-const YEAR = '(?:19|20)\\d\\d'
+/** One mail can have come in: "photos from 1985" and "trains after 1900" are not when it did. */
+const YEAR = '(?:199\\d|20\\d\\d)'
 const DAY_OF_MONTH = '(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?'
 /** A whole date: "5 June", "Sunday the 5th of June", "June 5 2025". Its groups: day and month, or month and day, then the year. */
 const DATE = `(?:(?:${DAYS.join('|')}) )?(?:the )?(?:(${DAY_OF_MONTH}) (?:of )?(${MONTHS.join('|')})|(${MONTHS.join('|')}) (${DAY_OF_MONTH}))(?: (${YEAR}))?`
@@ -82,9 +83,9 @@ const DATE = `(?:(?:${DAYS.join('|')}) )?(?:the )?(?:(${DAY_OF_MONTH}) (?:of )?(
 const DATE_ALONE = new RegExp(`^ *(?:(?:show|find|me|my|all|any|the|e?mails?|messages?|on|of) )*${DATE} *$`)
 const DATE_OR_YEAR = `(?:${DATE}|(?:${MONTHS.join('|')}) ${YEAR}|${YEAR})`
 const PART_OF_DATE = `(?:${DATE_OR_YEAR}|${DAY_OF_MONTH}|${MONTHS.join('|')})`
-const JOINED = '(?:to|till|until|and|or|-|–)'
+const JOINED = '(?:to|till|until|through|thru|and|or|&|-|–)'
 /** More than one date ("5 June to 10 June", "5 to 10 June", "2023 or 2024"), or from one on: read as either alone, the rest would be hidden. */
-const SEVERAL_DATES = new RegExp(` (?:${DATE_OR_YEAR} ${JOINED} (?:the )?${PART_OF_DATE}|${PART_OF_DATE} ${JOINED} ${DATE_OR_YEAR}|from ${DATE_OR_YEAR} (?:to|till|until|onwards?)) `)
+const SEVERAL_DATES = new RegExp(` (?:${DATE_OR_YEAR} ${JOINED} (?:the )?${PART_OF_DATE}|${PART_OF_DATE} ${JOINED} ${DATE_OR_YEAR}|from ${DATE_OR_YEAR} (?:to|till|until|through|thru|onwards?|on(?= $))) `)
 
 /** [s] with no case or accents, and one kind of apostrophe: most names are plain letters already. */
 const plain = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : folded(s.replace(/’/g, "'")).text)

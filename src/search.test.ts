@@ -241,6 +241,11 @@ describe('understand', () => {
       ['came between 5 and 10 june', ['came', 'between', '5', '10', 'june']],
       ['came on 5 june or the 6th', ['came', '5', 'june', '6th']],
       ['came from 5 june onwards', ['came', '5', 'june', 'onwards']],
+      ['came from 5 june on', ['came', '5', 'june']],
+      ['invoices from 2024 on', ['invoices', '2024']],
+      ['from june 5 through june 10', ['june', '5', 'through', 'june', '10']],
+      ['from 2023 through now', ['2023', 'through', 'now']],
+      ['in 2023 & 2024', ['2023', '&', '2024']],
       ['from 2023 to 2025', ['2023', '2025']],
       ['invoices june and july 2025', ['invoices', 'june', 'july', '2025']],
       ['came on 5 june 2027', ['came', '5', 'june', '2027']],
@@ -250,12 +255,15 @@ describe('understand', () => {
       ['tax return 2024', ['tax', 'return', '2024']],
       ['tax return for 2024', ['tax', 'return', '2024']],
       ['room 2024', ['room', '2024']],
+      ['house from 1985', ['house', '1985']],
+      ['trains after 1900', ['trains', 'after', '1900']],
     ] as const)('leaves "%s" to the words', async (q, topic) => {
       expect(await read(q)).toEqual({ topic })
     })
 
     it('reads a year as when it came, not one the mail is about', async () => {
       expect(await read('invoices from 2024')).toMatchObject({ since: { label: '2024' }, topic: ['invoices'] })
+      expect(await read('notes from 2024 on the lease')).toMatchObject({ since: { label: '2024' }, topic: ['notes', 'lease'] })
       expect(await read('from:ada@example.org about the trip in 2024')).toMatchObject({ topic: ['trip', '2024'] })
       expect((await read('from:ada@example.org about the trip in 2024')).since).toBeUndefined()
     })
@@ -263,6 +271,9 @@ describe('understand', () => {
     it('reads "what did I get on" a day', async () => {
       expect(await read('what did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
       expect(await read('what did I get on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
+      expect(await read('what photos did we get on sunday')).toMatchObject({ has: 'photo', since: { label: 'Sunday' }, topic: [] })
+      // The tickets may be for that day.
+      expect(await read('did I get tickets on friday')).toEqual({ topic: ['tickets', 'friday'] })
     })
 
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
