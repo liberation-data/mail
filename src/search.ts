@@ -278,6 +278,10 @@ function whenAsked(take: Take, came: boolean, several: boolean): Filters['since'
     const at = month(NOW.getMonth() - 1)
     return span(m[1], titleCase(MONTHS[at.getMonth()]!), at, month(NOW.getMonth()))
   }
+  // "This year's receipts" are those that came in it; last year's tax return may have come since (#772).
+  if ((m = when("this year(?:['’]s)?"))) return span(m[1], 'This year', month(0), undefined, 'this year')
+  if ((m = when('(?:the last|the past|past) year'))) return span(m[1], 'Last 12 months', new Date(NOW.getFullYear() - 1, NOW.getMonth(), NOW.getDate()), undefined, 'the last 12 months')
+  if ((m = when('last year'))) return span(m[1], 'Last year', new Date(NOW.getFullYear() - 1, 0, 1), month(0), 'last year')
   if (several) return undefined
   // After "about" or "for" it is what the mail is about: "what did Ada say about the party on Saturday", "tickets from Ada
   // for the match on Sunday". Looked for only once a day is found, or a long text pasted here would be slow.

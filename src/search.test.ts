@@ -279,6 +279,24 @@ describe('understand', () => {
       expect(await read('did I get tickets on friday')).toEqual({ topic: ['tickets', 'friday'] })
     })
 
+    it('reads this year, last year and the year up to now (#772)', async () => {
+      const { chips, understand } = await import('./search')
+      const read = (q: string) => {
+        const f = understand(q)
+        const day = (d?: Date) => d && [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-')
+        return [chips(f), day(f.since?.at), day(f.since?.until)]
+      }
+      const { currentTime } = await import('./data')
+      const now = currentTime()
+      const y = now.getFullYear()
+      for (const q of ['receipts from this year', 'receipts this year', 'this year’s receipts', "this year's receipts"]) expect(read(q), q).toEqual([['This year', 'About: receipts'], `${y}-1-1`, undefined])
+      expect(read('invoices last year')).toEqual([['Last year', 'About: invoices'], `${y - 1}-1-1`, `${y}-1-1`])
+      expect(read('invoices since last year')).toEqual([['Since last year', 'About: invoices'], `${y - 1}-1-1`, undefined])
+      expect(read('invoices before this year')).toEqual([['Before this year', 'About: invoices'], '1970-1-1', `${y}-1-1`])
+      for (const q of ['invoices from the last year', 'invoices in the past year']) expect(read(q), q).toEqual([['Last 12 months', 'About: invoices'], `${y - 1}-${now.getMonth() + 1}-${now.getDate()}`, undefined])
+      expect(chips(understand('last year’s tax return'))).toEqual(['About: last year’s tax return'])
+    })
+
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
       const jan = new Date(2027, 0, 1, 9)
       expect((await read('last month', jan)).since).toEqual({ label: 'December', at: at(2026, 12, 1), until: at(2027, 1, 1) })
