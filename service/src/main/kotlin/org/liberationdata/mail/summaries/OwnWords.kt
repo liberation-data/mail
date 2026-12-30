@@ -14,6 +14,8 @@ data class OwnMessage(val key: String, val from: String, val at: Long, val text:
  *
  *  - The quote of a reply is left out, as mail programs mark it (`>` lines, `blockquote`, Gmail's and Outlook's own), but
  *    only where the message it answers is in the conversation: else, and in a forward, the quote is all there is of it.
+ *  - Outlook often marks its quote by nothing but the header above it (From, Sent, To, Subject), in plain text always. From
+ *    such a header on, whatever was said before goes, however short, and what is new stays: people answer inside it (#745).
  *  - A paragraph an earlier message has said is left out, whoever quotes it and however: this needs no marks, and no words
  *    of any language ("On … wrote:"). Short ones stay, as "Thanks, Ada" is said anew each time, but not inside a quote.
  *  - The signature after a `-- ` line is left out, and so are words the HTML hides.
@@ -33,7 +35,8 @@ class OwnWords {
         return paragraphs.filter { p ->
             if (p == QUOTE) quoting = true
             val new = said.add(key(p))
-            p != QUOTE && (new || !quoting && key(p).length < SHORT)
+            // Inside a quote, the line that leads to an older one ("On … Ada wrote:") says nothing either.
+            p != QUOTE && (new || !quoting && key(p).length < SHORT) && !(quoting && leads.matches(p))
         }.joinToString("\n").trim()
     }
 
@@ -43,6 +46,52 @@ class OwnWords {
 
         /** Where an Outlook quote begins, as a paragraph of its own: a character no text has. */
         private const val QUOTE = "\uFDD1"
+
+        /** A line that says whose words follow: a time or an address in it, and a colon at its end. */
+        private val leads = Regex("(?=.*(\\d[:.]\\d\\d|@)).{1,300}:")
+
+        // The header Outlook puts above what it quotes, in the languages of its larger versions: a From, then a date and a subject close by.
+        private fun label(words: String) = Regex("(?i)(?:^|[\\s*])(?:$words)\\*?\\s?:")
+        private val from = Regex("(?i)^\\W*(?:from|von|de|da|van|från|fra|od)\\*?\\s?:\\*?\\s*\\S.*")
+        private val dated = label("sent|date|gesendet|datum|envoyé|enviado(?: el)?|enviada(?: em)?|fecha|inviato|data|verzonden|skickat|sendt|dato|wysłano")
+        private val subject = label("subject|betreff|objet|asunto|oggetto|onderwerp|assunto|ämne|emne|temat")
+        private val others = label("to|cc|an|à|para|a|aan|till|til|do|kopia|kopi|reply-to|importance")
+        /** What may stand right above it: a rule, or "-----Original Message-----". */
+        private val rule = Regex("[-_*\\s]{5,}|-{3,}[^-]{1,40}-{3,}")
+        /** Lines a header takes at most: one of a few long lines, wrapped, or all of it on one. */
+        private const val HEADER = 8
+
+        /** [lines] with each such header (one line, or some) put as [QUOTE], a paragraph of its own. */
+        private fun unmarked(lines: List<String>): List<String> {
+            val out = ArrayList<String>()
+            var i = 0
+            while (i < lines.size) {
+                val end = if (from.matches(lines[i].trim())) headerEnd(lines, i) else null
+                if (end == null) { out += lines[i++]; continue }
+                while (out.isNotEmpty() && out.last().isBlank()) out.removeLast()
+                if (out.isNotEmpty() && rule.matches(out.last().trim())) out.removeLast()
+                out += listOf("", QUOTE, "")
+                i = end + 1
+            }
+            return out
+        }
+
+        /** The last line of the header that starts at [start], or null when it isn't one: no blank line in it, and a date and a subject. */
+        private fun headerEnd(lines: List<String>, start: Int): Int? {
+            var end = start
+            var date = false
+            var about = false
+            for (i in start until minOf(lines.size, start + HEADER)) {
+                val line = lines[i]
+                if (line.isBlank()) break
+                val d = dated.containsMatchIn(line)
+                val s = subject.containsMatchIn(line)
+                if (d || s || others.containsMatchIn(line)) end = i else if (date && about) break
+                date = date || d
+                about = about || s
+            }
+            return end.takeIf { date && about }
+        }
 
         private val gap = Regex("[\\s\u00A0]+")
         private const val HIDDEN = "[hidden], [style~=(?i)display\\s*:\\s*none], [style~=(?i)visibility\\s*:\\s*hidden], [style~=(?i)mso-hide\\s*:\\s*all]"
@@ -61,7 +110,7 @@ class OwnWords {
                         if (i == 0 || !quoted(lines[i - 1])) dropLead(kept)
                     } else kept += line
                 }
-                lines = kept
+                lines = unmarked(kept)
             } else lines = lines.map { it.trimStart().trimStart('>', ' ') }
             return lines.joinToString("\n") { it.trim() }.split(Regex("\n{2,}")).map { it.replace(gap, " ").trim() }.filter { it.isNotEmpty() }
         }
@@ -102,7 +151,8 @@ class OwnWords {
                 doc.select(".gmail_attr, blockquote.gmail_quote, .gmail_quote blockquote, .moz-cite-prefix, blockquote[type=cite]").remove()
             }
             doc.select(".gmail_signature, .moz-signature").remove()
-            return HtmlSafety.text(doc.outerHtml()).lines().map { it.replace(gap, " ").trim() }.filter { it.isNotEmpty() }
+            val lines = HtmlSafety.text(doc.outerHtml()).lines().map { it.replace(gap, " ").trim() }
+            return (if (unquoted) unmarked(lines) else lines).filter { it.isNotEmpty() }
         }
 
         /** The words in [text]; of a script that puts no space between them, two characters count for one. */

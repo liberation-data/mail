@@ -69,6 +69,34 @@ class OwnWordsTest {
     }
 
     @Test
+    fun `a quote with only Outlook's header above it leaves nothing said before, and what is new in it stays (#745)`() {
+        fun heads(from: String, sent: String, to: String, subject: String) = listOf(
+            "________________________________\n$from: Ada <ada@example.org>\n$sent: Monday, 14 December 2026 3:30 PM\n$to: Bo <bo@example.org>\n$subject: Re: The hall",
+            "-----Original Message-----\n*$from:* Ada <ada@example.org>\n*$sent:* Monday, 14 December 2026 3:30 PM\n*$to:* Bo; Tess; Cy;\n Dee\n*$subject:* Re: The hall",
+            "$from: Ada <ada@example.org> $sent: Monday, 14 December 2026 3:30 PM $to: Bo <bo@example.org> $subject: Re: The hall",
+        )
+        val all = heads("From", "Sent", "To", "Subject") + heads("Von", "Gesendet", "An", "Betreff") + heads("De", "Envoyé", "À", "Objet") + heads("De", "Enviado el", "Para", "Asunto")
+        for (head in all) for (html in listOf(false, true)) {
+            val own = OwnWords()
+            fun of(t: String, held: Boolean = true) = if (html) own.of(null, t.split('\n').joinToString("") { "<div>${it.replace("<", "&lt;").ifEmpty { "<br>" }}</div>" }, held) else own.of(t, null, held)
+            of("Hi Bo,\n\n$first\n\nThanks,\n\nAda", held = false)
+            assertEquals("Hi Ada,\nThe tenth.\nThanks,\nBo", of("Hi Ada,\n\nThe tenth.\n\nThanks,\n\nBo\n\n$head\n\nHi Bo,\n\n$first\n\nForty people.\n\nThanks,\n\nAda").replace("\nForty people.", ""), head)
+            assertEquals("Good.\nThanks,\nAda", of("Good.\n\nThanks,\n\nAda\n\n$head\n\nHi Ada,\n\nThe tenth.\n\nThanks,\n\nBo\n\nOn 14/12/26 15:30, Ada wrote:\n\nHi Bo,\n\nForty people.\n\nThanks,\n\nAda"), head)
+        }
+    }
+
+    @Test
+    fun `lines that only look like such a header stay, and so does a forward's (#745)`() {
+        val visit = "From: Monday\nTo: Friday\nTime: 10:30\nThe hall is open."
+        assertEquals("$visit\nThanks, Ada", OwnWords().of(visit.replace("\n", "\n\n") + "\n\nThanks, Ada", null, true))
+        assertEquals("Date: 4 May\nSubject: the hall", OwnWords().of("Date: 4 May\n\nSubject: the hall", null, true))
+        val forward = "See below.\n\nFrom: Ada <ada@example.org>\n\nSent: Monday 3:30 PM\n\nSubject: The hall\n\n$first"
+        assertEquals(forward.replace("\n\n", "\n"), OwnWords().of(forward, null, false))
+        // Said for the first time inside the quote: kept.
+        assertEquals("Yes.\nThe caterer is booked.", OwnWords().of("Yes.\n\nFrom: Ada\nSent: Monday 3:30 PM\nSubject: The hall\n\nThe caterer is booked.", null, true))
+    }
+
+    @Test
     fun `words are counted in scripts with spaces between them and without`() {
         assertEquals(4, OwnWords.count("One, two – three\nfour"))
         assertEquals(0, OwnWords.count(" - \n"))
