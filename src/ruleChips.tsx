@@ -66,7 +66,7 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
     const removes = [...(box.current?.querySelectorAll<HTMLElement>('.desk-chip-remove') ?? [])]
     ;(removes[Math.min(at, removes.length - 1)] ?? box.current?.querySelector<HTMLElement>('.rule-add button'))?.focus()
   })
-  // A list closes on Escape, not the sheet it is in: Desk's sheet hears the key on the document, before the list does.
+  // A list closes on Escape, not the sheet it is in: Desk's sheet hears the key on the document, before the list does (desk#532).
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
       const list = e.key === 'Escape' ? (e.target as Element).closest?.('.desk-popup-list') : null
