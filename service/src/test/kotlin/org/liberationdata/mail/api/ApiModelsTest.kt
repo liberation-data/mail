@@ -46,7 +46,7 @@ class ApiModelsTest {
                 checked = 1234,
                 startedByMail = start == Start.ALLOWED,
                 stuck = if (check) null else "too-old",
-                needs = if (check) null else "0.4.8",
+                needs = if (check) null else "0.4.11",
             )
         }
         override fun download(role: Role, cancel: Boolean): ModelsStatus {
@@ -89,7 +89,7 @@ class ApiModelsTest {
         assertEquals(200, last.statusCode())
         val body = json.readTree(last.body())
         assertEquals("not-running", body.path("state").asText())
-        assertEquals("too-old" to "0.4.8", body.path("stuck").asText() to body.path("needs").asText())
+        assertEquals("too-old" to "0.4.11", body.path("stuck").asText() to body.path("needs").asText())
         assertEquals("qwen3-4b", body.path("roles")[0].path("model").asText())
         assertEquals("Qwen3 4B Instruct 2507", body.path("roles")[0].path("title").asText())
         assertEquals(true, body.path("roles")[0].path("available").asBoolean())

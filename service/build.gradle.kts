@@ -66,7 +66,7 @@ dependencies {
     implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.15.3")
     // Finding (and, with its install's launcher, starting) the Fornax4j server this user's apps share: Fornax4j's own
     // client of its discovery file and its proof, SharedServer. No dependencies of its own. Built for Java 22.
-    implementation("org.fornax4j:fornax-api:0.4.9")
+    implementation("org.fornax4j:fornax-api:0.4.11")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.17")
     testImplementation(kotlin("test-junit5"))
     // An IMAP server inside the tests: never a real mailbox. Its own copy of Angus is left out (angus-mail has the same classes).
