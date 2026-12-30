@@ -204,6 +204,9 @@ describe('understand', () => {
       ['came on 31 december', '31 December', at(2025, 12, 31), at(2026, 1, 1)],
       ['came on 30 december', '30 December', at(2026, 12, 30), at(2026, 12, 31)],
       ['came on 29 february', '29 February', at(2024, 2, 29), at(2024, 3, 1)],
+      ['june 5?', 'June 5', at(2026, 6, 5), at(2026, 6, 6)],
+      ['5 june ', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
+      ['show me emails 5 june', '5 June', at(2026, 6, 5), at(2026, 6, 6)],
       ['5 may', '5 May', at(2026, 5, 5), at(2026, 5, 6)],
       ['june 2025', 'June 2025', at(2025, 6, 1), at(2025, 7, 1)],
       ['may 2025', 'May 2025', at(2025, 5, 1), at(2025, 6, 1)],
@@ -222,6 +225,7 @@ describe('understand', () => {
       expect(await read('photos on 5 june')).toEqual({ has: 'photo', since, topic: [] })
       expect(await read('unread 5 june')).toEqual({ unread: true, since, topic: [] })
       expect(await read('from:ada@example.org on 5 june')).toMatchObject({ since, topic: [] })
+      expect(await read('photos last week about 2024 or 2025')).toMatchObject({ has: 'photo', since: { label: 'Last week' }, topic: ['2024', '2025'] })
       expect(await read('from:ada@example.org about the flight on 5 june')).toMatchObject({ topic: ['flight', '5', 'june'] })
     })
 
@@ -232,6 +236,13 @@ describe('understand', () => {
       ['emails on 31 june', ['31', 'june']],
       ['came on 29 february 2025', ['came', '29', 'february', '2025']],
       ['open from 5 june to 10 june', ['open', '5', 'june', '10', 'june']],
+      ['open from 5 june 2025 to 4 june 2026', ['open', '5', 'june', '2025', '4', 'june', '2026']],
+      ['came from 5 june to 10 june', ['came', '5', 'june', '10', 'june']],
+      ['came between 5 and 10 june', ['came', 'between', '5', '10', 'june']],
+      ['came on 5 june or the 6th', ['came', '5', 'june', '6th']],
+      ['came from 5 june onwards', ['came', '5', 'june', 'onwards']],
+      ['from 2023 to 2025', ['2023', '2025']],
+      ['invoices june and july 2025', ['invoices', 'june', 'july', '2025']],
       ['came on 5 june 2027', ['came', '5', 'june', '2027']],
       ['trip in june 2027', ['trip', 'june', '2027']],
       ['trip june 2027', ['trip', 'june', '2027']],
@@ -241,6 +252,17 @@ describe('understand', () => {
       ['room 2024', ['room', '2024']],
     ] as const)('leaves "%s" to the words', async (q, topic) => {
       expect(await read(q)).toEqual({ topic })
+    })
+
+    it('reads a year as when it came, not one the mail is about', async () => {
+      expect(await read('invoices from 2024')).toMatchObject({ since: { label: '2024' }, topic: ['invoices'] })
+      expect(await read('from:ada@example.org about the trip in 2024')).toMatchObject({ topic: ['trip', '2024'] })
+      expect((await read('from:ada@example.org about the trip in 2024')).since).toBeUndefined()
+    })
+
+    it('reads "what did I get on" a day', async () => {
+      expect(await read('what did I get on 5 june')).toMatchObject({ since: { label: '5 June' }, topic: [] })
+      expect(await read('what did I get on sunday')).toMatchObject({ since: { label: 'Sunday' }, topic: [] })
     })
 
     it('goes back over a year’s end, and to last year for a month still to come', async () => {
@@ -282,7 +304,7 @@ describe('understand', () => {
       expect(await read('what i got on monday')).toMatchObject({ since: { label: 'Monday' }, topic: [] })
     })
 
-    it('leaves a day with its date to the month, and "from Monday to Friday" to the words', async () => {
+    it('reads a day of the week with its date, and leaves "from Monday to Friday" to the words', async () => {
       expect(await read('sent on sunday 7 june')).toEqual({ since: { label: '7 June', at: at(2026, 6, 7), until: at(2026, 6, 8) }, topic: [] })
       expect(await read('sent on sunday june 7')).toEqual({ since: { label: 'June 7', at: at(2026, 6, 7), until: at(2026, 6, 8) }, topic: [] })
       expect(await read('open from monday to friday')).toEqual({ topic: ['open', 'monday', 'friday'] })
