@@ -267,10 +267,10 @@ export function MailWindow({
   const typedFilters: Filters | null = useMemo(() => (typed && scope === 'media' ? { ...typed, has: typed.has ?? 'attachment' } : typed), [typed, scope])
   const openFilters: Filters | null = useMemo(() => (smartRead && unreadOnly ? { ...smartRead, unread: true } : smartRead), [smartRead, unreadOnly])
   const searchFilters = inSmart ? openFilters : typedFilters
-  // In an unread search what is read stays, as in an unread list, or reading would empty it one by one.
   // One search as typed, however often it is asked again. Retyped later, it is another.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const oneSearch = useMemo(() => ({}), [query.trim(), scope === 'media'])
+  // In an unread search what is read stays, as in an unread list, or reading would empty it one by one.
   const unreadSearch = typedFilters?.unread ? `${query.trim()}|${scope}` : null
   const unreadSmart = smartOpen && openFilters?.unread ? `${smartOpen.id}|${smartOpen.words}` : null
   const [typedStays, typedShown] = useUnreadStays(unreadSearch)
