@@ -179,6 +179,91 @@ describe('smart mailboxes, in the made-up mail', () => {
     press('Undo')
   })
 
+  describe('its rule, a part at a time (#766)', () => {
+    const openRule = async (words: string) => {
+      type('Search mail', words)
+      fireEvent.click(await screen.findByRole('button', { name: 'Save as smart mailbox…' }))
+      await waitFor(() => expect(field('Search').value).toBe(words))
+    }
+    const rule = () => screen.getByRole('group', { name: 'What it finds' })
+    const part = (name: string | RegExp) => within(rule()).getByRole('button', { name })
+    const choose = (button: string | RegExp, option: string) => {
+      fireEvent.click(part(button))
+      fireEvent.click(within(rule()).getByRole('option', { name: option }))
+    }
+    const options = () => within(rule()).getAllByRole('option').map(o => o.textContent?.replace('✓', ''))
+    const from = async (typed: string) => {
+      const input = await screen.findByRole('combobox', { name: 'From' })
+      fireEvent.change(input, { target: { value: typed } })
+      return input
+    }
+    afterEach(() => press('Cancel'))
+
+    it('taken away, changed and added, each in the words, with the name following and the keyboard kept', async () => {
+      await openRule('unread photos from tess this week')
+      fireEvent.click(part('Remove Unread'))
+      expect(field('Search').value).toBe('photos from tess this week')
+      expect(field('Name').value).toBe('Photos from tess this week')
+      await waitFor(() => expect(document.activeElement).toBe(part('Remove Last 7 days')))
+      choose('Date Last 7 days', 'This year')
+      expect(field('Search').value).toBe('photos from tess this year')
+      expect(document.activeElement).toBe(part('Date This year'))
+      choose('Kind of file Has photos', 'Has PDFs')
+      expect(field('Search').value).toBe('PDFs from tess this year')
+      choose(/^Add to what it finds/, 'Flagged')
+      expect(field('Search').value).toBe('flagged PDFs from tess this year')
+      expect(within(rule()).getByText('Flagged')).toBeTruthy()
+    })
+
+    it('Add offers only what isn’t there yet, and a date not in the list is kept in it', async () => {
+      await openRule('flagged photos since june')
+      fireEvent.click(part(/^Add to what it finds/))
+      expect(options()).toEqual(['From someone…', 'Unread'])
+      fireEvent.click(part(/^Add to what it finds/))
+      fireEvent.click(part('Date Since June'))
+      expect(options()[0]).toBe('Since June')
+    })
+
+    it('the last one taken away leaves Add, with the keyboard on it', async () => {
+      await openRule('photos')
+      fireEvent.click(part('Remove Has photos'))
+      expect(field('Search').value).toBe('')
+      await waitFor(() => expect(document.activeElement).toBe(part(/^Add to what it finds/)))
+    })
+
+    it('who it is from, by a name typed; one nobody has is said there, and changes nothing', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from('zebediah')
+      fireEvent.keyDown(input, { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      expect(field('Search').value).toBe('photos')
+      fireEvent.keyDown(await from('tess'), { key: 'Enter' })
+      await waitFor(() => expect(field('Search').value).toBe('photos from tess'))
+      expect(part(/^From: Tess Calder/)).toBeTruthy()
+    })
+
+    it('who it is from, by one suggested: their name, which finds them alone', async () => {
+      await openRule('photos from tess')
+      fireEvent.click(part(/^From: Tess/))
+      await from('ada')
+      fireEvent.click(await screen.findByRole('option', { name: /^Ada Lindqvist/ }))
+      await waitFor(() => expect(field('Search').value).toBe('photos from Ada Lindqvist'))
+    })
+
+    it('one the words can’t say is refused in place, until they are edited', async () => {
+      await openRule('photos from tess pictures')
+      const remove = part('Remove Has photos')
+      remove.focus()
+      fireEvent.click(remove)
+      expect(screen.getByRole('alert').textContent).toBe('Couldn’t change this one. Edit the words above.')
+      expect(field('Search').value).toBe('photos from tess pictures')
+      expect(document.activeElement).toBe(remove)
+      type('Search', 'photos from tess')
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {
     const file = (name: string) => {
       fireEvent.click(screen.getByRole('menuitem', { name: 'File' }))
