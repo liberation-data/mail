@@ -339,6 +339,37 @@ describe('smart mailboxes, in the made-up mail', () => {
         act(() => setSavedPeople([]))
       }
     })
+
+    it('someone else being typed as the address books come: the one refused before isn’t chosen', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      fireEvent.keyDown(await from('mum'), { key: 'Enter' })
+      expect(await screen.findByText(/Not someone in your mail/)).toBeTruthy()
+      const input = await from('ad')
+      try {
+        act(() => setSavedPeople([{ name: 'Mum', also: [], addresses: ['anna@example.org'] }]))
+        expect(field('Search').value).toBe('photos')
+        expect(input.isConnected).toBe(true)
+        fireEvent.keyDown(input, { key: 'Escape' })
+        if (input.isConnected) fireEvent.keyDown(input, { key: 'Escape' })
+      } finally {
+        act(() => setSavedPeople([]))
+      }
+    })
+
+    it('its own button pressed closes who it is from, choosing no one half typed', async () => {
+      await openRule('photos')
+      choose(/^Add to what it finds/, 'From someone…')
+      const input = await from('tess')
+      await waitFor(() => expect(document.activeElement).toBe(input))
+      const button = part(/^From: …/)
+      // As a browser does: the press moves the focus unless it is stopped, and the field looks a moment later whether it was left.
+      if (fireEvent.mouseDown(button)) act(() => button.focus())
+      await act(() => new Promise(done => setTimeout(done, 10)))
+      fireEvent.click(button)
+      expect(screen.queryByRole('combobox', { name: 'From' })).toBeNull()
+      expect(field('Search').value).toBe('photos')
+    })
   })
 
   it('the File menu edits, moves and deletes the one open, and is off with none', async () => {

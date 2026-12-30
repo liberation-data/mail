@@ -131,7 +131,8 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
           onOpenChange={choose}
           label="Who it is from"
           trigger={props => (
-            <button {...props} type="button" className="desk-popup-button" data-size="small">
+            // Pressed to close it: the focus going there would take what is half typed as who it is, and the press then open it again.
+            <button {...props} type="button" className="desk-popup-button" data-size="small" onMouseDown={e => choosing && e.preventDefault()}>
               <span className="desk-popup-value">{label || 'From: …'}</span>
               <span className="desk-popup-chevron" aria-hidden="true">⌄</span>
             </button>
@@ -217,6 +218,8 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
         value={who}
         // One at a time: another takes the place of one that couldn't be.
         onChange={next => setWho(next.slice(-1))}
+        // Someone else is being typed: the one that couldn't be isn't to be chosen now, should the address books come and know them.
+        onTextChange={text => text && setWho([])}
         parse={text => (text.trim() ? [{ name: null, email: text.trim() }] : [])}
         format={p => p.name ?? p.email}
         fullText={p => p.email}

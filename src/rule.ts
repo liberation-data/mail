@@ -31,6 +31,15 @@ const TRAILS = new Set(['of', 'with'])
 /** Words that join what the mail is about to the rest. */
 const JOINS = new Set([...LEADS, 'about', 'at', 'to'])
 
+/** [words] as the topic has them. */
+const topicWords = (words: readonly string[]) => words.join(' ').toLowerCase().replace(/[?.,!]/g, ' ').split(/\s+/)
+/** Whether [rest], left once [run] is out, has too few of a word of [topic]: seen without a reading, which is slow with a big address book. */
+const losesTopic = (topic: readonly string[], run: readonly string[], rest: readonly string[]): boolean => {
+  const left = topicWords(rest)
+  const count = (words: readonly string[], w: string) => words.filter(x => x === w).length
+  return topicWords(run).some(w => count(topic, w) > count(left, w))
+}
+
 /** One part to change: [is], what it is to be read as (none: gone); [phrases], ways to say it, best first. */
 export interface PartChange {
   readonly part: Part
@@ -62,7 +71,7 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
     for (let at = 0; at + length <= words.length; at++) {
       let [start, end] = [words.slice(0, at), words.slice(at + length)]
       const without = (s: readonly string[], e: readonly string[]) => right([...s, ...e].join(' '), gone)
-      if (!without(start, end)) continue
+      if (losesTopic(before.topic, words.slice(at, at + length), [...start, ...end]) || !without(start, end)) continue
       // "from me", "from Will": the rest of the name, which says nothing alone.
       if (part === 'from' && /^(from|by)$/i.test(words[at + length - 1]!) && end.length && without(start, end.slice(1))) end = end.slice(1)
       // Another kind of file is led to and followed as this one was: "emails with PDFs", "PDFs of dogs".
@@ -92,7 +101,7 @@ function withoutTopic(words: readonly string[], before: Filters, saved: readonly
       const without = understand(ws.join(' '), saved)
       return without.topic.length <= most && rest(without) === rest(before)
     }
-    let at = left.findIndex((_, i) => right(left.toSpliced(i, 1), f.topic.length - 1))
+    let at = left.findIndex((w, i) => topicWords([w]).some(x => f.topic.includes(x)) && right(left.toSpliced(i, 1), f.topic.length - 1))
     if (at < 0) return null
     left = left.toSpliced(at, 1)
     while (JOINS.has(left[at - 1]?.toLowerCase() ?? '') && right(left.toSpliced(at - 1, 1), f.topic.length - 1)) left = left.toSpliced(--at, 1)

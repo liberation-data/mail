@@ -80,4 +80,13 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     expect(without(query, 'has')).toBe(query.slice('photos '.length))
     expect(performance.now() - began).toBeLessThan(2000)
   })
+
+  it('reads the words again only a few times, however long: each reading looks through the whole address book', () => {
+    let readings = 0
+    const saved = [{ name: 'Mum', get also() { readings++; return [] }, addresses: ['anna@example.org'] }]
+    const query = `photos from mum ${Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ')}`
+    expect(rewritten(query, { part: 'from' }, saved)).toBe(query.replace(' from mum', ''))
+    expect(rewritten(query, { part: 'from', phrases: ['from nobody-here'], is: f => Boolean(f.from) }, saved)).toBeNull()
+    expect(readings).toBeLessThan(60)
+  })
 })
