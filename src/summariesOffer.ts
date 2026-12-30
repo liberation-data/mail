@@ -61,6 +61,8 @@ export interface SummariesOffer {
   readonly touched: () => void
   /** Under the switch: what Continue downloads, or why it is off. */
   readonly line: string | null
+  /** The same in few words, beside Continue: the switch may be scrolled out of sight. Null when Continue does nothing of the kind. */
+  readonly does: string | null
 }
 
 /**
@@ -105,7 +107,9 @@ export function useSummariesOffer(before: boolean): { readonly offer: SummariesO
   let line: string | null = null
   if (toDownload) line = `Continue downloads ${model}, ${size(can.download!)}, which writes them. It is kept on this computer, for your other apps too.`
   else if (kept === false && !touched && can?.answer === 'no') line = `${whyNot(can, model)} You can turn summaries on later in Settings › On-device AI.`
-  return { offer: { on, touched: useCallback(() => setTouched(true), []), line }, take }
+  const gets = toDownload ? `downloads ${size(can.download!).replace(' ', '\u00A0')}` : null
+  const does = on ? `Continue turns summaries on${gets ? ` and ${gets}` : ''}.` : gets ? `Continue also ${gets}, for summaries.` : null
+  return { offer: { on, touched: useCallback(() => setTouched(true), []), line, does }, take }
 }
 
 function whyNot(can: CanRun, model: string): string {

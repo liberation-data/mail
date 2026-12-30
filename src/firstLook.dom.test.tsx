@@ -124,6 +124,19 @@ describe('the first look at what Mail does by default', () => {
       expect(downloads).toEqual(['/api/models/download/summary'])
     })
 
+    it('says so beside Continue too, which is in sight when the switch isn’t, and with it to a screen reader', async () => {
+      canRun = { ...MODEL, answer: 'yes' }
+      await start()
+      const said = await screen.findByText('Continue turns summaries on and downloads 4.3 GB.')
+      const button = screen.getByRole('button', { name: 'Continue' })
+      expect(said.closest('.first-look-foot')).toBe(button.closest('.first-look-foot'))
+      expect(said.closest('.first-look-scroll')).toBeNull()
+      expect(button.getAttribute('aria-describedby')).toBe(said.id)
+      fireEvent.click(await summarise())
+      expect(screen.queryByText(/Continue turns summaries on/)).toBeNull()
+      expect(button.hasAttribute('aria-describedby')).toBe(false)
+    })
+
     it('turned off there, keeps them off and downloads nothing', async () => {
       canRun = { ...MODEL, answer: 'yes' }
       await start()
@@ -140,7 +153,8 @@ describe('the first look at what Mail does by default', () => {
       canRun = { ...MODEL, answer: 'yes', download: 0 }
       await start()
       await waitFor(async () => expect(on(await summarise())).toBe('true'))
-      expect(screen.queryByText(/Continue downloads/)).toBeNull()
+      expect(screen.queryByText(/downloads/)).toBeNull()
+      expect(screen.getByText('Continue turns summaries on.')).toBeTruthy()
       go()
       await mail()
       expect(puts).toHaveLength(1)
@@ -270,6 +284,7 @@ describe('the first look at what Mail does by default', () => {
       canRun = { ...MODEL, answer: 'yes' }
       await start()
       await screen.findByText(/Continue downloads/)
+      expect(screen.getByText('Continue also downloads 4.3 GB, for summaries.')).toBeTruthy()
       go()
       await mail()
       expect([puts, downloads]).toEqual([[], ['/api/models/download/summary']])

@@ -102,9 +102,11 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
       </div>
       <div className="first-look-foot">
         {error && <p className="signin-status bad" role="alert">{error}</p>}
+        {!error && summaries.offer.does && <p id="first-look-does" className="desk-text-small desk-text-muted">{summaries.offer.does}</p>}
         <Button
           ref={go}
           intent="default"
+          aria-describedby={!error && summaries.offer.does ? 'first-look-does' : undefined}
           disabled={taking}
           onClick={() => {
             const kept = summaries.take()

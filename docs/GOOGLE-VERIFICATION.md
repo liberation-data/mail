@@ -380,7 +380,9 @@ updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59) and ch
   Mail reads, the Primary tab, "never used to train AI models", Gravatar and DuckDuckGo only once turned on (#482,
   #560), and Google's Limited Use statement.
 
-Still to add when it ships: **Embabel Worlds (#416)** (shares search, mail and people with Embabel Worlds on the same
+Still to add when it ships: **summaries at first run (#706)** (the policy's "off to begin with", and the homepage's "off
+until turned on in Settings", below, leave out that the first-run screen shows them on where the computer can run the model, and Continue
+keeps that), **Embabel Worlds (#416)** (shares search, mail and people with Embabel Worlds on the same
 computer, only when turned on), and any cloud model, named with what goes to it and to whom.
 
 The homepage (https://liberation-data.com/mail/) says summaries are in, off until turned on in Settings › On-device
