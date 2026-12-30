@@ -34,6 +34,9 @@ describe('a rule', () => {
     const t = (...from: string[]) => ({ messages: from.map(f => ({ from: f })) }) as unknown as Thread
     expect(quietSender(t('tess', 'noah', 'me'))?.email).toBe('noah@northwind.example')
     expect(quietSender(t('me'))).toBeNull()
+    // Real mail: as the service sorts it, by its newest message still in the Inbox.
+    expect(quietSender({ ...t('tess', 'noah'), quietFrom: 'tess' })?.email).toBe('tess@harbourside.example')
+    expect(quietSender({ ...t('tess'), quietFrom: 'me' })).toBeNull()
   })
 })
 
@@ -153,6 +156,19 @@ describe('Always keep in Inbox, with the service', () => {
     expect(screen.queryByRole('button', { name: 'Always keep in Inbox' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(kept).toEqual({ rev: 5, rules: [] }))
+  })
+
+  it('Undo refused over another window’s change can be pressed again, and leaves that change', async () => {
+    fireEvent.click(await choose())
+    await screen.findByText('Mail from The Shop stays in your Inbox.')
+    const theirs = rule('ada@example.org')
+    kept = { rev: 9, rules: [...kept.rules, theirs] }
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await screen.findByText('Your rules were changed in another window. Try again.')
+    await act(async () => {})
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo' }).at(-1)!)
+    await waitFor(() => expect(kept).toMatchObject({ rev: 10, rules: [{ from: theirs.from }] }))
+    expect(kept.rules).toHaveLength(1)
   })
 
   it('refused over another window’s change, it says so', async () => {

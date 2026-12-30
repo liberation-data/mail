@@ -89,6 +89,8 @@ export interface ThreadJson {
   readonly inSent?: boolean
   readonly inDrafts?: boolean
   readonly quiet: 'newsletter' | 'notification' | null
+  /** Who the message that has it in Quiet is from: only there. */
+  readonly quietFrom?: PersonJson
   readonly unread: boolean
   readonly flagged: boolean
   readonly hasAttachments: boolean
@@ -242,6 +244,7 @@ export function toThreads(pages: readonly ThreadsJson[]): { threads: Thread[]; p
         unread: t.unread,
         flagged: t.flagged,
         quiet: t.quiet ?? undefined,
+        ...(t.quietFrom ? { quietFrom: idOf(t.quietFrom) } : {}),
         ...(also.length ? { also } : {}),
         ...(t.account ? { account: t.account.toLowerCase() } : {}),
         ...(t.conversation && t.conversation !== t.id ? { conversation: t.conversation } : {}),

@@ -6,6 +6,7 @@ import org.liberationdata.mail.gmail.Mapping
 import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -64,6 +65,26 @@ class QuietRulesTest {
         )
         for (b in bad) assertFailsWith<IllegalArgumentException>("$b".take(80)) { rules.put(0, b) }
         assertEquals(QuietRuleList(), rules.get())
+        // A letter outside Java's first 65,536 is a word all the same, as the window has it.
+        assertEquals(1, rules.put(0, listOf(ada.copy(subject = "\uD842\uDFB7")))?.rev)
+    }
+
+    @Test
+    fun `mail being stored by the rules before a change is sorted by the change too`() = MailStore(dir.resolve("race.db")).use { store ->
+        store.saveAccount(AccountNode(id = a, provider = "gmail", email = "me@example.com"))
+        val reading = CountDownLatch(1)
+        val changed = CountDownLatch(1)
+        // The sync has read the rules, and is kept in its write until they are changed.
+        store.quietRules = { emptyList<QuietRule>().also { reading.countDown(); changed.await() } }
+        val sync = Thread.ofPlatform().start { store.saveFetched(a, listOf(mail("m1", "t1", "ada@example.org", "Accounts", "INBOX", "CATEGORY_UPDATES"))) }
+        reading.await()
+        store.quietRules = { listOf(ada) }
+        // Let go once the sorting waits for it, or were it not to, after it.
+        store.arriving = { if (Thread.currentThread() != sync) changed.countDown() }
+        store.applyQuietRules()
+        changed.countDown()
+        sync.join()
+        assertEquals(mapOf(Place.INBOX to listOf("t1"), Place.QUIET to emptyList()), store.places())
     }
 
     private fun mail(id: String, thread: String, from: String, subject: String, vararg labels: String, at: Long = 1_700_000_000_000L + id.drop(1).toLong()) = Mapping.parse(

@@ -646,7 +646,7 @@ export function conversationById(id: string | null, account: string | null = nul
 export function readerThread(row: Thread | undefined, account: string | null, threads: readonly Thread[] = state.threads): Thread | undefined {
   const c = row && conversationById(row.id, account, threads)
   // Read as the whole conversation, acted on as the row: its threads in this list (`members`), not copies elsewhere.
-  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
+  return c && row && { ...c, mailbox: row.mailbox, also: row.also, quiet: row.quiet, quietFrom: row.quietFrom, unread: row.unread, flagged: row.flagged, members: row.members ?? [row.id] }
 }
 
 /**

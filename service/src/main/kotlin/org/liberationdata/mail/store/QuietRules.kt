@@ -24,9 +24,9 @@ data class QuietRule(val id: String, val from: String, val subject: String = "",
         return words.all { w -> there.any { it.startsWith(w) } }
     }
 
-    private companion object {
-        val MARKS = Regex("\\p{M}+")
-        val BETWEEN = Regex("[^\\p{L}\\p{N}]+")
+    internal companion object {
+        private val MARKS = Regex("\\p{M}+")
+        private val BETWEEN = Regex("[^\\p{L}\\p{N}]+")
 
         /** The words of [text], without case or accents. */
         fun wordsOf(text: String): List<String> = Normalizer.normalize(text, Normalizer.Form.NFKD).replace(MARKS, "").lowercase().split(BETWEEN).filter { it.isNotEmpty() }
@@ -68,7 +68,7 @@ class QuietRules(file: Path?) {
             require(Addresses.valid(if (r.from.startsWith("@")) "a${r.from}" else r.from)) { "“${r.from.take(80)}” isn’t an email address, or a domain such as @example.org." }
             require(r.subject.length <= LONGEST_SUBJECT) { "A rule’s subject words have $LONGEST_SUBJECT characters at most." }
             // Only marks would be no word, and so keep all of it.
-            require(r.subject.isEmpty() || r.subject.any(Char::isLetterOrDigit)) { "“${r.subject}” has no word to look for in a subject." }
+            require(r.subject.isEmpty() || QuietRule.wordsOf(r.subject).isNotEmpty()) { "“${r.subject}” has no word to look for in a subject." }
         }
         require(all.distinctBy { it.id }.size == all.size) { "Two rules have one id." }
         return kept.put(rev, QuietRuleList(rev + 1, all))

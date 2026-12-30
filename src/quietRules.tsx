@@ -40,10 +40,10 @@ export function keeps(rule: QuietRule, email: string, subject: string): boolean 
   return wordsOf(rule.subject).every(w => there.some(t => t.startsWith(w)))
 }
 
-/** Who a conversation in Quiet is from, whom a rule made on it is about: its newest message's sender; null where that is you, or no address. */
+/** Who a conversation in Quiet is from, whom a rule made on it is about: as the service sorts it, or in the made-up mail its newest message's sender; null where that is you, or no address. */
 export function quietSender(t: Thread): { readonly name: string; readonly email: string } | null {
-  const from = t.messages.findLast(m => !m.draft && m.from !== ME)?.from
-  const who = from === undefined ? undefined : person(from)
+  const from = t.quietFrom ?? t.messages.findLast(m => !m.draft && m.from !== ME)?.from
+  const who = from === undefined || from === ME ? undefined : person(from)
   return who?.email ? { name: who.name, email: who.email } : null
 }
 

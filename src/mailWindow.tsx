@@ -727,13 +727,15 @@ export function MailWindow({
     leaving(t)
     const failed = await saveQuietRules([...(rulesNow.current ?? []), rule])
     if (failed) return toast.show({ message: failed, tone: 'bad' })
+    // Refused (another window changed the rules), it can be pressed again: by then those there are have been read.
+    const takeBack = async () => {
+      const no = await saveQuietRules((rulesNow.current ?? []).filter(r => r.id !== rule.id))
+      if (no) toast.show({ message: no, tone: 'bad', action: { label: 'Undo', onSelect: () => void takeBack() } })
+    }
     toast.show({
       id: 'quiet-rule',
       message: `Mail from ${who.name || who.email} stays in your Inbox.`,
-      action: {
-        label: 'Undo',
-        onSelect: () => void saveQuietRules((rulesNow.current ?? []).filter(r => r.id !== rule.id)).then(no => no && toast.show({ message: no, tone: 'bad' })),
-      },
+      action: { label: 'Undo', onSelect: () => void takeBack() },
       duration: 7000,
     })
   }

@@ -239,6 +239,11 @@ class ScaleIndexesTest {
             store.searchesBy("Listingaccountplacespan", MailStore.LISTINGS_OF_PLACE, mapOf("a" to acct, "p" to "inbox"), equalities = 4)
             // By any index that starts with the account: each finds the same threads.
             store.findsBy("drivine_ix2_Threadaccount", MailStore.THREADS_TO_LIST, mapOf("a" to acct))
+            // The rules over Quiet (#428): an account's Inbox, and the messages of its threads.
+            store.findsBy("drivine_ix2_Threadaccountmailbox", MailStore.SORTED_BY_QUIET, mapOf("a" to acct))
+            // Its groups are read whole, once they are counted: only the threads are to be found by the index.
+            store.planOf(MailStore.KEPT_BY_RULES, mapOf("a" to acct)).let { plan -> assertTrue(plan.any { "SEARCH" in it && "USING INDEX drivine_ix2_Threadaccountmailbox" in it }, plan.joinToString("\n")) }
+            store.searchesBy("MessagethreadId", MailStore.MESSAGES_TO_SORT, mapOf("ids" to listOf("t1", "t2")), equalities = 2)
         }
     }
 

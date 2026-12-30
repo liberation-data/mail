@@ -137,6 +137,25 @@ class ApiAccountsTest {
     }
 
     @Test
+    fun `rules kept that the mail couldn't be sorted by are said to be, and a later change sorts it (#428)`() {
+        val path = "/api/quiet-rules"
+        fun mail(id: String, from: String, at: Long, vararg labels: String) = Mapping.parse(ada, GmailMessage(id, "tq", labels.toList(), "hi", at, 100, "text/plain", mapOf("from" to from, "to" to "ada@example.org", "subject" to "Accounts", "message-id" to "<$id@example.org>")))
+        // The newest is archived: the one in the Inbox says it is in Quiet, and is who a rule is about.
+        store.saveFetched(ada, listOf(mail("q1", "tess@example.org", 3000L, "INBOX", "CATEGORY_UPDATES"), mail("q2", "bob@example.org", 4000L, "CATEGORY_UPDATES")))
+        @Suppress("UNCHECKED_CAST") fun thread() = (call("GET", "/api/threads?ids=${Ids.thread(ada, "tq")}").second["threads"] as List<Map<String, Any?>>).single()
+        assertEquals("tess@example.org", (thread()["quietFrom"] as Map<*, *>)["email"])
+        store.quietRules = { error("no room") }
+        val (status, said) = call("PUT", path, "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}")
+        assertEquals(500, status)
+        assertTrue("Your rules are saved" in said["error"].toString(), "$said")
+        store.quietRules = { rules.get().rules }
+        assertEquals(1, call("GET", path).second["rev"])
+        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}").first)
+        assertEquals(null, thread()["quiet"])
+        assertEquals(false, "quietFrom" in thread())
+    }
+
+    @Test
     fun `the lists hold every account's mail, newest first, each thread naming its account`() {
         val (status, body) = call("GET", "/api/threads?place=inbox")
         assertEquals(200, status)

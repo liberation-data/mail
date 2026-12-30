@@ -2113,6 +2113,8 @@ class MailStore(
      * a change may have been cut short. Gives how many it moved, each told on [changes].
      */
     fun applyQuietRules(batch: Int = PASS): Int {
+        // A write under way may have sorted by the rules before, and isn't seen here until it is done: it is waited for.
+        alone { }
         var moved = 0
         for (a in accounts()) {
             val held = rows(SORTED_BY_QUIET, mapOf("a" to a.id)).associate { it["id"] as String to (it["q"] as String? to it["k"] as String?) }

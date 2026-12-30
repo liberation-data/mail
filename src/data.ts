@@ -141,6 +141,8 @@ export interface Thread {
   readonly flagged: boolean
   /** Moved out of the way of the inbox, and why. */
   readonly quiet?: 'newsletter' | 'notification'
+  /** Real mail in Quiet: who the message that has it there is from, which may not be its newest. */
+  readonly quietFrom?: string
   /** Other places it is listed in as well as its mailbox: a sent thread with a reply is in Sent and the Inbox. */
   readonly also?: readonly MailboxId[]
   readonly summary?: string

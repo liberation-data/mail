@@ -78,6 +78,8 @@ import org.liberationdata.mail.store.QuietRule
 import org.liberationdata.mail.store.QuietRuleList
 import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.SendNode
+import org.liberationdata.mail.store.facts
+import org.liberationdata.mail.store.sortedBy
 import org.liberationdata.mail.store.Thumbnailer
 import org.liberationdata.mail.sync.Download
 import org.liberationdata.mail.sync.ContentFetcher
@@ -330,6 +332,9 @@ data class ThreadJson(
     val conversation: String? = null,
     /** The split it is the part of (Move to a new conversation), for Move back to the original conversation; null: none. */
     val split: String? = null,
+    /** Who the message that has it in Quiet is from ([sortedBy]), whom a rule to keep it out is about (#428). Only in Quiet. */
+    @get:JsonInclude(JsonInclude.Include.NON_NULL)
+    val quietFrom: PersonJson? = null,
 )
 data class BodyJson(
     val id: String,
@@ -983,10 +988,23 @@ class ApiServer(
 
     /**
      * PUT /api/quiet-rules: JSON {rev, rules: [{id, from, subject, madeAt}]}, kept as smart mailboxes are, and the Inbox
-     * and Quiet sorted by them before it answers, as GET does. Needs the secret.
+     * and Quiet sorted by them before it answers, as GET does. Needs the secret. 500 where the rules were kept but the
+     * mail couldn't be sorted: it says so, as asking the same again would.
      */
-    private fun putQuietRules(ex: HttpExchange) =
-        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> put(rev, all)?.also { store.applyQuietRules() }?.let(::rulesJson) }, { rulesJson(get()) })
+    private fun putQuietRules(ex: HttpExchange) = try {
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> put(rev, all)?.also { sortByRules() }?.let(::rulesJson) }, { rulesJson(get()) })
+    } catch (e: NotSortedException) {
+        log("Sorting by the rules over Quiet failed (${e.cause?.javaClass?.simpleName})")
+        send(ex, 500, mapOf("error" to "Your rules are saved, but Mail couldn’t sort your mail by them. It tries again when it next starts."))
+    }
+
+    private class NotSortedException(cause: Exception) : RuntimeException(cause)
+
+    private fun sortByRules() = try {
+        store.applyQuietRules()
+    } catch (e: Exception) {
+        throw NotSortedException(e)
+    }
 
     /** The rules, each with how many conversations it keeps in the Inbox now (`keeps`). */
     private fun rulesJson(list: QuietRuleList): Map<String, Any> {
@@ -1752,6 +1770,7 @@ class ApiServer(
                 inSent = t.inSent == true,
                 inDrafts = t.inDrafts == true,
                 quiet = t.quiet,
+                quietFrom = t.quiet?.let { sortedBy(messages[t.id].orEmpty().map { it.facts() }) }?.let { person(it.fromEmail, it.fromName) },
                 unread = t.unread == true,
                 flagged = t.flagged == true,
                 hasAttachments = t.hasAttachments == true,
