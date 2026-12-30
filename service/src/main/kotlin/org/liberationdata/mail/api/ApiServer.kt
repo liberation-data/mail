@@ -136,7 +136,7 @@ import java.util.concurrent.TimeUnit
  *   GET /api/search?q=…&since=…&until=…&names=november,2026 11
  *                                       or, with words, from around those times and saying one of these phrases (#6)
  *   GET /api/search?…&order=newest      newest first with words too, as a smart mailbox lists them (#7)
- *   GET /api/search?…&count=1           how many threads it finds, 999 at most, and no hits: {query, count, more}
+ *   GET /api/search?…&count=1           how many threads order=newest finds, 999 at most, and no hits: {query, count, more}
  *   GET /api/smart-mailboxes            the searches kept as mailboxes, in the sidebar's order: {rev, mailboxes: [{id,
  *                                       name, words}]} ([SmartMailboxes]); PUT, with the `rev` it was read as, keeps all
  *                                       of them in place of those (409, with those kept: changed since by another window)
@@ -655,12 +655,14 @@ class ApiServer(
             segments == listOf("api", "search") -> {
                 val limit = (q["limit"]?.toIntOrNull() ?: 30).coerceIn(1, 200)
                 val narrow = try {
+                    require(q["order"] in setOf(null, "newest")) { "unknown order" }
+                    require(q["count"] in setOf(null, "1")) { "bad count" }
                     Narrow.of(q)
                 } catch (e: IllegalArgumentException) {
                     return send(ex, 400, mapOf("error" to e.message))
                 }
                 if (q["count"] == "1") {
-                    val n = mailSearch.find(shown, q["q"].orEmpty(), narrow, MOST_COUNTED + 1, files = q["files"] == "1", passages = false).size
+                    val n = mailSearch.count(shown, q["q"].orEmpty(), narrow, MOST_COUNTED + 1, files = q["files"] == "1")
                     return send(ex, 200, mapOf("query" to q["q"], "count" to minOf(n, MOST_COUNTED), "more" to (n > MOST_COUNTED)))
                 }
                 // Where a page starts: the time the first page was ranked as of, so the pages after it follow on, and how many threads came before it.
@@ -970,7 +972,7 @@ class ApiServer(
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
         val body = runCatching { json.readTree(ex.requestBody.readNBytes(MOST_SMART_BYTES)) }.getOrNull()
         val rev = body?.path("rev")?.takeIf { it.isIntegralNumber }?.asLong()
-        val all = body?.path("mailboxes")?.takeIf { it.isArray }?.let { a -> runCatching { a.map { json.treeToValue(it, SmartMailbox::class.java) } }.getOrNull() }
+        val all = body?.path("mailboxes")?.takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, SmartMailbox::class.java)) } }.getOrNull() }
         if (rev == null || all == null) return send(ex, 400, mapOf("error" to "Not something Mail understands."))
         val next = try {
             kept.put(rev, all)

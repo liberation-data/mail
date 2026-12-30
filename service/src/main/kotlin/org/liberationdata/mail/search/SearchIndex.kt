@@ -48,15 +48,15 @@ interface Search {
 
     /**
      * Every message for [query] of those times, by the one score a search ranks by (the words' relevance and how recent,
-     * as of [now]), with no passages where [passages] gives them.
+     * as of [now]), with no passages where [passages] gives them. [newest]: newest first, and not scored.
      */
     fun ranking(query: String, now: Long, since: Long? = null, until: Long? = null, names: List<String> = emptyList(), newest: Boolean = false): Ranking
 
     /** The passage around [query]'s words in each of [messageIds] whose text has one, by its id: those [best] and [ranking] left out. */
     fun passages(query: String, messageIds: Collection<String>): Map<String, String>
 
-    /** The best [limit] files for [query], on messages of those times, best first. */
-    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null, names: List<String> = emptyList()): List<FileHit>
+    /** The best [limit] files for [query], on messages of those times, best first; [newest]: the newest, by their messages' times. */
+    fun searchFiles(query: String, limit: Int, since: Long? = null, until: Long? = null, names: List<String> = emptyList(), newest: Boolean = false): List<FileHit>
 }
 
 /** FTS5's query for [words]: every word, the last a prefix (a search typed so far). Quoted, so nothing typed is syntax. */
@@ -212,17 +212,17 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
     }
 
     /** Files for [query]: the name counts five times the message's subject, the sender twice. */
-    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?, names: List<String>): List<FileHit> = synchronized(reading) {
+    override fun searchFiles(query: String, limit: Int, since: Long?, until: Long?, names: List<String>, newest: Boolean): List<FileHit> = synchronized(reading) {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized emptyList()
         // A file's time is its message's: looked up for every match, so only where one is asked for.
-        val dated = since != null || until != null
+        val dated = since != null || until != null || newest
         val said = saying(names)
         val sql = """
             ${naming(said)}
             SELECT fdoc.aid, fdoc.mid, fdoc.tid, bm25(file, 5.0, 1.0, 2.0)${weight(said)} AS s
             FROM file JOIN fdoc ON fdoc.rowid = file.rowid ${if (dated) "LEFT JOIN doc ON doc.mid = fdoc.mid" else ""}
-            WHERE file MATCH ? ${if (dated) "AND ${within(said)}" else ""} ORDER BY s LIMIT ?
+            WHERE file MATCH ? ${if (dated) "AND ${within(said)}" else ""} ORDER BY ${if (newest) "coalesce(doc.at, 0) DESC, file.rowid" else "s"} LIMIT ?
         """.trimIndent()
         reading.prepareStatement(sql).use { st ->
             var at = 1
@@ -336,7 +336,7 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
      * recent message rises past old ones that say the words more often. Ties: the newer, then the order indexed, so
      * pages of it follow on from each other. A message with no time counts as from 1970.
      *
-     * [newest]: newest first instead, for a smart mailbox (#7).
+     * [newest]: newest first instead, for a smart mailbox (#7), and every score 0: scoring them all would take most of the time.
      *
      * Every match is scored whatever is read of them, which is most of what a search costs: so once, and kept as numbers (#361).
      */
@@ -344,9 +344,10 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         val words = queryWords(query)
         if (words.isEmpty()) return@synchronized Ranking { null }
         val said = saying(names)
+        val score = if (newest) "0.0" else "-bm25(body, 3.0, 2.0, 1.0)${weight(said)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?)"
         val sql = """
             ${naming(said)}
-            SELECT doc.rowid, -bm25(body, 3.0, 2.0, 1.0)${weight(said)} / (1.0 + max(0, ? - coalesce(doc.at, 0)) / ?) AS s
+            SELECT doc.rowid, $score AS s
             FROM $times
             WHERE body MATCH ? AND ${within(said)} ORDER BY ${if (newest) "" else "s DESC, "}coalesce(doc.at, 0) DESC, doc.rowid
         """.trimIndent()
@@ -356,8 +357,10 @@ class SearchIndex(file: Path) : Search, AutoCloseable {
         reading.prepareStatement(sql).use { st ->
             var at = 1
             said.forEach { st.setString(at++, it) }
-            st.setLong(at++, now)
-            st.setDouble(at++, MailSearch.MONTH.toDouble())
+            if (!newest) {
+                st.setLong(at++, now)
+                st.setDouble(at++, MailSearch.MONTH.toDouble())
+            }
             st.setString(at++, ftsMatch(words))
             st.within(at, since, until, said)
             st.executeQuery().use { rs ->

@@ -1,9 +1,13 @@
 package org.liberationdata.mail.search
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties
-import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
+import com.fasterxml.jackson.module.kotlin.KotlinFeature
+import com.fasterxml.jackson.module.kotlin.jsonMapper
+import com.fasterxml.jackson.module.kotlin.kotlinModule
 import com.fasterxml.jackson.module.kotlin.readValue
 import org.liberationdata.mail.accounts.writeOwnerOnly
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -24,25 +28,38 @@ data class SmartMailboxList(val rev: Long = 0, val mailboxes: List<SmartMailbox>
  * them, would leave them out of the settings' as it writes that.
  */
 class SmartMailboxes(private val file: Path?) {
-    private val json = jacksonObjectMapper()
+    /** Strict: by default a null in the list would be taken for a mailbox. */
+    private val json = jsonMapper { addModule(kotlinModule { enable(KotlinFeature.StrictNullChecks) }) }
     private var cached: SmartMailboxList? = null
 
     @Synchronized
     fun get(): SmartMailboxList = cached ?: read().also { cached = it }
 
-    /** Someone made these: a file that can't be read is kept beside the new one, not written over. */
-    private fun read(): SmartMailboxList {
-        val file = file?.takeIf { Files.isRegularFile(it) } ?: return SmartMailboxList()
-        return runCatching { json.readValue<SmartMailboxList>(file.toFile()) }.getOrElse {
-            runCatching { Files.move(file, file.resolveSibling("${file.fileName}.damaged"), StandardCopyOption.REPLACE_EXISTING) }
+    /**
+     * Someone made these: a damaged file is kept beside the new one, not written over. One the disk doesn't give, or
+     * that can't be put aside, is no empty list: that is thrown, and it is read again when next asked for.
+     */
+    private fun read(): SmartMailboxList = onDisk {
+        val file = file?.takeIf { Files.exists(it) } ?: return@onDisk SmartMailboxList()
+        val bytes = Files.readAllBytes(file)
+        runCatching { json.readValue<SmartMailboxList>(bytes) }.getOrElse {
+            Files.move(file, file.resolveSibling("${file.fileName}.damaged"), StandardCopyOption.REPLACE_EXISTING)
             SmartMailboxList()
         }
+    }
+
+    /** What the disk fails at, told apart from a window that went away (an [IOException] too, which the API doesn't answer). */
+    private fun <T> onDisk(work: () -> T): T = try {
+        work()
+    } catch (e: IOException) {
+        throw UncheckedIOException(e)
     }
 
     /**
      * Keeps [mailboxes] in place of those of [rev]; null, and nothing is kept, where another window has changed them since.
      *
      * @throws IllegalArgumentException one has no id, name or words, or too much of any, or there are too many
+     * @throws UncheckedIOException they couldn't be written, and those before are kept
      */
     @Synchronized
     fun put(rev: Long, mailboxes: List<SmartMailbox>): SmartMailboxList? {
@@ -57,7 +74,7 @@ class SmartMailboxes(private val file: Path?) {
         val now = get()
         if (rev != now.rev) return null
         val next = SmartMailboxList(rev + 1, kept)
-        if (file != null) writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(next))
+        if (file != null) onDisk { writeOwnerOnly(file, json.writerWithDefaultPrettyPrinter().writeValueAsBytes(next)) }
         cached = next
         return next
     }

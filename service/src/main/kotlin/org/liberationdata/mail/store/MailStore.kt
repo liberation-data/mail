@@ -2740,6 +2740,11 @@ class MailStore(
         QuerySpecification.withStatement(markedThreadsCypher(unread, flagged)).bind(mapOf("accounts" to accounts.toList())).transform(String::class.java),
     )
 
+    /** The ids of the messages now in these threads, whichever they came in (a split moves some). */
+    fun messageIdsIn(threadIds: Collection<String>): Set<String> = if (threadIds.isEmpty()) emptySet() else pm.query(
+        QuerySpecification.withStatement(MESSAGE_IDS_IN).bind(mapOf("ids" to threadIds.toList())).transform(String::class.java),
+    ).toHashSet()
+
     /** Messages from [email], as [name], with [labels]: how many, and when the last came. */
     data class Heard(val email: String, val name: String?, val labels: List<String>, val count: Int, val last: Long)
 
@@ -3319,6 +3324,9 @@ class MailStore(
         internal fun markedThreadsCypher(unread: Boolean, flagged: Boolean) =
             "UNWIND \$accounts AS account MATCH (t:Thread {account: account, ${if (flagged) "flagged" else "unread"}: true}) WHERE t.mailbox <> 'trash' AND t.mailbox <> 'spam'" +
                 "${if (unread && flagged) " AND t.unread = true" else ""} RETURN t.id ORDER BY t.lastAt DESC, t.id DESC"
+
+        /** [messageIdsIn]. */
+        internal const val MESSAGE_IDS_IN = "UNWIND \$ids AS tid MATCH (m:Message {threadId: tid}) RETURN m.id"
 
         /** [heardFrom]. */
         internal const val HEARD_FROM =

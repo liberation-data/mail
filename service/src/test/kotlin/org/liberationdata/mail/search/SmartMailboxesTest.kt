@@ -1,5 +1,6 @@
 package org.liberationdata.mail.search
 
+import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import kotlin.test.Test
@@ -50,6 +51,43 @@ class SmartMailboxesTest {
         kept.put(0, listOf(ada))
         assertEquals("{not json", Files.readString(file.resolveSibling("${SmartMailboxes.FILE}.damaged")))
         assertTrue(Files.readString(file).contains("from ada"))
+    }
+
+    @Test
+    fun `an empty file, a null for a mailbox or its name, or another kind of value is a damaged file`() {
+        for (bad in listOf("", "null", "[]", """{"rev":1,"mailboxes":null}""", """{"rev":1,"mailboxes":[null]}""", """{"rev":1,"mailboxes":[{"id":"a","name":null,"words":"x"}]}""", """{"rev":1,"mailboxes":[{"id":"a","words":"x"}]}""")) {
+            Files.writeString(file, bad)
+            assertEquals(SmartMailboxList(), SmartMailboxes(file).get(), bad)
+            assertEquals(bad, Files.readString(file.resolveSibling("${SmartMailboxes.FILE}.damaged")))
+        }
+    }
+
+    @Test
+    fun `a file the disk doesn't give is no empty list, and is left where it is`() {
+        Files.createDirectory(file) // Reading it fails, as of a disk that does.
+        val kept = SmartMailboxes(file)
+        assertFailsWith<UncheckedIOException> { kept.get() }
+        assertFailsWith<UncheckedIOException> { kept.put(0, listOf(ada)) }
+        assertTrue(Files.isDirectory(file))
+        Files.delete(file)
+        assertEquals(SmartMailboxList(1, listOf(ada)), kept.put(0, listOf(ada)))
+    }
+
+    @Test
+    fun `a damaged file that can't be put aside is not written over`() {
+        Files.writeString(file, "{not json")
+        Files.createDirectories(file.resolveSibling("${SmartMailboxes.FILE}.damaged").resolve("full"))
+        assertFailsWith<UncheckedIOException> { SmartMailboxes(file).put(0, listOf(ada)) }
+        assertEquals("{not json", Files.readString(file))
+    }
+
+    @Test
+    fun `a write that fails changes nothing`() {
+        val kept = SmartMailboxes(file)
+        kept.put(0, listOf(ada))
+        file.parent.toFile().deleteRecursively()
+        assertFailsWith<UncheckedIOException> { kept.put(1, listOf(receipts)) }
+        assertEquals(SmartMailboxList(1, listOf(ada)), kept.get())
     }
 
     @Test

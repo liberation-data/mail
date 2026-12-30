@@ -105,7 +105,7 @@ class ApiAccountsTest {
         assertEquals(200 to mapOf<String, Any?>("rev" to 0, "mailboxes" to emptyList<Any>()), call("GET", path, withSecret = false))
         val one = """{"rev":0,"mailboxes":[{"id":"a","name":"Receipts","words":"receipts from this year"}]}"""
         assertEquals(403, call("PUT", path, one, withSecret = false).first)
-        for (bad in listOf("[]", "{}", """{"rev":0}""", """{"rev":0,"mailboxes":[{"id":"a"}]}""", """{"rev":"0","mailboxes":[]}""", one.replace("Receipts", " "))) assertEquals(400, call("PUT", path, bad).first, bad)
+        for (bad in listOf("[]", "{}", """{"rev":0}""", """{"rev":0,"mailboxes":[{"id":"a"}]}""", """{"rev":0,"mailboxes":[null]}""", """{"rev":0,"mailboxes":[{"id":"a","name":null,"words":"x"}]}""", """{"rev":"0","mailboxes":[]}""", one.replace("Receipts", " "))) assertEquals(400, call("PUT", path, bad).first, bad)
         val kept = mapOf<String, Any?>("rev" to 1, "mailboxes" to listOf(mapOf("id" to "a", "name" to "Receipts", "words" to "receipts from this year")))
         assertEquals(200 to kept, call("PUT", path, one))
         assertEquals(409 to kept, call("PUT", path, """{"rev":0,"mailboxes":[]}"""))
