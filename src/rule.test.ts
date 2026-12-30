@@ -25,6 +25,18 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     ['mail sent on sunday from tess', 'since', 'mail sent from tess'],
     ['photos', 'has', ''],
     ['invoice for November', 'since', 'invoice'],
+    ['photos from me', 'from', 'photos'],
+    ['from me last week', 'from', 'last week'],
+    ['emails from tess with attachments', 'from', 'emails with attachments'],
+    ['mail that came yesterday', 'since', 'mail'],
+    ['all mail from tess and unread', 'unread', 'all mail from tess'],
+    ['unread and flagged from tess', 'unread', 'flagged from tess'],
+    ['photos from Tess, this week', 'since', 'photos from Tess'],
+    // The surname stays: without it, it may be someone else tomorrow.
+    ['anything from Sam Whitlock before October', 'topic', 'from Sam Whitlock before October'],
+    ['mail from marco in the last week about bikes', 'topic', 'mail from marco in the last week'],
+    ['dogs and photos of cats', 'topic', 'photos'],
+    ['anything from Sam Whitlock before October', 'since', 'anything from Sam Whitlock'],
   ])('%s, without its %s: %s', (query, part, expected) => {
     expect(without(query, part)).toBe(expected)
   })
@@ -34,6 +46,9 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     expect(when('invoices from this week', 'last year')).toBe('invoices last year')
     expect(when('photos from tess this week about dogs', 'this year')).toBe('photos from tess this year about dogs')
     expect(when('from tess this week', 'in October')).toBe('from tess in October')
+    expect(kind('photos of dogs', 'pdf', 'PDFs')).toBe('PDFs of dogs')
+    expect(kind('emails with photos from tess', 'pdf', 'PDFs')).toBe('emails with PDFs from tess')
+    expect(rewritten('photos from me', { part: 'from', phrases: ['from Ada'], is: f => f.from?.label === 'Ada Lindqvist' })).toBe('photos from Ada')
   })
 
   it('a part added is said where it is read', () => {
@@ -46,6 +61,8 @@ describe('a search’s parts, changed one at a time (#766)', () => {
     // Said twice, apart: neither alone takes it away.
     expect(without('photos from tess pictures', 'has')).toBeNull()
     expect(rewritten('receipts', { part: 'from', phrases: ['from nobody-here'], is: f => Boolean(f.from) })).toBeNull()
+    // Only what came from someone is before a month: without them it is what the mail is about.
+    expect(without('anything from Sam before October', 'from')).toBeNull()
     for (const query of ['photos from tess this week about the dogs', 'unread invoices for November', 'what did tess send last month', 'flagged pdfs since june']) {
       const was = understand(query)
       for (const part of ['from', 'has', 'unread', 'flagged', 'since'] as const) {

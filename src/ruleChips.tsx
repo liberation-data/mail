@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chip, Popover, PopUpButton, TokenField } from '@liberation-data/desk/react'
 import type { PopUpOption } from '@liberation-data/desk/react'
 import { detailOf, personAt } from './addressField'
-import { currentTime } from './data'
+import { currentTime, ME, ownAddresses } from './data'
 import { suggestPeople } from './people'
 import type { Suggested } from './people'
 import { asksFor, partLabel, PARTS, rewritten } from './rule'
 import type { Part, PartChange } from './rule'
+import { holdersOf } from './savedPeople'
 import type { SavedPerson } from './savedPeople'
 import { chips, understand } from './search'
 import type { Filters } from './search'
@@ -52,6 +53,8 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
   const f = understand(words, saved)
   const [choosing, setChoosing] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
+  // Said of the words it couldn't change, until they are edited: not again when the same are typed later.
+  if (refused !== null && refused !== words) setRefused(null)
   const box = useRef<HTMLDivElement>(null)
   /** Where the keyboard goes once the chip it was on has gone: its place among them. */
   const left = useRef<number | null>(null)
@@ -63,6 +66,20 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
     const removes = [...(box.current?.querySelectorAll<HTMLElement>('.desk-chip-remove') ?? [])]
     ;(removes[Math.min(at, removes.length - 1)] ?? box.current?.querySelector<HTMLElement>('.rule-add button'))?.focus()
   })
+  // A list closes on Escape, not the sheet it is in: Desk's sheet hears the key on the document, before the list does.
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      const list = e.key === 'Escape' ? (e.target as Element).closest?.('.desk-popup-list') : null
+      const button = list && box.current?.contains(list) ? list.parentElement?.querySelector('button') : null
+      if (!button) return
+      e.preventDefault()
+      e.stopPropagation()
+      button.click()
+      button.focus()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [])
   const choose = (open: boolean) => {
     setChoosing(open)
     onChoosing(open)
@@ -71,18 +88,27 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
     const next = rewritten(words, change, saved)
     return next !== null && next.length <= longest ? next : null
   }
+  const give = (part: Part, next: string) => {
+    // The last there was to add: Add goes, so the keyboard goes to the new chip.
+    const others = PARTS.filter(p => p !== 'topic' && p !== part)
+    if (!asksFor(f, part) && others.every(p => asksFor(f, p))) left.current = PARTS.indexOf(part)
+    onWords(next)
+  }
   /** Makes it, or says that it can't, with the keyboard left where it was. */
   const make = (change: PartChange): boolean => {
     const next = changed(change)
     setRefused(next === null ? words : null)
     if (next === null) return false
-    onWords(next)
+    give(change.part, next)
     return true
   }
   const remove = (part: Part, at: number) => {
     if (make({ part })) left.current = at
   }
-  const dates = useMemo(() => dateOptions([...DATES, ...months()]), [])
+  // `day`: the months, and what the dates are read as, change with it.
+  const day = currentTime().toDateString()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const dates = useMemo(() => dateOptions([...DATES, ...months()]), [day])
   const toDate = (label: string) => {
     const date = dates.find(d => d.label === label)
     if (date && label !== f.since?.label) make({ part: 'since', phrases: [date.phrase], is: g => g.since?.label === label })
@@ -112,10 +138,10 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
           )}
         >
           <WhoFrom
-            can={who => changed(fromPerson(who))}
+            can={who => changed(fromPerson(who, saved))}
             onChoose={next => {
               setRefused(null)
-              onWords(next)
+              give('from', next)
               choose(false)
             }}
           />
@@ -154,20 +180,21 @@ export function RuleChips({ words, saved, longest, onWords, onChoosing }: {
         )}
       </div>
       <span className="visually-hidden" aria-live="polite">{chips(f).join(', ')}</span>
-      {/* Only of the words it couldn't change. */}
-      {refused === words && <span role="alert" className="desk-error">{CANT}</span>}
+      {refused !== null && <span role="alert" className="desk-error">{CANT}</span>}
     </div>
   )
 }
 
 /** The words for one person: their name where it is read as them alone, else their address. Someone typed is whoever that names. */
-function fromPerson({ name, email }: Suggested): PartChange {
+function fromPerson({ name, email }: Suggested, saved: readonly SavedPerson[]): PartChange {
   if (!email.includes('@')) return { part: 'from', phrases: [`from ${email}`], is: f => Boolean(f.from) }
-  const id = personAt(email)
+  const address = email.toLowerCase()
+  // Them and no one else: another may have the name too. All their addresses, where the address books know them.
+  const theirs = new Set(ownAddresses().has(address) ? [ME] : [address, ...(holdersOf(saved).get(address)?.addresses ?? [])].map(personAt))
   return {
     part: 'from',
     phrases: [...(name ? [`from ${name}`] : []), `from:${email}`],
-    is: f => Boolean(f.from && [id, email.toLowerCase()].some(i => f.from!.ids.includes(i)) && (f.from.label === name || f.from.label === email.toLowerCase())),
+    is: f => Boolean(f.from && f.from.ids.every(i => theirs.has(i)) && (f.from.label === name || f.from.label === address)),
   }
 }
 
@@ -176,6 +203,12 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
   const [who, setWho] = useState<readonly Suggested[]>([])
   const asking = useRef<AbortController>(undefined)
   useEffect(() => () => asking.current?.abort(), [])
+  // As they are entered, or once the address books have come and know them.
+  const words = who[0] ? can(who[0]) : null
+  useEffect(() => {
+    if (words !== null) onChoose(words)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [words])
   return (
     <div className="rule-from">
       <TokenField<Suggested>
@@ -183,12 +216,7 @@ function WhoFrom({ can, onChoose }: { readonly can: (who: Suggested) => string |
         placeholder="Name or address"
         value={who}
         // One at a time: another takes the place of one that couldn't be.
-        onChange={next => {
-          const one = next.at(-1)
-          setWho(one ? [one] : [])
-          const words = one && can(one)
-          if (words) onChoose(words)
-        }}
+        onChange={next => setWho(next.slice(-1))}
         parse={text => (text.trim() ? [{ name: null, email: text.trim() }] : [])}
         format={p => p.name ?? p.email}
         fullText={p => p.email}

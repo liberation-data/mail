@@ -26,8 +26,10 @@ const said = (f: Filters, part: Part): string =>
 /** The most words one part is said in: "what did Ada Lindqvist send", "since Sunday the 5th of June 2025". */
 const LONGEST_RUN = 8
 /** Words that say nothing without the part after them, and without the one before. */
-const LEADS = new Set('from by in on of for since after before during the a an my this last past what did has with'.split(' '))
+const LEADS = new Set('from by in on of for since after before during the a an my this last past what did has with and that i we'.split(' '))
 const TRAILS = new Set(['of', 'with'])
+/** Words that join what the mail is about to the rest. */
+const JOINS = new Set([...LEADS, 'about', 'at', 'to'])
 
 /** One part to change: [is], what it is to be read as (none: gone); [phrases], ways to say it, best first. */
 export interface PartChange {
@@ -61,9 +63,14 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
       let [start, end] = [words.slice(0, at), words.slice(at + length)]
       const without = (s: readonly string[], e: readonly string[]) => right([...s, ...e].join(' '), gone)
       if (!without(start, end)) continue
-      while (LEADS.has(start.at(-1)?.toLowerCase() ?? '') && without(start.slice(0, -1), end)) start = start.slice(0, -1)
-      while (TRAILS.has(end[0]?.toLowerCase() ?? '') && without(start, end.slice(1))) end = end.slice(1)
-      if (!phrases) return [...start, ...end].join(' ')
+      // "from me", "from Will": the rest of the name, which says nothing alone.
+      if (part === 'from' && /^(from|by)$/i.test(words[at + length - 1]!) && end.length && without(start, end.slice(1))) end = end.slice(1)
+      // Another kind of file is led to and followed as this one was: "emails with PDFs", "PDFs of dogs".
+      if (part !== 'has' || !phrases) {
+        while (LEADS.has(start.at(-1)?.toLowerCase() ?? '') && without(start.slice(0, -1), end)) start = start.slice(0, -1)
+        while (((part === 'has' && TRAILS.has(end[0]?.toLowerCase() ?? '')) || (!start.length && end[0]?.toLowerCase() === 'and')) && without(start, end.slice(1))) end = end.slice(1)
+      }
+      if (!phrases) return [...start, ...end].join(' ').replace(/[,;]+$/, '')
       const ways = phrases.flatMap(p => [[...start, p, ...end], [...start, ...end, p], [p, ...start, ...end]]).map(w => w.join(' '))
       const way = ways.find(text => right(text, is ?? gone))
       if (way) return way
@@ -74,22 +81,22 @@ export function rewritten(query: string, { part, phrases, is }: PartChange, save
 
 /**
  * [words] without what the mail is about: its words may be anywhere among the others, so each is taken out where it is,
- * and then those that joined them ("of", "at the"), which say nothing any more.
+ * with those that joined it to the rest ("of", "at the"). No other word goes: a surname may say nothing more today.
  */
 function withoutTopic(words: readonly string[], before: Filters, saved: readonly SavedPerson[]): string | null {
   const rest = (f: Filters) => PARTS.filter(p => p !== 'topic').map(p => said(f, p)).join()
   let left = [...words]
-  for (let f = before; f.topic.length; ) {
-    const at = left.findIndex((_, i) => {
-      const without = understand(left.toSpliced(i, 1).join(' '), saved)
-      return without.topic.length < f.topic.length && rest(without) === rest(before)
-    })
+  for (let f = before; f.topic.length; f = understand(left.join(' '), saved)) {
+    /** Whether [ws] say the rest as it was, and [most] words or fewer of what it is about. */
+    const right = (ws: readonly string[], most: number) => {
+      const without = understand(ws.join(' '), saved)
+      return without.topic.length <= most && rest(without) === rest(before)
+    }
+    let at = left.findIndex((_, i) => right(left.toSpliced(i, 1), f.topic.length - 1))
     if (at < 0) return null
     left = left.toSpliced(at, 1)
-    f = understand(left.join(' '), saved)
+    while (JOINS.has(left[at - 1]?.toLowerCase() ?? '') && right(left.toSpliced(at - 1, 1), f.topic.length - 1)) left = left.toSpliced(--at, 1)
+    if (!at && left[0]?.toLowerCase() === 'and' && right(left.slice(1), f.topic.length - 1)) left = left.slice(1)
   }
-  const all = (ws: readonly string[]) => PARTS.map(p => said(understand(ws.join(' '), saved), p)).join()
-  const now = all(left)
-  for (let i = left.length - 1; i >= 0; i--) if (all(left.toSpliced(i, 1)) === now) left = left.toSpliced(i, 1)
-  return left.join(' ')
+  return left.join(' ').replace(/[,;]+$/, '')
 }
