@@ -41,13 +41,15 @@ const isMailto = (s: string): boolean => s.slice(0, 7).toLowerCase() === 'mailto
 /**
  * The address of a mail link, [link] after its `mailto:` (#776): up to its `?`, whose subject, cc, bcc and body are never
  * read (no one is added that the field doesn't show), with its %-escapes read as UTF-8. Null for an escape that isn't
- * one. A line break or comma escaped in it is read as one, so it isn't an address.
+ * one, or for one that makes a control character (a line break, NUL): no address has one, and none goes into a header.
+ * A comma escaped in it is read as one, so it isn't an address.
  */
 function mailtoAddress(link: string): string | null {
   const q = link.indexOf('?')
   const to = q < 0 ? link : link.slice(0, q)
   try {
-    return decodeURIComponent(to)
+    const address = decodeURIComponent(to)
+    return /\p{Cc}/u.test(address) ? null : address
   } catch {
     return null
   }
@@ -165,8 +167,8 @@ function mailbox(text: string): string | null {
   return email
 }
 
-/** Addresses.valid: Java's \s is these six alone. A domain has no `?` (a link's subject left on it, #776). */
-const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\?]+$/
+/** Addresses.valid: Java's \s is these six alone. A domain has no `?` or `#` (a link's subject or part left on it, #776). */
+const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+$/
 /**
  * In an address, what doesn't show (format characters) and quote marks other than ASCII's (#776). Control characters are
  * the service's to name as it sends (a misread address, a character Outlook can't take).

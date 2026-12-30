@@ -104,6 +104,18 @@ describe('an address pasted as it was copied (#776)', () => {
   })
 })
 
+describe('each mark copied around an address, by the table the service reads too (#776)', () => {
+  const hex = (c: string) => `U+${c.codePointAt(0)!.toString(16).padStart(4, '0')}`
+  it('is taken off its ends; one that doesn’t show inside it makes it none', () => {
+    expect(cases.unseen.length > 10 && cases.quotes.length > 10).toBe(true)
+    for (const c of cases.unseen + cases.quotes) {
+      expect([hex(c), readField(`${c}ada@example.org${c}`).emails]).toEqual([hex(c), ['ada@example.org']])
+      expect([hex(c), readField(`Ada <${c}ada@example.org${c}>`).emails]).toEqual([hex(c), ['ada@example.org']])
+    }
+    for (const c of cases.unseen) expect([hex(c), notAddress(`ad${c}a@example.org`)]).toEqual([hex(c), true])
+  })
+})
+
 describe('a field’s tokens, read together as the service reads the field (#671)', () => {
   it('a bracket left open is no token yet: its comma is its own, so it never swallows the next token', () => {
     expect(enteredOf('ada@example.org (Ada')).toEqual([])
