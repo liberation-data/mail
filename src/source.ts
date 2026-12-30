@@ -297,8 +297,8 @@ export const usePlaceLoaded = (place: ViewId): boolean =>
 export const placeFailed = (place: string): boolean => places[place]?.failed === true
 export const usePlaceFailed = (place: ViewId): boolean => useSyncExternalStore(subscribePlaces, () => placeFailed(place))
 
-async function getJson<T>(fetcher: typeof fetch, url: string): Promise<T> {
-  const res = await fetcher(url)
+async function getJson<T>(fetcher: typeof fetch, url: string, signal?: AbortSignal): Promise<T> {
+  const res = await (signal ? fetcher(url, { signal }) : fetcher(url))
   if (!res.ok) throw new Error(`${url.split('?')[0]}: HTTP ${res.status}`)
   return (await res.json()) as T
 }
@@ -888,7 +888,7 @@ export async function searchService(
   // More when anything narrows them: an older service ignores it, and the hits are narrowed here after it ranks them.
   const limit = narrowed || filters.from ? 200 : 60
   const asked = asking()
-  const page = after ? `&after=${encodeURIComponent(after)}` : ''
+  const page = `${filters.newest ? '&order=newest' : ''}${after ? `&after=${encodeURIComponent(after)}` : ''}`
   const res = await fetcher(`/api/search?q=${encodeURIComponent(q)}&limit=${limit}${files}${narrowed}${page}`, signal ? { signal } : undefined)
   if (!res.ok) throw new Error(`/api/search: HTTP ${res.status}`)
   // An older service gives no `next`: its one page is all.
@@ -897,6 +897,12 @@ export async function searchService(
   if (signal?.aborted) throw new DOMException('Search aborted.', 'AbortError')
   take([{ me, threads: hits.map(h => h.thread), next: null }], asked)
   return { hits: toHits(hits, filters, keep), next: next ?? null }
+}
+
+/** How many conversations a search finds in all the mail, 999 at most. */
+export async function countService(filters: Filters, fetcher: typeof fetch = fetch, signal?: AbortSignal): Promise<number> {
+  const { count } = await getJson<{ count: number }>(fetcher, `/api/search?q=${encodeURIComponent(filters.topic.join(' '))}&count=1${filters.has ? '&files=1' : ''}${narrowing(filters)}`, signal)
+  return count
 }
 
 /** A search's hits with the next page's after them, each thread once (the first, ranked higher, stays). */

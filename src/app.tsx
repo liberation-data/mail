@@ -398,6 +398,8 @@ function MailMenuBar() {
         // Apple Mail's key. In a browser tab it is the browser's (a private window), so there it shows none.
         menuCommand('Get new mail', Commands.getMail, installed ? { shortcut: 'mod+shift+n' } : {}),
         menuSeparator(),
+        menuCommand('New smart mailbox…', Commands.newSmartMailbox),
+        menuSeparator(),
         // Answered by the message being written, in front. Here, where Apple Mail has it, and where a Mac's bar keeps its
         // key while the body has the keyboard (native-menus.cjs takes the Message menu's away then).
         menuCommand('Attach files…', Commands.attachFiles, { shortcut: attachKey() }),

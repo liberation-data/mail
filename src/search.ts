@@ -27,6 +27,8 @@ export interface Filters {
     /** What a month is called, where the words may mean the one a thing is for ("invoice for November"): mail from around then that says one of these is found too, first (#6). */
     readonly names?: readonly string[]
   }
+  /** Newest first with words too, not best first: a smart mailbox (#7). */
+  readonly newest?: boolean
   /** Words matched by meaning against subjects, bodies and picture captions. */
   readonly topic: readonly string[]
 }

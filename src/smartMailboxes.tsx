@@ -1,0 +1,246 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Button, Sheet, TextField } from '@liberation-data/desk/react'
+import { askSetting, write } from './accounts'
+import { currentTime } from './data'
+import type { Thread } from './data'
+import { useSavedPeople } from './savedPeople'
+import { chips, search, understand } from './search'
+import type { Filters } from './search'
+import { serviceSetting } from './serviceSetting'
+import { countService, SOURCE, subscribeMail } from './source'
+import { useThreads } from './store'
+
+/*
+ * Smart mailboxes (#7): searches kept as mailboxes, listed newest first. Each is a name and the words as typed, read
+ * afresh as it is shown, so "this year" moves on. With real mail the service keeps them (GET and PUT
+ * /api/smart-mailboxes); the made-up mail's last as long as the page.
+ */
+
+export interface SmartMailbox {
+  readonly id: string
+  readonly name: string
+  /** What it finds, as typed in a search. */
+  readonly words: string
+}
+
+interface Kept {
+  readonly mailboxes: readonly SmartMailbox[]
+  /** What they were read as: a change made on top of another window's is refused. */
+  readonly rev?: number
+}
+
+/** The longest name and words the service keeps (SmartMailboxes.kt). */
+const LONGEST_NAME = 100
+const LONGEST_WORDS = 500
+
+/** What is kept as of the last answer: a change is sent on top of it. */
+let rev = 0
+const keptAs = (kept: Kept): Kept => {
+  rev = kept.rev ?? 0
+  return kept
+}
+
+const kept = serviceSetting<Kept>(
+  async () => {
+    if (SOURCE !== 'service') return { mailboxes: [] }
+    const found = await askSetting<Kept>('/api/smart-mailboxes')
+    return found && keptAs(found)
+  },
+  async ({ mailboxes }) => {
+    if (SOURCE !== 'service') return { mailboxes: mailboxes ?? [] }
+    const res = await write(fetch, 'PUT', '/api/smart-mailboxes', { rev, mailboxes }, { 409: 'Your smart mailboxes were changed in another window. Try again.' })
+    if (typeof res === 'string') return res
+    return (res.json() as Promise<Kept>).then(keptAs).catch(() => 'Mail couldn’t reach its service.')
+  },
+)
+
+/** The smart mailboxes in the sidebar's order, null while the service is asked or when it keeps none; and a setter that keeps them all, giving an error in words. */
+export const useSmartMailboxes = (): readonly [readonly SmartMailbox[] | null, (mailboxes: readonly SmartMailbox[]) => Promise<string | null>] =>
+  [kept.use()?.mailboxes ?? null, saveSmartMailboxes]
+
+const saveSmartMailboxes = (mailboxes: readonly SmartMailbox[]) => kept.save({ mailboxes })
+
+/** How the sidebar names a smart mailbox among the places. */
+export const smartPlace = (id: string): string => `smart:${id}`
+export const smartIdOf = (place: string): string | null => (place.startsWith('smart:') ? place.slice('smart:'.length) : null)
+
+/** Whether words name a sender, so who is in the address books matters to them. */
+export const asksFrom = (words: string): boolean => /\bfrom\b/i.test(words)
+
+/** Today, for what reads "this week" from the clock: another value tomorrow, though nothing was typed. */
+export const today = (): string => currentTime().toDateString()
+
+/** What [words] mean in a mailbox: listed newest first, not best first. */
+export const smartFilters = (words: string, saved?: Parameters<typeof understand>[1]): Filters => ({ ...understand(words, saved), newest: true })
+
+/** How long after mail changes it is counted again, so a burst is counted once (ms). */
+const COUNT_WAIT = 1000
+
+/** Counts again [often] mail changes, a moment after: a number that goes up each time. */
+export function useMailTick(wait = COUNT_WAIT): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stop = subscribeMail(() => {
+      timer ??= setTimeout(() => {
+        timer = undefined
+        setTick(n => n + 1)
+      }, wait)
+    })
+    return () => {
+      stop()
+      clearTimeout(timer)
+    }
+  }, [wait])
+  return tick
+}
+
+/**
+ * How many conversations each of [asked] finds, by its key: what is here for the made-up mail; the service's count of
+ * all of it for real mail, one asked for at a time, and again as mail changes. None for one not counted yet.
+ */
+export function useFound(asked: ReadonlyMap<string, Filters>): ReadonlyMap<string, number> {
+  const threads = useThreads()
+  const tick = useMailTick()
+  const [counted, setCounted] = useState<ReadonlyMap<string, number>>(new Map())
+  useEffect(() => {
+    if (SOURCE !== 'service' || !asked.size) return
+    const abort = new AbortController()
+    void (async () => {
+      for (const [key, filters] of asked) {
+        try {
+          const n = await countService(filters, fetch, abort.signal)
+          setCounted(was => (was.get(key) === n ? was : new Map(was).set(key, n)))
+        } catch {
+          // Left as it was: counted again as mail changes.
+          if (abort.signal.aborted) return
+        }
+      }
+    })()
+    return () => abort.abort()
+  }, [asked, tick])
+  return useMemo(() => (SOURCE === 'service' ? counted : new Map([...asked].map(([key, f]) => [key, countHere(threads, f)]))), [asked, counted, threads])
+}
+
+const countHere = (threads: readonly Thread[], f: Filters): number => search(threads, f).length
+
+/** The unread count of each smart mailbox, by its id. */
+export function useSmartUnread(mailboxes: readonly SmartMailbox[] | null): ReadonlyMap<string, number> {
+  const people = useSavedPeople(mailboxes?.some(m => asksFrom(m.words)) ?? false)
+  const day = today()
+  const asked = useMemo(
+    () => new Map((mailboxes ?? []).map(m => [m.id, { ...smartFilters(m.words, people), unread: true }])),
+    // `day`: what "this week" means changes with it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mailboxes, people, day],
+  )
+  return useFound(asked)
+}
+
+/** A name from the words, to start from: "Receipts from this year". */
+export const nameFrom = (words: string): string => {
+  const clean = words.trim().replace(/\s+/g, ' ').slice(0, LONGEST_NAME)
+  return clean.charAt(0).toUpperCase() + clean.slice(1)
+}
+
+/** A count for a person: the service stops at 999. */
+export const countWords = (n: number): string => (n >= 999 ? '999+' : String(n))
+
+/** Makes a smart mailbox, or changes [mailbox]: its name, and what it finds, with what that was understood as. */
+export function SmartMailboxSheet({
+  mailbox,
+  onSave,
+  onDone,
+}: {
+  /** The one being changed, or the words a new one starts from. */
+  readonly mailbox: SmartMailbox | { readonly words: string }
+  /** Keeps it; gives an error in words. */
+  readonly onSave: (name: string, words: string) => Promise<string | null>
+  readonly onDone: () => void
+}) {
+  const changing = 'id' in mailbox
+  const [name, setName] = useState(changing ? mailbox.name : nameFrom(mailbox.words))
+  // Named after its words until the person names it.
+  const [named, setNamed] = useState(changing)
+  const [words, setWords] = useState(mailbox.words)
+  const [tried, setTried] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const people = useSavedPeople(asksFrom(words), words)
+  // A moment after typing stops: each count looks through all the mail.
+  const [settled, setSettled] = useState(words)
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(words), 300)
+    return () => clearTimeout(timer)
+  }, [words])
+  const asked = useMemo(() => new Map(settled.trim() ? [[settled, smartFilters(settled, people)]] : []), [settled, people])
+  const found = useFound(asked).get(settled)
+  const save = async () => {
+    setTried(true)
+    if (!name.trim() || !words.trim() || busy) return
+    setBusy(true)
+    const failed = await onSave(name.trim(), words.trim())
+    setBusy(false)
+    if (failed) setError(failed)
+    else onDone()
+  }
+  return (
+    <Sheet
+      open
+      onDismiss={() => !busy && onDone()}
+      title={changing ? 'Edit smart mailbox' : 'New smart mailbox'}
+      description="It shows the mail that matches a search, and keeps itself up to date."
+      actions={
+        <>
+          <Button onClick={onDone} disabled={busy}>Cancel</Button>
+          <Button intent="default" type="submit" form="smart-mailbox" disabled={busy}>Save</Button>
+        </>
+      }
+    >
+      <form
+        id="smart-mailbox"
+        className="desk-fields"
+        noValidate
+        onSubmit={e => {
+          e.preventDefault()
+          void save()
+        }}
+      >
+        <TextField
+          label="Search"
+          placeholder="receipts from this year"
+          autoFocus={!words}
+          maxLength={LONGEST_WORDS}
+          value={words}
+          onChange={e => {
+            setWords(e.target.value)
+            if (!named) setName(nameFrom(e.target.value))
+          }}
+          error={tried && !words.trim() ? 'Say what belongs in it, as you would in search.' : undefined}
+        />
+        {words.trim() && (
+          <div className="smart-understood" aria-live="polite">
+            <div className="chips">
+              {chips(smartFilters(words, people)).map(c => (
+                <span key={c} className="chip">{c}</span>
+              ))}
+            </div>
+            {settled === words && found !== undefined && <span className="desk-text-small desk-text-muted">{found === 1 ? '1 conversation' : `${countWords(found)} conversations`}</span>}
+          </div>
+        )}
+        <TextField
+          label="Name"
+          autoFocus={Boolean(words)}
+          maxLength={LONGEST_NAME}
+          value={name}
+          onChange={e => {
+            setNamed(true)
+            setName(e.target.value)
+          }}
+          error={tried && !name.trim() ? 'Give it a name.' : undefined}
+        />
+        {error && <p role="alert" className="signin-status bad">{error}</p>}
+      </form>
+    </Sheet>
+  )
+}

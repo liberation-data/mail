@@ -102,7 +102,12 @@ textarea {
   flex-direction: column;
 }
 
-.mail-side > .desk-sidebar {
+/* Holds the sidebar for its menu's sake alone. */
+.mail-places {
+  display: contents;
+}
+
+.mail-places > .desk-sidebar {
   flex: 1;
   min-block-size: 0;
 }
@@ -327,6 +332,23 @@ textarea {
   font-size: var(--desk-text-small);
   background: color-mix(in srgb, var(--desk-accent) 14%, transparent);
   color: var(--desk-ink);
+}
+
+/* Together at the end of the row, or under the chips where both don't fit beside them. */
+.understood-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+/* What a smart mailbox's words were understood as, and how many conversations they find. */
+.smart-understood {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--desk-space-2);
 }
 
 /* A photo in a chip sits at its start, inside the chip's own curve. */

@@ -281,7 +281,8 @@ export async function signIn(
 }
 
 /** A change the service makes: its answer, or an error in words. */
-async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<Response | string> {
+/** Asks the service for a change: its answer, or why not in words ([said]: by status, where the service says it another way). */
+export async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, said: Readonly<Record<number, string>> = {}): Promise<Response | string> {
   try {
     const res = await fetcher(path, {
       method,
@@ -290,8 +291,8 @@ async function write(fetcher: typeof fetch, method: 'POST' | 'PUT' | 'DELETE', p
       ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
     })
     if (res.ok) return res
-    const said = (await res.json().catch(() => null)) as { error?: string } | null
-    return said?.error ?? `The Mail service said no (HTTP ${res.status}).`
+    const answer = (await res.json().catch(() => null)) as { error?: string } | null
+    return said[res.status] ?? answer?.error ?? `The Mail service said no (HTTP ${res.status}).`
   } catch {
     return 'Mail couldn’t reach its service.'
   }
@@ -343,7 +344,7 @@ export const COMPUTER_CONTACTS_HELP =
   'Mail reads names, organisations, email addresses and photos from this computer’s address books: those GNOME Contacts and Evolution show, your online accounts’ included. They are used in search and on sender cards too. Mail never changes them, and holds them only while it runs. Turning it off forgets them.'
 
 /** A setting as the service keeps it; null from one from before it. Throws when the service is away or starting (the app answers 502 or 503 for it). */
-async function askSetting<T>(path: string): Promise<T | null> {
+export async function askSetting<T>(path: string): Promise<T | null> {
   const res = await fetch(path)
   if (res.ok) return (await res.json()) as T
   if (res.status === 404) return null
