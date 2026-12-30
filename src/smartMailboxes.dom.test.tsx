@@ -156,7 +156,20 @@ describe('smart mailboxes, in the made-up mail', () => {
       for (const key of ['a', 'Backspace']) expect(fireEvent.keyDown(field(name), { key, ctrlKey: true })).toBe(true)
     }
     // Nor on its buttons, where it is no field's key.
-    await reachesNothingBehind(screen.getByRole('dialog'), () => [allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet]), desk.getState().stack])
+    const behind = () => [allThreads().map(t => [t.id, t.mailbox, t.flagged, t.unread, t.quiet]), desk.getState().stack]
+    await reachesNothingBehind(screen.getByRole('dialog'), behind)
+    // Nor in a list or in who it is from, both drawn outside the sheet.
+    const was = JSON.stringify(behind())
+    const flagAndTrash = () => { for (const init of [{ key: 'l', shiftKey: true }, { key: 'Backspace' }]) key(init) }
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /^Add to what it finds/ }))
+    expect(document.activeElement).toBe(listed())
+    flagAndTrash()
+    fireEvent.click(list().getByRole('option', { name: 'From someone…' }))
+    const from = await screen.findByRole('combobox', { name: 'From' })
+    await waitFor(() => expect(document.activeElement).toBe(from))
+    flagAndTrash()
+    fireEvent.keyDown(from, { key: 'Escape' })
+    expect(JSON.stringify(behind())).toBe(was)
     expect(screen.getAllByRole('option')).toHaveLength(before)
     press('Cancel')
   })
