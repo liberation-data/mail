@@ -726,7 +726,7 @@ export const accountHolding = (id: string): string | undefined => threadHolding(
  */
 export const threadsShowing = (t: Thread): string[] => [...new Set(t.messages.map(m => threadHolding(m.id)?.id ?? t.id))]
 
-/** The threads an action on row [t] changes: those it stands for in its list, or itself. */
+/** The threads row [t] stands for in its list, or itself: what Flag and read change. A move takes those it can ([rowThreadsThat]). */
 export const rowThreads = (t: Thread): readonly string[] => t.members ?? [t.id]
 
 /** How many threads [rows] stand for: a place's total from the service counts threads, not rows. */

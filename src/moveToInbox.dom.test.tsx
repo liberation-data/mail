@@ -173,6 +173,47 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     expect(ids.map(id => threadById(id)!.mailbox)).toEqual(['inbox', 'sent', 'archive'])
   })
 
+  it('Archive isn’t offered for a draft, and its key does nothing there; Move to Trash is (#806)', () => {
+    mailbox(/^Drafts/)
+    fireEvent.contextMenu(option('drafts'))
+    expect(screen.queryByRole('menuitem', { name: /^Archive/ })).toBeNull()
+    expect(screen.getAllByRole('menuitem', { name: /^Move to Trash/ })).toHaveLength(1)
+    closeMenu()
+    fireEvent.click(option('drafts'))
+    act(() => screen.getByRole('listbox').focus())
+    fireEvent.keyDown(document.activeElement!, { ctrlKey: true, shiftKey: true, key: 'A', code: 'KeyA' })
+    expect(threadById('drafts')!.mailbox).toBe('drafts')
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+  })
+
+  it('Archive’s key moves only what it can of the row chosen, which stays chosen where the list still has it (#806)', () => {
+    mailbox(/^Flagged/)
+    fireEvent.click(option('part'))
+    act(() => screen.getByRole('listbox').focus())
+    const archive = () => fireEvent.keyDown(document.activeElement!, { ctrlKey: true, shiftKey: true, key: 'A', code: 'KeyA' })
+    archive()
+    const places = () => ['partInbox', 'partSent', 'partArchived'].map(id => threadById(id)!.mailbox)
+    expect(places()).toEqual(['archive', 'sent', 'archive'])
+    expect(option('part').getAttribute('aria-selected')).toBe('true')
+    // Nothing left that it can take: pressed again it is no step, so Undo is still of the first.
+    archive()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(places()).toEqual(['inbox', 'sent', 'archive'])
+  })
+
+  it('Delete in the list takes the whole row, and does nothing in the Trash (#806)', () => {
+    mailbox(/^Trash/)
+    fireEvent.click(option('trash'))
+    act(() => screen.getByRole('listbox').focus())
+    fireEvent.keyDown(document.activeElement!, { key: 'Delete', code: 'Delete' })
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    mailbox(/^Flagged/)
+    fireEvent.click(option('part'))
+    act(() => screen.getByRole('listbox').focus())
+    fireEvent.keyDown(document.activeElement!, { key: 'Delete', code: 'Delete' })
+    expect(['partInbox', 'partSent', 'partArchived'].map(id => threadById(id)!.mailbox)).toEqual(['trash', 'trash', 'trash'])
+  })
+
   it('in the Trash, a row’s menu has Archive and Move to Inbox, and no Move to Trash', () => {
     mailbox(/^Trash/)
     fireEvent.contextMenu(option('trash'))

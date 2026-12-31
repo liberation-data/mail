@@ -1372,7 +1372,7 @@ export function MailWindow({
         menu={showOutbox ? undefined : rowMenu}
         // Only a draft's own row: a conversation elsewhere that holds one is for reading.
         onOpen={t => ((view === 'drafts' && !filters) || t.mailbox === 'drafts') && openDraft(t)}
-        onDelete={() => thread && thread.mailbox !== 'trash' && trash(thread)}
+        onDelete={() => thread && rowThreadsThat(thread, canTrash).length && trash(thread)}
         onEndReached={filters ? searchMore : more}
         detail={filters && !inSmart ? detail : undefined}
         extra={hits ? (scope !== 'messages' && !inSmart ? t => hitOf(t)?.matched : undefined) : view === 'media' ? t => t.messages.flatMap(m => m.attachments ?? []) : undefined}
