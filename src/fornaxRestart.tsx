@@ -308,7 +308,8 @@ export function steps(view: RestartView): TaskProgress[] {
     ...(view.state === 'starting' ? { detail: 'Starting…' } : {}),
     ...(view.failed === 'start' ? { error: `Fornax4j stopped, but ${next} didn’t start. Try again, or start it in a terminal with fornax server.` } : {}),
     ...(view.failed === 'old-again'
-      ? { error: `Fornax4j started again, but it’s still ${now}. Something else starts the old version, such as a login service. Update Fornax4j the way you installed it.` }
+      // Restarting again starts the same old version (#793): no Try again, only what to do instead.
+      ? { error: `Fornax4j started again, but it’s still ${now}. Something else starts the old version, such as a login service. Update Fornax4j the way you installed it.`, retry: false }
       : {}),
   }
   return [stop, start]
