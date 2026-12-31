@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RestartButton, RestartNote } from './fornaxRestart'
+import { RestartButton, RestartNote, shown } from './fornaxRestart'
 import type { RestartView } from './fornaxRestart'
 import type { ModelsStatus } from './models'
 
@@ -252,5 +252,58 @@ describe('Restart Fornax4j (#752)', () => {
     const text = document.body.textContent ?? ''
     expect(text).toContain('systemctl --user stop fornax4j-0.4.service')
     expect(text).not.toContain('kill 4242')
+  })
+
+  it('while Restart is being asked, never shows its steps done', async () => {
+    let answer!: (r: Response) => void
+    const slow = vi.fn(async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      return init?.method === 'POST' ? new Promise<Response>(r => { answer = r }) : Response.json(base)
+    }) as unknown as typeof fetch
+    render(<RestartButton status={old} onChanged={changed} fetcher={slow} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    const states = [...document.querySelectorAll('.desk-task')].map(t => (t as HTMLElement).dataset.state)
+    expect(states).toEqual(['working', 'waiting'])
+    answer(Response.json({ ...base, state: 'stopping' }))
+    await settle()
+    expect(document.body.textContent).toContain('Letting it finish what it’s doing…')
+  })
+
+  it('a look while it goes that finds none under way (the service lost it) says so, never the steps done', async () => {
+    then = [{ ...base, state: 'stopping' }, base]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    await settle(1_000)
+    expect(screen.queryByText('Restarting Fornax4j')).toBeNull()
+    expect(screen.getByText('Couldn’t ask the Mail service')).toBeTruthy()
+    // Its Close button, not nothing, has the keyboard: the sheet does.
+    expect(document.activeElement).not.toBe(document.body)
+  })
+})
+
+describe('Restart Fornax4j: what each answer shows (#752)', () => {
+  const v = (state: RestartView['state']): RestartView => ({ ...base, state })
+  // [the answer, what it answered (the sheet opening, Restart, a look while it goes), what the sheet shows]
+  const table: [RestartView | null, 'open' | 'restart' | 'poll', 'unknown' | 'keep' | RestartView['state']][] = [
+    [null, 'open', 'unknown'],
+    [null, 'restart', 'unknown'],
+    [null, 'poll', 'keep'],
+    [v('none'), 'open', 'none'],
+    [v('none'), 'restart', 'none'],
+    [v('none'), 'poll', 'none'],
+    [v('offered'), 'open', 'offered'],
+    // Pressed, but none began, or the service lost it: never the steps shown done.
+    [v('offered'), 'restart', 'unknown'],
+    [v('offered'), 'poll', 'unknown'],
+    ...(['stopping', 'starting', 'restarted', 'failed', 'stop-yourself'] as const).flatMap(s =>
+      (['open', 'restart', 'poll'] as const).map(from => [v(s), from, s] as [RestartView, typeof from, typeof s])),
+  ]
+  it.each(table.map(([a, from, want]) => [a?.state ?? 'no answer', from, want, a] as const))('%s, after %s: %s', (_, from, want, answer) => {
+    const got = shown(answer, from)
+    expect(typeof got === 'string' ? got : got.state).toBe(want)
   })
 })

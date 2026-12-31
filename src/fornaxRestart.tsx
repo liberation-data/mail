@@ -42,6 +42,18 @@ async function restartView(asked: Promise<Response>): Promise<RestartView | null
 
 const going = (v: RestartView | null) => v?.state === 'stopping' || v?.state === 'starting'
 
+/**
+ * What an answer from the service makes the sheet show, for every (answer, asked-by) pair: the sheet opening, Restart
+ * (its POST, or the look after one refused), or a look while one goes. 'unknown': the service couldn't say, or Restart
+ * was pressed and none is under way (none began, or the service lost it), so its steps are never shown done; 'keep':
+ * a look while it goes that got no answer, asked again next second.
+ */
+export function shown(v: RestartView | null, from: 'open' | 'restart' | 'poll'): RestartView | 'unknown' | 'keep' {
+  if (!v) return from === 'poll' ? 'keep' : 'unknown'
+  if (v.state === 'offered' && from !== 'open') return 'unknown'
+  return v
+}
+
 /** In Settings › On-device AI's Fornax4j section, where the one running is older than the one installed: what that means. */
 export function RestartNote({ status }: { readonly status: ModelsStatus }) {
   if (!status.restart || !status.installed || !status.version) return null
@@ -81,32 +93,38 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
   const live = useRef(true)
   // The button pressed goes as the sheet moves on (Restart, Check again): the keyboard stays in the sheet.
   const body = useRef<HTMLDivElement>(null)
-  useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, `${asked} ${view?.state ?? ''}`)
+  useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, `${asked} ${view?.state ?? ''} ${unknown}`)
+  const show = useCallback((v: RestartView | null, from: 'open' | 'restart' | 'poll') => {
+    if (!live.current) return
+    const s = shown(v, from)
+    if (s === 'unknown') setUnknown(true)
+    else if (s !== 'keep') setView(s)
+  }, [])
   useEffect(() => {
     live.current = true
-    void restartView(fetcher('/api/models/restart?offer=1')).then(v => live.current && (v ? setView(v) : setUnknown(true)))
+    void restartView(fetcher('/api/models/restart?offer=1')).then(v => show(v, 'open'))
     return () => void (live.current = false)
-  }, [fetcher])
+  }, [fetcher, show])
   // While it goes, asked again each second, until it has ended.
   const under = going(view)
   useEffect(() => {
     if (!under) return
     const timer = setInterval(() => {
-      void restartView(fetcher('/api/models/restart')).then(v => live.current && v && setView(v))
+      void restartView(fetcher('/api/models/restart')).then(v => show(v, 'poll'))
     }, EVERY_MS)
     return () => clearInterval(timer)
-  }, [under, fetcher])
+  }, [under, fetcher, show])
   const restart = useCallback(() => {
     setAsked(true)
     setStill(null)
     void restartView(fetcher('/api/models/restart', { method: 'POST' })).then(v => {
       if (!live.current) return
-      // Refused: none to make now (restarted another way meanwhile); the look says how it stands. Still offered, the
-      // restart didn't begin: said so, never its steps shown as done.
-      if (v) setView(v)
-      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && (n && n.state !== 'offered' ? setView(n) : setUnknown(true)))
+      // Refused: none to make now (restarted another way meanwhile, or begun in another window); the look says how it
+      // stands, as [shown] reads it.
+      if (v) show(v, 'restart')
+      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => show(n, 'restart'))
     })
-  }, [fetcher])
+  }, [fetcher, show])
   // Stopped by hand: Check again starts the one installed, as Start Fornax4j does.
   const checkAgain = useCallback(() => {
     setChecking(true)
@@ -242,15 +260,16 @@ function monitor(): string {
   return /Mac/.test(ua) ? 'Activity Monitor' : /Windows/.test(ua) ? 'Task Manager' : 'System Monitor'
 }
 
-/** The two steps, each as it stands. */
+/** The two steps, each as it stands; still offered, Restart was pressed and the service hasn't answered yet. */
 export function steps(view: RestartView): TaskProgress[] {
   const now = view.running ?? 'running now'
   const next = view.installed ?? 'installed'
-  const stopDone = view.state !== 'stopping' && view.failed !== 'stop'
+  const stopping = view.state === 'stopping' || view.state === 'offered'
+  const stopDone = !stopping && view.failed !== 'stop'
   const stop: TaskProgress = {
     id: 'stop',
     name: `Stop Fornax4j ${now}`,
-    state: view.state === 'stopping' ? 'working' : view.failed === 'stop' ? 'failed' : 'done',
+    state: stopping ? 'working' : view.failed === 'stop' ? 'failed' : 'done',
     ...(view.state === 'stopping' ? { detail: 'Letting it finish what it’s doing…' } : {}),
     ...(view.failed === 'stop' ? { error: 'Fornax4j didn’t stop. It may be busy finishing something. Try again in a moment.' } : {}),
   }
