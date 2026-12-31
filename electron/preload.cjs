@@ -82,6 +82,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   // Opens Microsoft's sign-in page in the browser; gives {ok} or {error}. With an account's address: to sign in to it again.
   startMicrosoftSignIn: again => ipcRenderer.invoke('mail:start-microsoft-sign-in', again == null ? null : String(again)),
   accountsChanged: () => ipcRenderer.send('mail:accounts-changed'),
+  // An account was signed out of, and the page has dropped what it kept of it: the app writes that and drops its cache.
+  signedOut: () => ipcRenderer.send('mail:signed-out'),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {
