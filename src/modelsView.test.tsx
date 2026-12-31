@@ -165,6 +165,16 @@ describe('Settings › On-device AI', () => {
     expect(windows.html).toContain('Check again</button>')
   })
 
+  it('says where Fornax4j is installed for all users, that Mail can’t start that one yet, and how to start it (#805)', () => {
+    const { text, html } = render({ ...notRunning, stuck: 'all-users', launcher: '/usr/bin/fornax' })
+    expect(text).toContain('Fornax4j isn’t running')
+    expect(text).toContain('Fornax4j is installed for all users on this computer, at /usr/bin/fornax, but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself.')
+    expect(text).toContain('fornax server')
+    expect(text).not.toMatch(/isn’t installed|fornax4j\.org|starts it by itself/)
+    expect(html).toContain('Check again</button>')
+    expect(html).not.toContain('Start Fornax4j</button>')
+  })
+
   it('offers a model several jobs share once, in the first of their sections (#782)', () => {
     const status = { ...running, roles: running.roles.map(r => (r.model === 'qwen3-4b' ? { ...r, available: false, loaded: false } : r)) }
     const { text } = render(status, { jobs: ['summary', 'draft'] })

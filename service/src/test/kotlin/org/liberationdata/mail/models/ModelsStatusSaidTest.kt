@@ -32,4 +32,10 @@ class ModelsStatusSaidTest {
     fun `none running`() {
         assertEquals("No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server", status(ModelsStatus.NOT_RUNNING, null).said())
     }
+
+    @Test
+    fun `installed for all users, where Mail can't start it - says where, and to start it (#805)`() {
+        assertEquals("Fornax4j is installed for all users at /usr/bin/fornax, which Mail can't start yet: run fornax server",
+            ModelsStatus(ModelsStatus.NOT_RUNNING, null, emptyList(), 0, stuck = "all-users", launcher = "/usr/bin/fornax").said())
+    }
 }

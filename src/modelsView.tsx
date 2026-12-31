@@ -114,7 +114,7 @@ export function ModelsStatusView({
 const startable = (s: ModelsStatus | null): boolean => s?.state === 'not-running' && (!s.stuck || s.stuck === 'not-started')
 
 /** Why Fornax4j isn't running, and what to do: a title and a sentence or two. */
-function absent({ stuck, version, needs, restart }: ModelsStatus): readonly [string, ReactNode] {
+function absent({ stuck, version, needs, restart, launcher }: ModelsStatus): readonly [string, ReactNode] {
   switch (stuck) {
     case 'not-installed':
       return [
@@ -132,6 +132,9 @@ function absent({ stuck, version, needs, restart }: ModelsStatus): readonly [str
         : ['The Fornax4j installed is too old for Mail to start', `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it. Mail starts it by itself once it is updated.`]
     case 'not-started':
       return ['Fornax4j hasn’t started', 'It is installed, and Mail tried to start it, but it isn’t running yet. Mail keeps looking for it. If it doesn’t come, start it again here.']
+    case 'all-users':
+      // Fornax4j Studio's package puts it there, and fornax-api doesn't start that one yet (fornax4j#1457).
+      return ['Fornax4j isn’t running', `Fornax4j is installed for all users on this computer${launcher ? `, at ${launcher},` : ','} but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself.`]
     case 'not-here':
       return ['Fornax4j isn’t running', 'Mail can’t start it on Windows yet. Start it in a terminal, and Mail finds it by itself.']
     default:
@@ -170,7 +173,7 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <div className="models-absent" role="status">
           <p className="models-absent-title">{title}</p>
           <p className="desk-text-small desk-text-muted">Mail’s AI runs on Fornax4j, on this computer. {text}</p>
-          {status.stuck === 'not-here' && <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />}
+          {(status.stuck === 'not-here' || status.stuck === 'all-users') && <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />}
         </div>
       )
     }
