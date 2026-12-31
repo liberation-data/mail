@@ -64,6 +64,17 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     expect(existsSync(note)).toBe(false)
   })
 
+  it('stays noted while a sign-out asked for before the first was done goes on', async () => {
+    const note = join(tmp(), 'signing-out')
+    const clearer = createClearer({ note, session: chromium })
+    clearer.noted()
+    clearer.noted()
+    await clearer.clear()
+    expect(existsSync(note)).toBe(true)
+    await clearer.clear()
+    expect(existsSync(note)).toBe(false)
+  })
+
   it('a note that can’t be written stops nothing', async () => {
     const ses = chromium()
     const logError = vi.fn()

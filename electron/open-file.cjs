@@ -26,6 +26,12 @@ const stamp = file => {
 };
 /** An app's own files beside the one it has open: its lock, its swap file. */
 const ofAnApp = name => /^(\.|~\$)/.test(name);
+/**
+ * Vim's swap file holds what was written and not saved, which it gives back after a crash: a folder with one stays until
+ * nothing has been written in it for [RECOVERY_MS]. An office app's lock holds none of it.
+ */
+const RECOVERY_MS = 7 * 24 * 60 * 60_000;
+const recovers = (folder, now) => fs.readdirSync(folder).some(name => /^\..*\.sw[a-z]$/.test(name) && now - fs.lstatSync(path.join(folder, name)).mtimeMs < RECOVERY_MS);
 
 /**
  * The files in [folder] that aren't as in [known] (name to [stamp]): the one opened, changed although it is read-only, or
@@ -85,6 +91,13 @@ function fill(from, to) {
     const into = path.join(to, entry.name);
     if (entry.isDirectory()) fs.mkdirSync(into, { mode: 0o700 });
     if (entry.isDirectory() || entry.isFile()) fill(path.join(from, entry.name), into);
+    if (entry.isSymbolicLink()) {
+      try {
+        fs.symlinkSync(fs.readlinkSync(path.join(from, entry.name)), into);
+      } catch {
+        // A disk without links: what a link names is kept where it is, or with the folder.
+      }
+    }
   }
 }
 
@@ -141,8 +154,9 @@ function keptNote(file, { logError = () => {} } = {}) {
   };
 }
 
-/** Removes [folder] and what is in it: files of ours are read-only, which Windows doesn't delete. */
+/** Removes [folder] and what is in it: files of ours are read-only, which Windows doesn't delete, and a folder unpacked there may be. */
 function remove(folder) {
+  fs.chmodSync(folder, 0o700);
   for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
     const p = path.join(folder, entry.name);
     if (entry.isDirectory()) remove(p);
@@ -375,7 +389,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
       try {
         keep(into, known, kept);
       } catch (error) {
-        if (error.code !== 'ENOENT') log('Open: a changed file could not be kept yet', error.code);
+        log('Open: a changed file could not be kept yet', error.code);
       }
     }
     if (kept.length) note();
@@ -401,27 +415,30 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
         if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) continue;
         let opened = {};
         try {
-          opened = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8')) ?? {};
+          const noted = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8')) ?? {};
+          opened = Object.fromEntries(Object.entries(noted).filter(([, known]) => known && typeof known === 'object'));
         } catch {
           // None, or not whole.
         }
-        let failed = null;
+        let stays = false;
         for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
           if (!folder.isDirectory()) continue;
           const into = path.join(p, folder.name);
           try {
             if (folder.name.startsWith('f-')) opened[folder.name] ??= unnoted(into);
             if (opened[folder.name]) keep(into, opened[folder.name], kept);
-            remove(into);
+            if (recovers(into, now())) stays = true;
+            else remove(into);
           } catch (error) {
             // A changed file that couldn't be kept, or one held open, as Windows does. The others go all the same.
-            failed = error;
+            stays = true;
+            log('Open: an earlier run’s file stays for now', error.code);
           }
         }
-        if (failed) {
+        if (stays) {
           // Those kept so far aren't kept again.
           fs.writeFileSync(path.join(p, OPENED), JSON.stringify(opened), { mode: 0o600 });
-          throw failed;
+          continue;
         }
         remove(p);
       } catch (error) {

@@ -257,6 +257,45 @@ describe('Open', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 
+  it('keeps a folder with its links, and deletes one that can’t be written in', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    await opener.open('id', 'a.zip')
+    // As an archive's app unpacks it beside it.
+    const unpacked = join(dirname(opened[0]), 'a')
+    mkdirSync(join(unpacked, 'v1'), { recursive: true })
+    writeFileSync(join(unpacked, 'v1', '1'), 'my own words')
+    symlinkSync('v1', join(unpacked, 'latest'))
+    chmodSync(join(unpacked, 'v1'), 0o500)
+    try {
+      expect(openerIn(dir, downloads).opener.clean()).toEqual(['a'])
+      expect(readFileSync(join(downloads, 'a', 'latest', '1'), 'utf8')).toBe('my own words')
+      expect(readdirSync(dir)).toEqual([])
+    } finally {
+      if (existsSync(unpacked)) chmodSync(join(unpacked, 'v1'), 0o700)
+    }
+  })
+
+  it('keeps a changed file once, whatever its note holds, and says why it can’t', async () => {
+    for (const note of ['5', 'null', '{"f-1":true}', '{"f-1":"x"}']) {
+      const dir = tmp()
+      const downloads = tmp()
+      const into = join(dir, `${PREFIX}old`, 'f-1')
+      mkdirSync(into, { recursive: true })
+      writeFileSync(join(into, 'a.odt'), 'my own words')
+      writeFileSync(join(dir, `${PREFIX}old`, 'opened.json'), note)
+      // Downloads is a link to a disk that isn't there.
+      const gone = join(tmp(), 'Downloads')
+      symlinkSync(join(gone, '..', 'none', 'x'), gone)
+      const log = vi.fn()
+      expect(openerIn(dir, gone, { log }).opener.clean(), note).toEqual([])
+      expect(log, note).toHaveBeenCalled()
+      expect(openerIn(dir, downloads).opener.clean(), note).toEqual(['a.odt'])
+      expect(readdirSync(dir), note).toEqual([])
+    }
+  })
+
   it('keeps a changed file whose opening could not be noted', async () => {
     const dir = tmp()
     const downloads = tmp()
@@ -343,6 +382,20 @@ describe('Open', () => {
     })
     expect(openerIn(dir, downloads, { mailFiles: () => [files] }).opener.clean()).toEqual([])
     expect(readdirSync(downloads)).toEqual([])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('leaves a file whose editor may still give back what was written in it, for a week (#819)', async () => {
+    const dir = tmp()
+    const { opened, opener } = openerIn(dir, tmp())
+    for (const name of ['a.txt', 'b.txt']) await opener.open('id', name)
+    const swap = join(dirname(opened[0]), '.a.txt.swp')
+    writeFileSync(swap, 'not saved yet')
+    const written = statSync(swap).mtimeMs
+    const day = 24 * 60 * 60_000
+    expect(openerIn(dir, tmp(), { now: () => written + 6 * day }).opener.clean()).toEqual([])
+    expect([swap, ...opened].map(p => existsSync(p))).toEqual([true, true, false])
+    expect(openerIn(dir, tmp(), { now: () => written + 8 * day }).opener.clean()).toEqual([])
     expect(readdirSync(dir)).toEqual([])
   })
 
