@@ -872,21 +872,39 @@ ipcMain.on('mail:page-copies-adopt', (event, copies) => {
 // The page's whole localStorage cleared, for the page to write again what it keeps (src/pageStorage.ts): Chromium then
 // writes its database anew, without the values removed from it (StoragePartitionImpl::ClearData with no origin and all
 // time runs LocalStorageImpl::CleanUpStorage, which rewrites the LevelDB). Cleared for one origin, they would stay.
-ipcMain.handle('mail:clear-page-storage', async event => {
-  if (!fromPage(event)) return false;
-  try {
-    await session.defaultSession.clearStorageData({ storages: ['localstorage'] });
-    return true;
-  } catch (error) {
-    logError('The page’s storage could not be cleared:', error);
-    return false;
+// The page waits for the answer (sendSync), so nothing of it reads the storage cleared, or writes to it, before it has
+// written it again. 10 s at most, so a clear that never ends can't hold the page up for good.
+ipcMain.on('mail:clear-page-storage', event => {
+  if (!fromPage(event)) {
+    event.returnValue = false;
+    return;
   }
+  let answered = false;
+  const answer = value => {
+    if (answered) return;
+    answered = true;
+    event.returnValue = value;
+  };
+  const late = setTimeout(() => {
+    logError('The page’s storage was not cleared in 10 s');
+    answer(false);
+  }, 10000);
+  session.defaultSession.clearStorageData({ storages: ['localstorage'] }).then(
+    () => answer(true),
+    error => {
+      logError('The page’s storage could not be cleared:', error);
+      answer(false);
+    },
+  ).finally(() => clearTimeout(late));
 });
+// The accounts signed in to, as the page knows them: one signed out of and signed in to again has its copies kept again.
+ipcMain.on('mail:signed-in', (event, addresses) => fromPage(event) && pageCopies.signedIn(addresses));
 // An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its copies'
 // files go, and Chromium's cache, which keeps the pictures of mail shown with its pictures loaded, with the cookies those
 // set (Mail's own page keeps none). The page then has its localStorage cleared and written again ('mail:clear-page-storage').
 ipcMain.on('mail:signed-out', (event, address) => {
   if (!fromPage(event)) return;
+  // None of its copies kept again until it is signed in to again ('mail:signed-in'), or Mail starts again.
   if (typeof address === 'string') pageCopies.eraseAccount(address);
   const ses = session.defaultSession;
   void ses.clearCache().catch(() => {});

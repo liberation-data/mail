@@ -19,7 +19,8 @@ export interface PageCopiesNative {
 }
 interface Native {
   readonly pageCopies?: PageCopiesNative
-  readonly clearPageStorage?: () => Promise<boolean>
+  /** Clears the page's whole localStorage, the page waiting: true once it is. */
+  readonly clearPageStorage?: () => boolean
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -129,7 +130,7 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
       rewriteQueued = true
       void Promise.resolve().then(() => {
         rewriteQueued = false
-        return rewritePageStorage(storage)
+        rewritePageStorage(storage)
       })
     }
   }
@@ -137,24 +138,15 @@ function adoptFromStorage(copies: PageCopiesNative, kinds: readonly CopyKind[], 
   return true
 }
 
-/** The rewrite going on, if any: one at a time, each from what the one before left. */
-let rewriting: Promise<void> = Promise.resolve()
-
 /**
  * Has the app clear the page's whole localStorage, then writes again what it kept, but the keys [drop] names: Chromium
  * then writes its files anew, without the bytes of the values removed (#814), which removing them leaves until the
- * files next compact. What the page writes or removes meanwhile, before the app has cleared it or after, stays as the
- * page left it. A crash before it is written again loses only preferences: never while it holds a copy of a kind not
- * moved to the app's files (the app couldn't keep them), as that draft or message is kept nowhere else. Nothing happens
- * without the app.
+ * files next compact. The page waits for the app while it clears it, so nothing of the page reads the storage cleared
+ * or writes to it before it is written again: done by the time this returns. A crash before it is written again loses
+ * only preferences: never while it holds a copy of a kind not moved to the app's files (the app couldn't keep them), as
+ * that draft or message is kept nowhere else. Nothing happens without the app.
  */
-export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): Promise<void> {
-  const done = rewriting.then(() => rewriteOnce(storage, drop))
-  rewriting = done.catch(() => {})
-  return done
-}
-
-async function rewriteOnce(storage: () => Storage | undefined, drop: (key: string) => boolean): Promise<void> {
+export function rewritePageStorage(storage: () => Storage | undefined = () => globalThis.localStorage, drop: (key: string) => boolean = () => false): void {
   const clear = native()?.clearPageStorage
   if (!clear) return
   let s: Storage | undefined
@@ -167,42 +159,31 @@ async function rewriteOnce(storage: () => Storage | undefined, drop: (key: strin
       const key = s.key(i)
       const value = key === null ? null : s.getItem(key)
       if (key === null || value === null || drop(key)) continue
-      // A copy kept only here: not cleared at all, rather than lost should Mail stop before it is written back.
-      if (copyOf(key, KINDS) && !copyOf(key, [...adopted])) return
-      // One of a kind moved to the app's files is never written back: the files have it, or it is of an account
-      // signed out of.
-      if (!copyOf(key, [...adopted])) kept.push([key, value])
+      if (copyOf(key, KINDS)) {
+        // A copy kept only here: not cleared at all, rather than lost should Mail stop before it is written back.
+        if (!copyOf(key, [...adopted])) return
+        // One of a kind moved to the app's files is never written back: the files have it, or it is of an account
+        // signed out of.
+        continue
+      }
+      kept.push([key, value])
     }
   } catch {
     return
   }
-  // What the page writes and removes while the app clears it, by key: null, removed. Kept as the page left it, whether
-  // written before the app cleared the storage (which loses it) or after (which the values kept before mustn't undo).
-  const changed = new Map<string, string | null>()
-  const proto = Object.getPrototypeOf(s) as Storage
-  const { setItem, removeItem } = proto
-  const own = s
-  proto.setItem = function (this: Storage, key: string, value: string) {
-    setItem.call(this, key, value)
-    if (this === own) changed.set(String(key), String(value))
-  }
-  proto.removeItem = function (this: Storage, key: string) {
-    removeItem.call(this, key)
-    if (this === own) changed.set(String(key), null)
-  }
   let cleared: boolean
   try {
-    cleared = await clear().catch(() => false)
-  } finally {
-    proto.setItem = setItem
-    proto.removeItem = removeItem
+    cleared = clear() === true
+  } catch {
+    return
   }
   if (!cleared) return
   try {
-    for (const [key, value] of kept) if (!changed.has(key) && !copyOf(key, [...adopted])) s.setItem(key, value)
-    for (const [key, value] of changed) {
-      if (value === null) s.removeItem(key)
-      else if (!drop(key)) s.setItem(key, value)
+    // Removed first: Chromium tells this page's cache of the storage that it was cleared only after the page goes on,
+    // and a cache still holding a value may not send the same one again; changed now, it is sent, and kept then.
+    for (const [key, value] of kept) {
+      s.removeItem(key)
+      s.setItem(key, value)
     }
   } catch {
     // Storage refused: those preferences start as new.
@@ -213,5 +194,4 @@ async function rewriteOnce(storage: () => Storage | undefined, drop: (key: strin
 export function resetPageStorageForTests() {
   adopted.clear()
   rewriteQueued = false
-  rewriting = Promise.resolve()
 }

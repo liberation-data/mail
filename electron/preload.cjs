@@ -43,7 +43,9 @@
 //                   app couldn't keep (the disk refused it, or it was too large), unless one put or removed since
 //                   followed it. Returns an unsubscribe
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
-//                   writes its files anew, without the values removed (src/pageStorage.ts)
+//                   writes its files anew, without the values removed (src/pageStorage.ts). The page waits (sendSync),
+//                   so nothing of it reads or writes the storage in between: true once cleared
+//   signedIn(addresses)  the accounts signed in to, as that changes: the app keeps copies of one signed out of again
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
 //                   app's log (src/swipe.tsx), as console lines the app picks out
 const { contextBridge, ipcRenderer } = require('electron');
@@ -161,7 +163,8 @@ contextBridge.exposeInMainWorld('mailNative', {
       return () => void unkeptListeners.delete(listener);
     },
   },
-  clearPageStorage: () => ipcRenderer.invoke('mail:clear-page-storage'),
+  clearPageStorage: () => ipcRenderer.sendSync('mail:clear-page-storage') === true,
+  signedIn: addresses => ipcRenderer.send('mail:signed-in', (Array.isArray(addresses) ? addresses : []).map(accountOf).filter(a => a !== null)),
   onSignIn: listener => hear('mail:sign-in', listener),
   onOpenAccounts: listener => hear('mail:open-accounts', listener),
   menus: {

@@ -119,20 +119,30 @@ interface Native {
   readonly accountsChanged?: () => void
   /**
    * The account [address] was signed out of, and the page has dropped what it kept of it: the desktop app deletes its
-   * copies' files (electron/page-copies.cjs) and drops its cache.
+   * copies' files (electron/page-copies.cjs) and drops its cache, and keeps none of it until it is told it is signed in
+   * to again ([signedIn]).
    */
   readonly signedOut?: (address: string) => void
+  /** The addresses of the accounts signed in to, lowercased, as that changes: the app keeps their copies again. */
+  readonly signedIn?: (addresses: readonly string[]) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
 /** What is known: null until the service has answered. */
 let known: AccountsJson | null = null
+/** The accounts signed in to as the desktop app was last told ([Native.signedIn]). */
+let toldSignedIn: string | null = null
 const listeners = new Set<() => void>()
 const keyringListeners = new Set<() => void>()
 const set = (next: AccountsJson) => {
   const opens = known !== null && keyringOpen(next) && !keyringOpen(known)
   known = next
   for (const a of next.accounts) if (hasSignIn(a)) signedOutOf.delete(a.email.toLowerCase())
+  const signedInTo = next.accounts.filter(hasSignIn).map(a => a.email.toLowerCase()).sort()
+  if (signedInTo.join('\n') !== toldSignedIn) {
+    toldSignedIn = signedInTo.join('\n')
+    native()?.signedIn?.(signedInTo)
+  }
   heldWith ??= aliasesIn(next)
   listeners.forEach(l => l())
   if (opens) keyringListeners.forEach(l => l())
@@ -515,7 +525,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
   // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
   const fold = deskStorageKey('mail', 'sidebar', accountFold(address))
-  await rewritePageStorage(undefined, key => key.toLowerCase() === fold)
+  rewritePageStorage(undefined, key => key.toLowerCase() === fold)
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)

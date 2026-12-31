@@ -66,7 +66,8 @@ export async function pageStorage() {
     await mail.page(`localStorage.setItem('mail.draftCopy:${DRAFT_ID}', ${JSON.stringify(JSON.stringify(draft))}); localStorage.setItem('mail.newestFirst', '0'); true`)
     await written(COPY_MARK, 'the copy in localStorage’s files to begin with')
     await mail.main(`win.webContents.reload()`)
-    await mail.lists()
+    // The storage written anew as the page starts: nothing of it read it cleared, as the first look would be shown again.
+    await until(() => mail.page(`document.querySelector('.first-look') ? 'look' : document.body.textContent.includes('The walk on Saturday') && 'mail'`), 'the first look, or Mail’s list').then(seen => assert.equal(seen, 'mail', 'the first look isn’t shown again'))
     await until(() => existsSync(copy), 'the copy moved to the app’s files')
     assert.ok(readFileSync(copy, 'utf8').includes(COPY_MARK))
     await until(async () => (await flush(), !inLevelDb(profile, COPY_MARK)), 'the copy’s bytes gone from localStorage’s files')
@@ -79,9 +80,6 @@ export async function pageStorage() {
     await new Promise(resolve => setTimeout(resolve, 1000))
     await flush()
     assert.ok(inLevelDb(profile, REMOVED_MARK), 'a removed value is still in the files (Chromium compacts them later)')
-
-    // What the page writes while it is written anew is seen through Storage's prototype (pageStorage.ts): so Chromium's is.
-    assert.equal(await mail.page(`Object.getPrototypeOf(localStorage) === Storage.prototype && !Object.hasOwn(localStorage, 'setItem') && localStorage.setItem === Storage.prototype.setItem`), true, 'localStorage’s methods are Storage’s')
 
     // 3. Signed out of: its copies' folder goes, and the page's storage is written anew.
     await test({ holdSaves: false })

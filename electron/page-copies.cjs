@@ -10,6 +10,8 @@
  * that no address can make a path of), or `none` for one that names no account. <kind>: draft, removal or outbox.
  * Written whole or not at all: to a temp file, synced, renamed over the copy, and the folder synced; a crash at any step
  * leaves the old copy or the new one. A temp file left by a crash, and a folder left being erased, go at the next start.
+ * An account erased is refused any copy from then on, until the page says it is signed in to again, or Mail starts again:
+ * a put the page makes late, after the sign-out, can't make its folder again.
  */
 const crypto = require('crypto');
 const path = require('path');
@@ -38,13 +40,16 @@ const valid = (kind, id) => KINDS.has(kind) && typeof id === 'string' && ID.test
 /**
  * The copies in `dir`. `list()`: every one, `{ kind, id, value }`, read once; `put(kind, id, account, value)`: kept,
  * true, or false when it couldn't be (logged); `adopt(copies)`: copies the page kept in localStorage before (#814),
- * each written unless one of its kind and id is kept already, true once all are; `remove(kind, id)`; and
- * `eraseAccount(address)`: every copy of that account.
+ * each written unless one of its kind and id is kept already, true once all are (one of an account erased is dropped);
+ * `remove(kind, id)`; `eraseAccount(address)`: every copy of that account, and none kept of it again until
+ * `signedIn(addresses)` names it.
  */
 function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {}) {
   /** Where each copy is, by `<kind>-<id>`: its account's folder. Read from the disk at the first use. */
   let where = null;
   let made = 0;
+  /** The folders of the accounts erased since Mail started, and not signed in to again. */
+  const erased = new Set();
 
   const syncFolder = folder => {
     try {
@@ -152,6 +157,10 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
   function put(kind, id, account, value, { unlessKept = false } = {}) {
     const folder = folderOf(account);
     if (!valid(kind, id) || folder === null || typeof value !== 'string') return false;
+    if (erased.has(folder)) {
+      logError(`A copy of the page’s was of an account signed out of, and isn’t kept (${kind})`);
+      return false;
+    }
     if (Buffer.byteLength(value) > MOST_BYTES) {
       // Told to the page as not kept (preload.cjs onUnkept), as one the disk refused is.
       logError(`A copy of the page’s was too large to keep (${kind}, over ${MOST_BYTES} bytes)`);
@@ -184,7 +193,11 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
     adopt(copies) {
       if (!Array.isArray(copies)) return false;
       let all = true;
-      for (const c of copies) if (!put(c?.kind, c?.id, c?.account ?? null, c?.value, { unlessKept: true })) all = false;
+      for (const c of copies) {
+        // Of an account signed out of: not wanted, so done with.
+        if (erased.has(folderOf(c?.account ?? null))) continue;
+        if (!put(c?.kind, c?.id, c?.account ?? null, c?.value, { unlessKept: true })) all = false;
+      }
       return all;
     },
     remove(kind, id) {
@@ -197,10 +210,17 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
     eraseAccount(address) {
       const folder = folderOf(address);
       if (folder === null || folder === 'none') return;
+      erased.add(folder);
       for (const [key, f] of index()) if (f === folder) index().delete(key);
       const at = path.join(dir, folder);
       // Renamed first, so a crash while it is deleted leaves a folder the next start deletes, not part of the account's.
       const erasing = `${at}.erasing`;
+      try {
+        // One an earlier erase couldn't delete would keep it from being renamed.
+        fs.rmSync(erasing, { recursive: true, force: true });
+      } catch {
+        // Then the rename below fails, and says so.
+      }
       try {
         fs.renameSync(at, erasing);
         syncFolder(dir);
@@ -215,6 +235,10 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
       } catch (error) {
         logError('An account’s copies could not be deleted:', error);
       }
+    },
+    signedIn(addresses) {
+      if (!Array.isArray(addresses)) return;
+      for (const a of addresses) if (typeof a === 'string' && a) erased.delete(folderOf(a));
     },
   };
 }

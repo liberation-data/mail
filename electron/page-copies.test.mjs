@@ -98,6 +98,39 @@ describe('the page’s copies in the app’s files', () => {
     expect(files()).toEqual([join(folderOf(BOB), 'draft-d-3.json')])
   })
 
+  it('refuses a copy of an account signed out of in this run until it is signed in to again, and forgets that at the next start', () => {
+    const logError = vi.fn()
+    const c = createPageCopies(dir, { logError })
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    c.eraseAccount(ADA)
+    // A put the page made late, after the sign-out: none of it is kept again, nor moved from localStorage.
+    expect(c.put('draft', 'd-2', 'Ada@Example.org', draft('d-2', ADA))).toBe(false)
+    expect(c.adopt([{ kind: 'outbox', id: 'send-1', account: ADA, value: '{}' }])).toBe(true)
+    expect(existsSync(join(dir, folderOf(ADA)))).toBe(false)
+    expect(logError).toHaveBeenCalled()
+    // Another account's, and one of none, are kept as before.
+    expect(c.put('draft', 'd-3', BOB, draft('d-3', BOB))).toBe(true)
+    expect(c.put('removal', 'd-4', null, '{"rev":1}')).toBe(true)
+    c.signedIn([BOB.toUpperCase()])
+    expect(c.put('draft', 'd-2', ADA, draft('d-2', ADA))).toBe(false)
+    c.signedIn([BOB, 'ADA@example.org'])
+    expect(c.put('draft', 'd-2', ADA, draft('d-2', ADA))).toBe(true)
+    // Refused again once signed out of again; the next start refuses none.
+    c.eraseAccount(ADA)
+    expect(c.put('draft', 'd-5', ADA, draft('d-5', ADA))).toBe(false)
+    expect(createPageCopies(dir).put('draft', 'd-5', ADA, draft('d-5', ADA))).toBe(true)
+  })
+
+  it('erases an account whose folder being erased was left by an erase that failed, none of its copies staying', () => {
+    const c = createPageCopies(dir)
+    c.put('draft', 'd-1', ADA, draft('d-1', ADA))
+    // An earlier erase of it this run that couldn't delete its folder once renamed.
+    mkdirSync(join(dir, `${folderOf(ADA)}.erasing`))
+    writeFileSync(join(dir, `${folderOf(ADA)}.erasing`, 'draft-d-0.json'), draft('d-0', ADA))
+    c.eraseAccount(ADA)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
   it('takes copies from localStorage, keeping one it has already', () => {
     const c = createPageCopies(dir)
     c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'newer'))

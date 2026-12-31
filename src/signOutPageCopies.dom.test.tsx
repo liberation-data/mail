@@ -103,6 +103,8 @@ describe('signing out drops what the page keeps of the account', () => {
     /** What localStorage held each time the app cleared it. */
     let cleared: string[][]
     let told: string[]
+    /** The accounts signed in to, each time the app was told. */
+    let signedIn: string[][]
     let adopts: boolean
     /** Told by the app of a copy it couldn't write. */
     let unkept: ((kind: string, id: string) => void)[]
@@ -112,6 +114,7 @@ describe('signing out drops what the page keeps of the account', () => {
       files = new Map()
       cleared = []
       told = []
+      signedIn = []
       adopts = true
       unkept = []
       localStorage.setItem('mail.newestFirst', '0')
@@ -133,12 +136,13 @@ describe('signing out drops what the page keeps of the account', () => {
             return true
           },
         },
-        clearPageStorage: async () => {
+        clearPageStorage: () => {
           cleared.push(Object.keys(localStorage).sort())
           localStorage.clear()
           return true
         },
         signedOut: (address: string) => told.push(address),
+        signedIn: (addresses: string[]) => signedIn.push(addresses),
       }
     })
     afterEach(() => {
@@ -181,6 +185,19 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(cleared[1]).toEqual([FOLD(BOB), 'mail.newestFirst'])
       expect(Object.keys(localStorage).sort()).toEqual([FOLD(BOB), 'mail.newestFirst'])
       expect(localStorage.getItem('mail.newestFirst')).toBe('0')
+    })
+
+    it('the app is told which accounts are signed in to as that changes, so it keeps copies of one signed in to again', async () => {
+      await signOutOfAda()
+      await waitFor(() => expect(signedIn.at(-1)).toEqual([BOB]))
+      expect(signedIn[0]).toEqual([ADA, BOB])
+      const { refreshAccounts } = await import('./accounts')
+      const before = signedIn.length
+      await refreshAccounts()
+      expect(signedIn).toHaveLength(before)
+      accounts = [BOB, 'Ada@Example.org']
+      await refreshAccounts()
+      expect(signedIn.at(-1)).toEqual([ADA, BOB])
     })
 
     it('a message in the Outbox the app couldn’t write isn’t called kept, as Mail tells of one before quitting', async () => {

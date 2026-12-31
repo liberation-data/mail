@@ -264,9 +264,21 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{}' }])
   })
 
-  it('asks the app to clear the page’s storage', () => {
-    const { native, invoked } = load()
-    native.clearPageStorage()
-    expect(invoked).toEqual([['mail:clear-page-storage']])
+  it('asks the app to clear the page’s storage, the page waiting for its answer', () => {
+    let asked = 0
+    const answers = { 'mail:clear-page-storage': () => (asked++, true) }
+    const { native, invoked } = load({ answers })
+    expect(native.clearPageStorage()).toBe(true)
+    answers['mail:clear-page-storage'] = () => (asked++, null)
+    expect(native.clearPageStorage()).toBe(false)
+    expect(asked).toBe(2)
+    expect(invoked).toEqual([])
+  })
+
+  it('tells the app which accounts are signed in to, lowercased, so it keeps copies of one signed in to again', () => {
+    const { native, sent } = load()
+    native.signedIn(['Ada@Example.org', 'bob@example.org', 7, ''])
+    native.signedIn('nothing')
+    expect(sent).toEqual([['mail:signed-in', ['ada@example.org', 'bob@example.org']], ['mail:signed-in', []]])
   })
 })
