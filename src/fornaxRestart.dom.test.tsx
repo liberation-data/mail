@@ -244,6 +244,25 @@ describe('Restart Fornax4j (#752)', () => {
     expect(document.body.textContent).toContain('Mail couldn’t check. Try again in a moment.')
   })
 
+  it('Check again: a server newer than the one installed is restarted; another old one is named, not "still running"', async () => {
+    then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    // Another old one, too old for Mail, runs in its place.
+    status = { ...old, state: 'needs-update', stuck: null, version: '0.4.9', restart: true }
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(document.body.textContent).not.toContain('is still running')
+    expect(document.body.textContent).toContain('Fornax4j 0.4.9 is running now, not 0.4.11.')
+    // One newer than the one installed: restarted.
+    status = { ...old, state: 'running', stuck: null, version: '0.4.12', restart: false }
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(screen.getByText('Fornax4j is restarted')).toBeTruthy()
+    expect(document.body.textContent).toContain('Fornax4j 0.4.12 is running.')
+  })
+
   it('under a login service, names the service to stop instead', async () => {
     then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java', unit: 'fornax4j-0.4.service' }]
     await open()
