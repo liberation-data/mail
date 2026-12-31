@@ -165,6 +165,40 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `an erase copies the log its rewrite made into the store with no write waiting, and cuts it with them waiting`() {
+        // Whether a write could go on as the store was written out, after each copy.
+        val free = mutableListOf<Boolean>()
+        val writeOut: (java.nio.file.Path) -> Unit = {
+            var could = false
+            thread { if (lock.tryLock()) { could = true; lock.unlock() } }.join()
+            free += could
+        }
+        Checkpoints(file, lock, pages = 5, writeOutStore = writeOut).use { c ->
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertTrue(c.erase())
+            assertEquals(listOf(true, true), free)
+            // The rewrite is in the store, its log cut to nothing.
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+            assertTrue(Files.size(file) < 10 * 4096L, "not rewritten: ${Files.size(file)}")
+        }
+    }
+
+    @Test
+    fun `an erase kept from cutting its log by a read says so`() {
+        Checkpoints(file, lock).use { c ->
+            write(10)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            DriverManager.getConnection("jdbc:sqlite:$file${Checkpoints.OFF}").use { r ->
+                r.autoCommit = false
+                r.createStatement().use { st -> st.executeQuery("SELECT count(*) FROM t").use { it.next() } }
+                assertFalse(c.erase(readsMillis = 50))
+            }
+            assertTrue(c.erase())
+        }
+    }
+
+    @Test
     fun `a store that was deleted is not made again`() {
         val gone = dir.resolve("gone.db")
         Checkpoints(gone, lock).use { it.copy() }

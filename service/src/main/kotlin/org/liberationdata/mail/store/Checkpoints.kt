@@ -49,28 +49,54 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
     }
 
     private fun copy(conn: Connection) {
-        fun ask(mode: String) = conn.createStatement().use { st -> st.executeQuery("PRAGMA wal_checkpoint($mode)").use { it.next(); Log(it.getInt(2), it.getInt(3)) } }
+        fun ask(mode: String) = checkpoint(conn, mode)
         conn.createStatement().use { it.execute("PRAGMA synchronous=NORMAL"); it.execute("PRAGMA busy_timeout=$READS") }
         if (ask("NOOP").left < pages) return
-        fun copy(): Log {
-            // Twice: what was written during the first, which may be long, is little. Less the end, which the next write starts on.
-            repeat(2) {
-                val bytes = ask("NOOP").pages * FRAME - END
-                if (bytes > 0) WriteOut.of(file.resolveSibling("${file.fileName}-wal"), bytes)
-            }
-            // SQLite puts the store on the disk only when nothing was written as it copied: else the next copy does it for all
-            // of these, with the writes waiting if that is the last. So they are written out here.
-            return ask("PASSIVE").also { writeOutStore(file) }
-        }
-        if (copy().pages < most) return
+        if (copyAside(conn).pages < most) return
         // Again, for what was written during the first, which may have been long.
-        if (copy().left < pages) lock.withLock {
+        if (copyAside(conn).left < pages) lock.withLock {
             // A large write came first, while the lock was waited for: copied by the next try, with nothing waiting (#678).
             if (ask("NOOP").left >= pages) return wrote()
             val from = System.nanoTime()
             val copied = ask("RESTART")
             val ms = (System.nanoTime() - from) / 1_000_000
             if (ms >= SLOW) log("Slow copy of the store's log: the writes waited $ms ms for the last of its ${copied.pages} pages")
+        }
+    }
+
+    private fun checkpoint(conn: Connection, mode: String) = conn.createStatement().use { st -> st.executeQuery("PRAGMA wal_checkpoint($mode)").use { it.next(); Log(it.getInt(2), it.getInt(3)) } }
+
+    /** What the log holds copied into the store, as much as can be with the writes going on, and both written out ([WriteOut]). */
+    private fun copyAside(conn: Connection): Log {
+        // Twice: what was written during the first, which may be long, is little. Less the end, which the next write starts on.
+        repeat(2) {
+            val bytes = checkpoint(conn, "NOOP").pages * FRAME - END
+            if (bytes > 0) WriteOut.of(file.resolveSibling("${file.fileName}-wal"), bytes)
+        }
+        // SQLite puts the store on the disk only when nothing was written as it copied: else the next copy does it for all
+        // of these, with the writes waiting if that is the last. So they are written out here.
+        return checkpoint(conn, "PASSIVE").also { writeOutStore(file) }
+    }
+
+    /**
+     * As [Companion.erase], for the store, whose writes wait only while it is rewritten ([alone]: with its lock held): its
+     * log then holds the whole store written again, which is copied into it as the writes go on, as [copy] does, and only
+     * the last of that is copied, and the log cut, with them waiting again (#821). The rewrite isn't put on the disk as it
+     * ends (synchronous NORMAL): the copy does that, and until the log is cut, `erasing` stays, so a power cut before has
+     * it done again at the next start. Reads going on are waited for [readsMillis] at most each time.
+     */
+    fun erase(readsMillis: Int = ERASE_WAIT, alone: (() -> Boolean) -> Boolean = { lock.withLock(it) }): Boolean {
+        // Opening it would make an empty one.
+        if (!Files.exists(file)) return true
+        return DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("PRAGMA synchronous=NORMAL")
+                st.execute("PRAGMA busy_timeout=$readsMillis")
+                alone { st.execute("VACUUM"); true }
+                // Twice, as [copy]: the second for what was written during the first.
+                repeat(2) { copyAside(conn) }
+                alone { cut(st) }
+            }
         }
     }
 
