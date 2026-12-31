@@ -1589,6 +1589,8 @@ class Accounts(
     private fun forget(entry: AccountEntry) {
         var left = 0
         var kept = emptyList<String>()
+        // Before anything goes: Mail stopped before the erase is over finishes it at its next start ([eraseLeft]).
+        runCatching { Files.write(files.root.resolve(ERASING), ByteArray(0)) }.onFailure { log("What is deleted may not be erased from the disk if Mail stops first (${it.javaClass.simpleName})") }
         try {
             store.removeMessages(entry.id, named = { if (it.isNotEmpty()) runCatching { nameSignedOut(it) } }) { ids, paths ->
                 left += files.deleteEach(paths)
@@ -1619,14 +1621,25 @@ class Accounts(
      * Signing out erases the account's data from disk, not only from Mail's view: once it is off the list, the people only
      * its mail named go ([MailStore.forgetUnnamedPeople], some at a time), then what SQLite kept of everything deleted goes
      * from the store and the search index too ([MailStore.erase], [SearchIndex.erase]); the AI's passages do that as they
-     * forget it. Each part goes on whatever the one before did; one that fails is logged, by its kind only.
+     * forget it. Each part goes on whatever the one before did; one that fails is logged, by its kind only, and [ERASING]
+     * stays, so the next start does it all again ([eraseLeft]).
      */
     private fun erase() {
-        runCatching { store.forgetUnnamedPeople() }.onFailure { log("Who only an account's mail named couldn't all be removed (${it.javaClass.simpleName})") }
-        runCatching { if (!store.erase()) log("What was deleted from the store is still in its log: a read kept it there") }
-            .onFailure { log("What was deleted from the store couldn't be erased from the disk (${it.javaClass.simpleName})") }
-        runCatching { if (index?.erase() == false) log("What was deleted from the search index is still in its log: a search kept it there") }
-            .onFailure { log("What was deleted from the search index couldn't be erased from the disk (${it.javaClass.simpleName})") }
+        val people = runCatching { store.forgetUnnamedPeople() }.onFailure { log("Who only an account's mail named couldn't all be removed (${it.javaClass.simpleName})") }.isSuccess
+        val kept = runCatching { store.erase().also { if (!it) log("What was deleted from the store is still in its log: a read kept it there") } }
+            .onFailure { log("What was deleted from the store couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)
+        val words = runCatching { (index?.erase() ?: true).also { if (!it) log("What was deleted from the search index is still in its log: a search kept it there") } }
+            .onFailure { log("What was deleted from the search index couldn't be erased from the disk (${it.javaClass.simpleName})") }.getOrDefault(false)
+        if (people && kept && words) runCatching { Files.deleteIfExists(files.root.resolve(ERASING)) }
+    }
+
+    /**
+     * At the start: an erase that Mail stopping, or a read going on, kept from being over ([ERASING] still there) is done
+     * now. Never throws.
+     */
+    @Synchronized
+    fun eraseLeft() {
+        if (Files.exists(files.root.resolve(ERASING))) erase()
     }
 
     /**
@@ -1843,6 +1856,9 @@ class Accounts(
     internal companion object {
         /** Beside the store while an account is removed, and after if some of its files couldn't be: their names, hashes, a line each ([sweepFiles]). */
         const val SIGNING_OUT = "signing-out"
+
+        /** Beside the store from when an account's mail starts going until it is erased from the disk too ([eraseLeft]). Empty. */
+        const val ERASING = "erasing"
 
         /** Beside it while the keyring may still have the sign-in of an account signed out of: the entries' names, a line each ([removeLeft]). */
         const val LEFT_IN_KEYRING = "left-in-keyring"

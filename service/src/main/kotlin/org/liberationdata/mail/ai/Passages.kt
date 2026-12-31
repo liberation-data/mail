@@ -24,6 +24,7 @@ import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.search.queryWords
 import org.liberationdata.mail.store.Checkpoints
 import org.liberationdata.mail.summaries.OwnMessage
+import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -60,6 +61,8 @@ class Passages internal constructor(
 
     // What is deleted is overwritten ([Checkpoints.SECURE]): signing out erases an account's passages from disk, not only from Mail's view.
     private val drivine = Drivine(DataSourceMap(mapOf(GRAPH to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.secure(file)))))
+    /** Beside [file] while what was forgotten may still be on the disk ([forgetWhere]). */
+    private val erasing: Path = file.resolveSibling("${file.fileName}-erasing")
     internal val pm: PersistenceManager = wrap(drivine.persistenceManager(GRAPH))
     // Over [pm], so that the object manager's reads go through it too (Drivine's own factory makes it the same way).
     private val gom = StatelessGraphObjectManager(pm, Neo4jObjectMapper.instance, drivine.subtypeRegistry)
@@ -116,6 +119,10 @@ class Passages internal constructor(
      * it cut to nothing, as far as that can be done. Its callers write nothing else meanwhile ([Ai]'s lock).
      */
     private fun forgetWhere(gone: (thread: String?) -> Boolean): Int {
+        // There from before anything goes until it is erased: Mail stopping between, or a read going on, leaves it for
+        // the next forgetting (the next open's [keepAccounts]) to erase.
+        val owed = Files.exists(erasing)
+        if (!owed) runCatching { Files.write(erasing, ByteArray(0)) }
         val forgotten = drivine.transaction {
             val uris = pm.query(
                 QuerySpecification.withStatement("MATCH (d:Document) RETURN {uri: d.uri, thread: d.`metadata.$THREAD`}").transform(Map::class.java),
@@ -124,7 +131,8 @@ class Passages internal constructor(
             uris.size
         }
         // Tried again as the next are forgotten; never a reason the forgetting failed.
-        if (forgotten > 0) runCatching { Checkpoints.erase(file) }
+        val done = forgotten == 0 && !owed || runCatching { Checkpoints.erase(file) }.getOrDefault(false)
+        if (done) runCatching { Files.deleteIfExists(erasing) }
         return forgotten
     }
 

@@ -21,7 +21,9 @@ import org.liberationdata.mail.summaries.OwnMessage
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.nio.file.Path
+import java.sql.DriverManager
 import java.util.concurrent.Executors
+import java.util.zip.GZIPInputStream
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isRegularFile
 import kotlin.test.AfterTest
@@ -175,8 +177,13 @@ class SignOutErasesTest {
     private fun found(w: Words): List<String> {
         val files = Files.walk(data).use { s -> s.filter { it.isRegularFile() }.toList() }
         return files.flatMap { f ->
-            val bytes = Files.readAllBytes(f)
-            w.all.filter { word -> contains(bytes, word.toByteArray()) || contains(bytes, word.drop(3).toByteArray()) }.map { "$it in ${data.relativize(f)}" }
+            val raw = Files.readAllBytes(f)
+            // A body's HTML is kept gzipped: looked at unzipped too.
+            val unzipped = if (raw.size > 2 && raw[0] == 0x1f.toByte() && raw[1] == 0x8b.toByte()) runCatching { GZIPInputStream(raw.inputStream()).use { it.readAllBytes() } }.getOrNull() else null
+            val all = listOfNotNull(raw, unzipped)
+            // In UTF-8 and UTF-16 (a SQLite file may keep its text in either).
+            fun has(word: String) = listOf(Charsets.UTF_8, Charsets.UTF_16LE, Charsets.UTF_16BE).any { cs -> all.any { contains(it, word.toByteArray(cs)) } }
+            w.all.filter { word -> has(word) || has(word.drop(3)) }.map { "$it in ${data.relativize(f)}" }
         }
     }
 
@@ -231,6 +238,38 @@ class SignOutErasesTest {
             assertEquals(1, mail.passages.search(bea.passage, 10).size)
             assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t0"))!!.conversationOf) != null)
             assertEquals(bea.all.toSet(), found(bea).map { it.substringBefore(" in ") }.toSet(), "the other's words are all still there")
+        }
+        assertEquals(emptyList(), found(ada), "once the stores are closed")
+    }
+
+    @Test
+    fun `an erase kept from being over, by reads going on then Mail stopping, is over at the next start`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        // Mail stopped: never closed, as a process that ends doesn't close its stores.
+        val stopped = Mail()
+        try {
+            val id = stopped.signIn(ada)
+            // A read of each store going on through the sign-out keeps their logs from being cut.
+            val reads = listOf("mail.db", "search.db", Passages.FILE).map { name ->
+                DriverManager.getConnection("jdbc:sqlite:${data.resolve(name)}").apply {
+                    autoCommit = false
+                    createStatement().use { st -> st.executeQuery("SELECT count(*) FROM sqlite_master").use { it.next() } }
+                }
+            }
+            try {
+                assertTrue(stopped.accounts.remove(id))
+            } finally {
+                reads.forEach { it.close() }
+            }
+            Mail().use { next ->
+                // As Mail starts again: the erase left is done, and the AI's passages finish theirs as they are opened.
+                next.accounts.eraseLeft()
+                next.passages.keepAccounts(next.accounts.ids())
+                assertEquals(emptyList(), found(ada))
+            }
+        } finally {
+            stopped.close()
         }
         assertEquals(emptyList(), found(ada), "once the stores are closed")
     }

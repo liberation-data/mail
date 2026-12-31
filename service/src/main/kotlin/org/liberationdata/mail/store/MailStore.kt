@@ -215,7 +215,7 @@ class MailStore(
 
     /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
-     * account itself, its drafts' tombstones (a draft of no account's stays, without what it noted of this account's mail), and Message-IDs no other account's
+     * account itself, its discarded drafts' tombstones (a sent one's stays, without its account, as does a draft of no account's: without what they noted of this account's mail), and Message-IDs no other account's
      * message holds or points at ([dropUnheldMessageIds]). People stay while other accounts' mail names them ([forgetUnnamedPeople]); with no account left, they all go. The files its drafts and sends
      * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
      */
@@ -248,6 +248,9 @@ class MailStore(
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
+        // A sent draft's tombstone stays, without its account, so a copy the page kept can't send it twice should the
+        // account be signed in to again; it forgets what it noted of the account's mail with the others below.
+        exec("MATCH (g:DraftTombstone {account: \$a, reason: \$sent}) SET g.account = null", mapOf("a" to id, "sent" to DraftTombstoneNode.SENT))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "DraftTombstone")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
         // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again: but not what

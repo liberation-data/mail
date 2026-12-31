@@ -500,6 +500,20 @@ class ApiDraftsTest {
     }
 
     @Test
+    fun `a sent draft's tombstone outlasts its account's sign-out, without the account, so a copy signed in again isn't sent twice`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        store.removeDraft(draftId, DraftTombstoneNode.SENT)
+        store.removeAccount(acct)
+        // Nothing of the account is left on it.
+        assertEquals(DraftTombstoneNode.SENT to null, store.draftTombstone(draftId)!!.let { it.reason to it.account })
+        // Signed in again, a copy the page kept is still refused as sent.
+        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+        assertEquals(409, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
+        assertNull(store.draft(draftId))
+    }
+
+    @Test
     fun `a tombstone stays while its account does, though another is signed out of`() {
         val port = serve()
         call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
