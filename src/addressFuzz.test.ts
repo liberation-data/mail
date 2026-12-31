@@ -136,13 +136,23 @@ describe('the standing differential check: Compose reads each field made as the 
     expect(wrong.length, `${wrong.length} of ${made.length} fields read otherwise than the service reads them; ${first}`).toBe(0)
   })
 
+  // What the service's Unicode hasn't assigned (AddressFuzzTest holds the list to its JVM's), which it refuses whatever this one reads.
+  const not = new Uint8Array(0x110000)
+  for (const r of expected.unassigned) {
+    const [from, to = from] = r.split('-').map(h => parseInt(h, 16))
+    not.fill(1, from, to! + 1)
+  }
+
+  it("runs on a Unicode no older than the service's: what this one hasn't assigned, the service hasn't either", () => {
+    // Else Compose refuses letters the service sends to, and the code point check below fails with no word of why.
+    const cn = /^\p{Cn}$/u
+    const older: number[] = []
+    for (let c = 0; c < 0x110000; c++) if (not[c] === 0 && (c < 0xd800 || c > 0xdfff) && cn.test(String.fromCodePoint(c))) older.push(c)
+    expect(older.length, `Unicode ${process.versions.unicode} here hasn't assigned ${ranges(older).slice(0, 200)}, which the service's has: Node is older than the service's JDK`).toBe(0)
+  })
+
   it("reads each code point, at an address's start and inside it, as the service does: Unicode's classes alike on both sides", () => {
-    // Left out, as the service leaves them out: what its Unicode hasn't assigned, which it refuses whatever this one reads.
-    const not = new Uint8Array(0x110000)
-    for (const r of expected.unassigned) {
-      const [from, to = from] = r.split('-').map(h => parseInt(h, 16))
-      not.fill(1, from, to! + 1)
-    }
+    // Left out: the service's unassigned code points. A newer Unicode here may read them as letters; the service refuses them.
     const assigned = (c: number): boolean => not[c] === 0
     const hashes = Array.from({ length: 0x110000 / BLOCK }, (_, b) => hash(block(b * BLOCK).filter(assigned).map(c => outcome(codePointField(c))).join('')))
     expect(hashes.length).toBe(expected.codePoints.length)

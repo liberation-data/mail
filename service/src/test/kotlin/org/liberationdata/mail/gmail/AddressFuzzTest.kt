@@ -28,6 +28,23 @@ class AddressFuzzTest {
         }
     }
 
+    /*
+     * The code point check leaves out what the expectations list as unassigned: so the list must be this JVM's. Written on
+     * an older one, every letter Unicode has since assigned would be left out unnoticed; on a newer one, the check would
+     * fail with no word of why. Either way: regenerate on the JDK CI runs (docs/ARCHITECTURE.md, #776).
+     */
+    @Test
+    fun `the expectations were written on this JVM's Unicode, so the code points left out are the ones it hasn't assigned (#776)`() {
+        val here = AddressFuzz.unassigned()
+        if (here == expected.unassigned) return
+        val i = (0..maxOf(here.size, expected.unassigned.size)).first { here.getOrNull(it) != expected.unassigned.getOrNull(it) }
+        fail(
+            "address-fuzz-expected.json was written on a JVM whose Unicode isn't this one's (Java ${System.getProperty("java.version")}): " +
+                "the first unassigned range to differ is ${here.getOrNull(i) ?: "none"} here, ${expected.unassigned.getOrNull(i) ?: "none"} there. " +
+                "Regenerate it on the JDK CI runs: ./gradlew regenerateAddressFuzz",
+        )
+    }
+
     @Test
     fun `each code point, at an address's start and inside it, is read as the expectations say - Unicode's classes alike on both sides (#776)`() {
         val hashes = AddressFuzz.codePointHashes(expected.assigned)
