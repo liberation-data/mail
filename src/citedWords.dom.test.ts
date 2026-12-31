@@ -43,6 +43,13 @@ describe('the words a sentence rests on', () => {
     expect(found('<p>Come on Friday</p>', 'come on friday', () => false)).toBeNull()
   })
 
+  it('are none that has a size but isn’t seen', () => {
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([new DOMRect(0, 0, 50, 20)] as unknown as DOMRectList)
+    const root = page('<div class="pre">Come on Friday</div><p>Come on Friday</p>')
+    for (const e of root.children) Object.assign(e, { checkVisibility: () => e.className !== 'pre' })
+    expect(wordsIn(root, 'come on friday')!.startContainer.parentElement!.tagName).toBe('P')
+  })
+
   it('are the longest of their lines where the page doesn’t have them as one', () => {
     expect(found('<p>Pay it <a href="https://x.example">here</a> by Friday at noon.</p>', 'Pay it https://x.example/pay by Friday at noon')).toBe('by Friday at noon')
     expect(found('<p>Pay it here.</p>', 'Pay it https://x.example/pay by Friday at noon')).toBeNull()
@@ -102,6 +109,65 @@ describe('showing them', () => {
     vi.spyOn(performance, 'now').mockReturnValue(now + COMING_MS + 100)
     step()
     expect(done).toHaveBeenCalledTimes(2)
+    expect(highlights.size).toBe(0)
+  })
+
+  /** A message's page in a frame, [tall] px of it drawn; not parsed yet without [html]. */
+  const drawFrame = (item: HTMLElement, html: string | null, tall = 1000) => {
+    const frame = document.createElement('iframe')
+    frame.className = 'mail-html'
+    const d = document.implementation.createHTMLDocument()
+    d.body.innerHTML = html ?? ''
+    Object.defineProperty(d, 'URL', { value: html === null ? 'about:blank' : 'about:srcdoc' })
+    Object.defineProperty(d, 'readyState', { value: 'complete' })
+    Object.defineProperty(d, 'defaultView', { value: window })
+    Object.defineProperty(frame, 'contentDocument', { get: () => d })
+    let height = tall
+    Object.defineProperty(frame, 'clientHeight', { get: () => height })
+    item.replaceChildren(frame)
+    return { grow: (to: number) => (height = to), page: d }
+  }
+  const markedIn = () => (highlights.get(CITED) as { range: Range } | undefined)?.range.startContainer.ownerDocument
+
+  it('waits for a frame to grow to its page, reading the page once', () => {
+    const it = item('')
+    const frame = drawFrame(it, '<p>Come on Friday.</p>', 80)
+    const read = vi.spyOn(frame.page, 'createTreeWalker')
+    const done = vi.fn()
+    showWords(it, 'on Friday', reader, done)
+    step()
+    step()
+    expect(done).not.toHaveBeenCalled()
+    frame.grow(1000)
+    step()
+    expect(done).toHaveBeenCalledWith(true)
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('gives up on a frame that is never parsed', () => {
+    const it = item('')
+    drawFrame(it, null)
+    const done = vi.fn()
+    showWords(it, 'on Friday', reader, done)
+    step()
+    expect(done).not.toHaveBeenCalled()
+    vi.spyOn(performance, 'now').mockReturnValue(performance.now() + COMING_MS + 100)
+    step()
+    expect(done).toHaveBeenCalledWith(false)
+    expect(frames).toHaveLength(0)
+  })
+
+  it('marks them in the page that takes its place too, as with Load images, and leaves the reader where they are', async () => {
+    const it = item('')
+    drawFrame(it, '<p>Come on Friday.</p>')
+    const done = vi.fn()
+    const stop = showWords(it, 'on Friday', reader, done)
+    pane()!.scrollTop = 5
+    const next = drawFrame(it, '<p>Come on Friday.</p><img>')
+    await vi.waitFor(() => expect(markedIn()).toBe(next.page))
+    expect(pane()!.scrollTop).toBe(5)
+    expect(done).toHaveBeenCalledTimes(1)
+    stop()
     expect(highlights.size).toBe(0)
   })
 

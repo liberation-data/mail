@@ -1,4 +1,4 @@
-import { whenParsed } from './mailHtml'
+import { parsedIn } from './mailHtml'
 
 /*
  * The words a sentence of a summary rests on, shown where the message has them (#736): found in the message as drawn,
@@ -75,8 +75,11 @@ export function wordsIn(root: Element, words: string, drawn: (r: Range) => boole
   return find(words, LEAST) ?? parts.reduce<Range | null>((found, p) => found ?? find(p, LEAST_PART), null)
 }
 
-/** Not in what a newsletter hides, as the line it has a list show. */
-const isDrawn = (r: Range) => [...r.getClientRects()].some(b => b.width > 1 && b.height > 1)
+/** Not in what a newsletter hides, as the line it has a list show: some of it has a size all the same. */
+function isDrawn(r: Range): boolean {
+  if (![...r.getClientRects()].some(b => b.width > 1 && b.height > 1)) return false
+  return r.startContainer.parentElement?.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) !== false
+}
 
 type Marks = { readonly CSS?: { readonly highlights?: Map<string, unknown> }; readonly Highlight?: new (r: Range) => unknown }
 
@@ -99,44 +102,58 @@ const ROOM = 48
 /**
  * Shows [words] in [item], a message being opened in the reader: waits for its text and its page, marks the words and
  * scrolls [pane] to them, under [edge]. [done] hears whether they were found; without them the message is shown from its
- * start. Gives what stops it, and takes the mark away.
+ * start. Another page in its place (Load images) has them marked too, where the reader is. Gives what stops it, and takes
+ * the mark away.
  */
 export function showWords(item: HTMLElement, words: string, reader: { readonly pane: () => HTMLElement | null; readonly edge: (pane: HTMLElement) => number }, done: (found: boolean) => void): () => void {
   let unmark = () => {}
-  let stopParse = () => {}
   let id = 0
-  const until = performance.now() + COMING_MS
+  let shown = false
+  let until = performance.now() + COMING_MS
+  /** Where they were last looked for: a long page is read once, not at each frame. */
+  let root: Element | null = null
+  let range: Range | null = null
+  let drawnIn: HTMLIFrameElement | null = null
+  const frameIn = () => item.querySelector<HTMLIFrameElement>('iframe.mail-html')
   const scrollTo = (top: number) => {
     const pane = reader.pane()
     if (pane) pane.scrollTop += top - reader.edge(pane)
   }
   const look = () => {
     const late = performance.now() > until
-    const frame = item.querySelector<HTMLIFrameElement>('iframe.mail-html')
-    const root = frame ? frame.contentDocument?.body : item.querySelector('.message-text:not([aria-busy])')
-    const range = root ? wordsIn(root, words) : null
+    const frame = frameIn()
+    const now = frame ? (parsedIn(frame)?.body ?? null) : item.querySelector('.message-text:not([aria-busy])')
+    if (now !== root) {
+      root = now
+      range = root && wordsIn(root, words)
+    }
     const box = range?.getBoundingClientRect()
     // The frame grows to its page a moment after it is parsed: until then the pane may be too short to scroll there.
     if (!late && (!root || (frame && box && box.bottom > frame.clientHeight))) {
       id = requestAnimationFrame(look)
       return
     }
-    if (range && box) {
-      unmark = mark(range)
-      scrollTo((frame?.getBoundingClientRect().top ?? 0) + box.top - ROOM)
-    } else scrollTo(item.getBoundingClientRect().top)
-    done(Boolean(range))
+    if (range) unmark = mark(range)
+    if (!shown) {
+      scrollTo(range && box ? (frame?.getBoundingClientRect().top ?? 0) + box.top - ROOM : item.getBoundingClientRect().top)
+      done(Boolean(range))
+    }
+    shown = true
+    pages.disconnect()
+    pages.observe(item, { childList: true, subtree: true })
+    drawnIn = frame
   }
-  const start = () => {
-    const frame = item.querySelector<HTMLIFrameElement>('iframe.mail-html')
-    if (frame) stopParse = whenParsed(frame, look)
-    else if (item.querySelector('.message-text:not([aria-busy])') || performance.now() > until) look()
-    else id = requestAnimationFrame(start)
-  }
-  start()
+  const pages = new MutationObserver(() => {
+    if (frameIn() === drawnIn) return
+    pages.disconnect()
+    unmark()
+    until = performance.now() + COMING_MS
+    look()
+  })
+  look()
   return () => {
     cancelAnimationFrame(id)
-    stopParse()
+    pages.disconnect()
     unmark()
   }
 }

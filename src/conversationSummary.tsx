@@ -25,7 +25,8 @@ export interface SummaryJson {
   readonly id: string
   readonly summary: {
     readonly text: string
-    readonly sentences: readonly SummarySentence[]
+    /** None from a service, or in a summary, from before they were kept (#736): [text] is shown then. */
+    readonly sentences?: readonly SummarySentence[]
     /** The name of the model that wrote it. */
     readonly model: string
     /** When, in ms. */
@@ -181,7 +182,7 @@ function ServiceSummary({ path, content, count, leaving, thread, onCite }: { rea
   const failed = again === kept.writtenAt && !view.writing
   return (
     <aside className="summary" aria-label="Summary">
-      <Sentences key={kept.writtenAt} of={kept.sentences} thread={thread} onCite={onCite} />
+      <Sentences key={kept.writtenAt} of={kept.sentences?.length ? kept.sentences : [{ text: kept.text, cites: [] }]} thread={thread} onCite={onCite} />
       <div className="summary-foot">
         <ModelNote job="summary" what="Summarised" model={kept.model}>
           {' · '}from {kept.messages} messages{' · '}

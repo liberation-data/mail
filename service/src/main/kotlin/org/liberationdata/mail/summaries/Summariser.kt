@@ -88,8 +88,12 @@ class Summariser(
         val old = given.dropLastWhile { i -> newest += tokens(items[i].message); newest <= minOf(NEWEST, whole / 3) }
         val from = old.filter { !items[it].picked }.ifEmpty { given.filter { !items[it].picked } }.ifEmpty { given }
         var size = 0
-        val run = from.takeWhile { i -> size += tokens(items[i].message); size <= part }
-        if (run.isEmpty()) return cut(from.first(), part)
+        var run = from.takeWhile { i -> size += tokens(items[i].message); size <= part }
+        if (run.isEmpty()) {
+            if (cut(from.first(), part)) return
+            // What goes around it is more than a part by itself.
+            run = from.take(1)
+        }
         try {
             pickFrom(models, run)
         } catch (e: ModelsException.TooLong) {
@@ -98,15 +102,19 @@ class Summariser(
             else if (items[longest].message.text.length < SMALLEST) throw e
             else {
                 part = tokens(items[longest].message) / 2 + 1
-                cut(longest, part)
+                if (!cut(longest, part)) throw e
             }
         }
     }
 
-    /** The item [i] as pieces of [most] tokens at most. */
-    private fun cut(i: Int, most: Int) {
-        val item = items.removeAt(i)
-        items.addAll(i, pieces(item.message.text, (most - around(item.message)).coerceAtLeast(most / 2)).map { Item(item.message.copy(text = it), item.picked) })
+    /** The item [i] as pieces of [most] tokens at most; false, and nothing done, where its text is no more than one. */
+    private fun cut(i: Int, most: Int): Boolean {
+        val item = items[i]
+        val of = pieces(item.message.text, (most - around(item.message)).coerceAtLeast(most / 2))
+        if (of.size < 2) return false
+        items.removeAt(i)
+        items.addAll(i, of.map { Item(item.message.copy(text = it), item.picked) })
+        return true
     }
 
     /** Has the items [run] stand for no more than the words of theirs that matter, half as many tokens at most. */
@@ -123,8 +131,10 @@ class Summariser(
         val kept = mail.map { ArrayList<String>() }
         for (q in quotes) {
             val of = kept[q.message.toInt()]
-            left -= tokens(q.words) + 1 + if (of.isEmpty()) around(mail[q.message.toInt()]) else 0
-            if (left < 0) break
+            val cost = tokens(q.words) + 1 + if (of.isEmpty()) around(mail[q.message.toInt()]) else 0
+            // One too long leaves its room to those after it.
+            if (cost > left) continue
+            left -= cost
             of += q.words
         }
         run.forEachIndexed { i, at -> items[at] = Item(mail[i].copy(text = kept[i].sortedBy { mail[i].text.indexOf(it) }.joinToString("\n")), picked = true) }

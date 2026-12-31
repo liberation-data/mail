@@ -255,6 +255,16 @@ describe('the summary above a long conversation', () => {
     expect(cited.mock.calls).toEqual([['m2', 'the hall\nis ours'], ['m3', 'paid today'], ['m2', 'the hall\nis ours']])
   })
 
+  it('a summary with no sentences kept is its text alone', async () => {
+    for (const sentences of [undefined, []]) {
+      has = answer({ summary: { ...kept(), sentences } })
+      await open()
+      expect(box()!.querySelector('p')!.textContent).toBe('Tess booked the hall.')
+      expect(screen.queryByRole('link')).toBeNull()
+      cleanup()
+    }
+  })
+
   it('selecting some of the summary leads nowhere', async () => {
     has = answer({ summary: kept() })
     await open()

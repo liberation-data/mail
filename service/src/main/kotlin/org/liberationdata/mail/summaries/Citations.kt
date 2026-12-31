@@ -45,7 +45,8 @@ internal class Citations(private val messages: List<OwnMessage>, private val zon
 
     /** Where [words] are: in the message [key] first, else in any; a letter or a word copied wrong is the sentence most like it, whose own words are what is cited. Null: nowhere. */
     fun found(words: String, key: String?): Found? {
-        val w = fold(words).first
+        // Cut to a length, they may end in half a character.
+        val w = fold(words.trimEnd(Char::isHighSurrogate)).first
         if (w.length < SHORTEST) return null
         for (r in reads.sortedBy { it.message.key != key }) {
             val i = place(r.plain, w)
@@ -53,7 +54,7 @@ internal class Citations(private val messages: List<OwnMessage>, private val zon
         }
         if (w.length < LIKE_LEAST) return null
         val runs = w.windowed(3).toSet()
-        val (r, s, like) = reads.flatMap { r -> r.said.map { Triple(r, it, like(runs, fold(it.text).first) + if (r.message.key == key) 0.05 else 0.0) } }.maxByOrNull { it.third } ?: return null
+        val (r, s, like) = reads.flatMap { r -> r.said.filter { it.text.length <= LIKE_MOST }.map { Triple(r, it, like(runs, fold(it.text).first) + if (r.message.key == key) 0.05 else 0.0) } }.maxByOrNull { it.third } ?: return null
         return if (like >= LIKE) found(r, s.from, s.to) else null
     }
 
@@ -63,7 +64,7 @@ internal class Citations(private val messages: List<OwnMessage>, private val zon
     /** What is wrong with a sentence saying [text] at [place], resting on [rests], in words for the model to write it again by; null if nothing is. */
     fun wrong(text: String, place: Place, rests: List<Found>): String? {
         if (rests.isEmpty()) return "The words cited aren't in the emails."
-        CURRENCY.find(text)?.value?.let { c -> if (messages.none { c in it.text }) return "No email has \"$c\"." }
+        CURRENCY.findAll(text).map { it.value }.firstOrNull { c -> messages.none { c in it.text } }?.let { return "No email has \"$it\"." }
         val asked = language in Proposals.KNOWN
         for (n in NUMBER.findAll(text)) {
             val x = number(n)
@@ -75,13 +76,16 @@ internal class Citations(private val messages: List<OwnMessage>, private val zon
             // Told as proposed near the number itself: "is at 8:30, … the gate is still undecided" says nothing of 8:30.
             if (asked && where.all { it.proposed } && !Proposals.told(text.take(n.range.last + 1 + NEAR))) return when (place) {
                 Place.ABOUT -> "The opening only says what it is about: leave \"${n.value.trim()}\" out, which was only asked for or proposed."
-                else -> "\"${n.value.trim()}\" was only asked for or proposed (\"${where.first().text}\"), and nobody has said yes to it: say so."
+                else -> "\"${n.value.trim()}\" was only asked for or proposed (\"${where.first().shown()}\"), and nobody has said yes to it: say so."
             }
         }
         val said = rests.flatMap { it.said }
-        if (asked && place != Place.ABOUT && said.all { it.proposed } && !Proposals.told(text)) return "The words cited only ask or propose (\"${said.first().text}\"): say it as asked or proposed, by whom."
+        if (asked && place != Place.ABOUT && said.all { it.proposed } && !Proposals.told(text)) return "The words cited only ask or propose (\"${said.first().shown()}\"): say it as asked or proposed, by whom."
         return null
     }
+
+    /** As the model is told it: a text with no full stops is all one sentence. */
+    private fun Said.shown() = Summariser.line(text, LIKE_MOST)
 
     companion object {
         /** Characters of [fold]ed words that say where they are at all. */
@@ -89,11 +93,14 @@ internal class Citations(private val messages: List<OwnMessage>, private val zon
         /** For words not found as they stand: how long they have to be, and how much of them a sentence has to have. */
         private const val LIKE_LEAST = 12
         private const val LIKE = 0.75
+        /** Characters of a sentence that can be the one meant: a text with no full stops has a little of everything in it. */
+        private const val LIKE_MOST = 500
         /** Characters after a number within which it is told as proposed. */
         private const val NEAR = 60
 
         private val CURRENCY = Regex("[$€£¥₩₽₹]")
-        private val NUMBER = Regex("(\\d+(?:[.,:]\\d+)*)(\\s*[pP]\\.?[mM]\\b)?")
+        // Possessive: thousands of parts ("1.1.1…") would else be as many calls deep.
+        private val NUMBER = Regex("(\\d+(?:[.,:]\\d+)*+)(\\s*[pP]\\.?[mM]\\b)?")
         private val END = Regex("(?<=[!?]|[^\\d]\\.)\\s+(?=\\p{Lu}|\\d|')|(?<=\\d\\.)\\s+(?=\\p{Lu}[a-z']+ (?!\\d))|(?<=[。？！])|\\n+")
 
         /** [s] as words are compared: letters and digits, in lower case, with one space for whatever is between them; and where each is in [s]. The page looks for them the same way (citedWords.ts). */
@@ -175,7 +182,7 @@ internal object Proposals {
     private val TOLD = Regex(
         "(?U)\\b(once|until|expect\\w*|depend\\w*|sobald|dès que|ask\\w*|suggest\\w*|propos\\w*|prefer\\w*|request\\w*|want\\w*|would|could|(?<!\\d )may(?! \\d)|might|hop\\w+|await\\w*|wait\\w*|" +
             "unconfirmed|unclear|unanswered|unknown|whether|pending|under review|if|unless|plan\\w*|possib\\w*|tentativ\\w*|" +
-            "(not|n't|yet to|to be)\\b.{0,30}\\b(confirm\\w*|agree\\w*|answer\\w*|sa(y|id)|repl\\w+|know\\w*|decid\\w*|set|settled)|" +
+            "(not|cannot|\\w+n['’]t|yet to|to be)\\b.{0,30}\\b(confirm\\w*|agree\\w*|answer\\w*|sa(y|id)|repl\\w+|know\\w*|decid\\w*|set|settled)|" +
             "frag\\w*|gefragt|vorgeschl\\w*|schl[aä]g\\w*|vorschl\\w*|würde\\w*|könnte\\w*|wart\\w*|aussteh\\w*|offen\\w*|falls|wenn|sofern|ob|möchte\\w*|unklar|bevorzug\\w*|" +
             "demand\\w*|attend\\w*|si|voudr\\w*|pourr\\w*|souhait\\w*|préf\\w*)\\b",
         RegexOption.IGNORE_CASE,

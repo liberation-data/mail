@@ -40,12 +40,37 @@ class CitationsTest {
     }
 
     @Test
+    fun `a text with no full stops isn't the sentence most like any words`() {
+        val run = (1..300).joinToString(" ") { "the electrician has seen and gone over a ready list" }
+        assertNull(citations(run).cited("The electrician has been and gone already"))
+    }
+
+    @Test
+    fun `words cut inside a character are cited without its half`() {
+        assertEquals(Cite("m1", "See you"), citations("See you\uD83D\uDE00 soon").cited("See you\uD83D"))
+    }
+
+    @Test
+    fun `a number of very many parts is read as any`() {
+        val c = citations("1" + ".1".repeat(100_000) + " is the build. The hut is 126.")
+        assertNull(c.wrong("The hut costs 126.", "The hut is 126"))
+    }
+
+    @Test
+    fun `what is wrong is told in short, however long the mail's sentence`() {
+        val c = citations("Could we meet at 8:30 " + "or a little later ".repeat(1_000))
+        assertTrue(assertNotNull(c.wrong("The visit is at 8:30.", "meet at 8:30")).length < 1_000)
+        assertTrue(assertNotNull(c.wrong("The two of you are meeting.", "Could we meet")).length < 1_000)
+    }
+
+    @Test
     fun `a number or a currency no email has is wrong, however either writes it`() {
         val c = citations("The hut is 126 for one night, from 19:00. Bring 07 bags.")
         assertNull(c.wrong("The hut costs 126 and opens at 7 pm for 7 bags.", "The hut is 126"))
         assertNull(c.wrong("Ada wrote on 4 March.", "The hut is 126"), "the day an email is from")
         assertEquals("No email has \"162\".", c.wrong("The hut costs 162.", "The hut is 126"))
         assertEquals("No email has \"$\".", c.wrong("The hut costs $126.", "The hut is 126"))
+        assertEquals("No email has \"$\".", citations("The hut is €126.").wrong("The hut costs €126 or $126.", "The hut is"), "each of them")
     }
 
     @Test
@@ -58,6 +83,7 @@ class CitationsTest {
         assertTrue(assertNotNull(c.wrong("The two of you are meeting.", "Could we meet")).startsWith("The words cited only ask or propose"))
         assertNull(c.wrong("The two of you are meeting.", "Could we meet", Place.ABOUT))
         assertNull(c.wrong("Ada wants to meet.", "Could we meet"))
+        for (not in listOf("isn't", "isn’t", "is not")) assertNull(c.wrong("The visit at 8:30 $not confirmed.", "meet at 8:30"), not)
         val may = citations("Could we meet on 7 May?")
         assertNotNull(may.wrong("The visit is on 7 May.", "meet on 7 May"), "a month isn't \"may\"")
     }

@@ -15,6 +15,7 @@ import org.liberationdata.mail.models.Start
 import java.time.ZoneOffset
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import org.junit.jupiter.api.Timeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -168,6 +169,25 @@ class SummariserTest {
         assertEquals("1 word", given.texts().first())
         assertFalse(2 in given.numbers())
         assertTrue(4 in given.numbers(), "nothing picked at all: the start of each stands for it")
+    }
+
+    @Test
+    fun `of words picked, one too long for the room leaves it to the next`() {
+        val models = StandIn()
+        val first = "The hut is booked for all of us " + words(50)
+        // Picked from together, before the long one: half their room is less than all of the first takes.
+        models.pick = { a -> if (a.path("messages").size() == 2) listOf(1 to first, 2 to "Ada pays") else emptyList() }
+        Summariser(null, listOf(message(1, first), message(2, "Ada pays for the bus. " + words(30)), message(3, words(8_000)))).write(models)
+        assertEquals("Ada pays", models.asked.last().texts().first())
+    }
+
+    @Test
+    @Timeout(20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `a message with more around it than a call takes comes to an end`() {
+        val models = StandIn()
+        val crowd = message(1, words(9_000)).copy(to = "x".repeat(60_000))
+        assertEquals("Ada waits for you.", Summariser(null, listOf(crowd, message(2, "The hut is booked."))).write(models)!!.text)
+        assertEquals(listOf("The hut is booked."), models.asked.last().texts())
     }
 
     @Test

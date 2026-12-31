@@ -80,6 +80,12 @@ export function srcdoc(html: string, opts: { readonly origin: string; readonly i
 /** Gives a message's page [d] the text size chosen in Settings, in place: a page made again would lose its pictures. */
 export const setMailTextScale = (d: Document, scale: number): void => d.documentElement.style.setProperty('--mail-text-scale', String(scale))
 
+/** The message's page in [frame], once parsed: null until then, or for the empty page a frame starts with. */
+export function parsedIn(frame: HTMLIFrameElement): Document | null {
+  const d = frame.contentDocument
+  return d?.URL === 'about:srcdoc' && d.readyState !== 'loading' ? d : null
+}
+
 /**
  * Calls [then] once a frame's message is parsed: its page can be measured, though its pictures may not have arrived.
  * The frame's load event waits for every picture, and a picture the message carries (`cid:`) may first be fetched
@@ -97,9 +103,7 @@ export function whenParsed(
 ): () => void {
   let id = 0
   const check = () => {
-    // Not the empty page a frame starts with: the message's own, past parsing.
-    const d = frame.contentDocument
-    if (d?.URL === 'about:srcdoc' && d.readyState !== 'loading') then()
+    if (parsedIn(frame)) then()
     else id = frames.request(check)
   }
   check()
