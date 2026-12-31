@@ -38,11 +38,13 @@ function createClearer({ note, session, logError = () => {} }) {
     left = Math.max(0, left - 1);
     if (!left) fs.rmSync(note, { force: true });
   }
+  /** At the start: whether a sign-out before it was cut off. */
+  const cutOff = () => fs.existsSync(note);
   /** At the start: what a sign-out before it left. */
   async function clearLeft() {
-    if (fs.existsSync(note)) await clear();
+    if (cutOff()) await clear();
   }
-  return { noted, clear, clearLeft };
+  return { noted, clear, cutOff, clearLeft };
 }
 
 module.exports = { createClearer, signsOut };

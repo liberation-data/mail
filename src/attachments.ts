@@ -166,6 +166,7 @@ export function saveFile(f: Attachment): void {
 
 interface NativeFiles {
   keptFiles?: () => Promise<readonly string[]>
+  onFilesKept?: (listener: () => void) => () => void
   openFile?: (id: string, name: string) => Promise<{ ok?: boolean; error?: string } | null>
 }
 
@@ -195,9 +196,15 @@ export function keptFilesWords(names: readonly string[]): string | null {
   return `${names.length} files opened from Mail may have been changed since, so Mail kept them in your Downloads folder.`
 }
 
-/** Says it, once, as Mail starts. The app gives the names to the first page that asks. */
+/** Says it, once. The app gives the names to the first page that asks. */
 export async function sayKeptFiles(say: (words: string) => void): Promise<void> {
   const names = await (globalThis as { mailNative?: NativeFiles }).mailNative?.keptFiles?.().catch(() => [])
   const words = keptFilesWords(names ?? [])
   if (words) say(words)
+}
+
+/** Says it as Mail starts, and as an account is signed out of, which keeps them too. Gives what stops it. */
+export function watchKeptFiles(say: (words: string) => void): () => void {
+  void sayKeptFiles(say)
+  return (globalThis as { mailNative?: NativeFiles }).mailNative?.onFilesKept?.(() => void sayKeptFiles(say)) ?? (() => {})
 }

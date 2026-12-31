@@ -365,7 +365,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     return name === path.basename(target) && !more.length && stamp(target) === known[name];
   };
   /**
-   * Removes the files handed over (#819), as an account is signed out of and as Mail quits: those handed over [settled] ms
+   * Removes the files handed over (#819), as Mail quits: those handed over [settled] ms
    * ago or more, and not changed or being worked on. An app that shows one goes on showing it. What stays goes at the next
    * start ([clean]), what was changed kept first ([keepChanged]). Never throws.
    */
@@ -414,15 +414,18 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
    * was opened is of a Mail from before it made one, whose copies could be edited, or of one that couldn't write it: a
    * file there that isn't the same as one of the mail's own ([mailFiles]: their folders) counts as changed. An event's
    * copy, which Mail makes anew each time, doesn't.
+   *
+   * [signedOut]: as an account is signed out of. This run's files go then too, any account's, as nothing tells whose one is,
+   * with an app at work on them or not: signing out erases the account. Only what was changed is kept, as at start.
    */
-  function clean() {
+  function clean({ signedOut = false } = {}) {
     const kept = [];
     const held = heldIn(mailFiles());
     const unnoted = into => Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
     for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
       if (!entry.name.startsWith(PREFIX) || !entry.isDirectory()) continue;
       const p = path.join(tmp, entry.name);
-      if (p === dir) continue;
+      if (p === dir && !signedOut) continue;
       try {
         const st = fs.lstatSync(p);
         if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) continue;
@@ -433,6 +436,8 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
         } catch {
           // None, or not whole.
         }
+        // This run's are known without the note, which may not have been written.
+        if (p === dir) for (const { into, known } of handed) opened[path.basename(into)] = known;
         let stays = false;
         for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
           if (!folder.isDirectory()) continue;
@@ -440,12 +445,12 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
           try {
             if (folder.name.startsWith('f-')) opened[folder.name] ??= unnoted(into);
             if (opened[folder.name]) keep(into, opened[folder.name], kept);
-            if (recovers(into, now())) stays = true;
+            if (!signedOut && recovers(into, now())) stays = true;
             else remove(into);
           } catch (error) {
             // A changed file that couldn't be kept, or one held open, as Windows does. The others go all the same.
             stays = true;
-            log('Open: an earlier run’s file stays for now', error.code);
+            log('Open: an opened file stays for now', error.code);
           }
         }
         if (stays) {
@@ -456,9 +461,11 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
         remove(p);
       } catch (error) {
         // Gone meanwhile, or some of it has to stay.
-        if (error.code !== 'ENOENT') log('Open: an earlier run’s files stay for now', error.code);
+        if (error.code !== 'ENOENT') log('Open: opened files stay for now', error.code);
       }
     }
+    handed = handed.filter(({ into }) => fs.existsSync(into));
+    if (dir && !fs.existsSync(dir)) dir = null;
     return kept;
   }
   return { open, openCalendar, clean, forget, keepChanged, folder: () => dir };

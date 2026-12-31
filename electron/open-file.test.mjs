@@ -148,7 +148,7 @@ describe('Open', () => {
     writeFileSync(file, words)
   }
 
-  it('removes what it opened as an account is signed out of, but what an app is at work on (#819)', async () => {
+  it('removes what it opened as Mail quits, but what an app is at work on (#819)', async () => {
     const dir = tmp()
     const { opened, opener } = openerIn(dir, tmp())
     opener.forget()
@@ -435,6 +435,44 @@ describe('Open', () => {
     expect([swap, ...opened].map(p => existsSync(p))).toEqual([true, true, false])
     expect(openerIn(dir, tmp(), { now: () => written + 8 * day }).opener.clean()).toEqual([])
     expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('removes every opened file as an account is signed out of, a swap or lock file beside it or not, and keeps a changed one (#819)', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    // From an earlier run, left for its swap file.
+    const before = openerIn(dir, downloads)
+    await before.opener.open('id', 'old.txt')
+    writeFileSync(join(dirname(before.opened[0]), '.old.txt.swp'), 'not saved')
+    const { opened, opener } = openerIn(dir, downloads)
+    expect(opener.clean()).toEqual([])
+    expect(existsSync(before.opened[0])).toBe(true)
+    for (const name of ['a.txt', 'b.odt', 'c.odt']) await opener.open('id', name)
+    writeFileSync(join(dirname(opened[0]), '.a.txt.swp'), 'not saved')
+    writeFileSync(join(dirname(opened[1]), '.~lock.b.odt#'), '')
+    change(opened[2], 'my own words')
+    // However little was noted: this run knows what it opened.
+    rmSync(join(dirname(dirname(opened[0])), 'opened.json'))
+    expect(opener.clean({ signedOut: true })).toEqual(['c.odt'])
+    expect(readdirSync(downloads)).toEqual(['c.odt'])
+    expect(readFileSync(join(downloads, 'c.odt'), 'utf8')).toBe('my own words')
+    expect(readdirSync(dir)).toEqual([])
+    // And Open still works after that.
+    expect(await opener.open('id', 'd.pdf')).toEqual({ ok: true })
+    expect(readFileSync(opened[3], 'utf8')).toBe('x')
+  })
+
+  it('leaves a changed file where it is when a sign-out can’t keep it', async () => {
+    const dir = tmp()
+    const none = join(tmp(), 'none')
+    writeFileSync(none, '')
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, none)
+    for (const name of ['a.odt', 'b.odt']) await opener.open('id', name)
+    change(opened[0], 'my own words')
+    expect(opener.clean({ signedOut: true })).toEqual([])
+    expect(opened.map(p => existsSync(p))).toEqual([true, false])
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['a.odt'])
   })
 
   it('gives the names of the files kept once, through a restart', () => {

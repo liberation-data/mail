@@ -11,6 +11,7 @@ import {
   position,
   previewKind,
   sayKeptFiles,
+  watchKeptFiles,
   quickLookKey,
   setDownloadChoice,
   step,
@@ -188,5 +189,20 @@ describe('files changed after they were opened from Mail (#819)', () => {
     expect(await said([])).toEqual([])
     // A browser tab opens no files in other apps.
     expect(await said(null)).toEqual([])
+  })
+  it('are said as Mail starts, and again as a sign-out keeps some', async () => {
+    let kept = ['a.odt']
+    let tell = () => {}
+    const stop = vi.fn()
+    vi.stubGlobal('mailNative', { keptFiles: async () => kept.splice(0), onFilesKept: (listener: () => void) => ((tell = listener), stop) })
+    const words: string[] = []
+    const stopped = watchKeptFiles(w => words.push(w))
+    await vi.waitFor(() => expect(words).toHaveLength(1))
+    kept = ['b.odt']
+    tell()
+    await vi.waitFor(() => expect(words).toHaveLength(2))
+    expect(words[1]).toContain('“b.odt”')
+    stopped()
+    expect(stop).toHaveBeenCalled()
   })
 })

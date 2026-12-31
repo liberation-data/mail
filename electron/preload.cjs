@@ -101,6 +101,8 @@ contextBridge.exposeInMainWorld('mailNative', {
   openFile: (id, name) => ipcRenderer.invoke('mail:open-file', String(id), String(name)),
   // The names of files opened that way and changed all the same, which Mail kept in Downloads: given once.
   keptFiles: () => ipcRenderer.invoke('mail:kept-files'),
+  // There may be some now, as an account was signed out of.
+  onFilesKept: listener => hear('mail:files-kept', listener),
   addToCalendar: event => ipcRenderer.invoke('mail:add-to-calendar', String(event)),
   updates: updates && {
     state: () => updates,

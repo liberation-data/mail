@@ -228,7 +228,7 @@ What holds an account's data (A) while another (B) stays, and what signing out o
 | `quiet-moved.jsonl` | What rules over Quiet moved in A's Gmail | Erased |
 | `quiet-rules.json`, `smart-mailboxes.json` | Rules and searches naming A's people or words | Kept, as the person's own settings, for every account |
 | `signing-out`, `erasing`, `passages.db-erasing` | Names of A's files still to delete; that an erase isn't over | Gone once it is done |
-| Files opened in another app, in the temp folder | Copies of A's files (`electron/open-file.cjs`) | Erased, any account's, but one its app is at work on (gone at the next start, or, with an editor's swap file beside it, once that is a week old), and one changed, the person's own work now (kept in Downloads) |
+| Files opened in another app, in the temp folder | Copies of A's files (`electron/open-file.cjs`) | Erased, any account's, an app's lock or swap file beside it or not; but one changed is the person's own work now, and is kept in Downloads |
 | Chromium's cache and cookies | Pictures of A's mail shown with its pictures loaded | Erased, any account's; `signing-out` in the app's own folder says it isn't over, and the next start does it (`electron/signed-out.cjs`) |
 | The page's `localStorage` | Copies of A's drafts and of A's Outbox messages that are no draft | Erased (above); B's copies stay, unchanged |
 

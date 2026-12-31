@@ -3,7 +3,7 @@ import type { Desk } from '@liberation-data/desk'
 import { Button, Loading, Toolbar, useDesk, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
 import type { Attachment } from './data'
 import { Icon } from './icons'
-import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, sayKeptFiles, step, TEXT_LIMIT, whenFree } from './attachments'
+import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT, watchKeptFiles, whenFree } from './attachments'
 import { pagesUrl } from './source'
 import { allThreads, useThreads } from './store'
 import { FileThumb } from './ui'
@@ -25,10 +25,10 @@ export function openQuickLook(desk: Pick<Desk, 'open' | 'setRoute'>, files: read
   desk.setRoute(QUICK_LOOK, route)
 }
 
-/** Tells, as Mail starts, which files opened from it were changed although read-only, and kept (#819). Stays until it is read: it is said once. */
+/** Tells, as Mail starts and as an account is signed out of, which files opened from it were changed although read-only, and kept (#819). Stays until it is read: it is said once. */
 export function KeptFiles() {
   const toast = useToast()
-  useEffect(() => void sayKeptFiles(message => toast.show({ id: 'files:kept', message, duration: 0 })), [toast])
+  useEffect(() => watchKeptFiles(message => toast.show({ id: 'files:kept', message, duration: 0 })), [toast])
   return null
 }
 

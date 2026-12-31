@@ -863,7 +863,13 @@ ipcMain.on('mail:accounts-changed', event => {
 ipcMain.on('mail:signed-out', event => {
   if (!fromPage(event)) return;
   void clearer.clear().catch(error => logError('Clearing the cache after a sign-out:', error));
-  opener.forget();
+  try {
+    keptFiles.add(opener.clean({ signedOut: true }));
+    // Said now, not at the next start.
+    event.sender.send('mail:files-kept');
+  } catch (error) {
+    logError('Clearing opened files:', error);
+  }
 });
 ipcMain.handle('mail:service', event => {
   if (!fromPage(event)) return null;
@@ -879,7 +885,7 @@ ipcMain.on('mail:try-again', event => {
 const clearer = createClearer({ note: path.join(app.getPath('userData'), 'signing-out'), session: () => session.defaultSession, logError });
 // Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
 const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log, keepIn: () => app.getPath('downloads'), mailFiles: () => ['files', 'outgoing'].map(d => path.join(path.dirname(svc.paths().db), d)) });
-// Files opened that way and changed all the same: kept, and said once, as Mail starts (the page's sayKeptFiles).
+// Files opened that way and changed all the same: kept, and said once, as Mail starts or an account is signed out of (the page's sayKeptFiles).
 const keptFiles = keptNote(path.join(app.getPath('userData'), 'kept-files'), { logError });
 ipcMain.handle('mail:kept-files', event => (fromPage(event) && !quit.underway ? keptFiles.take() : []));
 ipcMain.handle('mail:open-file', async (event, id, name) => {
@@ -961,9 +967,9 @@ async function start() {
     if (!fs.existsSync(index)) throw new Error(`Mail's page is not built: run npm run build:electron (no ${index})`);
   }
   watchSignIn();
-  // What earlier runs' Open left in the temp folder.
+  // What earlier runs' Open left in the temp folder: all of it, when a sign-out was cut off.
   try {
-    keptFiles.add(opener.clean());
+    keptFiles.add(opener.clean({ signedOut: clearer.cutOff() }));
   } catch (error) {
     logError('Clearing opened files:', error);
   }

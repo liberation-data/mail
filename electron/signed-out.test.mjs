@@ -28,10 +28,12 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     expect(notedThen).toEqual([true])
     // Stopped here: the page never said it was done.
     const next = createClearer({ note, session: () => ses })
+    expect(next.cutOff()).toBe(true)
     await next.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
     expect(ses.clearStorageData).toHaveBeenCalledWith({ storages: ['cookies'] })
     expect(existsSync(note)).toBe(false)
+    expect(next.cutOff()).toBe(false)
     await next.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
   })
