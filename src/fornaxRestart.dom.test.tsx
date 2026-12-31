@@ -102,6 +102,30 @@ describe('Restart Fornax4j (#752)', () => {
     expect(asked.filter(a => a === 'POST /api/models/restart')).toHaveLength(2)
   })
 
+  it('offers Try again where it can help: a stop that didn’t finish, or a start that didn’t take (#793)', async () => {
+    then = [{ ...base, state: 'failed', failed: 'start' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(document.body.textContent).toContain('Fornax4j stopped, but 0.4.11 didn’t start.')
+    then = [{ ...base, state: 'restarted' }]
+    fireEvent.click(screen.getByRole('button', { name: /Try again|Retry/ }))
+    await settle()
+    expect(screen.getByText('Fornax4j is restarted')).toBeTruthy()
+    expect(asked.filter(a => a === 'POST /api/models/restart')).toHaveLength(2)
+  })
+
+  it('offers no Try again where restarting starts the old version again, only what to do instead (#793)', async () => {
+    then = [{ ...base, state: 'failed', failed: 'old-again' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.getByText('Fornax4j wasn’t restarted')).toBeTruthy()
+    expect(document.body.textContent).toContain('Something else starts the old version, such as a login service. Update Fornax4j the way you installed it.')
+    expect(screen.queryByRole('button', { name: /Try again|Retry/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+  })
+
   it('never kills a server too old to be asked to stop: says how to, by its process, and checks again', async () => {
     then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
     await open()
