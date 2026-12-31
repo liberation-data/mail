@@ -139,6 +139,7 @@ class PassagesTest {
     @Test
     fun `the passages of an account in the store stay, though the list of accounts was lost`() {
         val imap = Ids.account("bob@example.org", "imap")
+        val listed = Ids.account("bob@example.org")
         val list = dir.resolve("accounts.json")
         MailStore(dir.resolve("mail.db")).use { store ->
             store.saveAccount(AccountNode(imap, "imap", "bob@example.org"))
@@ -151,22 +152,25 @@ class PassagesTest {
                     ai.close()
                 }
             }
-            fun kept() = Passages(file).use { p -> p.search("boiler river").map { it.thread } }
+            fun kept() = Passages(file).use { p -> p.search("boiler river").map { it.thread }.toSet() }
             Passages(file).use { p ->
                 p.keep("$ada:t:1", plumbing)
                 p.keep("$imap:t:2", picnic)
+                p.keep("$listed:t:3", picnic)
             }
             // Made again from the store, which names an IMAP account's address as a Gmail one's.
             accounts.migrate(dir.resolve("none.json"))
             opened()
-            assertEquals(listOf("$imap:t:2"), kept(), "only Ada's, in neither, went")
-            Files.writeString(list, "[]")
+            assertEquals(setOf("$imap:t:2", "$listed:t:3"), kept(), "only Ada's, in neither, went")
+            // On the list alone, as a sign-out cut off after the store leaves one: its passages go once it is signed out of again.
+            assertTrue(accounts.remove(listed))
+            assertEquals("[ ]", Files.readString(list))
             opened()
-            assertEquals(listOf("$imap:t:2"), kept())
+            assertEquals(setOf("$imap:t:2"), kept())
             // Signed out of: in neither.
             store.removeAccount(imap)
             opened()
-            assertEquals(emptyList(), kept())
+            assertEquals(emptySet(), kept())
         }
     }
 

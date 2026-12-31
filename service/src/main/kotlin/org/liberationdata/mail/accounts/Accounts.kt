@@ -1159,7 +1159,7 @@ class Accounts(
     /**
      * The ids of the accounts what is kept apart from the store is kept for: those signed in to, or whose mail is here. The
      * list alone may have been lost ([migrate] makes it again as Gmail accounts); signing out takes an account from the
-     * store first, then from the list, so one in either wasn't signed out of. Throws when the list can't be read.
+     * store first, then from the list, so one in either wasn't fully signed out of. Throws when the list can't be read.
      */
     fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
 
