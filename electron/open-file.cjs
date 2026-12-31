@@ -15,7 +15,7 @@ const PREFIX = 'liberation-mail-open-';
 /** How long an app may take to have read a file handed to it: one opened just before Mail quits stays till the next start. */
 const OPENING_MS = 60 * 1000;
 
-/** Beside a run's opened files: each folder's, as Mail left them, for the next start to tell what was changed since. */
+/** Beside a run's opened files: each folder's account and its files as Mail left them, to tell whose they are and what was changed since. */
 const OPENED = 'opened.json';
 
 /** What a file is as it stands, or a folder all through, to tell whether it was written since. */
@@ -230,6 +230,9 @@ function runnable(bytes) {
 /** An attachment id as the service gives them: printable, short, no path. */
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 1000 && !/[\u0000-\u001f]/.test(id);
 
+/** The account a received file's or an event's id names (the service's Ids.accountOf); null for a file on a message being written, the person's own. */
+const accountOf = id => /^((?:gmail|imap|microsoft):[^:]+):[a-z]:/.exec(id)?.[1] ?? null;
+
 /** Where the service has a file: a received one by its id, one on a message being written as "outgoing:<its id>". */
 const contentPath = id => {
   const outgoing = /^outgoing:([0-9a-f-]{36})$/.exec(id);
@@ -255,10 +258,10 @@ const calendarPath = id => {
  */
 function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), log = () => {}, now = Date.now, keepIn = () => null, mailFiles = () => [] }) {
   let dir = null;
-  /** The files handed over in this run, each in a folder of its own: [at] when, and what is in it, as Mail left it ([changedIn]). */
+  /** The files handed over in this run, each in a folder of its own: [at] when, of which [account], and what is in it, as Mail left it ([changedIn]). */
   let handed = [];
   /** Writes [bytes] as [name] in a folder of its own, so two files of one name don't meet, and hands it to its app. */
-  const hand = (kind, name, bytes) => {
+  const hand = (kind, name, bytes, account) => {
     const into = fs.mkdtempSync(path.join(folder(), kind));
     const target = path.join(into, name);
     try {
@@ -268,14 +271,14 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
       remove(into);
       throw error;
     }
-    handed.push({ into, target, at: now(), known: { [name]: stamp(target) } });
+    handed.push({ into, target, at: now(), account, known: { [name]: stamp(target) } });
     note();
     return openPath(target);
   };
   /** Written each time that changes, as Mail may be stopped at any time. Without it, the file still opens. */
   const note = () => {
     try {
-      fs.writeFileSync(path.join(dir, OPENED), JSON.stringify(Object.fromEntries(handed.map(({ into, known }) => [path.basename(into), known]))), { mode: 0o600 });
+      fs.writeFileSync(path.join(dir, OPENED), JSON.stringify(Object.fromEntries(handed.map(({ into, account, known }) => [path.basename(into), { account, known }]))), { mode: 0o600 });
     } catch (error) {
       log('Open: what was opened could not be noted', error.code);
     }
@@ -322,7 +325,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     const bytes = Buffer.from(await res.arrayBuffer());
     if (bytes.length > MAX_BYTES) return { error: 'This file is too big to open from Mail. Save it, then open it from your files.' };
     if (runnable(bytes)) return { error: REFUSED };
-    const failed = await hand('f-', file, bytes);
+    const failed = await hand('f-', file, bytes, accountOf(id));
     if (failed) {
       log('Open: the system could not open it:', failed);
       return { error: 'No app on this computer opens this kind of file. Save it instead.' };
@@ -352,7 +355,7 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (bytes.length > CALENDAR_BYTES || !bytes.subarray(0, 15).toString('latin1').startsWith('BEGIN:VCALENDAR')) {
       return { error: 'Mail couldn’t make the event for your calendar.' };
     }
-    const failed = await hand('e-', 'event.ics', bytes);
+    const failed = await hand('e-', 'event.ics', bytes, accountOf(id));
     if (failed) {
       log('Add to calendar: the system could not open it:', failed);
       return { error: 'No calendar app on this computer opens events. Install one, such as GNOME Calendar, then try again.' };
@@ -409,43 +412,43 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     return kept;
   }
   /**
-   * Removes the folders earlier runs left (at start): only folders, owned by this user. What was changed in one is kept
-   * first; gives the names. One whose changed files couldn't be kept stays. A file's folder that isn't in the note of what
-   * was opened is of a Mail from before it made one, whose copies could be edited, or of one that couldn't write it: a
-   * file there that isn't the same as one of the mail's own ([mailFiles]: their folders) counts as changed. An event's
-   * copy, which Mail makes anew each time, doesn't.
-   *
-   * [signedOut]: as an account is signed out of. This run's files go then too, any account's, as nothing tells whose one is,
-   * with an app at work on them or not: signing out erases the account. Only what was changed is kept, as at start.
+   * Goes through every run's folder in the temp folder, only those owned by this user, and removes the files' folders in
+   * them that [what] says to: it is given each one's path and entry in the note of what was opened ({ account, known }, or
+   * undefined), and gives the entry to go by, or null for one to leave. What was changed in one is kept first; gives the
+   * names. One whose changed files couldn't be kept stays, as does one [staying] says to.
    */
-  function clean({ signedOut = false } = {}) {
+  function sweep(what, staying = () => false) {
     const kept = [];
-    const held = heldIn(mailFiles());
-    const unnoted = into => Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
     for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
       if (!entry.name.startsWith(PREFIX) || !entry.isDirectory()) continue;
       const p = path.join(tmp, entry.name);
-      if (p === dir && !signedOut) continue;
       try {
         const st = fs.lstatSync(p);
         if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) continue;
         let opened = {};
         try {
           const noted = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8')) ?? {};
-          opened = Object.fromEntries(Object.entries(noted).filter(([, known]) => known && typeof known === 'object'));
+          opened = Object.fromEntries(Object.entries(noted).filter(([, of]) => of?.known && typeof of.known === 'object'));
         } catch {
           // None, or not whole.
         }
         // This run's are known without the note, which may not have been written.
-        if (p === dir) for (const { into, known } of handed) opened[path.basename(into)] = known;
+        if (p === dir) for (const { into, account, known } of handed) opened[path.basename(into)] = { account, known };
         let stays = false;
+        let touched = false;
         for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
           if (!folder.isDirectory()) continue;
           const into = path.join(p, folder.name);
           try {
-            if (folder.name.startsWith('f-')) opened[folder.name] ??= unnoted(into);
-            if (opened[folder.name]) keep(into, opened[folder.name], kept);
-            if (!signedOut && recovers(into, now())) stays = true;
+            const of = what(into, opened[folder.name]);
+            if (!of) {
+              stays = true;
+              continue;
+            }
+            touched = true;
+            opened[folder.name] = of;
+            if (of.known) keep(into, of.known, kept);
+            if (staying(into, of)) stays = true;
             else remove(into);
           } catch (error) {
             // A changed file that couldn't be kept, or one held open, as Windows does. The others go all the same.
@@ -453,12 +456,9 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
             log('Open: an opened file stays for now', error.code);
           }
         }
-        if (stays) {
-          // Those kept so far aren't kept again.
-          fs.writeFileSync(path.join(p, OPENED), JSON.stringify(opened), { mode: 0o600 });
-          continue;
-        }
-        remove(p);
+        // Those kept so far aren't kept again.
+        if (!stays) remove(p);
+        else if (touched) fs.writeFileSync(path.join(p, OPENED), JSON.stringify(opened), { mode: 0o600 });
       } catch (error) {
         // Gone meanwhile, or some of it has to stay.
         if (error.code !== 'ENOENT') log('Open: opened files stay for now', error.code);
@@ -468,7 +468,31 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     if (dir && !fs.existsSync(dir)) dir = null;
     return kept;
   }
-  return { open, openCalendar, clean, forget, keepChanged, folder: () => dir };
+  /**
+   * At start: removes what earlier runs left, but one an editor may still give back what was written in ([recovers]),
+   * unless it is of an account in [signedOut], whose sign-out was cut off. A file's folder that isn't in the note is of a
+   * Mail from before it made one, whose copies could be edited, or of one that couldn't write it: a file there that isn't
+   * the same as one of the mail's own ([mailFiles]: their folders) counts as changed. An event's copy, which Mail makes
+   * anew each time, doesn't.
+   */
+  function clean({ signedOut = [] } = {}) {
+    const held = heldIn(mailFiles());
+    const unnoted = into => Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
+    return sweep(
+      (into, of) => {
+        if (path.dirname(into) === dir) return null;
+        return of ?? { account: null, known: path.basename(into).startsWith('f-') ? unnoted(into) : null };
+      },
+      (into, { account }) => !signedOut.includes(account) && recovers(into, now()),
+    );
+  }
+  /**
+   * As [account] is signed out of: removes the files opened from its mail, in this run or an earlier one, with an app at
+   * work on them or not, as signing out erases the account. Another account's stay, and so does one nothing says whose it
+   * is, for the next start.
+   */
+  const forgetAccount = account => sweep((into, of) => (of?.account === account ? of : null));
+  return { open, openCalendar, clean, forget, forgetAccount, keepChanged, folder: () => dir };
 }
 
 module.exports = { OPENING_MS, OPENS, MAX_BYTES, PREFIX, createOpener, keptNote, runnable, safeName, validId };

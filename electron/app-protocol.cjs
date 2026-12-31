@@ -113,7 +113,7 @@ function patience(method, pathname, body) {
  * null while there is none: the page gets 503, as from a service that is starting); everything else is a file of root.
  * Reads are GET and HEAD. The writes are those [pageWrite] allows, which go on with this run's [secret] in
  * X-Mail-Secret: the service changes nothing without it, and only this handler has it, so only Mail's own page can.
- * signingOut() is told as a sign-out is asked for, before the service has it (signed-out.cjs).
+ * signingOut(account) is told as a sign-out is asked for, before the service has it (signed-out.cjs).
  * answered(method, path, ms, got) is told how long the service took to begin its answer, or to fail (got false; slow-window.cjs).
  */
 function appHandler({ root, service, secret = null, fetcher = fetch, readFile = fs.promises.readFile, exists = fs.existsSync, dev = false, answered = () => {}, signingOut = () => {} }) {
@@ -128,7 +128,8 @@ function appHandler({ root, service, secret = null, fetcher = fetch, readFile = 
       if (!read && !write) return json(405, { error: 'Mail makes no such change' });
       const base = service();
       if (!base) return json(503, { error: 'The Mail service is starting' });
-      if (signsOut(request.method, url.pathname)) signingOut();
+      const signedOut = signsOut(request.method, url.pathname);
+      if (signedOut) signingOut(signedOut);
       const from = performance.now();
       let got = false;
       try {

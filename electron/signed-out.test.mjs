@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import appProtocol from './app-protocol.cjs'
@@ -28,13 +28,14 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     expect(notedThen).toEqual([true])
     // Stopped here: the page never said it was done.
     const next = createClearer({ note, session: () => ses })
-    expect(next.cutOff()).toBe(true)
+    expect(next.cutOff).toEqual(['imap:ada@example.org'])
     await next.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
     expect(ses.clearStorageData).toHaveBeenCalledWith({ storages: ['cookies'] })
     expect(existsSync(note)).toBe(false)
-    expect(next.cutOff()).toBe(false)
-    await next.clearLeft()
+    const after = createClearer({ note, session: () => ses })
+    expect(after.cutOff).toEqual([])
+    await after.clearLeft()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
   })
 
@@ -42,38 +43,47 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     const note = join(tmp(), 'signing-out')
     const ses = chromium()
     const clearer = createClearer({ note, session: () => ses })
-    clearer.noted()
-    await clearer.clear()
+    clearer.noted('imap:ada@example.org')
+    await clearer.clear('imap:ada@example.org')
     expect(ses.flushStorageData).toHaveBeenCalled()
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
     expect(existsSync(note)).toBe(false)
   })
 
-  it('stays noted when it couldn’t be cleared, or another sign-out is asked for meanwhile', async () => {
+  it('stays noted when it couldn’t be cleared, until it is', async () => {
     const note = join(tmp(), 'signing-out')
     const ses = chromium()
     const logError = vi.fn()
     const clearer = createClearer({ note, session: () => ses, logError })
-    clearer.noted()
+    clearer.noted('imap:ada@example.org')
     ses.clearCache.mockRejectedValueOnce(new Error('no'))
-    await clearer.clear()
+    await clearer.clear('imap:ada@example.org')
     expect(logError).toHaveBeenCalledTimes(1)
     expect(existsSync(note)).toBe(true)
-    ses.clearCache.mockImplementationOnce(async () => clearer.noted())
-    await clearer.clear()
-    expect(existsSync(note)).toBe(true)
-    await clearer.clear()
+    await clearer.clear('imap:ada@example.org')
     expect(existsSync(note)).toBe(false)
   })
 
-  it('stays noted while a sign-out asked for before the first was done goes on', async () => {
+  it('leaves another account’s sign-out noted, asked for before or meanwhile', async () => {
     const note = join(tmp(), 'signing-out')
-    const clearer = createClearer({ note, session: chromium })
-    clearer.noted()
-    clearer.noted()
-    await clearer.clear()
-    expect(existsSync(note)).toBe(true)
-    await clearer.clear()
+    const ses = chromium()
+    const clearer = createClearer({ note, session: () => ses })
+    clearer.noted('imap:ada@example.org')
+    clearer.noted('gmail:bo@example.org')
+    ses.clearCache.mockImplementationOnce(async () => clearer.noted('imap:cy@example.org'))
+    await clearer.clear('imap:ada@example.org')
+    expect(createClearer({ note, session: chromium }).cutOff).toEqual(['gmail:bo@example.org', 'imap:cy@example.org'])
+    await clearer.clear('gmail:bo@example.org')
+    await clearer.clear('imap:cy@example.org')
+    expect(existsSync(note)).toBe(false)
+  })
+
+  it('has the cache cleared for a note that isn’t whole', async () => {
+    const note = join(tmp(), 'signing-out')
+    writeFileSync(note, '')
+    const ses = chromium()
+    await createClearer({ note, session: () => ses }).clearLeft()
+    expect(ses.clearCache).toHaveBeenCalledTimes(1)
     expect(existsSync(note)).toBe(false)
   })
 
@@ -81,16 +91,17 @@ describe('what Chromium keeps of an account signed out of (#819)', () => {
     const ses = chromium()
     const logError = vi.fn()
     const clearer = createClearer({ note: join(tmp(), 'none', 'signing-out'), session: () => ses, logError })
-    clearer.noted()
+    clearer.noted('imap:ada@example.org')
     expect(logError).toHaveBeenCalledTimes(1)
-    await clearer.clear()
+    await clearer.clear('imap:ada@example.org')
     expect(ses.clearCache).toHaveBeenCalledTimes(1)
   })
 
   it('is of a sign-out only', () => {
-    expect(signsOut('DELETE', '/api/accounts/gmail%3Aada%40example.org')).toBe(true)
-    expect(signsOut('DELETE', '/api/accounts/sign-in')).toBe(false)
-    expect(signsOut('PUT', '/api/accounts/gmail%3Aada%40example.org')).toBe(false)
-    expect(signsOut('DELETE', '/api/drafts/1')).toBe(false)
+    expect(signsOut('DELETE', '/api/accounts/gmail%3Aada%40example.org')).toBe('gmail:ada@example.org')
+    expect(signsOut('DELETE', '/api/accounts/sign-in')).toBeNull()
+    expect(signsOut('PUT', '/api/accounts/gmail%3Aada%40example.org')).toBeNull()
+    expect(signsOut('DELETE', '/api/accounts/%zz')).toBeNull()
+    expect(signsOut('DELETE', '/api/drafts/1')).toBeNull()
   })
 })

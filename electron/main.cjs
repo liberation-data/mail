@@ -855,16 +855,16 @@ ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
-// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. The files
+// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its files
 // opened from Mail go, and what Chromium keeps (signed-out.cjs; Mail's own page keeps no cookies). Chromium's
 // LevelDB still holds a removed value's bytes until it next compacts (some MB of later writes); neither Electron nor
 // Chromium offers a way to compact it, or to drop one origin's removed values from the disk, short of clearing the whole
 // session's storage.
-ipcMain.on('mail:signed-out', event => {
-  if (!fromPage(event)) return;
-  void clearer.clear().catch(error => logError('Clearing the cache after a sign-out:', error));
+ipcMain.on('mail:signed-out', (event, account) => {
+  if (!fromPage(event) || typeof account !== 'string') return;
+  void clearer.clear(account).catch(error => logError('Clearing the cache after a sign-out:', error));
   try {
-    keptFiles.add(opener.clean({ signedOut: true }));
+    keptFiles.add(opener.forgetAccount(account));
     // Said now, not at the next start.
     event.sender.send('mail:files-kept');
   } catch (error) {
@@ -967,9 +967,9 @@ async function start() {
     if (!fs.existsSync(index)) throw new Error(`Mail's page is not built: run npm run build:electron (no ${index})`);
   }
   watchSignIn();
-  // What earlier runs' Open left in the temp folder: all of it, when a sign-out was cut off.
+  // What earlier runs' Open left in the temp folder.
   try {
-    keptFiles.add(opener.clean({ signedOut: clearer.cutOff() }));
+    keptFiles.add(opener.clean({ signedOut: clearer.cutOff }));
   } catch (error) {
     logError('Clearing opened files:', error);
   }

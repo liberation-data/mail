@@ -117,7 +117,7 @@ interface Native {
   readonly startMicrosoftSignIn?: (again?: string) => Promise<{ ok?: boolean; error?: string } | null>
   readonly accountsChanged?: () => void
   /** An account was signed out of, and the page has dropped what it kept of it: the desktop app writes that and drops its cache. */
-  readonly signedOut?: () => void
+  readonly signedOut?: (account: string) => void
 }
 const native = (): Native | undefined => (globalThis as { mailNative?: Native }).mailNative
 
@@ -506,7 +506,7 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
       // Storage refused: what is left is dropped at the next start, as its account is gone.
     }
   }
-  native()?.signedOut?.()
+  native()?.signedOut?.(id)
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)

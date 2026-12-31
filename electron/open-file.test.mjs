@@ -437,42 +437,80 @@ describe('Open', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 
-  it('removes every opened file as an account is signed out of, a swap or lock file beside it or not, and keeps a changed one (#819)', async () => {
+  const A = 'gmail:ada@example.org'
+  const B = 'imap:bo@example.org'
+  const fileOf = account => `${account}:m:1:a:2`
+
+  it('removes the files of an account signed out of, a swap or lock file beside them or not, and none of another’s (#819)', async () => {
     const dir = tmp()
     const downloads = tmp()
-    // From an earlier run, left for its swap file.
+    const swap = file => {
+      const p = join(dirname(file), '.x.txt.swp')
+      writeFileSync(p, 'not saved')
+      return p
+    }
+    // From an earlier run, left for their swap files.
     const before = openerIn(dir, downloads)
-    await before.opener.open('id', 'old.txt')
-    writeFileSync(join(dirname(before.opened[0]), '.old.txt.swp'), 'not saved')
+    for (const account of [A, B]) await before.opener.open(fileOf(account), 'old.txt')
+    const oldSwaps = before.opened.map(swap)
     const { opened, opener } = openerIn(dir, downloads)
     expect(opener.clean()).toEqual([])
-    expect(existsSync(before.opened[0])).toBe(true)
-    for (const name of ['a.txt', 'b.odt', 'c.odt']) await opener.open('id', name)
-    writeFileSync(join(dirname(opened[0]), '.a.txt.swp'), 'not saved')
+    expect(before.opened.map(p => existsSync(p))).toEqual([true, true])
+    await opener.open(fileOf(A), 'a.txt')
+    await opener.open(fileOf(A), 'b.odt')
+    await opener.open(fileOf(A), 'c.odt')
+    await opener.open(fileOf(B), 'd.txt')
+    await opener.open(fileOf(B), 'e.pdf')
+    // On a message being written: the person's own, of no account.
+    await opener.open('outgoing:0f0e0d0c-0b0a-4908-8706-050403020100', 'f.pdf')
+    swap(opened[0])
     writeFileSync(join(dirname(opened[1]), '.~lock.b.odt#'), '')
     change(opened[2], 'my own words')
-    // However little was noted: this run knows what it opened.
-    rmSync(join(dirname(dirname(opened[0])), 'opened.json'))
-    expect(opener.clean({ signedOut: true })).toEqual(['c.odt'])
+    const theirs = swap(opened[3])
+    expect(opener.forgetAccount(A)).toEqual(['c.odt'])
     expect(readdirSync(downloads)).toEqual(['c.odt'])
     expect(readFileSync(join(downloads, 'c.odt'), 'utf8')).toBe('my own words')
-    expect(readdirSync(dir)).toEqual([])
-    // And Open still works after that.
-    expect(await opener.open('id', 'd.pdf')).toEqual({ ok: true })
-    expect(readFileSync(opened[3], 'utf8')).toBe('x')
+    expect(opened.map(p => existsSync(p))).toEqual([false, false, false, true, true, true])
+    expect(before.opened.map(p => existsSync(p))).toEqual([false, true])
+    expect([theirs, ...oldSwaps].map(p => existsSync(p))).toEqual([true, false, true])
+    // Then B's too, and Open still works after that.
+    expect(opener.forgetAccount(B)).toEqual([])
+    expect([...opened, ...before.opened].filter(p => existsSync(p))).toEqual([opened[5]])
+    expect(await opener.open(fileOf(A), 'g.pdf')).toEqual({ ok: true })
+    expect(readFileSync(opened[6], 'utf8')).toBe('x')
+  })
+
+  it('knows this run’s files without the note, and leaves an earlier one’s that nothing says whose they are', async () => {
+    const dir = tmp()
+    const older = openerIn(dir, tmp())
+    const { opened, opener } = openerIn(dir, tmp())
+    for (const o of [older.opener, opener]) await o.open(fileOf(A), 'a.pdf')
+    for (const p of [older.opened[0], opened[0]]) rmSync(join(dirname(dirname(p)), 'opened.json'))
+    expect(opener.forgetAccount(A)).toEqual([])
+    expect([older.opened[0], opened[0]].map(p => existsSync(p))).toEqual([true, false])
+  })
+
+  it('at the next start after a sign-out was cut off, removes that account’s with a swap file beside them too', async () => {
+    const dir = tmp()
+    const { opened, opener } = openerIn(dir, tmp())
+    for (const account of [A, B]) {
+      await opener.open(fileOf(account), 'a.txt')
+      writeFileSync(join(dirname(opened.at(-1)), '.a.txt.swp'), 'not saved')
+    }
+    expect(openerIn(dir, tmp()).opener.clean({ signedOut: [A] })).toEqual([])
+    expect(opened.map(p => existsSync(p))).toEqual([false, true])
   })
 
   it('leaves a changed file where it is when a sign-out can’t keep it', async () => {
     const dir = tmp()
     const none = join(tmp(), 'none')
     writeFileSync(none, '')
-    const downloads = tmp()
     const { opened, opener } = openerIn(dir, none)
-    for (const name of ['a.odt', 'b.odt']) await opener.open('id', name)
+    for (const name of ['a.odt', 'b.odt']) await opener.open(fileOf(A), name)
     change(opened[0], 'my own words')
-    expect(opener.clean({ signedOut: true })).toEqual([])
+    expect(opener.forgetAccount(A)).toEqual([])
     expect(opened.map(p => existsSync(p))).toEqual([true, false])
-    expect(openerIn(dir, downloads).opener.clean()).toEqual(['a.odt'])
+    expect(openerIn(dir, tmp()).opener.clean()).toEqual(['a.odt'])
   })
 
   it('gives the names of the files kept once, through a restart', () => {
