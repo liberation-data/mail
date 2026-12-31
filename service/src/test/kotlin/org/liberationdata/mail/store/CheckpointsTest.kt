@@ -185,6 +185,30 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `the log is not copied beside an erase, whose cut a copy going on would keep from being done`() {
+        // SQLite lets one copy of the log go on at a time, and doesn't wait for one: the erase's cut would fail as a read's does.
+        val erasing = Thread.currentThread()
+        val beside = mutableListOf<String>()
+        lateinit var c: Checkpoints
+        val writeOut: (java.nio.file.Path) -> Unit = {
+            if (Thread.currentThread() != erasing) beside += Thread.currentThread().name
+            else if (beside.isEmpty()) {
+                // Writes go on as the erase copies, and the copying after a write comes.
+                write(50)
+                thread(name = "after-a-write") { c.copy() }.join()
+            }
+        }
+        c = Checkpoints(file, lock, pages = 5, writeOutStore = writeOut)
+        c.use {
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertTrue(c.erase())
+            assertEquals(emptyList(), beside)
+            assertEquals(0L, Files.size(dir.resolve("mail.db-wal")))
+        }
+    }
+
+    @Test
     fun `an erase kept from cutting its log by a read says so`() {
         Checkpoints(file, lock).use { c ->
             write(10)

@@ -42,10 +42,21 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         runCatching(::copy).onFailure { log("Copying the store's log into it failed: ${it.javaClass.simpleName}") }
     }
 
-    /** Copies the log into the store, if it is long enough. */
+    /**
+     * Held by a copy and by [erase]: SQLite lets one copy of the log go on at a time and doesn't wait for another, so the
+     * erase's cut, finding one, would fail as for a read, and leave the log to the next start.
+     */
+    private val copying = ReentrantLock()
+
+    /** Copies the log into the store, if it is long enough; during an erase, which copies it, after it. */
     internal fun copy() {
-        // Opening it would make an empty one.
-        if (Files.exists(file)) DriverManager.getConnection("jdbc:sqlite:${name(file)}").use(::copy)
+        if (!copying.tryLock()) return wrote()
+        try {
+            // Opening it would make an empty one.
+            if (Files.exists(file)) DriverManager.getConnection("jdbc:sqlite:${name(file)}").use(::copy)
+        } finally {
+            copying.unlock()
+        }
     }
 
     private fun copy(conn: Connection) {
@@ -83,12 +94,13 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
      * log then holds the whole store written again, which is copied into it as the writes go on, as [copy] does, and only
      * the last of that is copied, and the log cut, with them waiting again (#821). The rewrite isn't put on the disk as it
      * ends (synchronous NORMAL): the copy does that, and until the log is cut, `erasing` stays, so a power cut before has
-     * it done again at the next start. Reads going on are waited for [readsMillis] at most each time.
+     * it done again at the next start. Reads going on are waited for [readsMillis] at most each time; the copying after a
+     * write ([copy]) waits for it.
      */
     fun erase(readsMillis: Int = ERASE_WAIT, alone: (() -> Boolean) -> Boolean = { lock.withLock(it) }): Boolean {
         // Opening it would make an empty one.
         if (!Files.exists(file)) return true
-        return DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
+        return copying.withLock { DriverManager.getConnection("jdbc:sqlite:${name(file)}").use { conn ->
             conn.createStatement().use { st ->
                 st.execute("PRAGMA synchronous=NORMAL")
                 st.execute("PRAGMA busy_timeout=$readsMillis")
@@ -97,7 +109,7 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
                 repeat(2) { copyAside(conn) }
                 alone { cut(st) }
             }
-        }
+        } }
     }
 
     /** How many [pages] the log has, and how many of them are [copied] into the store. */
