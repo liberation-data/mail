@@ -84,8 +84,12 @@ chmod -R u+w "$out/jre"
 # given in the JDK's own form: Git Bash on Windows would not convert one of two entries.
 classpath() { if command -v cygpath > /dev/null; then cygpath -wp "$1"; else printf '%s' "$1"; fi; }
 mkdir "$classes/check"
-"$jdk/bin/javac" --release 21 -cp "$(classpath "$out/lib/*")" -d "$classes/check" "$here/electron/RuntimeCharsets.java"
-"$out/jre/bin/java" -cp "$(classpath "$classes/check:$out/lib/*")" RuntimeCharsets | tr -d '\r'
+# Each jar is named, not "lib/*": with the wildcard, javac on Windows found none of the service's classes (#795).
+jars=$(printf '%s:' "$out"/lib/*.jar); jars=${jars%:}
+[ -f "${jars%%:*}" ] || { echo "No jars in $out/lib" >&2; exit 1; }
+echo "Checking the runtime's charsets against $(ls "$out"/lib/*.jar | wc -l | tr -d ' ') jars"
+"$jdk/bin/javac" --release 21 -cp "$(classpath "$jars")" -d "$classes/check" "$here/electron/RuntimeCharsets.java"
+"$out/jre/bin/java" -cp "$(classpath "$classes/check:$jars")" RuntimeCharsets | tr -d '\r'
 echo "The Mail service is in electron/service ($(du -sh "$out/lib" | cut -f1) of jars), with a Java runtime of $modules${extra:+,$extra} ($(du -sh "$out/jre" | cut -f1))"
 "$out/jre/bin/java" -version
 printf '%s\n' "$from" > "$staged"
