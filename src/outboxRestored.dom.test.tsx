@@ -6,7 +6,8 @@ import { ToastProvider } from '@liberation-data/desk/react'
 
 /* What is said of a message kept from before Mail stopped (#512): until it is read, with Send again. */
 
-const kept = (sendId: string, more: object) => localStorage.setItem(`mail.outbox:${sendId}`, JSON.stringify({ message: { to: 'kai@example.org', subject: 'Planning', text: '', html: '', sendId, event: { summary: 'Planning' } }, route: 'invite', toShown: 'Kai Lund', tries: 0, ...more }))
+const kept = (sendId: string, more: object, account: string | null = 'alex@example.com') =>
+  localStorage.setItem(`mail.outbox:${sendId}`, JSON.stringify({ message: { to: 'kai@example.org', subject: 'Planning', text: '', html: '', sendId, event: { summary: 'Planning' }, ...(account ? { account } : {}) }, route: 'invite', toShown: 'Kai Lund', tries: 0, ...more }))
 
 beforeEach(() => {
   vi.resetModules()
@@ -36,4 +37,17 @@ it('stays until it is read, and Send again there sends it', async () => {
   await vi.advanceTimersByTimeAsync(1_000)
   expect(outbox.items[0]!.state.k).toBe('sending')
   expect(screen.queryByText(words)).toBeNull()
+})
+
+it('a new invitation naming no account offers Edit, not Send again, as it would go from whichever account is first', async () => {
+  vi.useFakeTimers()
+  kept('kept-000000000002', {}, null)
+  const { OutboxToasts, OutboxList } = await import('./outboxView')
+  const { outbox } = await import('./outbox')
+  render(<StrictMode><ToastProvider><OutboxToasts /><OutboxList /></ToastProvider></StrictMode>)
+  expect(screen.getByText('Not sent to Kai Lund. Mail can’t tell which account it goes from. Choose Edit to send it from there.')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Edit' }).length).toBeGreaterThan(0)
+  await vi.advanceTimersByTimeAsync(3_600_000)
+  expect(outbox.items[0]!.state.k).toBe('failed')
 })

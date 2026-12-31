@@ -154,7 +154,7 @@ export interface Thread {
    * message (in two accounts) or answer one another. A list shows one row for all of them (`asConversations`).
    */
   readonly conversation?: string
-  /** A row that stands for several threads: their ids, those in its list. An action on the row reaches every one (`rowThreads`). */
+  /** A row that stands for several threads: their ids, those in its list. Flag and read reach every one (`rowThreads`), a move those it can take (`rowThreadsThat`). */
   readonly members?: readonly string[]
   /** Real mail: the split it is the part of, moved to a new conversation (Move back to the original conversation undoes it). */
   readonly split?: string

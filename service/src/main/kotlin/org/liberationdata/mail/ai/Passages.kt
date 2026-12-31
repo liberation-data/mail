@@ -22,7 +22,9 @@ import org.drivine.schema.RangeIndexSpec
 import org.drivine.query.QuerySpecification
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.search.queryWords
+import org.liberationdata.mail.store.Checkpoints
 import org.liberationdata.mail.summaries.OwnMessage
+import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -50,14 +52,17 @@ data class Passage(val thread: String, val message: String, val text: String, va
  * each chunk is kept without a vector ([keep]).
  */
 class Passages internal constructor(
-    file: Path,
+    private val file: Path,
     private val embeddings: EmbeddingService,
     /** For tests: what the store's reads and writes go through, to see what they ask SQLite. */
     wrap: (PersistenceManager) -> PersistenceManager,
 ) : AutoCloseable {
     constructor(file: Path) : this(file, NoEmbeddings, { it })
 
-    private val drivine = Drivine(DataSourceMap(mapOf(GRAPH to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = file.toString()))))
+    // What is deleted is overwritten ([Checkpoints.SECURE]): signing out erases an account's passages from disk, not only from Mail's view.
+    private val drivine = Drivine(DataSourceMap(mapOf(GRAPH to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.secure(file)))))
+    /** Beside [file] while what was forgotten may still be on the disk ([forgetWhere]). */
+    private val erasing: Path = file.resolveSibling("${file.fileName}-erasing")
     internal val pm: PersistenceManager = wrap(drivine.persistenceManager(GRAPH))
     // Over [pm], so that the object manager's reads go through it too (Drivine's own factory makes it the same way).
     private val gom = StatelessGraphObjectManager(pm, Neo4jObjectMapper.instance, drivine.subtypeRegistry)
@@ -108,13 +113,27 @@ class Passages internal constructor(
         return forgetWhere { it == null || Ids.accountOf(it) !in mine }
     }
 
-    /** Forgets the passages of each conversation that is [gone] (null: of none), in one write: how many messages'. */
-    private fun forgetWhere(gone: (thread: String?) -> Boolean): Int = drivine.transaction {
-        val uris = pm.query(
-            QuerySpecification.withStatement("MATCH (d:Document) RETURN {uri: d.uri, thread: d.`metadata.$THREAD`}").transform(Map::class.java),
-        ).filter { gone(it["thread"] as? String) }.map { it["uri"] as String }
-        uris.forEach(store::deleteRootAndDescendants)
-        uris.size
+    /**
+     * Forgets the passages of each conversation that is [gone] (null: of none), in one write: how many messages'. Then, if
+     * any went, what was deleted goes from the disk too ([Checkpoints.erase]): the file rewritten whole and the log beside
+     * it cut to nothing, as far as that can be done. Its callers write nothing else meanwhile ([Ai]'s lock).
+     */
+    private fun forgetWhere(gone: (thread: String?) -> Boolean): Int {
+        // There from before anything goes until it is erased: Mail stopping between, or a read going on, leaves it for
+        // the next forgetting (the next open's [keepAccounts]) to erase.
+        val owed = Files.exists(erasing)
+        if (!owed) runCatching { Files.write(erasing, ByteArray(0)) }
+        val forgotten = drivine.transaction {
+            val uris = pm.query(
+                QuerySpecification.withStatement("MATCH (d:Document) RETURN {uri: d.uri, thread: d.`metadata.$THREAD`}").transform(Map::class.java),
+            ).filter { gone(it["thread"] as? String) }.map { it["uri"] as String }
+            uris.forEach(store::deleteRootAndDescendants)
+            uris.size
+        }
+        // Tried again as the next are forgotten; never a reason the forgetting failed.
+        val done = forgotten == 0 && !owed || runCatching { Checkpoints.erase(file) }.getOrDefault(false)
+        if (done) runCatching { Files.deleteIfExists(erasing) }
+        return forgotten
     }
 
     /**
