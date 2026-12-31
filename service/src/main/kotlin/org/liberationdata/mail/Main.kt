@@ -209,6 +209,8 @@ fun main(args: Array<String>) {
                 computerContacts = if (desktopAsked) ComputerContacts(GnomeContacts(), log = ::say, startAfter = { firstPages.await(it) }) else null,
                 // The AI's passages of it, once the AI is made (below); till they are open, their opening forgets them.
                 signedOut = { aiMade.get()?.forgetAccount(it) },
+                // What they forgot before, erased: now if they are open, else as they are opened.
+                erasePassages = { Passages.owe(dataDir.resolve(Passages.FILE)); aiMade.get()?.erasePassages() },
             )
             // A sign-in from before the app could sign in (token.json) moves into the keyring, once.
             accounts.migrate(tokenFile)
@@ -297,7 +299,8 @@ fun main(args: Array<String>) {
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
             }
-            // A sign-out's erase from the disk that Mail stopping kept from being over, done once the first pages are shown.
+            // A sign-out's erase from the disk that Mail stopping kept from being over, done once the first pages are shown;
+            // and, once per store, what an earlier Mail's sign-outs left there (#826).
             Thread.ofPlatform().daemon().name("erase-left").priority(Thread.MIN_PRIORITY).start {
                 runCatching { firstPages.await(); accounts.eraseLeft() }
             }

@@ -576,6 +576,11 @@ class Accounts(
      * passages ([org.liberationdata.mail.ai.Ai.forgetAccount]), which aren't in the store. One that throws is logged.
      */
     private val signedOut: (String) -> Unit = {},
+    /**
+     * Told to erase from the disk what the AI's passages forgot before, as Mail 0.1.8 and earlier forgot them without that
+     * ([eraseLeft]): now if they are open, else as they are opened. One that throws is logged.
+     */
+    private val erasePassages: () -> Unit = {},
 ) {
     private val runs = ConcurrentHashMap<String, AccountRun>()
 
@@ -1635,11 +1640,29 @@ class Accounts(
 
     /**
      * At the start: an erase that Mail stopping, or a read going on, kept from being over ([ERASING] still there) is done
-     * now. Never throws.
+     * now; and, once per store, what Mail 0.1.8 and earlier left of the accounts they signed out of ([eraseLeftovers]).
+     * Never throws.
      */
     @Synchronized
     fun eraseLeft() {
+        runCatching { if (!store.leftoversErased()) eraseLeftovers() }
+            .onFailure { log("What an earlier Mail left of accounts signed out of couldn't be erased (${it.javaClass.simpleName}): tried again at the next start") }
         if (Files.exists(files.root.resolve(ERASING))) erase()
+    }
+
+    /**
+     * Mail 0.1.8 and earlier signed out without erasing: the account's deleted words stayed in the stores' free space and
+     * logs, and the people only its mail named, its tombstones and what the others' noted of it stayed in the store. Done
+     * once per store, as a sign-out now does it, for every account neither listed nor in the store: what is left of them
+     * goes ([MailStore.eraseLeftovers], which marks the store done), then [erase] (the people, the store and the search
+     * index), and the AI's passages are erased too. [ERASING] and the passages' own mark are written first, so Mail
+     * stopping partway finishes it at the next start; before the store is marked, the next start does it all again.
+     */
+    private fun eraseLeftovers() {
+        Files.write(files.root.resolve(ERASING), ByteArray(0))
+        runCatching { erasePassages() }.onFailure { log("What Mail's AI forgot before isn't erased from the disk yet (${it.javaClass.simpleName}): done as it is next opened") }
+        val gone = store.eraseLeftovers(list.all().map { it.id })
+        log("Erasing what an earlier Mail left on the disk of accounts signed out of" + if (gone.isEmpty()) "" else ": " + gone.entries.joinToString { (kind, n) -> "$n $kind" })
     }
 
     /**
