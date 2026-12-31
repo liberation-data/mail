@@ -396,13 +396,14 @@ liberation-data.github.io#66), and the words a summary is kept with (#736, liber
   model, trains no model, and is deleted when the setting is turned off. Mail's other AI features come later, off until
   turned on.
 - **Changes made without you acting each time**: your draft saved to the account's own Drafts, a reply from one of your
-  accounts read in the others, and Always keep in Inbox: a rule you make moves that sender's mail into Gmail's Primary
-  tab, what is there now and what arrives; when no rule keeps it any more, Mail puts it back, unless you have moved it
-  since.
+  accounts read in the others, and Always keep in Inbox: a rule you make moves that sender's mail in Gmail's
+  Promotions, Social, Updates and Forums tabs into its Primary tab, what is there now and what arrives; when no rule
+  keeps it any more, Mail puts it back, unless you have moved it since.
 - **Everything stays on your computer** and the data folder include summaries.
 - **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
   meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.
-- **Signing out** deletes the account's mail, files, search index, summaries, contacts and sender pictures.
+- **Signing out** deletes the account's mail, files, search index, summaries, contacts and sender pictures, and the
+  record of what your rules moved in its Gmail, so a rule removed after that puts nothing back there.
 - Earlier corrections, kept: Google contacts and their photos (#178, #481), iCloud's and Zoho's contacts (#163),
   Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts under what
   Mail reads, the Primary tab, "never used to train AI models", Gravatar and DuckDuckGo only once turned on (#482,
