@@ -32,9 +32,9 @@ class ThirdPerson(names: List<String>) {
     private fun owned(sentence: String, at: Int) = POSSESSIVE.containsMatchIn(sentence.substring(0, at))
 
     companion object {
-        /** [text] in sentences: not after "Mr." and the like. */
+        /** [text] in sentences: not after "Mr." and the like, nor before a word in lower case ("a.m. on Monday"). */
         fun sentences(text: String): List<String> =
-            text.split(Regex("(?<!\\b(?:Mr|Mrs|Ms|Dr|St|Nr|vs|bzw|ca|z\\.B|e\\.g|i\\.e)\\.)(?<=[.!?…。！？])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+            text.split(Regex("(?<!\\b(?:Mr|Mrs|Ms|Dr|St|Nr|vs|bzw|ca|z\\.B|e\\.g|i\\.e)\\.)(?<=[.!?…。！？])\\s+(?![\\s\\p{Ll}])")).map { it.trim() }.filter { it.isNotEmpty() }
 
         /** A name as a whole word, its first letter a capital as the name has it, "Mr" with a full stop or none. */
         private fun pattern(name: String): Regex {

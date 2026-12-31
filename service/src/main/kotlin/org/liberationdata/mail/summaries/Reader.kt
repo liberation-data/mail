@@ -14,7 +14,7 @@ import org.liberationdata.mail.store.People
  *  - "Mr", "Ms", "Mrs" and "Dr" before the surname of an account's display name;
  *  - learned from the mail ([learn]): what greetings call the reader in mail sent to them alone (neither Spam nor
  *    Quiet's), and the name they sign their sent mail with (sent under no name, or under theirs), each seen [SEEN] times
- *    at least. This is how a child's "Papa" is found, which no setting holds.
+ *    at least, and none with the first name of someone else who sends from their addresses. This is how a child's "Papa" is found, which no setting holds.
  * Of one letter, an address, or "you": none. Kept in memory only.
  *
  * The same reader is the one a summary is told about ([namesIn]) and the user Dice's extraction is told about ([asCurrentUser]).
@@ -62,8 +62,10 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             val first = shown.mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.first() }
             val surnames = accountNames.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
+            // The first names of others who send from the reader's addresses: a greeting or sign-off with one of them is theirs.
+            val others = displayNames.filterNot { theirs(it, firstNames) }.mapNotNullTo(HashSet()) { words(turned(oneLine(it))).firstOrNull() } - firstNames
             val seen = learned.map(::oneLine).filter(::isName).groupingBy { it.lowercase() }.eachCount()
-            val kept = learned.map(::oneLine).filter { (seen[it.lowercase()] ?: 0) >= SEEN }
+            val kept = learned.map(::oneLine).filter { (seen[it.lowercase()] ?: 0) >= SEEN && words(it).firstOrNull() !in others }
             return Reader(addresses, shown + first + surnames + kept)
         }
 
@@ -73,8 +75,10 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
          */
         fun learn(store: MailStore, accounts: Collection<String>, mine: Set<String>, accountName: (String) -> String?): Reader {
             // Only what the reader sent: spam, or any mail, can claim their address as its From.
+            // Each name's count over every set of labels it went out with; of two used as often, the newer first, then by name.
             val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine && it.name != null && MailStore.isSent(it.labels) } }
-                .sortedByDescending { it.count }.map { it.name!! }
+                .groupBy { it.name!! }.map { (name, rows) -> Triple(name, rows.sumOf { it.count }, rows.maxOf { it.last }) }
+                .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third }.thenBy { it.first }).map { it.first }
             val accountNames = mine.mapNotNull(accountName)
             val firstNames = firstNames(accountNames, sentNames)
             // Signed by the reader: sent, under no name or under theirs.
