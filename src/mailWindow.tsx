@@ -38,7 +38,7 @@ import type { CardActions } from './senderCard'
 import { ANSWERS, chips, foundLabel, hitSections, isQuestion, literal, marks, nothingFound, search, understand } from './search'
 import type { Filters, Hit } from './search'
 import { useUnreadStays } from './unreadStays'
-import { allThreads, asConversations, backToInbox, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
+import { allThreads, asConversations, backToInbox, rowCanBackIn, draftVersionNow, messageHolding, moveBack, MOVE_BACK_LABEL, splitOff, SPLIT_LABEL, conversationById, conversationOf, conversationsIn, markRead, moveTo, onChangeFailed, placeOf, pushStep, readerThread, rowHolding, rowKept, rowThreads, setFlagged, setUnread, sortQuiet, threadById, threadCount, threadsIn, threadsShowing, undo, useThreads } from './store'
 import type { ViewId } from './store'
 import { modelDoes } from './models'
 import { archiveKey, Avatar, Commands, isEditing, MODELS, ModelNote, peekPendingThread, SHOW_THREAD, takePendingThread, TO_INBOX_KEY, useLatest, usePeopleKnown, usePerson, When } from './ui'
@@ -740,6 +740,7 @@ export function MailWindow({
     announce(setFlagged(rowThreads(t), !t.flagged) === 'Flag' ? 'Flagged' : 'Unflagged')
   }
 
+  /** Move to Inbox ([rowCanBackIn]), for the Message menu, the row's menu and the Trash's swipe. */
   const toInbox = (t: Thread, row?: string) => {
     leaving(t, row)
     announce(backToInbox(rowThreads(t)))
@@ -791,12 +792,12 @@ export function MailWindow({
   }
 
   // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
-  const now = useLatest({ flag, move, trash })
+  const now = useLatest({ flag, toInbox, trash })
   const actions = useCallback((t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
     leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => now.current.flag(t, row) },
     trailing:
       t.mailbox === 'trash'
-        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => now.current.move(t, 'inbox', row) }
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => now.current.toInbox(t, row) }
         : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => now.current.trash(t, row) },
   }), [now])
 
@@ -837,10 +838,10 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    // Quiet's Move to Inbox, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
-    ...(placeOf(t) === 'quiet' ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
+    // Move to Inbox, from Quiet or the Archive, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
+    ...(rowCanBackIn(t) && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -960,9 +961,7 @@ export function MailWindow({
 
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
-  // Back to the Inbox from Quiet (with its reason gone) or from the Trash, as the row's menu has it for each.
-  const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
-  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
+  useCommand(Commands.toInbox, () => thread && toInbox(thread), { enabled: Boolean(thread && rowCanBackIn(thread)) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
   // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
