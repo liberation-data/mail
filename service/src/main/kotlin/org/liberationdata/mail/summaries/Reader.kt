@@ -43,7 +43,8 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
      */
     fun asCurrentUser(): KnownEntity {
         val address = addresses.sorted().firstOrNull().orEmpty()
-        val name = names.filter { ' ' in it }.let { full -> full.firstOrNull { !isOrganisation(it) } ?: full.firstOrNull() } ?: names.firstOrNull() ?: address
+        val people = names.filterNot(::isOrganisation).ifEmpty { names }
+        val name = people.firstOrNull { ' ' in it } ?: people.firstOrNull() ?: address
         val entity = SimpleNamedEntityData(id = "reader:$address", name = name, description = "The person reading this mail", labels = setOf("Person"), properties = emptyMap())
         return KnownEntity.asCurrentUser(entity, names.filter { it != name })
     }

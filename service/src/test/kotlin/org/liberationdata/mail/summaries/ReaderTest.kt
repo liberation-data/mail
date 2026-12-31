@@ -193,6 +193,8 @@ class ReaderTest {
         val both = Reader.of(mine, emptyList(), listOf("Alex Blake", "Acme Customer Support")).asCurrentUser()
         assertEquals("Alex Blake", both.name)
         assertTrue("Acme Customer Support" in both.aliases, "${both.aliases}")
+        val oneWord = Reader.of(mine, emptyList(), listOf("Alex", "Acme Support")).asCurrentUser()
+        assertEquals("Alex", oneWord.name, "a person's one word before a company's two")
         val company = Reader.of(mine, listOf("Sam at Acme"), listOf("Acme Support")).asCurrentUser()
         assertEquals("Acme Support", company.name)
         assertEquals(emptyList(), company.aliases.toList())
