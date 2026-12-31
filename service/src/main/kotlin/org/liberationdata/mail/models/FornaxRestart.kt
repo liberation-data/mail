@@ -115,7 +115,9 @@ class FornaxRestart(
     private fun run(running: String?, installed: String?) {
         val ended = runCatching { restart(running, installed) }.getOrElse {
             log("Models: the restart of Fornax4j failed (${it.javaClass.simpleName})")
-            RestartView(RestartView.FAILED, running, installed, failed = RestartView.STOP)
+            // At the step it was on: once stopped, a start that throws is a failed start, not a stop.
+            val step = if (synchronized(lock) { view.state } == RestartView.STARTING) RestartView.START else RestartView.STOP
+            RestartView(RestartView.FAILED, running, installed, failed = step)
         }
         synchronized(lock) {
             view = ended
