@@ -273,8 +273,8 @@ Paste where the verification form asks how the app stores, transmits and protect
 >   the same computer; Mail finds it through the file Fornax4j writes for this user and talks to it
 >   only on the loopback address (`127.0.0.1`), never through a proxy, after it has proved it holds that file's token.
 >   For a conversation of at least three messages and 400 words of their own (not in Quiet, Spam or Trash), when the
->   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own new
->   text without the parts it quotes. The summary is kept on the computer with the mail, named with the model that wrote
+>   user opens it, or before that when it is from the last 90 days, Mail sends that model, for each message: the sender's name (or address, or "you"), its date, and its own words
+>   (what it quotes from earlier messages in the conversation, and its signature, are left out). The summary is kept on the computer with the mail, named with the model that wrote
 >   it, and deleted when the feature is turned off or the account is signed out. Nothing is sent to a cloud model: Mail
 >   has no cloud model and no setting for one. Mail uses the model as it is, to answer the user; it trains nothing.
 >   Downloading the model (from Settings › On-device AI) is done by Fornax4j and sends nothing of the user's mail.
@@ -356,7 +356,8 @@ Reviewers install the latest release of Liberation Mail from https://github.com/
 with a Google account of their own: the installers carry the submitted client (0.1.6 or later; GitHub's "Latest" is
 never a pre-release). Contacts: Settings › Accounts › Suggest people from this account's contacts. Summaries: with
 Fornax4j (https://fornax4j.org/) running on the computer, Settings › On-device AI › download the model and turn on Summarise long
-conversations, and open a conversation of three or more messages.
+conversations, and open a conversation of three or more messages and at least 400 words of
+their own.
 
 ## 6. Demo video
 
@@ -376,8 +377,7 @@ written ahead of time (#788), and checked against the code on `main`:
   features come later, off until turned on.
 - **Everything stays on your computer** and the data folder include summaries.
 - **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
-  meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations
-  (recent ones ahead of time, older ones when opened).
+  meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.
 - **Signing out** deletes the account's mail, files, search index, summaries, contacts and sender pictures.
 - Earlier corrections, kept: Google contacts and their photos (#178, #481), iCloud's and Zoho's contacts (#163),
   Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts under what
