@@ -50,6 +50,10 @@ export interface ModelsStatus {
   readonly needs?: string | null
   /** Mail started the server, with the launcher Fornax4j's install names (absent from a service from before). */
   readonly startedByMail?: boolean
+  /** The version of Fornax4j installed, where its install says it (#752). */
+  readonly installed?: string | null
+  /** The one running is older than the one installed, which Mail uses: Settings offers Restart Fornax4j (#752). */
+  readonly restart?: boolean
 }
 
 /** What each role does, in Settings' words, in the order shown. */

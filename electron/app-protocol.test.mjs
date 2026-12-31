@@ -147,11 +147,15 @@ describe('appHandler', () => {
       expect(fetcher.mock.calls[n][0]).toBe('http://127.0.0.1:6123/api/models/install')
       expect(fetcher.mock.calls[n][1].headers['x-mail-secret']).toBe('the-secret')
     }
+    // Restarting Fornax4j to use the one installed, once the person said yes (#752): the same.
+    expect((await handle(new Request(`${ORIGIN}/api/models/restart`, { method: 'POST' }))).status).toBe(200)
+    expect(fetcher.mock.calls[9][0]).toBe('http://127.0.0.1:6123/api/models/restart')
+    expect(fetcher.mock.calls[9][1].headers['x-mail-secret']).toBe('the-secret')
     // Any other write is refused here, before the service.
-    for (const [path, method] of [['/api/models/install', 'PUT'], ['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST']]) {
+    for (const [path, method] of [['/api/models/install', 'PUT'], ['/api/threads', 'POST'], ['/api/stop', 'POST'], ['/api/send', 'PUT'], ['/api/send', 'DELETE'], ['/index.html', 'POST'], ['/api/models/download/summary', 'PUT'], ['/api/models/download/a/b', 'POST'], ['/api/models/restart', 'DELETE']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(9)
+    expect(fetcher).toHaveBeenCalledTimes(10)
   })
 
   it('passes a file to attach on as it comes, with the secret, and only to the service’s own address for it', async () => {
