@@ -132,6 +132,13 @@ class ReaderTest {
     }
 
     @Test
+    fun `either apostrophe is the same name, learning as checking`() {
+        val reader = Reader.of(mine, listOf("D’Arcy Blake"), accountNames = listOf("D'Arcy O'Brien"))
+        assertTrue("D’Arcy Blake" in reader.names, "the sent name has the reader's first name: ${reader.names}")
+        assertEquals(listOf("D'Arcy O'Brien", "D’Arcy Blake", "D'Arcy"), reader.namesIn(listOf("Sam O’Brien")), "a Sam O’Brien leaves Mr O'Brien to the model")
+    }
+
+    @Test
     fun `the same reader, as Dice's extraction is told of its user`() {
         val known = Reader.of(mine, listOf("Alex Blake"), learned = listOf("Papa", "Papa")).asCurrentUser()
         assertEquals("The user in the conversation", known.role)

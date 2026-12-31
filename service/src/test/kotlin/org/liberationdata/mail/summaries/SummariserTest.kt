@@ -402,6 +402,11 @@ class SummariserTest {
     }
 
     @Test
+    fun `a title learned with a full stop is the same title without one`() {
+        assertEquals("Mr. Blake", ThirdPerson(listOf("Mr. Blake")).named("The invoice is for Mr Blake."))
+    }
+
+    @Test
     fun `a month that is the reader's name too isn't the reader in a date`() {
         val check = ThirdPerson(listOf("May Blake", "May"))
         assertNull(check.named("The plumber comes on 3 May."))

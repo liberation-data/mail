@@ -20,7 +20,7 @@ import org.liberationdata.mail.store.People
  * The same reader is the one a summary is told about ([namesIn]) and the user Dice's extraction is told about ([asCurrentUser]).
  */
 class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()) {
-    val names: List<String> = names.map(::oneLine).filter(::isName).distinctBy { it.lowercase() }.sortedByDescending { it.length }
+    val names: List<String> = names.map(::oneLine).filter(::isName).distinctBy(Names::key).sortedByDescending { it.length }
 
     /**
      * Of [names], those a conversation can't mean anyone else by: none whose words, less a title, are all in the name of
@@ -28,8 +28,8 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
      * one conversation leave "Alex" to the model, and to no check, as a "Sam Blake" leaves "Mr Blake"; "Alex Blake" stays.
      */
     fun namesIn(others: Collection<String>): List<String> {
-        val theirs = others.map { words(it).toSet() }
-        return names.filter { n -> words(n).let { w -> theirs.none { it.containsAll(w) } } }
+        val theirs = others.map { Names.words(it).toSet() }
+        return names.filter { n -> Names.words(n).let { w -> theirs.none { it.containsAll(w) } } }
     }
 
     /**
@@ -60,13 +60,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             val firstNames = firstNames(accountNames, displayNames)
             val shown = (accountNames + displayNames.filter { theirs(it, firstNames) }).map(::oneLine).map(::turned).filter(::isName)
             // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr").
-            val first = shown.mapNotNull { n -> n.split(' ').dropWhile { it.lowercase().trimEnd('.') in TITLE_WORDS }.takeIf { it.size > 1 }?.first() }
+            val first = shown.mapNotNull { n -> n.split(' ').dropWhile(Names::isTitle).takeIf { it.size > 1 }?.first() }
             val surnames = accountNames.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
             // The first names of others who send from the reader's addresses: a greeting or sign-off with one of them is theirs.
-            val others = displayNames.filterNot { theirs(it, firstNames) }.mapNotNullTo(HashSet()) { words(turned(oneLine(it))).firstOrNull() } - firstNames
-            val seen = learned.map(::oneLine).filter(::isName).groupingBy { it.lowercase() }.eachCount()
-            val kept = learned.map(::oneLine).filter { (seen[it.lowercase()] ?: 0) >= SEEN && words(it).firstOrNull() !in others }
+            val others = displayNames.filterNot { theirs(it, firstNames) }.mapNotNullTo(HashSet()) { Names.words(turned(oneLine(it))).firstOrNull() } - firstNames
+            val seen = learned.map(::oneLine).filter(::isName).groupingBy(Names::key).eachCount()
+            val kept = learned.map(::oneLine).filter { (seen[Names.key(it)] ?: 0) >= SEEN && Names.words(it).firstOrNull() !in others }
             return Reader(addresses, shown + first + surnames + kept)
         }
 
@@ -96,10 +96,10 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
 
         /** The reader's first names: of the accounts' display names, else of the name most used on their sent mail. */
         internal fun firstNames(accountNames: Collection<String>, sentNames: Collection<String>): Set<String> =
-            accountNames.filter(::isName).ifEmpty { sentNames.filter(::isName).take(1) }.mapNotNullTo(HashSet()) { words(turned(oneLine(it))).firstOrNull() }
+            accountNames.filter(::isName).ifEmpty { sentNames.filter(::isName).take(1) }.mapNotNullTo(HashSet()) { Names.words(turned(oneLine(it))).firstOrNull() }
 
         /** Whether [name], on mail from one of the reader's addresses, is the reader's: it has one of their [firstNames], or nobody's is known. */
-        internal fun theirs(name: String, firstNames: Set<String>) = firstNames.isEmpty() || words(turned(oneLine(name))).any { it in firstNames }
+        internal fun theirs(name: String, firstNames: Set<String>) = firstNames.isEmpty() || Names.words(turned(oneLine(name))).any { it in firstNames }
 
         /** Whether a message's To is the reader alone: a greeting in it is to them. */
         fun toReaderAlone(to: List<String>, mine: Set<String>) = to.size == 1 && to.single().lowercase() in mine
@@ -109,8 +109,8 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             val line = text.trimStart().lineSequence().firstOrNull()?.trim() ?: return null
             val m = GREETING.find(line) ?: BARE.find(line) ?: return null
             // Written as a name: its first word, less a title, with a capital ("Hello again," names no one).
-            return m.groups["name"]?.value?.trim()?.takeIf { n -> words(n).let { it.isNotEmpty() && it.none { w -> w in GROUPS || w in NOT_NAMES } } }
-                ?.takeIf { n -> n.split(' ').firstOrNull { it.lowercase().trimEnd('.') !in TITLE_WORDS }?.first()?.isUpperCase() == true }
+            return m.groups["name"]?.value?.trim()?.takeIf { n -> Names.words(n).let { it.isNotEmpty() && it.none { w -> w in GROUPS || w in NOT_NAMES } } }
+                ?.takeIf { n -> n.split(' ').firstOrNull { !Names.isTitle(it) }?.first()?.isUpperCase() == true }
                 ?.takeIf { n -> !CLOSING.matches(n) && GREETING_WORD.matchEntire(n) == null }
         }
 
@@ -124,11 +124,6 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             return null
         }
 
-        /** [name]'s words in lower case, less a title. */
-        private fun words(name: String) = WORD.findAll(name).map { it.value.lowercase().trimEnd('.') }.filter { it !in TITLE_WORDS }.toList()
-
-        private val TITLE_WORDS = setOf("mr", "mrs", "ms", "dr", "herr", "frau", "monsieur", "madame")
-
         private fun oneLine(s: String) = s.replace(Regex("[\"“”]"), "").replace(Regex("\\s+"), " ").trim()
 
         /** "Blake, Alex" as "Alex Blake". */
@@ -137,7 +132,6 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         private fun isName(s: String) = s.count(Char::isLetter) > 1 && '@' !in s && !s.equals("you", ignoreCase = true) && s.length <= 60
 
         private val TITLES = listOf("Mr", "Ms", "Mrs", "Dr")
-        private val WORD = Regex("[\\p{L}\\p{N}'’-]+")
         private const val NAME = "(?:Mr\\.?|Mrs\\.?|Ms\\.?|Dr\\.?|Herr|Frau|Monsieur|Madame)?\\s*\\p{L}[\\p{L}'’-]*(?:\\s+\\p{Lu}[\\p{L}'’-]*){0,2}"
         /** A greeting word, then the name. English, German and French. */
         private val GREETING = Regex("^(?i:$GREETINGS)\\s+(?<name>$NAME)\\s*[,!:.]")
