@@ -4,6 +4,8 @@
  * with Headers.splitList and Headers.mailbox) stays the last word; this one only says it sooner. The two are held
  * together by one table of cases, service/src/test/resources/address-cases.json, that both tests read
  * (addresses.test.ts, AddressCasesTest.kt): a change to either rule that the table doesn't follow fails one of them.
+ * Beyond its cases, 5,000 fields made alike on both sides from address-fuzz.json are held to the service's reading of
+ * each (addressFuzz.test.ts, AddressFuzzTest.kt, #776): docs/ARCHITECTURE.md says how to write it again.
  */
 
 /** Kotlin's Char.isWhitespace, which the service trims by: JavaScript's \s has U+FEFF and lacks U+001C to U+001F. */

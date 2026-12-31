@@ -1,0 +1,28 @@
+{
+  "about": "The standing differential check of how a To, Cc or Bcc field is read (#776): Compose (src/addresses.ts, addressFuzz.test.ts) and the service (Addresses, AddressFuzz.kt, AddressFuzzTest.kt) each make the same fields from this file, with the same seed and generator (mulberry32), and compare what each reads of each with address-fuzz-expected.json, which the service writes (docs/ARCHITECTURE.md says how). Pieces are UTF-16 code units: a field may hold half a letter, as a paste may.",
+  "seed": 776,
+  "count": 5000,
+  "local": ["ada", "bo", "a.b", "a+tag", "x_y", "3", "o'neil", "-", "Ada", "\u0391\u03a3", "\u03a3", "\u03c2", "\u03c3", "\u0391\u0392", "\u03a3\u03a3", "\u0130", "\u212a", "\u1e9e", "\u00df", "\u00e9", "e\u0301", "\u00c5SA", "\ud83d\ude00", "\u2126"],
+  "domain": ["example", "mail-host", "xn--bcher-kva", "\u0395\u039b", "b\u00fccher", "EXAMPLE", "\u212aelvin", "\u03a3"],
+  "tld": ["org", "net", "gr", "COM", "\u03b5\u03bb", "x", "\u03a3"],
+  "names": ["Ada", "Ada Lindqvist", "Reed, Priya", "Reed; Priya", "O\\\"Neil", "\u0391\u03a3", "", "\u202eevil", "Team:", "(Ada)"],
+  "schemes": ["mailto:", "MAILTO:", "MailTo:", "mailto:%20", "mailto: "],
+  "queries": ["?subject=Hi", "?cc=eve@evil.test", "#x", "?", "?to=eve@evil.test&body=%0A"],
+  "wrappers": [["", ""], ["", ""], ["", ""], ["\"", "\""], ["'", "'"], ["\u201c", "\u201d"], ["\u00ab", "\u00bb"], ["\u300c", "\u300d"], ["\uff02", "\uff02"], ["\u200b", "\u200b"], ["\ufeff", ""], [" ", "\u00a0"]],
+  "separators": [", ", ",", ";", "; ", "\n", ", , ", " ;\u200b", ":"],
+  "tricky": [
+    "@", "\uff20", "\ufe6b", ".", ",", ";", ":", "\"", "'", "\\", "\\\"", "<", ">", "(", ")", "[", "]", "?", "#", "&", "=", "+",
+    "%", "%40", "%2C", "%3B", "%22", "%3C", "%0A", "%0D", "%00", "%7F", "%C2%85", "%E2%80%AE", "%E2%80%8B", "%CE%A3", "%CF%82", "%ED%A0%80", "%zz", "%4", "%c3", "%EF%BC%A0",
+    "mailto:", "MAILTO:", "?subject=hi", "?cc=eve@evil.test", "#frag",
+    " ", "\t", "\n", "\r", "\u000b", "\u000c", "\u001c", "\u001f", "\u00a0", "\u1680", "\u2028", "\u2029", "\u3000", "\u0085",
+    "\u0000", "\u0007", "\u007f", "\u009b",
+    "\u00ad", "\u061c", "\u180e", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2060", "\u2064", "\u2065", "\ufeff",
+    "\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\u17b4", "\u180b", "\ufe0f", "\ufff9", "\ufff0", "\u0600", "\u06dd", "\ud804\udcbd",
+    "\udb40\udc01", "\udb40\udc20", "\udb40\udd00", "\ud834\udd73",
+    "\u202a", "\u202d", "\u202e", "\u2066", "\u2068", "\u2069",
+    "\u2018", "\u2019", "\u201c", "\u201d", "\u00ab", "\u00bb", "\u2039", "\u300c", "\u301e", "\uff02", "\uff07",
+    "\ud800", "\udc00", "\udbff", "\ud83d\ude00",
+    "\u0130", "\u03a3", "\u03c2", "\u0391", "3", "_", "\u212a", "\u1e9e", "\u0301", "\u0345",
+    "ada", "ada@example.org", "@example.org", "ada@", ".org", "x"
+  ]
+}

@@ -70,7 +70,8 @@ data class OutgoingFile(val name: String, val type: String, val charset: String?
 /**
  * The To and Cc fields as typed, read with [Headers]' parser, each address checked before anything is sent. Compose
  * mirrors this rule (src/addresses.ts) to say which entry isn't an address before its window closes: a change here
- * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest).
+ * goes there too, and into the table both tests read (address-cases.json, AddressCasesTest); the fields both sides make
+ * from address-fuzz.json are held to this side's reading of each (AddressFuzzTest, `./gradlew regenerateAddressFuzz`).
  */
 object Addresses {
     /** A domain has no `?` or `#`: a mail link's subject or part left on it (#776). */
