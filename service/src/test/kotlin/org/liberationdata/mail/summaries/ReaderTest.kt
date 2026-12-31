@@ -154,4 +154,29 @@ class ReaderTest {
         val names = learn().names
         for (n in listOf("Bank Notice", "Bank", "Bank Team", "Beneficiary")) assertFalse(n in names, "$n in $names")
     }
+    @Test
+    fun `a greeting or sign-off with the name of someone else who writes from the reader's address isn't the reader's`() {
+        put("Jordan Blake <alex@example.org>", "sam@example.org", "Sam,\n\nThe car is booked.", labels = listOf("SENT"))
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hi Jordan,\n\nIs the car free on Friday?") }
+        repeat(2) { put("alex@example.org", "sam@example.org", "Sam,\n\nSee you then.\n\nThanks,\nJordan", labels = listOf("SENT")) }
+        repeat(2) { put("Client <client@example.org>", "alex@example.org", "Dear Mr Blake,\n\nThe invoice is attached.") }
+        val names = learn().names
+        assertFalse("Jordan" in names, "$names")
+        assertTrue("Mr Blake" in names, "$names")
+    }
+
+    @Test
+    fun `with no account name, the name most used on sent mail is counted over every label it was sent with`() {
+        for (labels in listOf(listOf("SENT"), listOf("SENT", "INBOX"), listOf("SENT", "IMPORTANT"))) put("Jordan Blake <alex@example.org>", "sam@example.org", "Sam,\n\nBooked.", labels = labels)
+        repeat(2) { put("Alex Blake <alex@example.org>", "sam@example.org", "Sam,\n\nSee you.", labels = listOf("SENT")) }
+        val names = Reader.learn(store, setOf(alex), mine) { null }.names
+        assertEquals(listOf("Jordan Blake", "Jordan"), names)
+    }
+
+    @Test
+    fun `an account name that is only an address leaves the sent mail to say whose first name it is`() {
+        repeat(2) { put("Alex Blake <alex@example.org>", "sam@example.org", "Sam,\n\nSee you.", labels = listOf("SENT")) }
+        val names = Reader.learn(store, setOf(alex), mine) { "alex@example.org" }.names
+        assertEquals(listOf("Alex Blake", "Alex"), names)
+    }
 }

@@ -414,4 +414,9 @@ class SummariserTest {
         assertEquals("Sam offered Tuesday. You will let the plumber in while you are away.", Summariser(null, away, ZoneOffset.UTC, reader = alex).write(models)!!.text)
         assertEquals(2, models.sent.size, "the summary isn't asked for again in halves")
     }
+    @Test
+    fun `a sentence isn't cut where an abbreviation's full stop comes before a word in lower case`() {
+        assertEquals(listOf("Sam meets Alex at 10 a.m. on Monday.", "It is booked."), ThirdPerson.sentences("Sam meets Alex at 10 a.m. on Monday. It is booked."))
+        assertEquals(listOf("Bring the papers, e.g. the lease.", "Done."), ThirdPerson.sentences("Bring the papers, e.g. the lease. Done."))
+    }
 }
