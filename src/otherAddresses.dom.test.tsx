@@ -118,6 +118,11 @@ describe('an IMAP account’s other addresses', () => {
     fireEvent.change(field, { target: { value: 'cy, bo' } })
     fireEvent.keyDown(field, { key: 'Enter' })
     await waitFor(() => expect(heard()).toBe('“cy” and “bo” aren’t email addresses. Type whole addresses, with commas between.'))
+    // One with a character for private use, which doesn't show, is said by it (#797).
+    fireEvent.change(field, { target: { value: 'cy, b\ue000o@example.net' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(heard()).toMatch(/^“cy” isn’t an email address\. Type whole addresses, with commas between\. “b\ue000o@example\.net” has a private-use character \(U\+E000\)/))
+    expect(puts).toEqual([])
     // Put back as it was: nothing to save, and nothing wrong.
     fireEvent.change(field, { target: { value: 'shop@example.net' } })
     fireEvent.blur(field)

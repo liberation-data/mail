@@ -82,11 +82,7 @@ data class Invitation(
             val event = events.firstOrNull { it.first("RECURRENCE-ID") == null } ?: events.firstOrNull() ?: return null
             val uid = event.first("UID")?.value?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             val zones = zonesOf(cal)
-            val startProp = event.first("DTSTART") ?: return null
-            val start = time(startProp, zones, here) ?: return null
-            val end = event.first("DTEND")?.let { time(it, zones, here) ?: return null }
-                ?: event.first("DURATION")?.let { after(start, it.value) ?: return null }
-                ?: if (start.date != null) EventTime(null, start.date.plusDays(1)) else start
+            val (start, end) = times(event, zones, here) ?: return null
             // An end that isn't of the start's kind, or before it, isn't read.
             if ((start.date == null) != (end.date == null)) return null
             if (start.date != null && end.date!! < start.date) return null
@@ -115,6 +111,15 @@ data class Invitation(
                 timezones = zones,
                 calendar = cal,
             )
+        }
+
+        /** [event]'s start and end: DTEND, else DURATION, else the start (a day, for a date). Null when they can't be read. */
+        internal fun times(event: Component, zones: Map<String, Component>, here: ZoneId): Pair<EventTime, EventTime>? {
+            val start = time(event.first("DTSTART") ?: return null, zones, here) ?: return null
+            val end = event.first("DTEND")?.let { time(it, zones, here) ?: return null }
+                ?: event.first("DURATION")?.let { after(start, it.value) ?: return null }
+                ?: if (start.date != null) EventTime(null, start.date.plusDays(1)) else start
+            return start to end
         }
 
         /** [cal]'s VTIMEZONEs by TZID. */
