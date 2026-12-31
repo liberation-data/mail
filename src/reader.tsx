@@ -23,6 +23,7 @@ import { SenderName, SentFrom, useBrands, useSenderClaim } from './senderCard'
 import type { CardActions } from './senderCard'
 import type { Brands } from './senderCheck'
 import { useCommand } from '@liberation-data/desk/react'
+import { useWordsReader } from './ruleInWords'
 
 /*
  * One conversation, read top to bottom. Earlier messages fold to a line each; the newest, and any unread,
@@ -292,8 +293,10 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
  * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
  * purpose, rather than on every row of the list. Its buttons sit together at the end: Move to Inbox for this one, and
  * Always keep in Inbox for all its sender's mail, a rule (#428): with real mail it asks first, as that changes Gmail.
+ * Tell Mail what's wrong, a rule in the person's own words, only while a model is there to read them ([onTell] is given its name).
  */
-export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void }) {
+export function QuietBar({ quiet, onInbox, onAlways, onTell }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void; readonly onTell?: (model: string) => void }) {
+  const wordsReader = useWordsReader()
   const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
   /** [then], with the keyboard in the list, as after Archive: this bar goes, or stays for the next conversation, which Return would move too. */
   const toList = (then: () => void) => (e: MouseEvent<HTMLElement>) => {
@@ -305,6 +308,7 @@ export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNull
       <Icon name="quiet" />
       <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet} takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
       <div className="quiet-bar-actions">
+        {onTell && wordsReader && <Button size="small" onClick={toList(() => onTell(wordsReader))}>Tell Mail what’s wrong…</Button>}
         {onAlways && <Button size="small" onClick={toList(onAlways)}>{SOURCE === 'service' ? 'Always keep in Inbox…' : 'Always keep in Inbox'}</Button>}
         <Button size="small" onClick={toList(onInbox)}>Move to Inbox</Button>
       </div>
@@ -321,6 +325,7 @@ export function Reader({
   onMoveBack,
   onQuietToInbox,
   onAlwaysInbox,
+  onTellMail,
   actions,
   back,
   waiting = false,
@@ -345,6 +350,8 @@ export function Reader({
   readonly onQuietToInbox?: (t: Thread) => void
   /** Always keep in Inbox (#428): a rule for its sender; none where there is no one to make it about, or it is made. */
   readonly onAlwaysInbox?: (t: Thread) => void
+  /** Tell Mail what's wrong (#428), offered with the rule it would make: read by the model of that name. */
+  readonly onTellMail?: (t: Thread, model: string) => void
   /** What a sender card's New message and Show mail from this sender do. */
   readonly actions: CardActions
   /** Opened from the media grid: a way back to it. */
@@ -482,7 +489,7 @@ export function Reader({
         <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll', thread)}>Reply all</Button>
         <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward', thread)}>Forward</Button>
       </div>
-      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} />}
+      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} onTell={onTellMail && (model => onTellMail(thread, model))} />}
       <header className="reader-head">
         <h1>{thread.subject}</h1>
         <p className="reader-people">

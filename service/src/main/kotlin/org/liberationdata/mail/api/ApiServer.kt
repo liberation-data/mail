@@ -42,6 +42,7 @@ import org.liberationdata.mail.gmail.whyNotSent
 import org.liberationdata.mail.html.HtmlSafety
 import org.liberationdata.mail.pictures.Domains
 import org.liberationdata.mail.pictures.SvgSafety
+import org.liberationdata.mail.quiet.RuleInWords
 import org.liberationdata.mail.search.MailSearch
 import org.liberationdata.mail.search.MediaKind
 import org.liberationdata.mail.search.MediaSearch
@@ -50,6 +51,7 @@ import org.liberationdata.mail.search.Search
 import org.liberationdata.mail.search.SmartMailbox
 import org.liberationdata.mail.search.SmartMailboxes
 import org.liberationdata.mail.models.Models
+import org.liberationdata.mail.models.ModelsException
 import org.liberationdata.mail.models.FornaxRestart
 import org.liberationdata.mail.models.RestartView
 import org.liberationdata.mail.models.install.FornaxInstall
@@ -153,7 +155,8 @@ import java.util.concurrent.TimeUnit
  *                                       from, subject, madeAt, gmail, keeps, waiting}], back} ([QuietRules]; `keeps`: how many
  *                                       conversations now, `waiting`: those Gmail is still to be told of, `back`: those still to
  *                                       be put back there; [QuietCounts]); PUT as smart mailboxes are; POST …/change {rules}: what
- *                                       they would change in Gmail: {moves, kept, back}
+ *                                       they would change in Gmail: {moves, kept, back}; POST …/suggest {threads, said}: the rules
+ *                                       a local model reads in the person's words ([RuleInWords]): {answer, rules, model}
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -588,6 +591,7 @@ class ApiServer(
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/smart-mailboxes") return putSmartMailboxes(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/quiet-rules") return putQuietRules(ex)
         if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/quiet-rules/change") return changeOfQuietRules(ex)
+        if (ex.requestMethod == "POST" && ex.requestURI.rawPath == "/api/quiet-rules/suggest") return suggestQuietRules(ex)
         if (ex.requestMethod == "PUT" && ex.requestURI.rawPath == "/api/contacts/computer") return putComputerContacts(ex)
         if (ex.requestURI.rawPath.startsWith("/api/accounts/") && ex.requestMethod in setOf("POST", "PUT", "DELETE")) return accountWrite(ex)
         if (ex.requestURI.rawPath == "/api/drafts" || ex.requestURI.rawPath.startsWith("/api/drafts/")) return drafts(ex)
@@ -1043,6 +1047,30 @@ class ApiServer(
         val next = body.path("rules").takeIf { it.isArray }?.let { a -> runCatching { a.map { requireNotNull(json.treeToValue(it, QuietRule::class.java)) } }.getOrNull() }
             ?: return send(ex, 400, mapOf("error" to "Not something Mail understands."))
         send(ex, 200, quietCounts.change(shown(), kept.get().rules, next))
+    }
+
+    /**
+     * POST /api/quiet-rules/suggest {threads, said}: the rules a local model reads in what the person says of a conversation
+     * in Quiet ([threads]: those the window shows as one), to be shown to them ([RuleInWords]): {answer, rules: [{from, subject}], model}. Whom they are about is
+     * from the conversation. Keeps and changes nothing, and the words aren't logged. 404: it isn't in Quiet, or this service
+     * has no models; 503 while the model can't answer, and why. The secret, as it sets a model to work.
+     */
+    private fun suggestQuietRules(ex: HttpExchange) {
+        val body = writeBody(ex) ?: return
+        val models = models ?: return send(ex, 404, mapOf("error" to "This Mail service has no models."))
+        val said = body.path("said").asText().trim()
+        if (said.isEmpty() || said.length > RuleInWords.LONGEST) return send(ex, 400, mapOf("error" to "Say it in ${RuleInWords.LONGEST} characters at most."))
+        val shown = shown()
+        val thread = body.path("threads").take(100).firstNotNullOfOrNull { id -> shownThread(id.asText(), shown)?.takeIf { it.quiet != null } }
+        val by = thread?.let { store.filedBy(listOf(it.id))[it.id] }?.let { store.messages(listOf(it.id)).firstOrNull() }
+        val email = by?.fromEmail ?: return send(ex, 404, mapOf("error" to "This conversation isn’t in Quiet any more."))
+        val suggestion = try {
+            RuleInWords.read(models, said, by.fromName, email, store.subjectsFrom(thread.account, email, RuleInWords.SUBJECTS))
+        } catch (e: ModelsException) {
+            log("Reading a rule in words failed (${e.javaClass.simpleName})")
+            return send(ex, 503, mapOf("error" to e.message))
+        }
+        send(ex, 200, suggestion)
     }
 
     /** A PUT of JSON {rev, [field]: [[type]]}, all of [what] in place of those of `rev`: [put] by [kept], null where they have changed since `rev`, and then 409 with those there are ([now]). */

@@ -117,9 +117,9 @@ const conversations = (n: number) => (n === 1 ? '1 conversation' : `${n} convers
 /** What the person can take back of a rule, and what not. */
 const TAKEN_BACK = 'If you remove the rule, Mail puts back what it moved in Gmail. Gmail may also learn from the move, and Mail can’t undo that.'
 
-/** What is asked before a rule is made that does [moves] and [kept]. */
-export const askWords = ({ moves, kept }: Pick<GmailChange, 'moves' | 'kept'>): string =>
-  `${moves > kept ? `${conversations(moves - kept)} in Quiet will move to the Inbox, and later mail from this address will go there too` : 'Later mail from this address will go to the Inbox'}. Gmail changes too: it will file this mail as Primary${kept ? `, and ${conversations(kept)} that ${kept === 1 ? 'is' : 'are'} in the Inbox already by another rule` : ''}. ${TAKEN_BACK}`
+/** What is asked before a rule is made, for mail [of] a kind, that does [moves] and [kept]. */
+export const askWords = ({ moves, kept }: Pick<GmailChange, 'moves' | 'kept'>, of = 'from this address'): string =>
+  `${moves > kept ? `${conversations(moves - kept)} in Quiet will move to the Inbox, and later mail ${of} will go there too` : `Later mail ${of} will go to the Inbox`}. Gmail changes too: it will file this mail as Primary${kept ? `, and ${conversations(kept)} that ${kept === 1 ? 'is' : 'are'} in the Inbox already by another rule` : ''}. ${TAKEN_BACK}`
 
 /** What saving an edited rule does, before it is done. Of Gmail: a rule made before they changed it has moved the mail here already. */
 const savingWords = ({ moves, back }: GmailChange): string =>
@@ -185,9 +185,9 @@ export function QuietRulesSettings() {
       {error && <p role="alert" className="signin-status bad">{error}</p>}
       {editing && (
         <QuietRuleSheet
-          rule={editing}
-          onAsk={changed => changeOf(withRule(changed))}
-          onSave={changed => save(withRule(changed))}
+          rules={[editing]}
+          onAsk={([changed]) => changeOf(withRule(changed!))}
+          onSave={([changed]) => save(withRule(changed!))}
           onDone={() => setEditing(null)}
         />
       )}
@@ -195,13 +195,24 @@ export function QuietRulesSettings() {
   )
 }
 
-/** Changes [rule]: whom it is about, and the words its subject needs. Where that changes Gmail ([onAsk]), Save says how much first, and does it when pressed again. */
-function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietRule; readonly onAsk: (rule: QuietRule) => Promise<GmailChange | string>; readonly onSave: (rule: QuietRule) => Promise<string | null>; readonly onDone: () => void }) {
-  const [from, setFrom] = useState(rule.from)
-  const [subject, setSubject] = useState(rule.subject)
+/** Rules a [model] made of what a person said (#428), one for each kind of mail, and what they would [change]. */
+export interface SuggestedRules {
+  readonly rules: readonly QuietRule[]
+  readonly model: string
+  readonly change: GmailChange
+}
+
+/**
+ * Changes [rules], one but where more were [suggested], all from one sender: whom they are about, and the words the
+ * subject needs for each. Where that changes Gmail ([onAsk]), Save says how much first, and does it when pressed again.
+ * Those suggested aren't made yet: what they change is said from the start, and again once they are edited.
+ */
+export function QuietRuleSheet({ rules, suggested, onAsk, onSave, onDone }: { readonly rules: readonly QuietRule[]; readonly suggested?: SuggestedRules; readonly onAsk: (rules: readonly QuietRule[]) => Promise<GmailChange | string>; readonly onSave: (rules: readonly QuietRule[]) => Promise<string | null>; readonly onDone: () => void }) {
+  const [from, setFrom] = useState(rules[0]!.from)
+  const [subjects, setSubjects] = useState(rules.map(r => r.subject))
   const [busy, setBusy] = useState(false)
   const [tried, setTried] = useState(false)
-  const [asked, setAsked] = useState<GmailChange | null>(null)
+  const [asked, setAsked] = useState<GmailChange | null>(suggested?.change ?? null)
   // What is typed while the service counts is asked about in its turn.
   const edits = useRef(0)
   const edited = () => {
@@ -211,17 +222,22 @@ function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietR
   const [error, setError] = useState<string | null>(null)
   const bad = !isSender(from.trim())
   // Only marks would be no word to look for.
-  const noWord = Boolean(subject.trim()) && !wordsOf(subject).length
+  const noWord = (subject: string) => Boolean(subject.trim()) && !wordsOf(subject).length
+  const wordless = subjects.findIndex(noWord)
+  // Of several, one left empty is left out: it would keep any subject, and the others say nothing then.
+  const named = subjects.some(s => s.trim())
   const save = async () => {
     setTried(true)
-    if (bad || noWord || busy) return
+    if (bad || wordless >= 0 || busy) return
     setBusy(true)
     setError(null)
-    const changed = { ...rule, from: from.trim().toLowerCase(), subject: subject.trim(), ...(SOURCE === 'service' ? { gmail: true } : {}) }
+    const changed = rules
+      .map((r, i) => ({ ...r, from: from.trim().toLowerCase(), subject: subjects[i]!.trim(), ...(SOURCE === 'service' ? { gmail: true } : {}) }))
+      .filter((r, i) => (named ? r.subject : i === 0))
     const at = edits.current
     const change = asked ?? (await onAsk(changed))
     if (at !== edits.current) return setBusy(false)
-    if (typeof change === 'string' || (!asked && (change.moves || change.back))) {
+    if (typeof change === 'string' || (!asked && (suggested || change.moves || change.back))) {
       setBusy(false)
       return typeof change === 'string' ? setError(change) : setAsked(change)
     }
@@ -236,12 +252,12 @@ function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietR
     <Sheet
       open
       onDismiss={() => !busy && onDone()}
-      title="Edit rule"
-      description="Mail that matches stays in the Inbox, not in Quiet."
+      title={suggested ? 'Check the suggested rule' : 'Edit rule'}
+      description={suggested ? `${suggested.model} suggested this from your words. It can be wrong, so check it: nothing changes until you say yes.` : 'Mail that matches stays in the Inbox, not in Quiet.'}
       actions={
         <>
           <Button onClick={onDone} disabled={busy}>Cancel</Button>
-          <Button intent="default" type="submit" form="quiet-rule" disabled={busy}>{asked ? 'Save and change Gmail' : 'Save'}</Button>
+          <Button intent="default" type="submit" form="quiet-rule" disabled={busy}>{suggested ? (asked ? 'Always keep in Inbox' : 'Check again') : asked ? 'Save and change Gmail' : 'Save'}</Button>
         </>
       }
     >
@@ -252,10 +268,12 @@ function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietR
         onSubmit={e => {
           e.preventDefault()
           // To the field whose error it is, which is read with it.
-          if (bad || noWord) e.currentTarget.querySelectorAll('input')[bad ? 0 : 1]?.focus()
+          if (bad || wordless >= 0) e.currentTarget.querySelectorAll('input')[bad ? 0 : wordless + 1]?.focus()
           void save()
         }}
       >
+        {/* Above the fields, as it is what is said yes to: in view in a low window, or with large text. */}
+        {suggested && SOURCE === 'service' && <span role="status">{asked ? askWords(asked, 'that matches') : 'Changed. Check again to see what it does.'}</span>}
         <TextField
           label="From"
           help="An address, or everyone at a domain, such as @example.org."
@@ -266,11 +284,22 @@ function QuietRuleSheet({ rule, onAsk, onSave, onDone }: { readonly rule: QuietR
           }}
           error={tried && bad ? 'Type a whole address, or a domain such as @example.org.' : undefined}
         />
-        <TextField label="Subject has" placeholder="Any subject" help="Every word has to be in the subject. Leave it empty for any." maxLength={LONGEST_SUBJECT} value={subject} onChange={e => {
-          edited()
-          setSubject(e.target.value)
-        }} error={tried && noWord ? 'Type a word to look for in the subject.' : undefined} />
-        <span role="status">{asked && savingWords(asked)}</span>
+        {subjects.map((subject, i) => (
+          <TextField
+            key={rules[i]!.id}
+            label={i ? 'Or subject has' : 'Subject has'}
+            placeholder={named && subjects.length > 1 ? undefined : 'Any subject'}
+            help={i ? undefined : `Every word has to be in the subject. ${subjects.length > 1 ? 'One left empty is left out.' : 'Leave it empty for any.'}`}
+            maxLength={LONGEST_SUBJECT}
+            value={subject}
+            onChange={e => {
+              edited()
+              setSubjects(subjects.map((s, at) => (at === i ? e.target.value : s)))
+            }}
+            error={tried && noWord(subject) ? 'Type a word to look for in the subject.' : undefined}
+          />
+        ))}
+        {!suggested && <span role="status">{asked && savingWords(asked)}</span>}
         {error && <p role="alert" className="signin-status bad">{error}</p>}
       </form>
     </Sheet>

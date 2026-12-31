@@ -277,11 +277,13 @@ describe('appHandler', () => {
     expect((await handle(new Request(`${ORIGIN}/api/quiet-rules`, { method: 'PUT', body: '{"rev":0,"rules":[]}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[3][1].headers['x-mail-secret']).toBe('the-secret')
     expect((await handle(new Request(`${ORIGIN}/api/quiet-rules/change`, { method: 'POST', body: '{"rules":[]}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
+    expect((await handle(new Request(`${ORIGIN}/api/quiet-rules/suggest`, { method: 'POST', body: '{"threads":["t"],"said":"x"}', headers: { 'content-type': 'application/json' } }))).status).toBe(200)
     expect(fetcher.mock.calls[4][1].headers['x-mail-secret']).toBe('the-secret')
+    expect(fetcher.mock.calls[5][1].headers['x-mail-secret']).toBe('the-secret')
     for (const [path, method] of [['/api/quiet-rules', 'POST'], ['/api/quiet-rules/change', 'PUT'], ['/api/quiet-rules/change/x', 'POST'], ['/api/quiet-rules/x', 'PUT'], ['/api/contacts/computer', 'POST'], ['/api/contacts', 'PUT'], ['/api/threads/change', 'PUT'], ['/api/threads/change/x', 'POST'], ['/api/threads/x', 'POST'], ['/api/conversations/split', 'PUT'], ['/api/conversations/split/x', 'POST'], ['/api/conversations/rejoin', 'DELETE'], ['/api/conversations/rejoin/x', 'POST'], ['/api/preferences', 'POST'], ['/api/preferences', 'DELETE'], ['/api/smart-mailboxes', 'POST'], ['/api/smart-mailboxes/x', 'PUT']]) {
       expect((await handle(new Request(`${ORIGIN}${path}`, { method, body: method === 'DELETE' ? null : '{}' }))).status).toBe(405)
     }
-    expect(fetcher).toHaveBeenCalledTimes(5)
+    expect(fetcher).toHaveBeenCalledTimes(6)
   })
 
   it('asks for a conversation’s summary with the secret (#12), and changes nothing else of a thread by its id', async () => {

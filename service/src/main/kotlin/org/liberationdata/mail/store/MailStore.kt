@@ -2155,6 +2155,10 @@ class MailStore(
         factsToSort(some).mapNotNull { (t, ms) -> sortedBy(ms)?.let { t to it } }
     }.toMap()
 
+    /** The subjects of [account]'s newest mail from [email], each once, newest first: [most] at most, of its newest hundred messages. */
+    fun subjectsFrom(account: String, email: String, most: Int): List<String> =
+        rows(SUBJECTS_FROM, mapOf("a" to account, "e" to email)).mapNotNull { (it["s"] as String?)?.takeIf(String::isNotBlank) }.distinct().take(most)
+
     /** Which conversation each of [threadIds] is shown in: its own, where it is joined to none. */
     fun conversationsOf(threadIds: Collection<String>): Map<String, String> =
         threadIds.associateWith { it } + threadIds.chunked(500).flatMap { pairs("UNWIND \$ids AS id MATCH (t:Thread {id: id}) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", it) }
@@ -3345,6 +3349,10 @@ class MailStore(
         /** [sentBefore]: by the index on account and sender. */
         internal const val SENT_BEFORE =
             "MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE m.at < \$b AND NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN count(m)"
+
+        /** [subjectsFrom]: by the index on account and sender. */
+        internal const val SUBJECTS_FROM =
+            "MATCH (m:Message {account: \$a, fromEmail: \$e}) WHERE NOT 'SPAM' IN coalesce(m.labelIds, []) RETURN {s: m.subject} ORDER BY m.at DESC, m.id DESC LIMIT 100"
 
         /** [messageIdsBySpan], of some [TimeSpans]: each account and span is its own row, found by the index on both. */
         internal const val MESSAGES_IN_SPANS =

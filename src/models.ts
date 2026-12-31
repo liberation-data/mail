@@ -12,7 +12,7 @@ import MANIFEST from '../service/src/main/resources/org/liberationdata/mail/mode
 export type ModelJob = 'understand' | 'answer' | 'quiet' | 'summary' | 'draft' | 'embed' | 'vision'
 
 /**
- * What the models do with real mail: summaries of long conversations (#12). Each other job is added here by the work that makes it real, and its
+ * What the models do with real mail: summaries of long conversations (#12), and by the same model a rule over Quiet from the person's words, when they ask (#428, ruleInWords.tsx). Each other job is added here by the work that makes it real, and its
  * labels, buttons and settings come with it; until then real mail shows nothing of it, and names no model for it (#103).
  */
 export const JOBS_WITH_REAL_MAIL: ReadonlySet<ModelJob> = new Set<ModelJob>(['summary'])
