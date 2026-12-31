@@ -29,6 +29,9 @@ const MAIL = [
   // One conversation in two places, as Flagged shows it: an archived thread in its Gmail category, newest, and a sent one.
   thread('mixArchived', { mailbox: 'archive', quiet: 'newsletter', flagged: true, conversation: 'mix', messages: [{ ...message('mixArchived'), at: '2026-12-15T02:00:00.000Z' }] }),
   thread('mixSent', { mailbox: 'sent', flagged: true, conversation: 'mix' }),
+  // The same, but with the sent thread newest, as on IMAP a reply sent last is: the row is in Sent, an older thread archived.
+  thread('lateArchived', { mailbox: 'archive', flagged: true, conversation: 'late' }),
+  thread('lateSent', { mailbox: 'sent', flagged: true, conversation: 'late', messages: [{ ...message('lateSent'), at: '2026-12-16T02:00:00.000Z' }] }),
 ]
 const PLACES: Record<string, RegExp> = { archivedQuiet: /^Archive/, trashedQuiet: /^Trash/, inbox: /^Inbox/, quiet: /^Quiet/, archive: /^Archive/, trash: /^Trash/, sent: /^Sent/, drafts: /^Drafts/ }
 
@@ -134,5 +137,17 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     expect(threadById('mixArchived')).toMatchObject({ mailbox: 'archive', quiet: 'newsletter' })
     expect(threadById('mixSent')!.mailbox).toBe('sent')
+  })
+
+  it('a row whose newest thread is a sent one still offers Move to Inbox for the archived rest, and moves only that', () => {
+    mailbox(/^Flagged/)
+    fireEvent.click(option('late'))
+    expect(menuBarItem().enabled).toBe(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Message' }))
+    const items = rowItems('late')
+    expect(items).toHaveLength(1)
+    fireEvent.click(items[0]!)
+    expect(inInbox('lateArchived')).toBe(true)
+    expect(threadById('lateSent')!.mailbox).toBe('sent')
   })
 })

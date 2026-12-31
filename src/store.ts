@@ -533,6 +533,12 @@ export const markRead = (id: string) => {
 export const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
 
 /**
+ * Whether Move to Inbox can put any thread of row [t] in the Inbox: the row is where its newest thread is, which may be a
+ * sent one (on IMAP a reply sent last), its conversation's older threads archived.
+ */
+export const rowCanBackIn = (t: Thread) => canBackIn(t) || rowThreads(t).some(id => { const x = threadById(id); return Boolean(x && canBackIn(x)) })
+
+/**
  * Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would
  * file it in Quiet. Only the threads of [ids] that [canBackIn]: a conversation's row may hold a sent one too, left as it is.
  */
