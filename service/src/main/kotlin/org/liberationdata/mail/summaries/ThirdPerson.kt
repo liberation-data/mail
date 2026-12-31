@@ -14,8 +14,8 @@ class ThirdPerson(names: List<String>) {
 
     /**
      * [sentence] with "you" for the name it begins with, where that is safe: written in English, the name its subject, the
-     * verb after it one whose form for "you" is known, and no "he", "her", "himself" or the like in it, which may be the
-     * reader as well. Null where it isn't.
+     * verb after it one whose form for "you" is known, no second verb of the name's after "and", "but" or the like ("is home
+     * and has the keys"), and no "he", "her", "himself" or the like in it, which may be the reader as well. Null where it isn't.
      */
     fun asYou(sentence: String, language: Language?): String? {
         if (language != null && language != Language.ENGLISH) return null
@@ -26,6 +26,7 @@ class ThirdPerson(names: List<String>) {
         val yours = youSay(said) ?: return null
         val out = "You " + yours + rest.substring(verb.range.last + 1)
         if (THIRD.containsMatchIn(out) || named(out) != null) return null
+        if (JOINED.findAll(out).any { youSay(it.groupValues[1]).let { y -> y != null && y != it.groupValues[1] } }) return null
         return out
     }
 
@@ -49,7 +50,9 @@ class ThirdPerson(names: List<String>) {
         }
 
         /** Words after a name that end as a verb may and aren't one. */
-        private val NOT_VERBS = setOf("always", "also", "perhaps", "sometimes", "nevertheless", "thus", "towards", "plus")
+        private val NOT_VERBS = setOf("always", "also", "perhaps", "sometimes", "nevertheless", "thus", "towards", "plus", "this")
+        /** A word in lower case after "and", "but" or the like: a verb of the same subject where it is one. */
+        private val JOINED = Regex("\\b(?:and|but|or|then|yet)\\s+(\\p{Ll}[\\p{L}'’]*)")
         /** Months that are names too, English, German and French. */
         private val MONTHS = setOf("april", "may", "june", "july", "august", "mai", "juni", "juli", "avril", "juin", "juillet")
         private val SAME = setOf("will", "would", "can", "could", "should", "must", "might", "may", "shall", "had", "did",
