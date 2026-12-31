@@ -27,7 +27,7 @@ let people: readonly SavedPerson[] = []
 /** The answer `people` was made from: the same again changes nothing. */
 let answer = ''
 let askedAt = -Infinity
-/** How many times what is held was let go of ([forgetSavedPeople]): an answer asked for before then is no use. */
+/** How many times what is held was let go of ([forgetSavedPeople]) or was no longer what the service has ([savedPeopleChanged]): an answer asked for before then is no use. */
 let forgotten = 0
 const listeners = new Set<() => void>()
 const subscribe = (l: () => void) => {
@@ -71,6 +71,13 @@ export function forgetSavedPeople() {
   answer = ''
   askedAt = -Infinity
   setSavedPeople([])
+}
+
+/** The books were read again, and hold other photos (#828): whoever shows their people asks again, and shows what is held until then. */
+export function savedPeopleChanged() {
+  forgotten += 1
+  askedAt = -Infinity
+  listeners.forEach(l => l())
 }
 
 /** Asks the service who is in the address books, unless it was asked within the minute. When it can't say, what is held stays. */

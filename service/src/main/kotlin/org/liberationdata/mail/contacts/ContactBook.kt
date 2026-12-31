@@ -24,7 +24,14 @@ interface ContactSource {
 
     /** The photo kept as [hash], when it is of one of [accounts]' people (or of everyone's, this computer's). */
     fun photo(hash: String, accounts: Set<String>): ByteArray? = null
+
+    /** Has [told] given the addresses whose photo came, went or changed, as the books are read: never under a lock of the source's. */
+    fun photosChanged(told: (Set<String>) -> Unit) = Unit
 }
+
+/** The addresses whose photo isn't the same in [before] and [now] ([photosOf]). */
+internal fun photosChanged(before: Map<String, String>, now: Map<String, String>): Set<String> =
+    (before.keys + now.keys).filterTo(HashSet()) { before[it] != now[it] }
 
 /** [people]'s photos by address: the first who has one, where several share an address. */
 internal fun photosOf(people: List<Contact>): Map<String, String> {

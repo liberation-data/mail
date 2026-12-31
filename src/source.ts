@@ -13,6 +13,7 @@ import { plainPreview } from './plainPreview'
 import { shownName } from './senderCheck'
 import { placeOfId } from './selection'
 import { whereLeft } from './whereLeft'
+import { savedPeopleChanged } from './savedPeople'
 import { summariesChanged } from './summaryEvents'
 import { playSound } from './sounds'
 
@@ -529,7 +530,8 @@ export const REOPEN_AFTER = 3000
  * NewMail decides) is [newMail]'s: the sound.
  * An account's sign-in that stopped working, or works again, or its aliases (`accounts`), is [setAccountsTold]'s, as is each time the
  * stream opens, for what changed while it wasn't; so too guests' answers counted (`answers`, #244), [setAnswersTold]'s,
- * and summaries written (`summaries`, #12), [onSummaries]'s.
+ * and summaries written (`summaries`, #12), [onSummaries]'s. Photos in the address books that changed (`photos`, #828) have
+ * the mail held from their addresses asked for again, and within RECOUNT_AFTER all held, as what was on its way came without them.
  */
 export function connectEvents(
   fetcher: typeof fetch = fetch,
@@ -610,6 +612,16 @@ export function connectEvents(
     })
     es.addEventListener('answers', e => answersTold((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
     es.addEventListener('summaries', e => summariesChanged((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids))
+    // Contacts turned on, or read again (#828): the mail here from those whose photo changed is asked for again, as each message names its own.
+    es.addEventListener('photos', e => {
+      const of = new Set((JSON.parse((e as MessageEvent<string>).data) as { ids: string[] }).ids)
+      savedPeopleChanged()
+      // By the header's address: yours are all ME as `from`.
+      changed(allThreads().filter(t => t.messages.some(m => of.has(m.header?.from?.email.toLowerCase() ?? m.from))).map(t => t.id))
+      // And mail asked for before they were read, still on its way: from further down a place or a search too, so all held.
+      missed = true
+      recount()
+    })
     es.addEventListener('error', () => {
       dropped = true
       // Closed (2): an answer that is no stream (the service away, 502 or 503), which a browser never asks again after.

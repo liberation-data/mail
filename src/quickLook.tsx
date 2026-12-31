@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Desk } from '@liberation-data/desk'
-import { Button, Loading, Toolbar, useDesk, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
+import { Button, Loading, Toolbar, useDesk, useToast, useWindowId, useWindowRoute } from '@liberation-data/desk/react'
 import type { Attachment } from './data'
 import { Icon } from './icons'
-import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT, whenFree } from './attachments'
+import { filesWith, lookAt, opensNatively, openWithSystem, position, previewKind, quickLookKey, saveFile, step, TEXT_LIMIT, watchKeptFiles, whenFree } from './attachments'
 import { pagesUrl } from './source'
 import { allThreads, useThreads } from './store'
 import { FileThumb } from './ui'
@@ -12,7 +12,7 @@ import { FileThumb } from './ui'
  * Quick Look: a file shown whole in a window of its own, beside the mail rather than over it (a preview is one thing
  * to look at, so a window, not a sheet that would block the reader). One Quick Look window: opening another file
  * shows it there. Pictures fit the window; a PDF's first pages come drawn by the service; plain text is shown as
- * text. Save… downloads it under its name; Open hands it to the system's app for its kind (the desktop app). The
+ * text. Save… downloads it under its name; Open hands a read-only copy to the system's app for its kind (the desktop app). The
  * arrow keys step through the message's files; Escape, or Space as on a Mac, closes it.
  */
 
@@ -23,6 +23,13 @@ export function openQuickLook(desk: Pick<Desk, 'open' | 'setRoute'>, files: read
   const route = lookAt(files, id)
   desk.open(QUICK_LOOK, { route })
   desk.setRoute(QUICK_LOOK, route)
+}
+
+/** Tells, as Mail starts and as an account is signed out of, which files opened from it were changed although read-only, and kept (#819). Stays until it is read, beside one said before: it is said once. */
+export function KeptFiles() {
+  const toast = useToast()
+  useEffect(() => watchKeptFiles(message => toast.show({ message, duration: 0 })), [toast])
+  return null
 }
 
 /** The window's title: the file's own name, as a window showing one document takes (HIG). */
@@ -76,7 +83,7 @@ export function QuickLook() {
           file?.url ? (
             <>
               <Button size="small" onClick={() => saveFile(file)}>Save…</Button>
-              <Button size="small" onClick={() => void openWithSystem(file).then(setError)} title={opensNatively() ? 'Open in the app your computer uses for this kind of file' : 'Download it to open'}>
+              <Button size="small" onClick={() => void openWithSystem(file).then(setError)} title={opensNatively() ? 'Open a read-only copy in the app your computer uses for this kind of file. To edit the file, save it first.' : 'Download it to open'}>
                 Open
               </Button>
             </>

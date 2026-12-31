@@ -34,7 +34,7 @@ import { MailWindow } from './mailWindow'
 import { Compose, PersonPage } from './others'
 import { setChangeOpener } from './invites'
 import { changedBy, changeRoute, INVITE_ROUTE, inviteRoute, NewInvitation } from './newInvite'
-import { QuickLook, quickLookTitle } from './quickLook'
+import { KeptFiles, QuickLook, quickLookTitle } from './quickLook'
 import { DOWNLOAD_CHOICES, setDownloadChoice } from './attachments'
 import type { DownloadChoice } from './attachments'
 import { useCanUndo } from './store'
@@ -702,6 +702,7 @@ export function App() {
         <BrowserTitle />
         <MailMenuBar />
         <OutboxToasts />
+        <KeptFiles />
         <main className="screen">
           <Desktop
             title={title}

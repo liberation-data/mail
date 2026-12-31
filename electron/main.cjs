@@ -18,7 +18,8 @@ const { createOutboxGuard, keptUnsaid, outboxLines } = require('./outbox-guard.c
 const { composeWindows, createDraftFlush, quitLine } = require('./draft-flush.cjs');
 const { slowWindow } = require('./slow-window.cjs');
 const { withoutAddresses } = require('./log-names.cjs');
-const { createOpener } = require('./open-file.cjs');
+const { createOpener, keptNote, OPENING_MS } = require('./open-file.cjs');
+const { createClearer } = require('./signed-out.cjs');
 const { createPageLife, pageQuestion } = require('./page-life.cjs');
 const { createQuit, outOfFullScreen, printsToNobody, quitOnSignals } = require('./quit.cjs');
 const { connectUpdates } = require('./updates-app.cjs');
@@ -205,12 +206,15 @@ function tellSignIn() {
   });
 }
 
+/** The service's accounts as last read; null until they are. */
+let accountsRead = null;
 /** Signed in or out, as the service's accounts say (svc.signInFromAccounts). */
 async function readAccounts() {
   if (!service.url) return;
   try {
     const res = await fetch(`${service.url}/api/accounts`, { signal: AbortSignal.timeout(5000) });
     const { accounts } = await res.json();
+    accountsRead = accounts;
     const found = svc.mailElsewhere(accounts);
     if (found && !elsewhere) log(`No account in ${svc.paths().db} yet, and there is mail in ${found.db}, the account's own home folder: MAIL_DB opens that`);
     elsewhere = found;
@@ -854,22 +858,21 @@ ipcMain.handle('mail:start-microsoft-sign-in', async (event, again) => {
 ipcMain.on('mail:accounts-changed', event => {
   if (fromPage(event)) void readAccounts();
 });
-// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. What the page
-// dropped from its storage is written now, not when Chromium next gets to it, and Chromium's cache goes, which keeps the
-// pictures of mail shown with its pictures loaded, with the cookies those set (Mail's own page keeps none). Chromium's
+// An account was signed out of: signing out erases the account's data from disk, not only from Mail's view. Its files
+// opened from Mail go, and what Chromium keeps (signed-out.cjs; Mail's own page keeps no cookies). Chromium's
 // LevelDB still holds a removed value's bytes until it next compacts (some MB of later writes); neither Electron nor
 // Chromium offers a way to compact it, or to drop one origin's removed values from the disk, short of clearing the whole
 // session's storage.
-ipcMain.on('mail:signed-out', event => {
-  if (!fromPage(event)) return;
-  const ses = session.defaultSession;
+ipcMain.on('mail:signed-out', (event, account) => {
+  if (!fromPage(event) || typeof account !== 'string') return;
+  void clearer.clear(account).catch(error => logError('Clearing the cache after a sign-out:', error));
   try {
-    ses.flushStorageData();
-  } catch {
-    // Written when Chromium next gets to it.
+    keptFiles.add(opener.forgetAccount(account));
+    // Said now, not at the next start.
+    event.sender.send('mail:files-kept');
+  } catch (error) {
+    logError('Clearing opened files:', error);
   }
-  void ses.clearCache().catch(() => {});
-  void ses.clearStorageData({ storages: ['cookies'] }).catch(() => {});
 });
 ipcMain.handle('mail:service', event => {
   if (!fromPage(event)) return null;
@@ -882,8 +885,12 @@ ipcMain.on('mail:show-log', event => {
 ipcMain.on('mail:try-again', event => {
   if (fromSplash(event) && failureShown && !quit.underway) void starts.again(openAgain, TRY_AGAIN_MS);
 });
+const clearer = createClearer({ note: path.join(app.getPath('userData'), 'signing-out'), session: () => session.defaultSession, logError });
 // Quick Look's Open: the file fetched from the service by the app, kept owner-only, opened in the system's app for it.
-const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log });
+const opener = createOpener({ service: () => service.url, openPath: p => shell.openPath(p), log, keepIn: () => app.getPath('downloads'), mailFiles: () => ['files', 'outgoing'].map(d => path.join(path.dirname(svc.paths().db), d)) });
+// Files opened that way and changed all the same: kept, and said once, as Mail starts or an account is signed out of (the page's sayKeptFiles).
+const keptFiles = keptNote(path.join(app.getPath('userData'), 'kept-files'), { logError });
+ipcMain.handle('mail:kept-files', event => (fromPage(event) && !quit.underway ? keptFiles.take() : []));
 ipcMain.handle('mail:open-file', async (event, id, name) => {
   if (!fromPage(event)) return null;
   try {
@@ -965,10 +972,12 @@ async function start() {
   watchSignIn();
   // What earlier runs' Open left in the temp folder.
   try {
-    opener.clean();
+    keptFiles.add(opener.clean({ signedOut: clearer.signedOut(accountsRead) }));
   } catch (error) {
     logError('Clearing opened files:', error);
   }
+  // What a sign-out left that Mail stopped in the middle of.
+  clearer.clearLeft().catch(error => logError('Clearing the cache after a sign-out:', error));
   started = true;
 }
 
@@ -979,7 +988,7 @@ app.whenReady().then(async () => {
   spelling = spellcheck.useBundled(session.defaultSession, { from: dictionaries.from, log });
   // Before the splash, which is served as Mail's page is; /api/* answers 503 until the service does.
   const ui = path.join(__dirname, 'ui');
-  protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET, answered: slow.answered }));
+  protocol.handle(SCHEME, appHandler({ root: ui, service: () => service.url, secret: SECRET, answered: slow.answered, signingOut: clearer.noted }));
   if (process.platform === 'darwin' && !app.isPackaged && fs.existsSync(ICON)) app.dock.setIcon(ICON);
   setMenu();
   updates = connectUpdates({ fromPage, send: tellUpdates, quitting: quit, log });
@@ -1070,6 +1079,8 @@ const quit = createQuit({
     return Promise.all([svc.stopChild(child, { ask: running && svc.stopRequest({ url: service.url, secret: SECRET, log }) }), archiving?.done]);
   },
   stopped: () => {
+    opener.forget({ settled: OPENING_MS });
+    keptFiles.add(opener.keepChanged());
     log(quit.installing ? 'Mail stopped, to be updated' : 'Mail quit');
     if (!quit.installing) logStream.end();
   },
