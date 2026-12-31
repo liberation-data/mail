@@ -747,11 +747,10 @@ export function MailWindow({
 
   /**
    * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
-   * every service moves back. Not from Sent or Drafts, which IMAP and Microsoft leave where they are, nor the Inbox.
+   * every service moves back, out of any Gmail category too. Not from Sent or Drafts, which IMAP and Microsoft leave
+   * where they are, nor the Inbox. [toInbox] does it, for the Message menu, the row's menu and the Trash's swipe.
    */
   const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
-  /** Back to the Inbox, as [canBackIn] has it: the Message menu's and the row's menu's. */
-  const backIn = (t: Thread, row?: string) => (t.mailbox === 'inbox' ? toInbox(t, row) : move(t, 'inbox', row))
 
   // Always keep in Inbox (#428): a rule for all the sender's mail, this one's too; Undo, and Settings › Quiet, take it back.
   const canAlways = (t: Thread) => {
@@ -799,12 +798,12 @@ export function MailWindow({
   }
 
   // Given to every row, so the same functions from draw to draw (list.tsx), each acting on the window as it is then.
-  const now = useLatest({ flag, move, trash })
+  const now = useLatest({ flag, toInbox, trash })
   const actions = useCallback((t: Thread, row: string): { leading: RowAction; trailing: RowAction } => ({
     leading: { label: t.flagged ? 'Unflag' : 'Flag', icon: <Icon name="flag" size={18} />, tone: 'flag', removes: false, run: () => now.current.flag(t, row) },
     trailing:
       t.mailbox === 'trash'
-        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => now.current.move(t, 'inbox', row) }
+        ? { label: 'Inbox', icon: <Icon name="inbox" size={18} />, tone: 'neutral', removes: true, run: () => now.current.toInbox(t, row) }
         : { label: 'Trash', icon: <Icon name="trash" size={18} />, tone: 'bad', removes: true, run: () => now.current.trash(t, row) },
   }), [now])
 
@@ -846,9 +845,9 @@ export function MailWindow({
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
     // Move to Inbox, from Quiet or the Archive, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
-    ...(canBackIn(t) && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => backIn(t, row), { shortcut: TO_INBOX_KEY })] : []),
+    ...(canBackIn(t) && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => backIn(t, row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -968,7 +967,7 @@ export function MailWindow({
 
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
-  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && canBackIn(thread)) })
+  useCommand(Commands.toInbox, () => thread && toInbox(thread), { enabled: Boolean(thread && canBackIn(thread)) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
   // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.

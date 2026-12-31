@@ -156,14 +156,15 @@ const nextStep = (): string => `${stepIds}-${++steps}`
 
 /**
  * What changed from one state of a thread to another, as Gmail keeps it. Quiet only when it changed within the Inbox:
- * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none. Out of
+ * leaving the Inbox clears it here, but Gmail keeps the category, so coming back (Undo of Archive) sends none; or when
+ * Move to Inbox takes it off one coming from elsewhere (#803), else Gmail would file it in Quiet again. Out of
  * the Trash back to Sent or Drafts (Undo) counts as Archive: out of the Trash with no Inbox. An Undo's difference is
  * only what this window shows, and isn't sent: the service goes by the step ([StepOf]).
  */
 export function diff(from: Thread, to: Thread): Change {
   const kept = to.mailbox === 'inbox' || to.mailbox === 'archive' || to.mailbox === 'trash' ? to.mailbox : from.mailbox === 'trash' ? 'archive' : undefined
   const mailbox = to.mailbox !== from.mailbox ? kept : undefined
-  const quiet = from.mailbox === 'inbox' && to.mailbox === 'inbox' && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
+  const quiet = to.mailbox === 'inbox' && (from.mailbox === 'inbox' || !to.quiet) && (to.quiet ?? null) !== (from.quiet ?? null) ? (to.quiet ?? 'none') : undefined
   return {
     ...(to.unread !== from.unread ? { unread: to.unread } : {}),
     ...(to.flagged !== from.flagged ? { flagged: to.flagged } : {}),
@@ -255,8 +256,8 @@ function save(steps: readonly { readonly from: Thread; readonly to: Thread }[], 
           known.set(id, asking())
         }
         // Each settled thread is loaded again, as Gmail now holds it: a change that failed part-way (out of the Trash,
-        // then not into the Inbox), or one Gmail made differently (an archived Promotions thread back to the Inbox
-        // lands in Quiet), whose event the window may have passed over while the thread was still `touched`.
+        // then not into the Inbox), or one Gmail made differently (a thread it files in Quiet again, by a category the
+        // window hadn't heard of), whose event the window may have passed over while the thread was still `touched`.
         if (settled.length > 0) reload?.(settled)
       })
     for (const id of ids) inFlight.set(id, done)
@@ -523,7 +524,8 @@ export const markRead = (id: string) => {
   save(unread.map(t => ({ from: t, to: { ...t, unread: false } })))
 }
 
-export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, quiet: undefined }))
+/** Move to Inbox, out of Quiet, the Archive or the Trash (#803): in the Inbox, and out of any Gmail category that would file it in Quiet. */
+export const backToInbox = (ids: readonly string[]) => change('Move to Inbox', ids, t => ({ ...t, mailbox: 'inbox', quiet: undefined }))
 
 /** Files each thread in Quiet, or out of it, as [quiet] says: by the person's rules (the made-up mail's in quietRules.tsx; real mail's until the service sends it so), not a step to undo. */
 export const sortQuiet = (quiet: (t: Thread) => Thread['quiet']) => {

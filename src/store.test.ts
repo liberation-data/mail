@@ -363,6 +363,25 @@ describe('saving changes to Gmail', () => {
     expect(store.diff({ ...quiet, mailbox: 'archive' }, { ...quiet, mailbox: 'archive', quiet: undefined })).toEqual({})
   })
 
+  it('Move to Inbox from the Archive or the Trash takes a Gmail category off too, so it lands in the Inbox, not Quiet (#803)', async () => {
+    const quiet = THREADS.find(t => t.quiet && t.mailbox === 'inbox')!
+    store.replaceThreads([{ ...quiet, id: 'q-archived', mailbox: 'archive' }, { ...quiet, id: 'q-trashed', mailbox: 'trash' }])
+    const sent = sink()
+    store.backToInbox(['q-archived'])
+    store.backToInbox(['q-trashed'])
+    await settle()
+    expect(sent).toEqual([
+      { ids: ['q-archived'], change: { mailbox: 'inbox', quiet: 'none' } },
+      { ids: ['q-trashed'], change: { mailbox: 'inbox', quiet: 'none' } },
+    ])
+    expect(get('q-archived')).toMatchObject({ mailbox: 'inbox', quiet: undefined })
+    // Undo puts it back in the Archive, in its category.
+    store.undo()
+    store.undo()
+    expect(get('q-archived')).toMatchObject({ mailbox: 'archive', quiet: quiet.quiet })
+    expect(get('q-trashed')).toMatchObject({ mailbox: 'trash', quiet: quiet.quiet })
+  })
+
   it('puts back what Gmail refused, in only what the change touched, and says why', async () => {
     sink(({ ids }) => ids.filter(id => id === 't-falls').map(id => ({ id, error: 'Gmail didn’t make the change (HTTP 400).' })))
     // The place is the failed thread's account's (accounts.ts names it by service).

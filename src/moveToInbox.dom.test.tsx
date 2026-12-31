@@ -23,8 +23,11 @@ const MAIL = [
   thread('trash', { mailbox: 'trash' }),
   thread('sent', { mailbox: 'sent' }),
   thread('drafts', { mailbox: 'drafts' }),
+  // As Gmail sends an archived (or trashed) Promotions conversation: in its category still.
+  thread('archivedQuiet', { mailbox: 'archive', quiet: 'newsletter' }),
+  thread('trashedQuiet', { mailbox: 'trash', quiet: 'newsletter' }),
 ]
-const PLACES: Record<string, RegExp> = { inbox: /^Inbox/, quiet: /^Quiet/, archive: /^Archive/, trash: /^Trash/, sent: /^Sent/, drafts: /^Drafts/ }
+const PLACES: Record<string, RegExp> = { archivedQuiet: /^Archive/, trashedQuiet: /^Trash/, inbox: /^Inbox/, quiet: /^Quiet/, archive: /^Archive/, trash: /^Trash/, sent: /^Sent/, drafts: /^Drafts/ }
 
 const mailbox = (name: RegExp) => fireEvent.click(within(screen.getByRole('navigation', { name: 'Mailboxes' })).getByRole('button', { name }))
 const option = (id: string) => document.getElementById(`row-${id}`)!
@@ -58,7 +61,7 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     replaceThreads(THREADS)
   })
 
-  for (const id of ['quiet', 'archive', 'trash']) {
+  for (const id of ['quiet', 'archive', 'trash', 'archivedQuiet', 'trashedQuiet']) {
     it(`in ${id}, Message › Move to Inbox can be chosen and puts it in the Inbox`, () => {
       mailbox(PLACES[id]!)
       fireEvent.click(option(id))
@@ -100,6 +103,14 @@ describe('Move to Inbox, by mailbox (#803)', () => {
     expect(items).toHaveLength(1)
     fireEvent.click(items[0]!)
     expect(inInbox('archive')).toBe(true)
+  })
+
+  it('Ctrl+Shift+J moves an archived one, in its Gmail category too, to the Inbox', () => {
+    mailbox(/^Archive/)
+    fireEvent.click(option('archivedQuiet'))
+    act(() => screen.getByRole('listbox').focus())
+    fireEvent.keyDown(document.activeElement!, { ctrlKey: true, shiftKey: true, key: 'J', code: 'KeyJ' })
+    expect(inInbox('archivedQuiet')).toBe(true)
   })
 
   it('Undo takes an archived one back to the Archive', () => {
