@@ -50,8 +50,8 @@ class ReaderTest {
 
     @Test
     fun `the name on the reader's own sent mail`() {
-        put("\"A. J. Blake\" <alex.blake@example.org>", "sam@example.org", "Hi Sam,\n\nSee you there.")
-        assertTrue("A. J. Blake" in learn().names)
+        put("\"Alex J. Blake\" <alex.blake@example.org>", "sam@example.org", "Hi Sam,\n\nSee you there.")
+        assertTrue("Alex J. Blake" in learn().names)
     }
 
     @Test
@@ -81,6 +81,17 @@ class ReaderTest {
     fun `the name the reader signs with, seen twice`() {
         repeat(2) { put("alex@example.org", "sam@example.org", "Sam,\n\nThe keys are under the mat.\n\nCheers,\nAJ\n\nOn Monday Sam wrote:\n> Where are the keys?") }
         assertTrue("AJ" in learn().names, "${learn().names}")
+    }
+
+    @Test
+    fun `someone else writing from the reader's address, under their own name, isn't the reader`() {
+        repeat(2) { put("Jordan Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nThe car is booked.\n\nThanks,\nJordan") }
+        put("Alex Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nSee you then.")
+        val names = learn().names
+        assertTrue("Alex Blake" in names, "$names")
+        for (n in listOf("Jordan Blake", "Jordan")) assertFalse(n in names, "$n in $names")
+        val sentOnly = Reader.of(mine, listOf("Alex Blake", "Jordan Blake", "A. Blake"))
+        assertEquals(listOf("Alex Blake", "Alex"), sentOnly.names, "no account name: the one most used on sent mail says whose first name it is")
     }
 
     @Test

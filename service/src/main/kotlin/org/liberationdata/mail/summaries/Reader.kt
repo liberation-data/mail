@@ -8,10 +8,12 @@ import org.liberationdata.mail.store.MailStore
  * Who reads the mail (#783): their own [addresses], in lower case, and the [names] the mail calls them by. A summary says
  * "you" for mail from those addresses; a model not told the names took "Alex" in a greeting or a signature for someone
  * else beside "you". The names, longest first:
- *  - each account's display name, and the names on the reader's own sent mail, with the first word of each;
+ *  - each account's display name, and the names on the reader's own sent mail that have its first name (another's, as
+ *    someone in the family writing from a shared address, are theirs), with the first word of each;
  *  - "Mr", "Ms", "Mrs" and "Dr" before the surname of an account's display name;
  *  - learned from the mail ([learn]): what greetings call the reader in mail sent to them alone, and the name they sign
- *    their own with, each seen [SEEN] times at least. This is how a child's "Papa" is found, which no setting holds.
+ *    their own with (in mail sent under their own name), each seen [SEEN] times at least. This is how a child's "Papa"
+ *    is found, which no setting holds.
  * Of one letter, an address, or "you": none. Kept in memory only.
  *
  * The same reader is the one a summary is told about ([namesIn]) and the user Dice's extraction is told about ([asCurrentUser]).
@@ -49,9 +51,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         const val OWN = 300
         const val ALL = 2_000
 
-        /** The names of the reader with [displayNames] (accounts' own, and on their sent mail), with [learned] names seen [SEEN] times at least. */
+        /**
+         * The names of the reader with [accountNames] and [displayNames] (on their sent mail, the most used first) that
+         * are theirs ([theirs]), with [learned] names seen [SEEN] times at least.
+         */
         fun of(addresses: Set<String>, displayNames: Collection<String>, accountNames: Collection<String> = emptyList(), learned: Collection<String> = emptyList()): Reader {
-            val shown = (accountNames + displayNames).map(::oneLine).map(::turned).filter(::isName)
+            val firstNames = firstNames(accountNames, displayNames)
+            val shown = (accountNames + displayNames.filter { theirs(it, firstNames) }).map(::oneLine).map(::turned).filter(::isName)
             val first = shown.mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.first() }
             val surnames = accountNames.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
@@ -65,9 +71,11 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
          * address's mail goes out under. Reads the newest [OWN] of their own messages and the newest [ALL] of everyone's.
          */
         fun learn(store: MailStore, accounts: Collection<String>, mine: Set<String>, accountName: (String) -> String?): Reader {
-            val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine }.mapNotNull { it.name } }
+            val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine && it.name != null } }.sortedByDescending { it.count }.map { it.name!! }
             val accountNames = mine.mapNotNull(accountName)
-            val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first })
+            val firstNames = firstNames(accountNames, sentNames)
+            // Signed by the reader: sent under no name, or under theirs.
+            val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first }).filter { m -> m.fromName.isNullOrBlank() || theirs(m.fromName, firstNames) }
             val bodies = store.bodies(own.map { it.id })
             val signed = own.mapNotNull { m -> bodies[m.id]?.text?.takeIf { !it.isBlank() }?.let { signOff(OwnWords().of(it, null, answersHeld = true)) } }
             val toThem = store.messages(store.newestMessageIds(accounts, emptyList(), null, null, ALL).map { it.first })
@@ -76,6 +84,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
             val greeted = toThem.mapNotNull { m -> (theirs[m.id]?.text?.takeIf { !it.isBlank() } ?: m.snippet)?.let(::greeting) }
             return of(mine, sentNames, accountNames, greeted + signed)
         }
+
+        /** The reader's first names: of the accounts' display names, else of the name most used on their sent mail. */
+        internal fun firstNames(accountNames: Collection<String>, sentNames: Collection<String>): Set<String> =
+            accountNames.filter(::isName).ifEmpty { sentNames.filter(::isName).take(1) }.mapNotNullTo(HashSet()) { words(turned(oneLine(it))).firstOrNull() }
+
+        /** Whether [name], on mail from one of the reader's addresses, is the reader's: it has one of their [firstNames], or nobody's is known. */
+        internal fun theirs(name: String, firstNames: Set<String>) = firstNames.isEmpty() || words(turned(oneLine(name))).any { it in firstNames }
 
         /** Whether a message's To is the reader alone: a greeting in it is to them. */
         fun toReaderAlone(to: List<String>, mine: Set<String>) = to.size == 1 && to.single().lowercase() in mine
