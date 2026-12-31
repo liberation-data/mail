@@ -447,4 +447,67 @@ describe('a message that is no draft, kept in case Mail stops (#512)', () => {
     expect(start(disk).box.items).toEqual([])
     expect([...disk.held.keys()]).toEqual(['other'])
   })
+
+  /*
+   * Signing out erases the account's data from disk, not only from Mail's view. Mail stopping between the sign-out's answer
+   * and the page dropping its copies leaves them; the next start drops those of an account not signed in, as drafts' are.
+   */
+  describe('of an account signed out of', () => {
+    const ADA = 'ada@example.org'
+    const BOB = 'bob@example.org'
+    const named = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, account } })
+    /** An answer to an invitation in [account]: it goes from the account the invitation is in, named by its id. */
+    const answering = (sendId: string, account: string) => ({ ...answer(sendId), message: { ...answer(sendId).message, invite: { message: `gmail:${account}:m:1`, answer: 'accepted' as const } } })
+    const restart = (disk: Storage, signedIn: readonly string[] | null) => {
+      const sent: Outgoing[] = []
+      const box = createOutbox({ send: async m => (sent.push(m), { sent: true, id: 'gm1' }), kept: storedMessages(() => disk), accounts: async () => signedIn })
+      box.restore()
+      return { box, sent }
+    }
+
+    it('is dropped at the next start, from the Outbox and the page’s storage; the other account’s stays', async () => {
+      const disk = storage()
+      const before = start(disk).box
+      before.add(named('ada-000000000001', ADA))
+      before.add(answering('ada-000000000002', ADA))
+      before.add(named('bob-000000000001', 'Bob@example.org'))
+      before.add(answering('bob-000000000002', BOB))
+      vi.clearAllTimers()
+      const { box } = restart(disk, [BOB])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items.map(i => i.message.sendId).sort()).toEqual(['bob-000000000001', 'bob-000000000002'])
+      expect([...disk.held.keys()].sort()).toEqual(['mail.outbox:bob-000000000001', 'mail.outbox:bob-000000000002'])
+    })
+
+    it('one that names no account, and answers none, is dropped too: it would go from whichever account is first now', async () => {
+      const disk = storage()
+      const before = start(disk).box
+      before.add(answer('none-000000000001'))
+      vi.clearAllTimers()
+      const { box, sent } = restart(disk, [BOB])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items).toEqual([])
+      expect(disk.held.size).toBe(0)
+      expect(sent).toEqual([])
+    })
+
+    it('stays while it isn’t known which accounts are signed in, as drafts’ copies do', async () => {
+      const disk = storage()
+      start(disk).box.add(named('ada-000000000001', ADA))
+      vi.clearAllTimers()
+      const { box } = restart(disk, null)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(box.items).toHaveLength(1)
+      expect(disk.held.size).toBe(1)
+    })
+
+    it('an answer to one of its invitations goes from the page’s storage as it is signed out of, as a message naming it does', () => {
+      const disk = storage()
+      const { box } = start(disk)
+      box.add(answering('ada-000000000002', ADA))
+      box.add(answering('bob-000000000002', BOB))
+      box.forgetAccount(ADA)
+      expect([...disk.held.keys()]).toEqual(['mail.outbox:bob-000000000002'])
+    })
+  })
 })

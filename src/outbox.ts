@@ -129,6 +129,17 @@ function isKept(v: unknown, sendId: string): v is Kept {
   )
 }
 
+/**
+ * The address a message goes from, lowercased, as far as the page can tell: the one it names, else, for an answer to an
+ * invitation, the account the invitation is in (its id begins with the account's); null when it can't tell (the service
+ * then sends it from the first account).
+ */
+export function accountOfMessage(message: Pick<Outgoing, 'account' | 'invite'>): string | null {
+  if (message.account) return message.account.toLowerCase()
+  const answered = message.invite?.message && /^(?:gmail|imap|microsoft):([^:]+):[mtl]:/.exec(message.invite.message)
+  return answered ? answered[1]!.toLowerCase() : null
+}
+
 /** Kept in the page's localStorage, as drafts the service hasn't taken are (drafts.ts, storageCopies). */
 export function storedMessages(storage: () => Storage | undefined = () => globalThis.localStorage): KeptMessages {
   const quietly = quietStorage(storage)
@@ -158,6 +169,11 @@ export function createOutbox({
   context = pageContext,
   /** The accounts, as the log names the one a message goes from by its place among them. */
   accountsNow = () => knownAccounts()?.accounts,
+  /**
+   * The addresses Mail is signed in to (null: not known), so a message kept for one signed out since (Mail stopped before
+   * the page dropped it) is dropped at start rather than offered again, as drafts' copies are.
+   */
+  accounts = undefined as (() => Promise<readonly string[] | null>) | undefined,
 } = {}) {
   let items: readonly Queued[] = []
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -191,7 +207,7 @@ export function createOutbox({
     const item = find(sendId)
     if (!kept || !item || item.message.draft) return
     // Not one of an account signed out of: signing out erases the account's data from disk, not only from Mail's view.
-    if (isSignedOutOf(item.message.account)) {
+    if (isSignedOutOf(accountOfMessage(item.message))) {
       safe.delete(sendId)
       kept.remove(sendId)
       return
@@ -304,6 +320,7 @@ export function createOutbox({
      * it was pressed. Told as one that failed is.
      */
     restore() {
+      const restored: string[] = []
       for (const { why, ...item } of kept?.list() ?? []) {
         const { sendId } = item.message
         if (find(sendId)) continue
@@ -314,8 +331,28 @@ export function createOutbox({
         const error = why ?? (uncertain ? "Mail stopped before it could tell. Look in Sent; Send again won't send it twice." : 'Mail stopped before it went. Send again to send it.')
         const back: Queued = { ...item, anyway: false, toldAt: now(), state: { k: 'failed', error, uncertain } }
         set([...items, back])
+        restored.push(sendId)
         watchers.forEach(w => w({ kind: 'failed', item: back, restored: why === undefined ? 'stopped' : 'failed' }))
       }
+      if (!restored.length) return
+      // Signing out erases the account's data from disk, not only from Mail's view: Mail may have stopped after the
+      // sign-out and before the page dropped what it kept of the account. One whose account can't be told would go from
+      // whichever account is first now, maybe not its own, so it goes too.
+      void Promise.resolve()
+        .then(() => accounts?.())
+        .then(signedIn => {
+          if (!signedIn) return
+          const now = new Set(signedIn.map(a => a.toLowerCase()))
+          for (const sendId of restored) {
+            const i = find(sendId)
+            if (!i || i.state.k !== 'failed') continue
+            const from = accountOfMessage(i.message)
+            if (from && now.has(from)) continue
+            say(sendId, from ? 'dropped: its account is signed out of' : 'dropped: it names no account, and its own may be signed out of')
+            remove(sendId)
+          }
+        })
+        .catch(() => {})
     },
     /** Whether a message is kept should Mail stop now: a draft of [drafts], or kept as one that is none. */
     isSafe: (item: Queued, isDraft: (id: string) => boolean): boolean => (item.message.draft ? isDraft(item.message.draft) : safe.has(item.message.sendId)),
@@ -359,7 +396,7 @@ export function createOutbox({
     /** The account at [address] signed out of: what is kept of its messages goes now, not at the next start. */
     forgetAccount(address: string) {
       for (const { message } of kept?.list() ?? []) {
-        if (message.account?.toLowerCase() !== address.toLowerCase()) continue
+        if (accountOfMessage(message) !== address.toLowerCase()) continue
         safe.delete(message.sendId)
         kept?.remove(message.sendId)
       }
@@ -389,7 +426,11 @@ export type Outbox = ReturnType<typeof createOutbox>
 const pretend: Send = async () => ({ sent: true, id: 'prototype' })
 
 /** The app's Outbox: every window of the app shares the page, so this one queue. */
-export const outbox = createOutbox(SOURCE === 'service' ? { send: sendMessage, kept: storedMessages(), log: toAppLog } : { send: pretend })
+export const outbox = createOutbox(
+  SOURCE === 'service'
+    ? { send: sendMessage, kept: storedMessages(), log: toAppLog, accounts: async () => (await refreshAccounts())?.accounts.map(a => a.email) ?? null }
+    : { send: pretend },
+)
 whenKeyringOpens(() => outbox.release())
 whenSignedOut(address => outbox.forgetAccount(address))
 // Opened as it was asked, the change may be told already.
