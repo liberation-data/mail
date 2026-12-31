@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  *   POST /v1/chat/completions   chat, with response_format json_schema: the reply held to the schema by its grammar
  *   POST /v1/embeddings         vectors, as floats
  *   POST, DELETE /v1/models/<id>/download   has the server download a model, or stop
- *   GET  /health                the devices models run on (for canRun())
+ *   GET  /health                the devices models run on (for canRun()), and the calls under way (for activity(), with no token)
  *   GET  /v1/models/<id>/estimate   the memory and disk a model would take, before it is downloaded (for canRun())
  *   GET  /v1/models             what the server can run here: each model's id, title and state (for status())
  *
@@ -196,8 +196,8 @@ class FornaxModels(
         fun titled(status: String) = listed.path("data").filter { it.path("state").path("status").asText() == status }
             // By the names people say (models.json's, RoleModels.nameOf), else Fornax4j's title, else the id.
             .map { m -> m.path("id").asText().let { id -> RoleModels.nameOf(id, m.path("title").takeIf { it.isTextual }?.asText()) ?: id } }
-        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as every
-        // look at /health is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
+        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as the
+        // look for the server is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
         val working = runCatching { health(server) }.getOrNull()?.path("gpu")?.takeIf { it.isObject }?.let { devices ->
             devices.elements().asSequence().sumOf { d -> WORKING.sumOf { d.path(it).asInt(0) } }
         }

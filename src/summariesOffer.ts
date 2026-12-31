@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePreferences } from './accounts'
+import { modelName } from './models'
 import { size } from './source'
 import { summariesChanged } from './summaryEvents'
 
@@ -81,8 +82,7 @@ export function useSummariesOffer(before: boolean): { readonly offer: SummariesO
   }, [kept])
   const touched = pressed || before || prefs?.summariesSet === true
   const on = kept === false && !touched && can?.answer === 'yes'
-  // "Gemma 4 E4B (Q4_0, text only)" by its name alone: the rest is for Settings.
-  const model = can ? (can.title?.replace(/\s*\([^()]*\)$/, '') || can.model) : ''
+  const model = can ? modelName(can) : ''
   const toDownload = (kept || on) && can?.answer === 'yes' && !!can.download
   // As it is when the setting has been kept: turned off meanwhile, nothing is downloaded.
   const wanted = useRef(toDownload)
