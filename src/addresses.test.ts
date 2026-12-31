@@ -56,7 +56,9 @@ describe('what Compose says of an entry that is not an address', () => {
       expect(notAddressWords([entry])).toBe(`“${entry}” ${why}`)
     }
     // The last is 255 long, one too many, though 254 with a plain letter for its astral character.
-    for (const entry of ['ada', 'ad\u200ba@example.org', 'ada\u{e000}', 'a\u200bd\u{e000}a@example.org', 'Ada \u2067 <a\u{e000}da@example.org>', `${'a'.repeat(241)}\u{10fffd}@example.org`]) expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, null])
+    for (const entry of ['ada', 'ad\u200ba@example.org', 'ada\u{e000}', 'a\u200bd\u{e000}a@example.org', 'Ada \u2067 <a\u{e000}da@example.org>', `${'a'.repeat(241)}\u{10fffd}@example.org`,
+      // A joiner in a domain of plain letters, before the @, or beside something else that is wrong (#798).
+      'ada@exam\u200cple.org', 'ad\u200da@example.org', 'a\u200bda@\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example', 'ada@exam\u200cple.\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example']) expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, null])
   })
   it('says the usual of the others beside it', () => {
     const { entry, why } = cases.strange[0]!
