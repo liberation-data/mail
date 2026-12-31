@@ -2202,7 +2202,26 @@ button.attached-open:focus-visible {
   font-weight: 600;
 }
 
-/* Settings › On-device AI with real mail: each role's model and its state, and what to do when Fornax4j isn't running. */
+/*
+ * Settings › On-device AI: sections (Fornax4j, each job, Planned) set apart by space, not lines (HIG §2), more than the
+ * rows inside one; its running text kept to the measure.
+ */
+.models-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--desk-space-6);
+}
+
+.models-status p {
+  margin: 0;
+}
+
+.models-status p,
+.models-status .desk-help {
+  max-inline-size: var(--desk-measure);
+}
+
+/* Each role's model and its state, and what to do when Fornax4j isn't running. */
 .models-status .models dd {
   display: flex;
   align-items: baseline;

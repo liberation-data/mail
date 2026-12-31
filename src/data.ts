@@ -1,7 +1,7 @@
 /*
  * A made-up mailbox for the prototype. Every person, company and message here is invented. The image
  * captions and tags stand in for what Qwen3-VL 4B would write when the mail arrives; the summaries for
- * what Qwen3 4B would write. Nothing here is real mail.
+ * what Gemma 4 E4B would write. Nothing here is real mail.
  */
 import type { Invite } from './invites'
 

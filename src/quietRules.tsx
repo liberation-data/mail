@@ -107,7 +107,7 @@ export function QuietRulesSettings() {
   return (
     <div className="settings-rows">
       <p className="desk-text-small desk-text-muted">
-        {modelDoes('quiet') ? `${MODELS.quiet}, on this computer, finds newsletters and notifications` : 'Gmail files newsletters and notifications'}, and Mail keeps them in Quiet. A rule keeps some of them in your Inbox
+        {modelDoes('quiet') ? `${MODELS.quiet} finds newsletters and notifications` : 'Gmail files newsletters and notifications'}, and Mail keeps them in Quiet. A rule keeps some of them in your Inbox
         instead. Rules work in Mail only: nothing changes in Gmail.
       </p>
       {rules?.length === 0 && <p>No rules yet. To make one, open a conversation in Quiet and choose Always keep in Inbox.</p>}
