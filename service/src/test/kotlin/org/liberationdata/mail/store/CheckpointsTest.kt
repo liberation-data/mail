@@ -209,6 +209,31 @@ class CheckpointsTest {
     }
 
     @Test
+    fun `the copying after a write skipped beside an erase goes on once it is over`() {
+        lateinit var c: Checkpoints
+        var tries = 0
+        // Its cut kept from being done, as by a read: what was written meanwhile is left in the log.
+        val alone: (() -> Boolean) -> Boolean = { block ->
+            if (tries++ == 0) lock.withLock(block)
+            else {
+                write(50)
+                thread { c.copy() }.join()
+                false
+            }
+        }
+        c = Checkpoints(file, lock, pages = 5, waitMillis = 1)
+        c.use {
+            write(200)
+            conn.createStatement().use { it.execute("DELETE FROM t") }
+            assertFalse(c.erase(readsMillis = 1, alone = alone))
+            assertTrue(log().second >= 50, "${log()}")
+            // Nothing written since, nor told: the copying skipped goes on by itself.
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+            while (log().second > 0) { assertTrue(System.nanoTime() < until, "not copied: ${log()}"); Thread.sleep(5) }
+        }
+    }
+
+    @Test
     fun `an erase kept from cutting its log by a read says so`() {
         Checkpoints(file, lock).use { c ->
             write(10)
