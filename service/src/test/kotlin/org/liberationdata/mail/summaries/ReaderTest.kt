@@ -103,7 +103,7 @@ class ReaderTest {
     }
 
     @Test
-    fun `none of one letter, an address or "you"`() {
+    fun `none of one letter, an address or 'you'`() {
         val reader = Reader.of(mine, listOf("A", "you", "alex@example.org", "  Alex   Blake "), learned = listOf("J", "J", "You", "You"))
         assertEquals(listOf("Alex Blake", "Alex"), reader.names)
     }
