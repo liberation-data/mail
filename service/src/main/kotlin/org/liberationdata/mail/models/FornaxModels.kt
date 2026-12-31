@@ -128,18 +128,20 @@ class FornaxModels(
 
     override fun status(check: Boolean, start: Start): ModelsStatus {
         if (!check && start == Start.NEVER) last?.let { return it }
-        val f = refind(start)
+        val looked = refind(start)
         val installed = discovery.installedVersion()
         val roles = roles()
-        val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
+        val listed: Map<String, JsonNode>? = (looked as? Found.Running)?.let { running ->
             runCatching { listModels(running.server) }.onFailure {
                 // Gone between its health and the list: found again on the next check.
                 if (it is ModelsException.NoServer) found = null
             }.getOrNull()
         }
+        // Gone so: none running, said with neither its version nor a restart, as every part of the status says it.
+        val f = if (looked is Found.Running && found !is Found.Running) Found.NotRunning(ServerDiscovery.NOT_RUNNING) else looked
         val status = ModelsStatus(
             state = when (f) {
-                is Found.Running -> if (found is Found.Running) ModelsStatus.RUNNING else ModelsStatus.NOT_RUNNING
+                is Found.Running -> ModelsStatus.RUNNING
                 is Found.NeedsUpdate -> ModelsStatus.NEEDS_UPDATE
                 is Found.NotRunning -> ModelsStatus.NOT_RUNNING
             },

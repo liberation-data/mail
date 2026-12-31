@@ -63,16 +63,19 @@ export type Checked = { readonly restarted: string } | { readonly say: string }
  * service's restart, so a newer one counts too). Else what was found, never "still running" unless it is the same old one.
  */
 export function checked(s: ModelsStatus | null, view: RestartView): Checked {
-  const now = view.running ?? 'running now'
-  const next = view.installed ?? 'installed'
   if (!s) return { say: 'Mail couldn’t check. Try again in a moment.' }
+  const now = view.running ?? 'running now'
+  // What is installed now, as the service says it (updated again while the sheet was open), else what the sheet began with.
+  const next = s.installed ?? view.installed ?? 'installed'
   if (s.state === 'running' && s.version && s.version !== view.running && !s.restart) return { restarted: s.version }
   // One of a newer line than Mail uses (the service gives no version then): Settings' words.
   if (s.state === 'needs-update') return { say: 'The Fornax4j running now is newer than Mail can use. Update Liberation Mail to use its models.' }
   if (!s.version) {
-    return s.state === 'running'
-      ? { say: `Fornax4j ${now} is still running.` }
-      : { say: `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.` }
+    if (s.state === 'running') return { say: `Fornax4j ${now} is still running.` }
+    // Settings' words for why none could be started.
+    if (s.stuck === 'not-installed') return { say: 'Fornax4j isn’t running now, and it isn’t installed. You can get it at fornax4j.org, then check again.' }
+    if (s.stuck === 'too-old') return { say: 'Fornax4j isn’t running now, and the one installed is too old for Mail to start. Update Fornax4j the way you installed it, then check again.' }
+    return { say: `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.` }
   }
   // Another one, still older than the one installed (or too old for Mail): named, not "still running".
   if (s.version !== view.running) return { say: `Fornax4j ${s.version} is running now, not ${next}. Stop it too, then check again.` }
