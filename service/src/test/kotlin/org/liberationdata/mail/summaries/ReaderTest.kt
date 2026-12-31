@@ -49,6 +49,14 @@ class ReaderTest {
     }
 
     @Test
+    fun `a title before an account's name isn't a name of its own`() {
+        val reader = Reader.of(mine, emptyList(), listOf("Dr Alex Blake"))
+        assertFalse("Dr" in reader.names, "${reader.names}")
+        assertTrue("Alex" in reader.names, "${reader.names}")
+        assertTrue("Dr Blake" in reader.names, "${reader.names}")
+    }
+
+    @Test
     fun `the name on the reader's own sent mail`() {
         put("\"Alex J. Blake\" <alex.blake@example.org>", "sam@example.org", "Hi Sam,\n\nSee you there.", labels = listOf("SENT"))
         assertTrue("Alex J. Blake" in learn().names)

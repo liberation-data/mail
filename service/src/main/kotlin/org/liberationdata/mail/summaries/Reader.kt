@@ -59,7 +59,8 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         fun of(addresses: Set<String>, displayNames: Collection<String>, accountNames: Collection<String> = emptyList(), learned: Collection<String> = emptyList()): Reader {
             val firstNames = firstNames(accountNames, displayNames)
             val shown = (accountNames + displayNames.filter { theirs(it, firstNames) }).map(::oneLine).map(::turned).filter(::isName)
-            val first = shown.mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.first() }
+            // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr").
+            val first = shown.mapNotNull { n -> n.split(' ').dropWhile { it.lowercase().trimEnd('.') in TITLE_WORDS }.takeIf { it.size > 1 }?.first() }
             val surnames = accountNames.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
             // The first names of others who send from the reader's addresses: a greeting or sign-off with one of them is theirs.
