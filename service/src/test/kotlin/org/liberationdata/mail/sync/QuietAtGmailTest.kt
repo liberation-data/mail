@@ -38,6 +38,9 @@ class QuietAtGmailTest {
     /** What Gmail does instead of a change of this thread. */
     private val refuse = HashMap<String, () -> Unit>()
 
+    /** What Gmail holds after a change can't be read back: the store isn't told. */
+    private var deaf = false
+
     /** What [org.liberationdata.mail.gmail.ThreadChanges] does of a move to Primary, and its undo. */
     private val changer = object : ThreadChanger {
         override fun apply(threadId: String, change: ThreadChange, deadline: Long?, did: (Did) -> Unit) {
@@ -50,12 +53,13 @@ class QuietAtGmailTest {
                 refuse[threadId]?.invoke()
                 gmail[m.id] = has + add - remove
             }
+            if (deaf) return
             store.setLabels(a, gmail.filterKeys { id -> store.messagesOf(listOf(threadId)).any { it.id == id } })
         }
 
         override fun undo(did: List<Did>, deadline: Long?) {
             asked += "undo ${did.joinToString(",") { it.providerId }}"
-            for (d in did) gmail[d.message] = gmail.getValue(d.message) + d.removed - d.added
+            for (d in did) if (d.stillPrimary(gmail.getValue(d.message))) gmail[d.message] = gmail.getValue(d.message) + d.removed - d.added
             store.setLabels(a, gmail.filterKeys { id -> did.any { it.message == id } })
         }
     }
@@ -253,6 +257,55 @@ class QuietAtGmailTest {
         pass()
         assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m1"))
         assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
+    fun `moved and the store not told, the rule removed before the next sync, it goes back all the same`() {
+        val before = HashMap(gmail)
+        set(shop)
+        deaf = true
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_PERSONAL"), labels("m1"))
+        assertTrue(moved.all().all { it.done })
+        deaf = false
+        set()
+        pass()
+        assertEquals<Map<String, Set<String>>>(before, gmail)
+        assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
+    fun `in a new store, mail listed and its headers not here yet says nothing of the rule, so nothing goes back`() {
+        set(shop)
+        pass()
+        val notes = moved.all()
+        store.removeAccount(a)
+        store.saveAccount(AccountNode(id = a, provider = "gmail", email = "me@example.com"))
+        store.saveStubs(a, listOf("m1" to "t1", "m2" to "t2").map { (m, t) -> org.liberationdata.mail.store.MessageNode(id = Ids.message(a, m), account = a, providerId = m, threadId = Ids.thread(a, t)) })
+        asked.clear()
+        pass()
+        assertEquals(emptyList(), asked)
+        assertEquals(notes, moved.all())
+    }
+
+    @Test
+    fun `what a rule of Mail's alone keeps, and another moves in Gmail, waits for that other`() {
+        val old = QuietRule("r0", "@shop.example")
+        set(old, shop)
+        assertEquals(QuietCounts.All(mapOf("r0" to QuietCounts.Of(2, 0), "r1" to QuietCounts.Of(0, 2)), 0), counts())
+        pass()
+        assertEquals(QuietCounts.All(mapOf("r0" to QuietCounts.Of(2, 0)), 0), counts())
+    }
+
+    @Test
+    fun `notes the disk won't have removed stay, so that a rule made next doesn't take them for its own`() {
+        set(shop)
+        pass()
+        // A folder with something in it can't be written over.
+        Files.delete(file)
+        Files.createDirectories(file.resolve("x"))
+        assertFailsWith<java.io.UncheckedIOException> { moved.keepOnly(emptySet()) }
+        assertEquals(2, moved.all().size)
     }
 
     @Test

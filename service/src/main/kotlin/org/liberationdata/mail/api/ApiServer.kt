@@ -151,7 +151,7 @@ import java.util.concurrent.TimeUnit
  *                                       from, subject, madeAt, gmail, keeps, waiting}], back} ([QuietRules]; `keeps`: how many
  *                                       conversations now, `waiting`: those Gmail is still to be told of, `back`: those still to
  *                                       be put back there; [QuietCounts]); PUT as smart mailboxes are; POST …/change {rules}: what
- *                                       they would change in Gmail: {moves, back}
+ *                                       they would change in Gmail: {moves, kept, back}
  *   GET /api/media?kind=all|photo|document|file&q=<words>&limit=60&before=<cursor>
  *                                       Media's files of a kind holding every word (name, subject, sender), newest
  *                                       first ([MediaSearch]): { me, mine, threads: [ThreadJson], files: [{id, thread,
@@ -996,7 +996,7 @@ class ApiServer(
      * mail couldn't be sorted: it says so, as asking the same again would.
      */
     private fun putQuietRules(ex: HttpExchange) = try {
-        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
+        putRevised(ex, "rules over Quiet", quietRules, "rules", QuietRule::class.java, { rev, all -> if (rev == 0L) accounts?.forgetQuietMoves(); get().rules.let { was -> put(rev, all)?.also { sortByRules(was) } }?.let(::rulesJson) }, { rulesJson(get()) })
     } catch (e: NotSortedException) {
         log("Sorting by the rules over Quiet failed (${e.cause?.javaClass?.simpleName})")
         send(ex, 500, mapOf("error" to "Your rules are saved, but Mail couldn’t sort your mail by them. It tries again when it next starts."))
@@ -1022,7 +1022,7 @@ class ApiServer(
     private val quietCounts = QuietCounts(store, accounts?.quietMoved)
 
     /**
-     * POST /api/quiet-rules/change {rules}: what those in place of the ones kept would change in Gmail, {moves, back}, to
+     * POST /api/quiet-rules/change {rules}: what those in place of the ones kept would change in Gmail, {moves, kept, back} ([QuietCounts.Change]), to
      * be asked about before they are saved. Changes nothing. Needs the secret, as saving them does.
      */
     private fun changeOfQuietRules(ex: HttpExchange) {

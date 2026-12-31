@@ -281,6 +281,14 @@ describe('Always keep in Inbox, with the service', () => {
     expect(alert.textContent).toContain('it will file this mail as Primary, and 1 conversation that is in the Inbox already by another rule.')
   })
 
+  it('doesn’t say any will move when none in Quiet does', async () => {
+    change = { moves: 2, kept: 2, back: 0 }
+    fireEvent.click(await choose())
+    const alert = await question()
+    expect(alert.textContent).toContain('Later mail from this address will go to the Inbox. Gmail changes too: it will file this mail as Primary, and 2 conversations that are in the Inbox already by another rule.')
+    expect(alert.textContent).not.toContain('will move')
+  })
+
   it('makes no rule when it can’t say how many', async () => {
     change = null
     fireEvent.click(await choose())

@@ -106,10 +106,10 @@ class ThreadChangesTest {
         ex.responseBody.use { it.write(bytes) }
     }
 
-    private fun changes(waited: Boolean = true): ThreadChanges {
+    private fun changes(waited: Boolean = true, limiter: RateLimiter = RateLimiter(1e6, burst = 1e6)): ThreadChanges {
         val token = dir.resolve("token.json")
         Files.writeString(token, """{"token":"t","refresh_token":"r","token_uri":"http://127.0.0.1:${server.address.port}/refresh","client_id":"c","client_secret":"s","expiry":"2999-01-01T00:00:00Z"}""")
-        return ThreadChanges(store, GmailClient(OAuthToken(token), RateLimiter(1e6, burst = 1e6), base = "http://127.0.0.1:${server.address.port}/gmail"), waited)
+        return ThreadChanges(store, GmailClient(OAuthToken(token), limiter, base = "http://127.0.0.1:${server.address.port}/gmail"), waited)
     }
 
     private fun shown() = store.thread(thread)!!
@@ -134,6 +134,25 @@ class ThreadChangesTest {
         assertEquals<Map<String, Set<String>>>(before.mapValues { it.value - "UNREAD" }, gmail.toMap())
         assertEquals("newsletter", shown().quiet)
         assertEquals(emptyList(), moved.all())
+    }
+
+    @Test
+    fun `every call of a rule's change waits behind what is kept for whoever waits, and none of a person's does (#428)`() {
+        for (waited in listOf(true, false)) {
+            requests.clear()
+            var now = 0L
+            // The calls that had to wait, by how many went before each.
+            val waits = sortedSetOf<Int>()
+            // Never quite full once a call is made, and all of it but what an urgent call needs is kept.
+            val limiter = RateLimiter(1000.0, burst = 1000.0, kept = 1000.0, nanoTime = { now }, sleep = { waits += requests.size; now += it * 1_000_000 })
+            limiter.acquire(1, urgent = true)
+            val changes = changes(waited, limiter)
+            val did = done(ThreadChange(quiet = "none"), changes)
+            changes.undo(did)
+            assertEquals(2, did.size)
+            assertTrue(requests.size >= 6, requests.toString())
+            assertEquals(if (waited) emptyList() else requests.indices.toList(), waits.toList())
+        }
     }
 
     @Test

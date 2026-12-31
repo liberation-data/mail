@@ -1170,7 +1170,7 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
-    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, and at each start, as that may have been cut short. */
+    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
     fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
 
     /**

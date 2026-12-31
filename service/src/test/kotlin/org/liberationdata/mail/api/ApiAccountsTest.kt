@@ -55,7 +55,7 @@ class ApiAccountsTest {
     private val secrets = MemorySecrets()
     private val accounts = Accounts(
         store, secrets, AccountList(dir.resolve("accounts.json")), files, null,
-        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {},
+        gmailFor = { GmailClient(OAuthToken(it)) }, signIn = null, sync = false, log = {}, quietRules = { rules.get() },
         pictureSources = listOf(org.liberationdata.mail.pictures.Gravatar(connect = { _, _ -> error("never asked") }), org.liberationdata.mail.pictures.DomainIcons(connect = { _, _ -> error("never asked") })),
         outboxFor = { _, _, _ ->
             object : Outbox {
@@ -114,6 +114,34 @@ class ApiAccountsTest {
         assertEquals(200 to kept, call("GET", path))
         val too = call("PUT", path, one.replace("\"rev\":0", "\"rev\":1").replace("}]", ",\"trash\":true}]")).second
         @Suppress("UNCHECKED_CAST") assertEquals(listOf(true), (too["mailboxes"] as List<Map<String, Any?>>).map { it["trash"] })
+    }
+
+    @Test
+    fun `a rule made or removed has each Gmail account's filing look at once, with no sync between (#428)`() {
+        val looked = java.util.concurrent.LinkedBlockingQueue<String>()
+        val workers = listOf(ada, bob).map { id ->
+            // Stopped before it asks Gmail anything.
+            Thread.ofPlatform().daemon().start {
+                runCatching { accounts.run(id)!!.quiet!!.run { looked += id; throw org.liberationdata.mail.sync.SyncStoppedException() } }
+            }
+        }
+        assertEquals(200, call("POST", "/api/quiet-rules/change", "{\"rules\":[]}").first)
+        assertNull(looked.poll(300, java.util.concurrent.TimeUnit.MILLISECONDS), "asking what a change would do starts nothing")
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\",\"gmail\":true}]}").first)
+        assertEquals(setOf(ada, bob), List(2) { looked.poll(10, java.util.concurrent.TimeUnit.SECONDS) }.toSet())
+        workers.forEach { it.join(10_000) }
+    }
+
+    @Test
+    fun `a rule made after the others were lost doesn't have what they moved put back (#428)`() {
+        // Moved by a rule, whose file was found damaged only after the start: none were ever made, by what there is.
+        accounts.quietMoved.done(ada, Ids.thread(ada, "t1"), Ids.message(ada, "m1"))
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":0,\"rules\":[{\"id\":\"a\",\"from\":\"@shop.example\",\"gmail\":true}]}").first)
+        assertEquals(emptyList(), accounts.quietMoved.all())
+        // Made by a rule there is, it stays.
+        accounts.quietMoved.done(ada, Ids.thread(ada, "t1"), Ids.message(ada, "m1"))
+        assertEquals(200, call("PUT", "/api/quiet-rules", "{\"rev\":1,\"rules\":[]}").first)
+        assertEquals(1, accounts.quietMoved.all().size)
     }
 
     @Test

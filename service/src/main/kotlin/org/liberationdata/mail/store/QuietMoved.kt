@@ -51,7 +51,11 @@ class QuietMoved(private val file: Path?) {
     @Synchronized
     fun keepOnly(accounts: Set<String>) {
         val moves = moves()
-        if (moves.values.removeIf { it.account !in accounts } && file != null) onDisk { write(moves) }
+        val kept = moves.filterValues { it.account in accounts }
+        if (kept.size == moves.size) return
+        // Written first: gone from memory alone, they would be back at the next start.
+        if (file != null) onDisk { write(kept) }
+        moves.keys.retainAll(kept.keys)
     }
 
     @Synchronized

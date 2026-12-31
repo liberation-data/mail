@@ -67,7 +67,8 @@ class QuietAtGmail(
             val by = store.messages(batch.map { it.by }).associateBy { it.id }
             for (move in batch) {
                 val m = by[move.by]
-                if (m != null && rules().atGmail(m.fromEmail, m.subject) != null) continue
+                // Listed, its headers not here yet (a new store): who it is from isn't known, so any rule may keep it.
+                if (m != null && if (m.fetched == true) rules().atGmail(m.fromEmail, m.subject) != null else rules().any { it.gmail }) continue
                 if (!tried("back ${move.thread}", rest) { back(move) }) return
             }
         }
@@ -91,12 +92,10 @@ class QuietAtGmail(
 
     /**
      * Only what is still as the move left it: a message filed elsewhere since, here or in Gmail, stays there
-     * ([ThreadChanger.undo] looks at each in Gmail). Where the store says all were, it isn't asked; but it is for a move
-     * whose answer was lost, which the store may not have heard of.
+     * ([ThreadChanger.undo] looks at each in Gmail). Not by what the store says, which may not have heard of the move yet.
      */
     private fun back(move: QuietMove) {
-        val now = store.messages(move.did.keys)
-        if (move.goesBack(now) || (!move.done && now.isNotEmpty())) changes.undo(move.did.values.toList(), null)
+        if (store.messages(move.did.keys).isNotEmpty()) changes.undo(move.did.values.toList(), null)
         moved.gone(move)
     }
 
@@ -127,7 +126,7 @@ private fun QuietMove.goesBack(now: Collection<MessageNode>): Boolean = now.any 
 
 /** What the rules over Quiet do in Gmail, counted as it is now, never kept: conversations as the lists show them, where a provider's threads may be joined in one. */
 class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) {
-    /** [keeps]: how many conversations a rule keeps in the Inbox; [waiting]: how many of them Gmail is still to be told of. */
+    /** [keeps]: how many conversations a rule keeps in the Inbox; [waiting]: how many Gmail is still to be told of by it, which one of Mail's alone may keep too. */
     data class Of(val keeps: Int = 0, val waiting: Int = 0)
 
     /** [byRule]; [back]: how many conversations are still to be put back in Gmail. */
@@ -147,10 +146,13 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
         val kept = accounts.flatMap { store.keptIn(it).entries }
         // One moved before may have had a message since that would put it in Quiet: it is moved again for that.
         val before = done.mapTo(HashSet()) { it.first }
-        val filedBy = store.filedBy(kept.map { it.key }.filter { it in before })
+        // And what a rule of Mail's alone keeps, another may move.
+        val filedBy = store.filedBy(kept.filter { (thread, rule) -> thread in before || (rule !in gmail && gmail.isNotEmpty()) }.map { it.key })
         for ((thread, rule) in kept) {
             keeps.getOrPut(rule) { HashSet() } += thread
-            if (rule in gmail && (thread to filedBy[thread]?.id) !in done) waiting.getOrPut(rule) { HashSet() } += thread
+            val by = filedBy[thread]
+            val mover = if (rule in gmail) rule else by?.let { rules.atGmail(it.fromEmail, it.subject)?.id }
+            if (mover != null && (thread to by?.id) !in done) waiting.getOrPut(mover) { HashSet() } += thread
         }
         // Those Gmail has in Primary since: no category says that a rule keeps them, but what was noted does.
         val by = messages(moves.map { it.by })
@@ -165,7 +167,7 @@ class QuietCounts(private val store: MailStore, private val moved: QuietMoved?) 
         val back = goingBack(letGo)
         val conversations = store.conversationsOf(keeps.values.flatten() + back)
         fun count(threads: Collection<String>?) = threads.orEmpty().mapTo(HashSet()) { conversations.getValue(it) }.size
-        return All(keeps.keys.associateWith { Of(count(keeps[it]), count(waiting[it])) }, count(back))
+        return All((keeps.keys + waiting.keys).associateWith { Of(count(keeps[it]), count(waiting[it])) }, count(back))
     }
 
     /** What [next] in place of [rules] would do to the mail of [accounts]. */
