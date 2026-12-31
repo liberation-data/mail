@@ -55,7 +55,7 @@ describe('what Compose says of an entry that is not an address', () => {
       expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, why])
       expect(notAddressWords([entry])).toBe(`“${entry}” ${why}`)
     }
-    for (const entry of ['ada', 'ad\u200ba@example.org', 'ada\u{e000}', 'Ada \u2067 <a\u{e000}da@example.org>']) expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, null])
+    for (const entry of ['ada', 'ad\u200ba@example.org', 'ada\u{e000}', 'a\u200bd\u{e000}a@example.org', 'Ada \u2067 <a\u{e000}da@example.org>']) expect([entry, notAddress(entry), whyNot(entry)]).toEqual([entry, true, null])
   })
   it('says the usual of the others beside it', () => {
     const { entry, why } = cases.strange[0]!

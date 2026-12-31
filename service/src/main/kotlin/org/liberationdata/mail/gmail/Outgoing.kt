@@ -118,10 +118,10 @@ object Addresses {
 
     /**
      * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private
-     * use (#797): said after the entry. Null for any other. Compose says the same (src/addresses.ts whyNot).
+     * use (#797): said after the entry. Null for any other, one with something else wrong too among them. Compose says the same (src/addresses.ts whyNot).
      */
     fun whyNot(entry: String): String? {
-        val email = if (REORDERS.containsMatchIn(entry)) null else Headers.mailbox(entry, copied = true)?.email?.takeIf(::written)
+        val email = if (REORDERS.containsMatchIn(entry)) null else Headers.mailbox(entry, copied = true)?.email?.takeIf { written(it) && valid(it.replace(UNKNOWN, "x")) }
         val c = email?.let { UNKNOWN.find(it) }?.value?.codePointAt(0) ?: return null
         val code = "U+%04X".format(c)
         return if (Character.getType(c) == Character.PRIVATE_USE.toInt()) "has a private-use character ($code), which computers show differently, so Mail doesn’t send to it. Type the address without it."

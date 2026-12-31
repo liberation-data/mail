@@ -51,7 +51,7 @@ class AddressCasesTest {
             assertFailsWith<IllegalArgumentException>(entry) { Addresses.parse(entry) }
             assertEquals(why, Addresses.whyNot(entry), entry)
         }
-        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
+        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "a\u200bd\uE000a@example.org", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
     }
 
     @Test

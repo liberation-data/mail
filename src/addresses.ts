@@ -223,15 +223,15 @@ export const listed = (entries: readonly string[]): string => {
 }
 
 /** Of HIDDEN, a letter this computer's Unicode may only be too old for, and one for private use: said, as nothing of it shows (#797). */
-const UNKNOWN = /[\p{Cn}\p{Co}]/u
+const UNKNOWN = /[\p{Cn}\p{Co}]/gu
 
 /**
  * What is wrong with [entry] when it would be an address but for a character Mail doesn't know, or one for private use
- * (#797): said after the entry, or after “It”. Null for any other. The service says the same (Addresses.whyNot).
+ * (#797): said after the entry, or after “It”. Null for any other, one with something else wrong too among them. The service says the same (Addresses.whyNot).
  */
 export function whyNot(entry: string): string | null {
   const email = REORDERS.test(entry) ? null : mailbox(entry)
-  const c = email !== null && written(email) ? UNKNOWN.exec(email)?.[0] : undefined
+  const c = email !== null && written(email) && valid(email.replace(UNKNOWN, 'x')) ? email.match(UNKNOWN)?.[0] : undefined
   if (c === undefined) return null
   const code = `U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`
   return /\p{Co}/u.test(c)
