@@ -129,6 +129,7 @@ class FornaxModels(
     override fun status(check: Boolean, start: Start): ModelsStatus {
         if (!check && start == Start.NEVER) last?.let { return it }
         val f = refind(start)
+        val installed = discovery.installedVersion()
         val roles = roles()
         val listed: Map<String, JsonNode>? = (f as? Found.Running)?.let { running ->
             runCatching { listModels(running.server) }.onFailure {
@@ -146,6 +147,8 @@ class FornaxModels(
             stuck = (f as? Found.NotRunning)?.stuck?.json,
             needs = (f as? Found.NotRunning)?.takeIf { it.stuck == Stuck.TOO_OLD }?.let { ServerDiscovery.STARTS_FROM },
             startedByMail = (f as? Found.Running)?.startedByMail == true,
+            installed = installed,
+            restart = restartable(f, installed),
             roles = Role.entries.map { role ->
                 val id = roles[role]
                 val entry = listed?.get(id.lowercase())
@@ -171,6 +174,35 @@ class FornaxModels(
         )
         last = status
         return status
+    }
+
+    /**
+     * Whether restarting [f]'s server would bring the one [installed], a later one Mail uses (#752): the one running
+     * too old for Mail, or Mail's and just older. One of a newer line, or none, isn't.
+     */
+    private fun restartable(f: Found, installed: String?): Boolean {
+        val running = (f as? Found.Running)?.server?.version ?: (f as? Found.NotRunning)?.version ?: return false
+        return installed != null && ServerDiscovery.usable(installed) && ServerDiscovery.later(installed, running)
+    }
+
+    override fun activity(): Activity? {
+        val server = discovery.running() ?: return null
+        val listed = runCatching { send(server, HttpRequest.newBuilder(server.url.resolve("/v1/models")).GET(), "models", Priority.INTERACTIVE, Duration.ofSeconds(10)) }.getOrNull() ?: return null
+        fun titled(status: String) = listed.path("data").filter { it.path("state").path("status").asText() == status }
+            .map { m -> m.path("title").takeIf { it.isTextual }?.asText() ?: m.path("id").asText() }
+        // GET /health's gpu: each device's calls running and parked, of every class. Asked without the token, as every
+        // look at /health is: a caller its access policy doesn't let observe the server gets no gpu, and then it isn't known.
+        val working = runCatching { health(server) }.getOrNull()?.path("gpu")?.takeIf { it.isObject }?.let { devices ->
+            devices.elements().asSequence().sumOf { d -> WORKING.sumOf { d.path(it).asInt(0) } }
+        }
+        return Activity(titled("loaded"), titled("downloading"), working)
+    }
+
+    /** GET /health of [server], with no token. */
+    private fun health(server: FornaxServer): JsonNode? {
+        val req = HttpRequest.newBuilder(server.url.resolve("/health")).timeout(Duration.ofSeconds(5)).header("Accept", "application/json").GET().build()
+        val res = http.send(req, HttpResponse.BodyHandlers.ofByteArray())
+        return if (res.statusCode() == 200) json.readTree(res.body()) else null
     }
 
     private fun JsonNode?.bytes(): Long? = this?.takeIf { it.isIntegralNumber }?.asLong()
@@ -303,5 +335,8 @@ class FornaxModels(
     companion object {
         /** Texts per embeddings request (Fornax4j takes up to 2048). */
         const val EMBED_BATCH = 256
+
+        /** GET /health's counts, per device, of the calls under way: running, or parked to let another go first. */
+        private val WORKING = listOf("live_running", "interactive_running", "batch_running", "batch_parked", "background_running", "background_parked")
     }
 }

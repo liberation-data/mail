@@ -101,6 +101,13 @@ data class ModelsStatus(
     val stuck: String? = null,
     /** When `too-old`: the oldest Fornax4j that will do. */
     val needs: String? = null,
+    /** The version of Fornax4j installed, where its install says it; null where it doesn't (#752). */
+    val installed: String? = null,
+    /**
+     * Whether a restart would bring a later Fornax4j that Mail uses: the one running is older than the one installed
+     * ([installed]), too old for Mail or just older (#752). Settings offers Restart Fornax4j then.
+     */
+    val restart: Boolean = false,
 ) {
     companion object {
         const val RUNNING = "running"
@@ -193,7 +200,25 @@ interface Models {
      * why it failed. One under way, whoever started it, is joined.
      */
     fun download(role: Role, cancel: Boolean = false): ModelsStatus = status()
+
+    /**
+     * What the server running is doing now, for the question before a restart (#752): null when none runs, or it
+     * couldn't be asked.
+     */
+    fun activity(): Activity? = null
 }
+
+/**
+ * What the Fornax4j server running is doing, as far as it says (#752): the models loaded and being downloaded, by
+ * Fornax4j's names for them, and how many requests it is working on now, all apps' together ([working]; null when it
+ * doesn't say).
+ *
+ * Spec gap (#752): Fornax4j says neither which apps use it nor whose work is whose. Wanted: GET /v1/clients (or the
+ * registry, #1024's section 5, through a route) with each registered app's name and whether it is connected now, and
+ * the work under way per app (`{"client": "Liberation Mail", "kind": "chat", "model": "...", "started": ...}`), so the
+ * question can say "Fornax4j Studio is downloading Qwen3 8B" rather than counts.
+ */
+data class Activity(val loaded: List<String>, val downloading: List<String>, val working: Int?)
 
 /** [models] with every call at [priority] or lower: the background queue's view. */
 class AtPriority(private val models: Models, private val priority: () -> Priority) : Models by models {

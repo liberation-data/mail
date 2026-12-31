@@ -9,6 +9,7 @@ import { useFornaxInstall } from './fornaxInstall'
 import type { Install } from './fornaxInstall'
 import { FornaxInstallView, offeredModel, showsInstall } from './fornaxInstallView'
 import { ServiceSummaries } from './settingsRows'
+import { RestartOffer } from './fornaxRestart'
 
 /**
  * Settings › On-device AI with real mail: what the Mail service found of Fornax4j, each role's model, and Summarise long
@@ -55,7 +56,8 @@ export function ModelsStatusView({
   return (
     <div className="settings-rows models-status">
       {installing ? <FornaxInstallView install={install} model={offeredModel(status)} /> : <Summary status={status} />}
-      {!installing && status?.state !== 'running' && status?.state !== 'needs-update' && (
+      {!installing && status?.restart && <RestartOffer status={status} onChanged={onCheck} />}
+      {!installing && !status?.restart && status?.state !== 'running' && status?.state !== 'needs-update' && (
         <div className="models-check">
           <Button onClick={onCheck} disabled={checking}>
             {startable(status) ? (checking ? 'Starting…' : 'Start Fornax4j') : checking ? 'Checking…' : 'Check again'}
@@ -83,7 +85,7 @@ export function ModelsStatusView({
 const startable = (s: ModelsStatus | null): boolean => s?.state === 'not-running' && (!s.stuck || s.stuck === 'not-started')
 
 /** Why Fornax4j isn't running, and what to do: a title and a sentence or two. */
-function absent({ stuck, version, needs }: ModelsStatus): readonly [string, ReactNode] {
+function absent({ stuck, version, needs, restart }: ModelsStatus): readonly [string, ReactNode] {
   switch (stuck) {
     case 'not-installed':
       return [
@@ -94,6 +96,8 @@ function absent({ stuck, version, needs }: ModelsStatus): readonly [string, Reac
         </>,
       ]
     case 'too-old':
+      // A later one installed: restarting is all it needs, which RestartOffer, below, says (#752).
+      if (version && restart) return [`Fornax4j ${version} is too old for Mail`, `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}.`]
       return version
         ? [`Fornax4j ${version} is too old for Mail`, `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it, then restart it. Mail joins it by itself.`]
         : ['The Fornax4j on this computer is too old for Mail to start', `Mail needs ${needs ?? 'a newer one'}${needs ? ' or newer' : ''}. Update Fornax4j the way you installed it. Mail starts it by itself once it is updated.`]

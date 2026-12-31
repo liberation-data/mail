@@ -1,0 +1,240 @@
+/*
+ * Restart Fornax4j (#752): when the Fornax4j running is older than the one installed (an update put the new files in
+ * place, but the old server is still running), Settings › On-device AI offers to restart it. Never on its own: a sheet
+ * says what happens first, as the server is every app's. The Mail service stops it politely and starts the installed one
+ * (POST /api/models/restart); this shows the steps, then how it went. A server too old to be asked to stop is never
+ * killed: the sheet says how to stop it, and checks again.
+ */
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Button, Checklist, CodeBlock, Sheet } from '@liberation-data/desk/react'
+import type { TaskProgress } from '@liberation-data/desk/react'
+import { fetchModels } from './models'
+import type { ModelsStatus } from './models'
+import { once } from './fornaxInstallView'
+
+/** GET and POST /api/models/restart. */
+export interface RestartView {
+  readonly state: 'none' | 'offered' | 'stopping' | 'starting' | 'restarted' | 'failed' | 'stop-yourself'
+  readonly running: string | null
+  readonly installed: string | null
+  readonly loaded: readonly string[]
+  readonly downloading: readonly string[]
+  /** Requests under way now, every app's together; null when Fornax4j doesn't say. */
+  readonly working: number | null
+  /** Failed: at which step, or started again and still the old version. */
+  readonly failed: 'stop' | 'start' | 'old-again' | null
+  readonly pid: number | null
+  readonly process: string | null
+  readonly unit: string | null
+}
+
+/** How often a restart under way is asked about. */
+const EVERY_MS = 1_000
+
+async function restartView(asked: Promise<Response>): Promise<RestartView | null> {
+  try {
+    const res = await asked
+    return res.ok ? ((await res.json()) as RestartView) : null
+  } catch {
+    return null
+  }
+}
+
+const going = (v: RestartView | null) => v?.state === 'stopping' || v?.state === 'starting'
+
+/** In Settings › On-device AI, where the running Fornax4j is older than the one installed: what that means, and Restart Fornax4j…. */
+export function RestartOffer({ status, onChanged, fetcher = fetch }: {
+  readonly status: ModelsStatus
+  /** Told once Fornax4j has been restarted, or checked again: the page asks for the status anew. */
+  readonly onChanged: () => void
+  readonly fetcher?: typeof fetch
+}) {
+  const [open, setOpen] = useState(false)
+  if (!status.restart || !status.installed || !status.version) return null
+  return (
+    <div className="models-absent fornax-restart">
+      <p className="desk-text-small desk-text-muted">
+        {`Fornax4j ${status.installed} is installed, but the one running is ${status.version}. Restart it to use the new one.`}
+      </p>
+      <div className="models-check">
+        <Button onClick={() => setOpen(true)}>Restart Fornax4j…</Button>
+      </div>
+      {open && <RestartSheet fetcher={fetcher} onDone={() => { setOpen(false); onChanged() }} />}
+    </div>
+  )
+}
+
+/** The question, the restart as it goes, and how it ended. */
+export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: typeof fetch; readonly onDone: () => void }) {
+  const [view, setView] = useState<RestartView | null>(null)
+  const [asked, setAsked] = useState(false)
+  /** Check again found the old one still running. */
+  const [still, setStill] = useState(false)
+  const [checking, setChecking] = useState(false)
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    void restartView(fetcher('/api/models/restart?offer=1')).then(v => live.current && setView(v))
+    return () => void (live.current = false)
+  }, [fetcher])
+  // While it goes, asked again each second, until it has ended.
+  const under = going(view)
+  useEffect(() => {
+    if (!under) return
+    const timer = setInterval(() => {
+      void restartView(fetcher('/api/models/restart')).then(v => live.current && v && setView(v))
+    }, EVERY_MS)
+    return () => clearInterval(timer)
+  }, [under, fetcher])
+  const restart = useCallback(() => {
+    setAsked(true)
+    setStill(false)
+    void restartView(fetcher('/api/models/restart', { method: 'POST' })).then(v => {
+      if (!live.current) return
+      // Refused: none to make now (restarted another way meanwhile); the look says how it stands.
+      if (v) setView(v)
+      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && setView(n))
+    })
+  }, [fetcher])
+  // Stopped by hand: Check again starts the one installed, as Start Fornax4j does.
+  const checkAgain = useCallback(() => {
+    setChecking(true)
+    void fetchModels(true, fetcher).then(s => {
+      if (!live.current) return
+      setChecking(false)
+      if (s?.state === 'running' && view && s.version && (!view.installed || s.version === view.installed)) {
+        setView({ ...view, state: 'restarted', installed: s.version })
+      } else setStill(true)
+    })
+  }, [fetcher, view])
+
+  if (!view) return null
+  const { state, running, installed } = view
+  const now = running ?? 'running now'
+  const next = installed ?? 'installed'
+  if (state === 'none' || (state === 'offered' && !asked)) {
+    if (state === 'none') {
+      return (
+        <Sheet open onDismiss={onDone} title="Fornax4j is up to date" actions={<Button intent="default" onClick={onDone}>Done</Button>}>
+          <p>The Fornax4j running is the one installed, so there’s nothing to restart.</p>
+        </Sheet>
+      )
+    }
+    return (
+      <Sheet
+        open
+        onDismiss={onDone}
+        title="Restart Fornax4j?"
+        actions={
+          <Fragment key="ask">
+            <Button onClick={once(onDone)}>Cancel</Button>
+            <Button intent="default" onClick={once(restart)}>Restart</Button>
+          </Fragment>
+        }
+      >
+        <div className="fornax-restart-sheet">
+          <p>{`Fornax4j ${now} stops, and ${next} starts in its place.`}</p>
+          <p>Other apps that use Fornax4j pause until it’s back. This usually takes less than a minute. Models load again when they’re next used.</p>
+          <Activity view={view} />
+        </div>
+      </Sheet>
+    )
+  }
+  if (state === 'stop-yourself') {
+    const command = view.unit ? `systemctl --user stop ${view.unit}` : `kill ${view.pid}`
+    return (
+      <Sheet
+        open
+        onDismiss={onDone}
+        title={`Fornax4j ${now} can’t be restarted from Mail`}
+        actions={
+          <Fragment key="yourself">
+            <Button onClick={onDone}>Close</Button>
+            <Button intent="default" onClick={once(checkAgain)} aria-disabled={checking}>{checking ? 'Checking…' : 'Check again'}</Button>
+          </Fragment>
+        }
+      >
+        <div className="fornax-restart-sheet">
+          <p>{`This version is from before apps could ask Fornax4j to stop, so Mail left it running. Stop it yourself, then check again, and Mail starts ${next}.`}</p>
+          <CodeBlock code={command} language="shell" label="Stop it in a terminal" />
+          {!view.unit && view.pid !== null && (
+            <p className="desk-text-small desk-text-muted">
+              {`Or quit the process ${view.process ? `“${view.process}” ` : ''}with ID ${view.pid} in ${monitor()}.`}
+            </p>
+          )}
+          {still && <p className="signin-status bad" role="status">{`Fornax4j ${now} is still running.`}</p>}
+        </div>
+      </Sheet>
+    )
+  }
+  const done = state === 'restarted'
+  const failed = state === 'failed'
+  return (
+    <Sheet
+      open
+      onDismiss={onDone}
+      title={done ? 'Fornax4j is restarted' : failed ? 'Fornax4j wasn’t restarted' : 'Restarting Fornax4j'}
+      actions={
+        done || failed
+          ? <Button key="end" intent="default" onClick={onDone}>{done ? 'Done' : 'Close'}</Button>
+          : <Button key="going" intent="default" onClick={onDone}>Continue in the background</Button>
+      }
+    >
+      <div className="fornax-restart-sheet" aria-live="polite">
+        <Checklist items={steps(view)} label="Restarting Fornax4j" onRetry={restart} />
+        {done && <p>{`Fornax4j ${next} is running. Mail uses it again, and so can your other apps.`}</p>}
+        {!done && !failed && <p className="desk-text-small desk-text-muted">It goes on if you close this.</p>}
+      </div>
+    </Sheet>
+  )
+}
+
+/** What Fornax4j is doing now, as far as it says. */
+function Activity({ view }: { readonly view: RestartView }) {
+  const { loaded, downloading, working } = view
+  // Spec gap (#752): Fornax4j says neither which apps use it nor whose work is whose, so this can't name them, nor wait
+  // for their work: only what is loaded, downloading and how many requests run.
+  const idle = working === 0 && downloading.length === 0
+  return (
+    <ul className="fornax-restart-activity">
+      {loaded.length > 0 && <li>{`Loaded now: ${list(loaded)}.`}</li>}
+      {downloading.length > 0 && <li>{`Downloading now: ${list(downloading)}. The download stops, and has to be started again.`}</li>}
+      {working !== null && working > 0 && <li>{`Working on ${working === 1 ? 'a request' : `${working} requests`} now. ${working === 1 ? 'It stops' : 'They stop'}, and the apps that asked may need to ask again.`}</li>}
+      {idle && <li>Fornax4j isn’t working on anything now.</li>}
+    </ul>
+  )
+}
+
+const list = (names: readonly string[]) => names.join(', ')
+
+/** The system's own list of running programs, by its name here. */
+function monitor(): string {
+  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent
+  return /Mac/.test(ua) ? 'Activity Monitor' : /Windows/.test(ua) ? 'Task Manager' : 'System Monitor'
+}
+
+/** The two steps, each as it stands. */
+export function steps(view: RestartView): TaskProgress[] {
+  const now = view.running ?? 'running now'
+  const next = view.installed ?? 'installed'
+  const stopDone = view.state !== 'stopping' && view.failed !== 'stop'
+  const stop: TaskProgress = {
+    id: 'stop',
+    name: `Stop Fornax4j ${now}`,
+    state: view.state === 'stopping' ? 'working' : view.failed === 'stop' ? 'failed' : 'done',
+    ...(view.state === 'stopping' ? { detail: 'Letting it finish what it’s doing…' } : {}),
+    ...(view.failed === 'stop' ? { error: 'Fornax4j didn’t stop. It may be busy finishing something. Try again in a moment.' } : {}),
+  }
+  const startFailed = view.failed === 'start' || view.failed === 'old-again'
+  const start: TaskProgress = {
+    id: 'start',
+    name: `Start Fornax4j ${next}`,
+    state: !stopDone ? 'waiting' : view.state === 'starting' ? 'working' : startFailed ? 'failed' : 'done',
+    ...(view.state === 'starting' ? { detail: 'Starting…' } : {}),
+    ...(view.failed === 'start' ? { error: `Fornax4j stopped, but ${next} didn’t start. Try again, or start it in a terminal with fornax server.` } : {}),
+    ...(view.failed === 'old-again'
+      ? { error: `Fornax4j started again, but it’s still ${now}. Something else starts the old version, such as a login service. Update Fornax4j the way you installed it.` }
+      : {}),
+  }
+  return [stop, start]
+}

@@ -1,0 +1,134 @@
+// @vitest-environment happy-dom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { RestartOffer } from './fornaxRestart'
+import type { RestartView } from './fornaxRestart'
+import type { ModelsStatus } from './models'
+
+/* Restart Fornax4j to use the one installed (#752), against a made-up service: nothing real is stopped or started. */
+
+const base: RestartView = { state: 'offered', running: '0.4.10', installed: '0.4.11', loaded: ['Gemma 4 E4B'], downloading: [], working: 2, failed: null, pid: null, process: null, unit: null }
+const old: ModelsStatus = { state: 'not-running', stuck: 'too-old', needs: '0.4.11', version: '0.4.10', installed: '0.4.11', restart: true, checked: 0, roles: [] }
+let view: RestartView
+/** What the service gives each look while a restart goes, in turn; then what the POST began with, ended. */
+let then: RestartView[]
+let status: ModelsStatus
+let asked: string[]
+const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+  const method = init?.method ?? 'GET'
+  asked.push(`${method} ${url}`)
+  if (url === '/api/models/check') return Response.json(status)
+  if (method === 'POST') view = then.shift() ?? view
+  else if (url === '/api/models/restart' && then.length > 0) view = then.shift()!
+  return Response.json(view)
+}) as unknown as typeof fetch
+const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms))
+const changed = vi.fn()
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  view = base
+  then = []
+  status = old
+  asked = []
+  changed.mockReset()
+})
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
+
+const open = async (s: ModelsStatus = old) => {
+  render(<RestartOffer status={s} onChanged={changed} fetcher={fetcher} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+  await settle()
+}
+
+describe('Restart Fornax4j (#752)', () => {
+  it('is offered only where the one running is older than the one installed, saying so', () => {
+    const { container, rerender } = render(<RestartOffer status={old} onChanged={changed} fetcher={fetcher} />)
+    expect(container.textContent).toContain('Fornax4j 0.4.11 is installed, but the one running is 0.4.10. Restart it to use the new one.')
+    rerender(<RestartOffer status={{ ...old, restart: false }} onChanged={changed} fetcher={fetcher} />)
+    expect(container.textContent).toBe('')
+    expect(asked).toEqual([])
+  })
+
+  it('asks first, saying what stops and for how long, with Restart the default and Cancel beside it', async () => {
+    await open()
+    expect(screen.getByText('Restart Fornax4j?')).toBeTruthy()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('Fornax4j 0.4.10 stops, and 0.4.11 starts in its place.')
+    expect(text).toContain('Other apps that use Fornax4j pause until it’s back. This usually takes less than a minute.')
+    expect(text).toContain('Loaded now: Gemma 4 E4B.')
+    expect(text).toContain('Working on 2 requests now.')
+    expect(asked).toEqual(['GET /api/models/restart?offer=1'])
+    const buttons = screen.getAllByRole('button').map(b => b.textContent)
+    expect(buttons.slice(-2)).toEqual(['Cancel', 'Restart'])
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await settle()
+    expect(screen.queryByText('Restart Fornax4j?')).toBeNull()
+    // Nothing was stopped.
+    expect(asked.some(a => a.startsWith('POST'))).toBe(false)
+  })
+
+  it('shows the steps as it goes, then that it is restarted', async () => {
+    then = [{ ...base, state: 'stopping' }, { ...base, state: 'starting' }, { ...base, state: 'restarted' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.getByText('Restarting Fornax4j')).toBeTruthy()
+    expect(document.body.textContent).toContain('Letting it finish what it’s doing…')
+    await settle(1_000)
+    expect(document.body.textContent).toContain('Starting…')
+    await settle(1_000)
+    expect(screen.getByText('Fornax4j is restarted')).toBeTruthy()
+    expect(document.body.textContent).toContain('Fornax4j 0.4.11 is running.')
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
+
+  it('says what went wrong and what to do, with Try again', async () => {
+    then = [{ ...base, state: 'failed', failed: 'stop' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.getByText('Fornax4j wasn’t restarted')).toBeTruthy()
+    expect(document.body.textContent).toContain('Fornax4j didn’t stop. It may be busy finishing something. Try again in a moment.')
+    then = [{ ...base, state: 'failed', failed: 'old-again' }]
+    fireEvent.click(screen.getByRole('button', { name: /Try again|Retry/ }))
+    await settle()
+    expect(document.body.textContent).toContain('Fornax4j started again, but it’s still 0.4.10.')
+    expect(asked.filter(a => a === 'POST /api/models/restart')).toHaveLength(2)
+  })
+
+  it('never kills a server too old to be asked to stop: says how to, by its process, and checks again', async () => {
+    then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.getByText('Fornax4j 0.4.10 can’t be restarted from Mail')).toBeTruthy()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('kill 4242')
+    expect(text).toContain('Or quit the process “java” with ID 4242 in System Monitor.')
+    // Still running: said so.
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(document.body.textContent).toContain('Fornax4j 0.4.10 is still running.')
+    // Stopped by hand: Check again starts the one installed.
+    status = { ...old, state: 'running', stuck: null, version: '0.4.11', restart: false }
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(screen.getByText('Fornax4j is restarted')).toBeTruthy()
+    expect(asked.filter(a => a === 'POST /api/models/check')).toHaveLength(2)
+  })
+
+  it('under a login service, names the service to stop instead', async () => {
+    then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java', unit: 'fornax4j-0.4.service' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('systemctl --user stop fornax4j-0.4.service')
+    expect(text).not.toContain('kill 4242')
+  })
+})
