@@ -72,9 +72,11 @@ export function RestartButton({ status, onChanged, fetcher = fetch }: {
 /** The question, the restart as it goes, and how it ended. */
 export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: typeof fetch; readonly onDone: () => void }) {
   const [view, setView] = useState<RestartView | null>(null)
+  /** The service couldn't be asked how it stands (an error, no answer, one it couldn't read): said, not a blank sheet. */
+  const [unknown, setUnknown] = useState(false)
   const [asked, setAsked] = useState(false)
-  /** Check again found the old one still running. */
-  const [still, setStill] = useState(false)
+  /** What Check again found, where it isn't restarted: the old one still running, none started, or no answer. */
+  const [still, setStill] = useState<'running' | 'not-started' | 'unknown' | null>(null)
   const [checking, setChecking] = useState(false)
   const live = useRef(true)
   // The button pressed goes as the sheet moves on (Restart, Check again): the keyboard stays in the sheet.
@@ -82,7 +84,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
   useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, `${asked} ${view?.state ?? ''}`)
   useEffect(() => {
     live.current = true
-    void restartView(fetcher('/api/models/restart?offer=1')).then(v => live.current && setView(v))
+    void restartView(fetcher('/api/models/restart?offer=1')).then(v => live.current && (v ? setView(v) : setUnknown(true)))
     return () => void (live.current = false)
   }, [fetcher])
   // While it goes, asked again each second, until it has ended.
@@ -96,12 +98,12 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
   }, [under, fetcher])
   const restart = useCallback(() => {
     setAsked(true)
-    setStill(false)
+    setStill(null)
     void restartView(fetcher('/api/models/restart', { method: 'POST' })).then(v => {
       if (!live.current) return
       // Refused: none to make now (restarted another way meanwhile); the look says how it stands.
       if (v) setView(v)
-      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && setView(n))
+      else void restartView(fetcher('/api/models/restart?offer=1')).then(n => live.current && (n ? setView(n) : setUnknown(true)))
     })
   }, [fetcher])
   // Stopped by hand: Check again starts the one installed, as Start Fornax4j does.
@@ -112,10 +114,17 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
       setChecking(false)
       if (s?.state === 'running' && view && s.version && (!view.installed || s.version === view.installed)) {
         setView({ ...view, state: 'restarted', installed: s.version })
-      } else setStill(true)
+      } else setStill(!s ? 'unknown' : s.state !== 'running' && !s.version ? 'not-started' : 'running')
     })
   }, [fetcher, view])
 
+  if (unknown) {
+    return (
+      <Sheet open onDismiss={onDone} title="Couldn’t ask the Mail service" actions={<Button intent="default" onClick={onDone}>Close</Button>}>
+        <div ref={body} className="fornax-restart-sheet"><p>Mail couldn’t tell how Fornax4j stands. Try again in a moment.</p></div>
+      </Sheet>
+    )
+  }
   if (!view) return null
   const { state, running, installed } = view
   const now = running ?? 'running now'
@@ -170,7 +179,13 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
               {`Or quit the process ${view.process ? `“${view.process}” ` : ''}with ID ${view.pid} in ${monitor()}.`}
             </p>
           )}
-          {still && <p className="signin-status bad" role="status">{`Fornax4j ${now} is still running.`}</p>}
+          {still && (
+            <p className="signin-status bad" role="status">
+              {still === 'running' ? `Fornax4j ${now} is still running.`
+                : still === 'not-started' ? `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.`
+                : 'Mail couldn’t check. Try again in a moment.'}
+            </p>
+          )}
         </div>
       </Sheet>
     )

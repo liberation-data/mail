@@ -17,7 +17,7 @@ let asked: string[]
 const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
   const method = init?.method ?? 'GET'
   asked.push(`${method} ${url}`)
-  if (url === '/api/models/check') return Response.json(status)
+  if (url === '/api/models/check') return status ? Response.json(status) : new Response('', { status: 500 })
   if (method === 'POST') view = then.shift() ?? view
   else if (url === '/api/models/restart' && then.length > 0) view = then.shift()!
   return Response.json(view)
@@ -153,6 +153,60 @@ describe('Restart Fornax4j (#752)', () => {
     await settle(5_000)
     expect(asked).toHaveLength(n)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('says so when the Mail service can’t be asked, and the button opens it again', async () => {
+    const failing = vi.fn(async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      return new Response('oops', { status: 500 })
+    }) as unknown as typeof fetch
+    render(<RestartButton status={old} onChanged={changed} fetcher={failing} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    expect(screen.getByText('Couldn’t ask the Mail service')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await settle()
+    expect(screen.queryByText('Couldn’t ask the Mail service')).toBeNull()
+    // Opens again: not left open with nothing shown.
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    expect(screen.getByText('Couldn’t ask the Mail service')).toBeTruthy()
+    expect(asked).toEqual(['GET /api/models/restart?offer=1', 'GET /api/models/restart?offer=1'])
+  })
+
+  it('a Restart the service can’t answer, malformed or refused, says so rather than nothing', async () => {
+    let looks = 0
+    const bad = vi.fn(async (url: string, init?: RequestInit) => {
+      asked.push(`${init?.method ?? 'GET'} ${url}`)
+      if (init?.method === 'POST') return new Response('{not json', { status: 200 })
+      return looks++ === 0 ? Response.json(base) : new Response('', { status: 500 })
+    }) as unknown as typeof fetch
+    render(<RestartButton status={old} onChanged={changed} fetcher={bad} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    expect(screen.getByText('Couldn’t ask the Mail service')).toBeTruthy()
+    expect(asked).toEqual(['GET /api/models/restart?offer=1', 'POST /api/models/restart', 'GET /api/models/restart?offer=1'])
+  })
+
+  it('Check again says only what it found: not "still running" when it couldn’t look, or none runs', async () => {
+    then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    // Stopped by hand, but the one installed didn't start.
+    status = { ...old, state: 'not-running', stuck: 'not-started', version: null, restart: false }
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(document.body.textContent).not.toContain('is still running')
+    expect(document.body.textContent).toContain('Fornax4j isn’t running now, but 0.4.11 didn’t start.')
+    // The service couldn't be asked.
+    status = null as unknown as ModelsStatus
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await settle()
+    expect(document.body.textContent).not.toContain('is still running')
+    expect(document.body.textContent).toContain('Mail couldn’t check. Try again in a moment.')
   })
 
   it('under a login service, names the service to stop instead', async () => {
