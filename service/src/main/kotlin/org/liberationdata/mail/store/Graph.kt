@@ -414,8 +414,10 @@ data class SummaryNode(
     /** When the latest of them is from. */
     val coversTo: Long,
     val text: String,
-    /** What the next summary is made from, with the messages that came since. */
-    val notes: String,
+    /** Its sentences, each with the words of the mail it rests on, as JSON ([org.liberationdata.mail.summaries.Sentence], #736). Null: from before they were. */
+    val sentences: String? = null,
+    /** What the next summary is made from, with the messages that came since ([org.liberationdata.mail.summaries.Summariser.Written.notes]); null: the whole conversation. */
+    val notes: String? = null,
     /** The model that wrote it: its id, and Fornax4j's name for it. */
     val model: String,
     val modelTitle: String? = null,

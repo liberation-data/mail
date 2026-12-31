@@ -129,6 +129,18 @@ export interface Message {
   readonly written?: { readonly subject: string; readonly to: string; readonly cc: string; readonly bcc?: string; readonly answers?: { readonly id: string; readonly thread: string } }
 }
 
+/** Words of a message, as it has them: [message] is its Message-ID, or its id. */
+export interface Cite {
+  readonly message: string
+  readonly words: string
+}
+
+/** One sentence of a conversation's summary, and the words it rests on (#736). */
+export interface SummarySentence {
+  readonly text: string
+  readonly cites: readonly Cite[]
+}
+
 /** What [m] itself calls [id], one it went to: none when it gives only the address, or for you, who are Me. */
 export const calledIn = (m: Message, id: string): string | undefined =>
   id === ME ? undefined : [...(m.header?.to ?? []), ...(m.header?.cc ?? [])].find(p => p.name && p.email.toLowerCase() === id)?.name
@@ -145,7 +157,7 @@ export interface Thread {
   readonly quietFrom?: string
   /** Other places it is listed in as well as its mailbox: a sent thread with a reply is in Sent and the Inbox. */
   readonly also?: readonly MailboxId[]
-  readonly summary?: string
+  readonly summary?: readonly SummarySentence[]
   readonly messages: readonly Message[]
   /** Real mail: the address of the account it is in, which a reply is sent from. */
   readonly account?: string
@@ -292,7 +304,10 @@ const MADE_UP: readonly Thread[] = [
     mailbox: 'inbox',
     unread: true,
     flagged: true,
-    summary: 'Tess has your application and needs one approved-occupant form for each adult who will live there. Viewing confirmed for Saturday 10:15.',
+    summary: [
+      { text: 'Tess has your application and needs one approved-occupant form for each adult who will live there.', cites: [{ message: 'm-banksia-2', words: 'Could you send an approved-occupant form for each adult who will live there?' }] },
+      { text: 'The viewing is confirmed for Saturday at 10:15.', cites: [{ message: 'm-banksia-2', words: 'I have also confirmed your viewing for Saturday at 10:15.' }] },
+    ],
     messages: [
       {
         id: 'm-banksia-1',
@@ -340,7 +355,11 @@ const MADE_UP: readonly Thread[] = [
     mailbox: 'inbox',
     unread: false,
     flagged: false,
-    summary: 'Kai is leading a 6 am loop from the summit car park, about 25 km of blue trails. Bring lights; coffee after at the kiosk.',
+    summary: [
+      { text: 'Kai is leading a 6 am loop on Saturday from the summit car park, about 25 km of mostly blue trails.', cites: [{ message: 'm-ride-1', words: 'Meet at the summit car park at 5:45 for a 6:00 roll-out. Around 25 km, mostly blue trails' }] },
+      { text: 'Bring lights; coffee is after at the kiosk.', cites: [{ message: 'm-ride-1', words: 'Bring lights, it is still dark on the first climb.' }, { message: 'm-ride-3', words: 'Coffee after at the kiosk.' }] },
+      { text: 'Sam offers you a lift at 5:15.', cites: [{ message: 'm-ride-2', words: 'want a lift? I can grab you at 5:15.' }] },
+    ],
     messages: [
       {
         id: 'm-ride-1',
@@ -374,7 +393,11 @@ const MADE_UP: readonly Thread[] = [
     mailbox: 'inbox',
     unread: true,
     flagged: false,
-    summary: 'Noah wants retries with backoff in the runtime, not in each tool. Priya agrees but asks for a cap per run so a stuck tool cannot burn the budget. Waiting on your view.',
+    summary: [
+      { text: 'Noah wants retries with backoff in the runtime, not in each tool.', cites: [{ message: 'm-agent-1', words: 'I think retries belong in the runtime: one policy, exponential backoff' }] },
+      { text: 'Priya agrees but asks for a cap per run, so a stuck tool can’t burn the budget.', cites: [{ message: 'm-agent-2', words: 'we need a cap per run, otherwise a stuck tool burns the whole budget' }] },
+      { text: 'Noah waits for your view on caps beside the budget settings.', cites: [{ message: 'm-agent-3', words: 'are you happy with per-run caps living next to the budget settings?' }] },
+    ],
     messages: [
       {
         id: 'm-agent-1',
@@ -546,7 +569,9 @@ const MADE_UP: readonly Thread[] = [
     mailbox: 'inbox',
     unread: false,
     flagged: true,
-    summary: 'Ada needs the December invoices and the new laptop receipt by Friday to lodge the quarter.',
+    summary: [
+      { text: 'Ada needs the December invoices and the new laptop receipt to lodge the quarter, ideally by Friday.', cites: [{ message: 'm-tax-1', words: 'I need your December invoices and the receipt for the new laptop. Friday would be ideal.' }] },
+    ],
     messages: [
       {
         id: 'm-tax-1',
@@ -601,7 +626,10 @@ const MADE_UP: readonly Thread[] = [
     mailbox: 'inbox',
     unread: false,
     flagged: false,
-    summary: 'Sam has the beach house free for the long weekend in January and asks if you want two nights. Dogs welcome.',
+    summary: [
+      { text: 'Sam has the beach house free for the long weekend in January and offers you two nights.', cites: [{ message: 'm-beach-1', words: 'The beach house is free for the long weekend in January. Want two nights?' }] },
+      { text: 'You asked for the Saturday and Sunday nights, if they are still free.', cites: [{ message: 'm-beach-2', words: 'Saturday and Sunday nights if they are still free.' }] },
+    ],
     messages: [
       {
         id: 'm-beach-1',
