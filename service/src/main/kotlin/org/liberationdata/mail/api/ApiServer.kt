@@ -2205,7 +2205,7 @@ class ApiServer(
 
         /** The most other addresses the person can give an account (#275). */
         const val MAX_ALIASES = 50
-        /** The most read and dropped of a file turned down. */
+        /** The most read and dropped of a body turned down ([refuse]). */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
@@ -2221,7 +2221,7 @@ class ApiServer(
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
     }
 
-    /** Refuses a body not read to its end, as too large: the rest of it is read and dropped first, as the app, cut off while it sends, would never read why. */
+    /** Refuses a body not read to its end (too large, or no room for it): the rest of it is read and dropped first, as the app, cut off while it sends, would never read why. */
     private fun refuse(ex: HttpExchange, status: Int, why: String?) {
         runCatching {
             val buffer = ByteArray(64 * 1024)

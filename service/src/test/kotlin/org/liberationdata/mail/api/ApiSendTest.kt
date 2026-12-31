@@ -174,7 +174,8 @@ class ApiSendTest {
     @Test
     fun `a message or a draft too large is said so to an app still sending it (#823)`() {
         val port = serve()
-        val large = """{"to":"x@example.org","subject":"","text":"${"a".repeat(60 * 1024 * 1024)}","html":""}""".toByteArray()
+        // More than the connection's own buffers hold beyond the limit, and made once: as a string it would be held three times.
+        val large = ByteArray(60 * 1024 * 1024) { 'a'.code.toByte() }
         assertEquals(413 to mapOf<String, Any?>("error" to "This message is too large to send."), sentWhole(port, "POST /api/send", large))
         assertEquals(413 to mapOf<String, Any?>("error" to "This draft is too large to keep."), sentWhole(port, "PUT /api/drafts/0b5b1a52-6c6e-4c1f", large))
         assertTrue(sent.isEmpty())
