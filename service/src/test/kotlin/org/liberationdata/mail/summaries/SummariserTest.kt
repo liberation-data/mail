@@ -389,6 +389,11 @@ class SummariserTest {
         assertNull(check.asYou("Alex says he is away.", Language.ENGLISH))
         assertNull(check.asYou("Sam told Alex.", Language.ENGLISH))
         assertNull(check.asYou("Alex hat die Schlüssel.", Language.GERMAN))
+        assertNull(check.asYou("Alex is home and has the keys.", Language.ENGLISH), "a second verb of the name's stays as it was")
+        assertNull(check.asYou("Alex pays the deposit but needs a receipt.", Language.ENGLISH))
+        assertEquals("You will bring the keys and the list.", check.asYou("Alex will bring the keys and the list.", Language.ENGLISH))
+        assertEquals("You have the keys and this list.", check.asYou("Alex has the keys and this list.", Language.ENGLISH))
+        assertEquals("You will call Sam and Robin.", check.asYou("Alex will call Sam and Robin.", Language.ENGLISH))
         assertEquals(listOf("The invoice is for Mr. Blake.", "It is paid."), ThirdPerson.sentences("The invoice is for Mr. Blake. It is paid."))
     }
 
