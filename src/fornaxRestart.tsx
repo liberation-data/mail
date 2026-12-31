@@ -54,6 +54,31 @@ export function shown(v: RestartView | null, from: 'open' | 'restart' | 'poll'):
   return v
 }
 
+/** What Check again found (#752): restarted, with the version running, or what to say. */
+export type Checked = { readonly restarted: string } | { readonly say: string }
+
+/**
+ * What a POST /api/models/check answer [s] means on the stop-yourself sheet [view], stopped by hand. Restarted only when
+ * Mail can use the one running (state running) and it is another than the old one, with none later installed (the
+ * service's restart, so a newer one counts too). Else what was found, never "still running" unless it is the same old one.
+ */
+export function checked(s: ModelsStatus | null, view: RestartView): Checked {
+  const now = view.running ?? 'running now'
+  const next = view.installed ?? 'installed'
+  if (!s) return { say: 'Mail couldn’t check. Try again in a moment.' }
+  if (s.state === 'running' && s.version && s.version !== view.running && !s.restart) return { restarted: s.version }
+  // One of a newer line than Mail uses (the service gives no version then): Settings' words.
+  if (s.state === 'needs-update') return { say: 'The Fornax4j running now is newer than Mail can use. Update Liberation Mail to use its models.' }
+  if (!s.version) {
+    return s.state === 'running'
+      ? { say: `Fornax4j ${now} is still running.` }
+      : { say: `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.` }
+  }
+  // Another one, still older than the one installed (or too old for Mail): named, not "still running".
+  if (s.version !== view.running) return { say: `Fornax4j ${s.version} is running now, not ${next}. Stop it too, then check again.` }
+  return { say: `Fornax4j ${now} is still running.` }
+}
+
 /** In Settings › On-device AI's Fornax4j section, where the one running is older than the one installed: what that means. */
 export function RestartNote({ status }: { readonly status: ModelsStatus }) {
   if (!status.restart || !status.installed || !status.version) return null
@@ -87,8 +112,8 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
   /** The service couldn't be asked how it stands (an error, no answer, one it couldn't read): said, not a blank sheet. */
   const [unknown, setUnknown] = useState(false)
   const [asked, setAsked] = useState(false)
-  /** What Check again found, where it isn't restarted: the old one still running, none started, or no answer. */
-  const [still, setStill] = useState<'running' | 'not-started' | 'unknown' | { readonly other: string } | null>(null)
+  /** What Check again found, where it isn't restarted ([checked]'s words). */
+  const [still, setStill] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   const live = useRef(true)
   // The button pressed goes as the sheet moves on (Restart, Check again): the keyboard stays in the sheet.
@@ -131,13 +156,10 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
     void fetchModels(true, fetcher).then(s => {
       if (!live.current) return
       setChecking(false)
-      // Restarted: another one runs, and none later is installed (the service's restart, which counts a newer one too).
-      if (s?.state === 'running' && view && s.version && s.version !== view.running && !s.restart) {
-        setView({ ...view, state: 'restarted', installed: s.version })
-      } else if (!s) setStill('unknown')
-      else if (!s.version) setStill(s.state === 'running' ? 'running' : 'not-started')
-      // Another one, still older than the one installed (or too old for Mail): named, not "still running".
-      else setStill(view && s.version !== view.running ? { other: s.version } : 'running')
+      if (!view) return
+      const c = checked(s, view)
+      if ('restarted' in c) setView({ ...view, state: 'restarted', installed: c.restarted })
+      else setStill(c.say)
     })
   }, [fetcher, view])
 
@@ -206,10 +228,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
           )}
           {still && (
             <p className="signin-status bad" role="status">
-              {typeof still === 'object' ? `Fornax4j ${still.other} is running now, not ${next}. Stop it too, then check again.`
-                : still === 'running' ? `Fornax4j ${now} is still running.`
-                : still === 'not-started' ? `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.`
-                : 'Mail couldn’t check. Try again in a moment.'}
+              {still}
             </p>
           )}
         </div>

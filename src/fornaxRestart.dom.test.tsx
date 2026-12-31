@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RestartButton, RestartNote, shown } from './fornaxRestart'
+import { RestartButton, RestartNote, checked, shown } from './fornaxRestart'
 import type { RestartView } from './fornaxRestart'
 import type { ModelsStatus } from './models'
 
@@ -250,7 +250,7 @@ describe('Restart Fornax4j (#752)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
     await settle()
     // Another old one, too old for Mail, runs in its place.
-    status = { ...old, state: 'needs-update', stuck: null, version: '0.4.9', restart: true }
+    status = { ...old, version: '0.4.9' }
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
     await settle()
     expect(document.body.textContent).not.toContain('is still running')
@@ -261,6 +261,27 @@ describe('Restart Fornax4j (#752)', () => {
     await settle()
     expect(screen.getByText('Fornax4j is restarted')).toBeTruthy()
     expect(document.body.textContent).toContain('Fornax4j 0.4.12 is running.')
+  })
+
+  it('Check again: each answer the service can give, restarted only where Mail can use the one running', () => {
+    const sheet: RestartView = { ...base, state: 'stop-yourself', pid: 4242, process: 'java' }
+    const running = (version: string, restart: boolean): ModelsStatus => ({ ...old, state: 'running', stuck: null, needs: null, version, restart })
+    // The shapes FornaxModels.status gives: version only from a server running or one too old; none for needs-update.
+    const table: readonly (readonly [string, ModelsStatus | null, ReturnType<typeof checked>])[] = [
+      ['none running', { ...old, stuck: 'not-started', needs: null, version: null, restart: false },
+        { say: 'Fornax4j isn’t running now, but 0.4.11 didn’t start. Check again, or start it in a terminal with fornax server.' }],
+      ['too old, the same version', old, { say: 'Fornax4j 0.4.10 is still running.' }],
+      ['too old, another version', { ...old, version: '0.4.9' },
+        { say: 'Fornax4j 0.4.9 is running now, not 0.4.11. Stop it too, then check again.' }],
+      ['needs-update', { ...old, state: 'needs-update', stuck: null, needs: null, version: null, restart: false },
+        { say: 'The Fornax4j running now is newer than Mail can use. Update Liberation Mail to use its models.' }],
+      ['usable but older than the one installed', running('0.4.10.1', true),
+        { say: 'Fornax4j 0.4.10.1 is running now, not 0.4.11. Stop it too, then check again.' }],
+      ['the one installed', running('0.4.11', false), { restarted: '0.4.11' }],
+      ['newer and usable', running('0.4.12', false), { restarted: '0.4.12' }],
+      ['unreachable', null, { say: 'Mail couldn’t check. Try again in a moment.' }],
+    ]
+    for (const [what, answer, said] of table) expect([what, checked(answer, sheet)]).toEqual([what, said])
   })
 
   it('under a login service, names the service to stop instead', async () => {
