@@ -76,7 +76,7 @@ class QuietAtGmail(
                     continue
                 }
                 // By the rules once it is its turn: one taken away may be back.
-                if (!tried("back ${move.thread}", rest) { if (!rules().mayKeep(m)) back(move) }) return
+                if (!tried("back ${move.thread}", rest) { back(move.by) }) return
             }
         }
         for (batch in store.keptIn(account).keys.chunked(BATCH)) {
@@ -102,18 +102,23 @@ class QuietAtGmail(
      * ([ThreadChanger.undo] looks at each in Gmail). Not by what the store says, which may not have heard of the move yet.
      * Nor one of a conversation a rule keeps for another message: it would only be moved again for that, so it is noted for it.
      */
-    private fun back(move: QuietMove) {
+    private fun back(by: String) {
+        // As they are now, and the rules read once: since they were listed, a rule may be back, or another message's note handed to this one.
+        val move = moved.of(by) ?: return
+        val rules = rules()
+        val about = store.messages(listOf(by)).firstOrNull()
+        if (rules.mayKeep(about)) return
         val threads = store.messages(move.did.keys).associate { it.id to it.threadId }
-        val keepers = keepers(store, moved, rules(), threads.values)
+        val keepers = keepers(store, moved, rules, threads.values)
         val back = ArrayList<Did>()
         for (d in move.did.values) {
             val keeper = keepers[threads[d.message]]
             if (keeper == null) back += d else moved.note(account, threads.getValue(d.message), keeper.id, d)
         }
-        if (back.any { it.message in threads }) {
-            moved.undoing(move)
-            changes.undo(back, null)
-        }
+        if (back.isNotEmpty()) moved.undoing(move)
+        if (back.any { it.message in threads }) changes.undo(back, null)
+        // Gmail moved only what it had before Mail did: noted until the sync has heard of it.
+        else if (back.isNotEmpty() && about != null) return
         moved.gone(move)
     }
 

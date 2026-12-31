@@ -39,9 +39,12 @@ class QuietMoved(private val file: Path?) {
     @Synchronized
     fun all(): List<QuietMove> = moves().values.toList()
 
-    /** Whether Gmail has moved a conversation for [by]. */
+    /** What was done for the message [by], as noted now; null for nothing. */
     @Synchronized
-    fun isDone(by: String): Boolean = moves()[by]?.done == true
+    fun of(by: String): QuietMove? = moves()[by]
+
+    /** Whether Gmail has moved a conversation for [by]. */
+    fun isDone(by: String): Boolean = of(by)?.done == true
 
     /** Whether [message] is noted as changed, so that no category in Gmail now doesn't mean that it had none. */
     @Synchronized

@@ -191,6 +191,20 @@ class QuietAtGmailTest {
     }
 
     @Test
+    fun `what Gmail moved before Mail had heard of it goes back once it has, though the rule went before`() {
+        // Gmail had m9 in the thread as it was moved for m1, which was in Primary already.
+        filed("m1", "INBOX", "CATEGORY_PERSONAL")
+        moved.note(a, Ids.thread(a, "t1"), Ids.message(a, "m1"), Did(Ids.message(a, "m9"), "m9", setOf("CATEGORY_PERSONAL"), setOf("CATEGORY_SOCIAL")))
+        moved.done(a, Ids.thread(a, "t1"), Ids.message(a, "m1"))
+        pass()
+        assertEquals(emptyList(), asked)
+        mail("m9", "t1", "news@shop.example", "Sale", "INBOX", "CATEGORY_PERSONAL")
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_SOCIAL"), labels("m9"))
+        assertEquals(emptyList(), QuietMoved(file).all())
+    }
+
+    @Test
     fun `signed out of, what was noted of the account goes, from the file too, and no other's`() {
         set(shop)
         pass()
@@ -201,6 +215,20 @@ class QuietAtGmailTest {
         assertEquals(1, moved.all().size)
         assertTrue("me@example.com" !in Files.readString(file))
         assertEquals(moved.all(), QuietMoved(file).all())
+    }
+
+    @Test
+    fun `what was moved in one account is not another's to put back, nor to count`() {
+        val b = Ids.account("bo@example.org")
+        store.saveAccount(AccountNode(id = b, provider = "gmail", email = "bo@example.org"))
+        set(shop)
+        pass()
+        asked.clear()
+        assertEquals(QuietCounts.Change(0, 0), QuietCounts(store, moved).change(listOf(b), rules, emptyList()))
+        set()
+        QuietAtGmail(store, b, changer, moved, clock = { clock }).pass {}
+        assertEquals(emptyList(), asked)
+        assertEquals(2, moved.all().size)
     }
 
     @Test
@@ -482,6 +510,28 @@ class QuietAtGmailTest {
         assertEquals(1, asked.size)
         pass()
         assertEquals(listOf("t1", "t2", "t3"), quiet())
+    }
+
+    @Test
+    fun `two rules taken away one after the other while it works, what the first left to the second goes back too`() {
+        val bank = QuietRule("r2", "mail@bank.example", gmail = true)
+        set(bank)
+        mail("m4", "t4", "mail@bank.example", "Statement", "INBOX", "CATEGORY_UPDATES")
+        pass()
+        set(bank, shop)
+        pass()
+        mail("m5", "t4", "news@shop.example", "Sale", "INBOX", "CATEGORY_PROMOTIONS")
+        pass()
+        // The newest is deleted: the bank's says where the conversation is shown.
+        filed("m5", "TRASH", "CATEGORY_PERSONAL")
+        set(bank)
+        var rests = 0
+        // As it waits to put the second conversation back, the first being left to the bank's rule.
+        worker().pass { if (++rests == 3) set() }
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_UPDATES"), labels("m4"))
+        assertEquals(setOf("TRASH", "CATEGORY_PROMOTIONS"), labels("m5"))
+        assertEquals(emptyList(), moved.all())
     }
 
     @Test
