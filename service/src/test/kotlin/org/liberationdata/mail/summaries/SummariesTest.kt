@@ -14,6 +14,7 @@ import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.SummaryNode
 import org.liberationdata.mail.store.conversationOf
 import java.nio.file.Files
@@ -617,5 +618,11 @@ class SummariesTest {
         val told = models.sent.single().first().text
         assertTrue(Summariser.TO in told)
         assertTrue(Summariser.named(listOf("Alex Blake")) in told, "\"Alex\" is someone else here: $told")
+    }
+
+    @Test
+    fun `a To whose names aren't one for each address gives none of them`() {
+        val m = MessageNode(id = "m", account = ada, providerId = "p", threadId = "t", toEmails = listOf("ada@example.org", "tess@example.com", "sam@example.com"), toNames = listOf("Tess", "Sam"))
+        assertEquals("you, tess@example.com, sam@example.com", Summaries.to(m, setOf("ada@example.org")))
     }
 }

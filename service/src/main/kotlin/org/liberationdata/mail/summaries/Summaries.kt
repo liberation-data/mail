@@ -386,9 +386,11 @@ class Summaries(
             return (to + listOfNotNull(cc.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "cc: "))).joinToString(", ")
         }
 
-        /** Each of [emails] with its name in [names], where it has one. */
-        private fun people(emails: List<String>?, names: List<String>?): List<Pair<String, String?>> =
-            emails.orEmpty().mapIndexed { i, e -> e to names?.getOrNull(i)?.takeIf { it.isNotBlank() } }
+        /** Each of [emails] with its name in [names], where it has one ([MailStore.givenNames]: none where they aren't one for each). */
+        private fun people(emails: List<String>?, names: List<String>?): List<Pair<String, String?>> {
+            val given = MailStore.givenNames(emails.orEmpty(), names.orEmpty(), emptyList(), emptyList())
+            return emails.orEmpty().map { e -> e to given[e] }
+        }
 
         /** At most [MOST_NAMED] of [names], "you" first among them, and how many more. */
         private fun shortened(names: List<String>): List<String> {

@@ -166,7 +166,10 @@ class Summariser(
         return written.copy(text = text)
     }
 
-    /** [sentence], which calls the reader [name], written again: null when the answer is empty, or in another language. */
+    /**
+     * [sentence], which calls the reader [name], written again: null when the answer is empty, or in another language, or
+     * the model says it is too long (the summary itself fitted: it isn't asked for again in halves for one sentence).
+     */
     private fun askAgain(models: Models, notes: List<String>, part: List<OwnMessage>, sentence: String, name: String, others: List<String>): String? {
         calls++
         val data = buildMap {
@@ -176,7 +179,11 @@ class Summariser(
             put("wrong", "It calls the person reading \"$name\", as if they were someone else: in the summary they are \"you\", or the same in the language you write in.")
             put("others", others)
         }
-        val answer = models.chat(Role.SUMMARY, listOf(Message.system(told() + "\n" + AGAIN), Message.user(sent(data))), SENTENCE, "sentence", maxTokens = ANSWER / 3)
+        val answer = try {
+            models.chat(Role.SUMMARY, listOf(Message.system(told() + "\n" + AGAIN), Message.user(sent(data))), SENTENCE, "sentence", maxTokens = ANSWER / 3)
+        } catch (_: ModelsException.TooLong) {
+            return null
+        }
         val again = line(answer.value.path("sentence").takeIf { it.isTextual }?.asText().orEmpty(), MOST_SHOWN)
         return again.takeIf { it.isNotEmpty() && (language == null || language.wrote(it)) }
     }
@@ -243,14 +250,17 @@ class Summariser(
         fun tokens(s: String): Int = s.count { it.code < 128 }.let { (it + 2) / 3 + (s.length - it) }
 
         /** A message's, with what goes around it. */
-        private fun tokens(m: OwnMessage): Int = tokens(m.text) + tokens(m.from) + 30
+        private fun tokens(m: OwnMessage): Int = tokens(m.text) + around(m)
+
+        /** What goes around a message's text: who it is from and to. */
+        private fun around(m: OwnMessage): Int = tokens(m.from) + tokens(m.to.orEmpty()) + 30
 
         /** [messages] in runs of [PART] tokens at most, in order; a longer message is cut. */
         internal fun cut(messages: List<OwnMessage>): List<List<OwnMessage>> {
             val runs = ArrayList<List<OwnMessage>>()
             var run = ArrayList<OwnMessage>()
             var size = 0
-            for (m in messages.flatMap { m -> if (tokens(m) <= PART) listOf(m) else pieces(m.text, PART - tokens(m.from) - 30).map { m.copy(text = it) } }) {
+            for (m in messages.flatMap { m -> if (tokens(m) <= PART) listOf(m) else pieces(m.text, PART - around(m)).map { m.copy(text = it) } }) {
                 if (run.isNotEmpty() && size + tokens(m) > PART) {
                     runs += run
                     run = ArrayList()

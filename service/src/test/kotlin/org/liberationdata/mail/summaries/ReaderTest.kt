@@ -50,7 +50,7 @@ class ReaderTest {
 
     @Test
     fun `the name on the reader's own sent mail`() {
-        put("\"Alex J. Blake\" <alex.blake@example.org>", "sam@example.org", "Hi Sam,\n\nSee you there.")
+        put("\"Alex J. Blake\" <alex.blake@example.org>", "sam@example.org", "Hi Sam,\n\nSee you there.", labels = listOf("SENT"))
         assertTrue("Alex J. Blake" in learn().names)
     }
 
@@ -79,14 +79,14 @@ class ReaderTest {
 
     @Test
     fun `the name the reader signs with, seen twice`() {
-        repeat(2) { put("alex@example.org", "sam@example.org", "Sam,\n\nThe keys are under the mat.\n\nCheers,\nAJ\n\nOn Monday Sam wrote:\n> Where are the keys?") }
+        repeat(2) { put("alex@example.org", "sam@example.org", "Sam,\n\nThe keys are under the mat.\n\nCheers,\nAJ\n\nOn Monday Sam wrote:\n> Where are the keys?", labels = listOf("SENT")) }
         assertTrue("AJ" in learn().names, "${learn().names}")
     }
 
     @Test
     fun `someone else writing from the reader's address, under their own name, isn't the reader`() {
-        repeat(2) { put("Jordan Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nThe car is booked.\n\nThanks,\nJordan") }
-        put("Alex Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nSee you then.")
+        repeat(2) { put("Jordan Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nThe car is booked.\n\nThanks,\nJordan", labels = listOf("SENT")) }
+        put("Alex Blake <alex.blake@example.org>", "sam@example.org", "Sam,\n\nSee you then.", labels = listOf("SENT"))
         val names = learn().names
         assertTrue("Alex Blake" in names, "$names")
         for (n in listOf("Jordan Blake", "Jordan")) assertFalse(n in names, "$n in $names")
@@ -130,5 +130,28 @@ class ReaderTest {
         assertEquals("Alex Blake", known.name)
         assertEquals(listOf("Alex", "Papa"), known.aliases.sorted())
         assertEquals("reader:alex.blake@example.org", known.id)
+    }
+
+    @Test
+    fun `a first line that only greets or thanks, or a word in lower case, isn't a name`() {
+        assertNull(Reader.greeting("Hi,\n\nquick one"))
+        assertNull(Reader.greeting("Thanks!\n\nGot it."))
+        assertNull(Reader.greeting("Great!"))
+        assertNull(Reader.greeting("Hello again,\n\nany news?"))
+        assertNull(Reader.greeting("Dear sirs,"))
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hi,\n\nquick one") }
+        repeat(2) { put("Robin <robin@example.org>", "alex@example.org", "Hello again,\n\nany news?") }
+        val names = learn().names
+        assertFalse("Hi" in names || "again" in names, "$names")
+    }
+
+    @Test
+    fun `spam, and mail that only claims the reader's address, names no one`() {
+        for (labels in listOf(listOf("SPAM"), listOf("INBOX"))) repeat(2) {
+            put("Bank Notice <alex@example.org>", "alex@example.org", "Your account is locked.\n\nRegards,\nBank Team", labels = labels)
+        }
+        repeat(2) { put("Prize Desk <prize@example.org>", "alex@example.org", "Dear Beneficiary,\n\nClaim now.", labels = listOf("SPAM")) }
+        val names = learn().names
+        for (n in listOf("Bank Notice", "Bank", "Bank Team", "Beneficiary")) assertFalse(n in names, "$n in $names")
     }
 }
