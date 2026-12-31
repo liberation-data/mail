@@ -188,11 +188,11 @@ export async function openWithSystem(f: Attachment): Promise<string | null> {
   return done.error ?? null
 }
 
-/** What is said of [names], opened files that were changed although read-only, and kept (open-file.cjs); null for none. */
+/** What is said of [names], opened files that were changed although read-only, or that an older Mail left and nothing can tell of, and kept (open-file.cjs); null for none. */
 export function keptFilesWords(names: readonly string[]): string | null {
   if (!names.length) return null
-  if (names.length === 1) return `You changed “${names[0]}” after opening it from Mail, so Mail kept it in your Downloads folder.`
-  return `You changed ${names.length} files after opening them from Mail, so Mail kept them in your Downloads folder.`
+  if (names.length === 1) return `“${names[0]}”, opened from Mail, may have been changed since, so Mail kept it in your Downloads folder.`
+  return `${names.length} files opened from Mail may have been changed since, so Mail kept them in your Downloads folder.`
 }
 
 /** Says it, once, as Mail starts. The app gives the names to the first page that asks. */

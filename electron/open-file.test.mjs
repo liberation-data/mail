@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import openFile from './open-file.cjs'
@@ -12,6 +12,7 @@ const tmp = () => {
   return d
 }
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true })
 })
 
@@ -206,7 +207,8 @@ describe('Open', () => {
     const none = join(tmp(), 'none')
     writeFileSync(none, '')
     expect(openerIn(dir, none).opener.clean()).toEqual([])
-    expect(opened.map(p => existsSync(p))).toEqual([true, true, true])
+    // The one not changed goes all the same.
+    expect(opened.map(p => existsSync(p))).toEqual([true, true, false])
     expect(openerIn(dir, downloads).opener.clean().sort()).toEqual(['a.odt', 'b.odt'])
     expect(readdirSync(dir)).toEqual([])
   })
@@ -232,6 +234,115 @@ describe('Open', () => {
     expect(openerIn(dir, downloads, { mailFiles: () => [files, join(files, 'none')] }).opener.clean().sort()).toEqual(['edited.odt', 'gone.pdf', 'same length.odt'])
     expect(readdirSync(downloads).sort()).toEqual(['edited.odt', 'gone.pdf', 'same length.odt'])
     expect(readFileSync(join(downloads, 'edited.odt'), 'utf8')).toBe('as it was sent, and more')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('keeps a file renamed in its folder, and a folder an app saved there', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    for (const name of ['a.odt', 'b.txt', 'c.pdf']) await opener.open('id', name)
+    renameSync(opened[0], join(dirname(opened[0]), 'mine.odt'))
+    const saved = join(dirname(opened[1]), 'b.pages')
+    mkdirSync(join(saved, 'Data'), { recursive: true })
+    writeFileSync(join(saved, 'Data', '1'), 'my own words')
+    writeFileSync(join(dirname(opened[2]), '.~lock.c.pdf#'), '')
+    opener.forget()
+    expect(opener.keepChanged().sort()).toEqual(['b.pages', 'mine.odt'])
+    expect(opener.keepChanged()).toEqual([])
+    writeFileSync(join(saved, 'Data', '1'), 'and more')
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['b (1).pages'])
+    expect(readFileSync(join(downloads, 'b.pages', 'Data', '1'), 'utf8')).toBe('my own words')
+    expect(readFileSync(join(downloads, 'b (1).pages', 'Data', '1'), 'utf8')).toBe('and more')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('keeps a changed file whose opening could not be noted', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    await opener.open('id', 'a.odt')
+    const noted = readFileSync(join(opener.folder(), 'opened.json'))
+    await opener.open('id', 'b.odt')
+    writeFileSync(join(opener.folder(), 'opened.json'), noted)
+    change(opened[1], 'my own words')
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['b.odt'])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('keeps a changed file once when its folder can’t be deleted yet, and deletes the others', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    for (const name of ['a.odt', 'b.odt']) await opener.open('id', name)
+    change(opened[0], 'my own words')
+    // Held open by its app, on Windows.
+    const rm = fs.rmSync
+    const held = vi.spyOn(fs, 'rmSync').mockImplementation((p, options) => {
+      if (opened[0].startsWith(p)) throw Object.assign(new Error('held'), { code: 'EBUSY' })
+      rm(p, options)
+    })
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['a.odt'])
+    expect(opened.map(p => existsSync(p))).toEqual([true, false])
+    expect(openerIn(dir, downloads).opener.clean()).toEqual([])
+    held.mockRestore()
+    expect(openerIn(dir, downloads).opener.clean()).toEqual([])
+    expect(readdirSync(downloads)).toEqual(['a.odt'])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('leaves no half copy in Downloads when the disk is full, and keeps the file for the next start', async () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const { opened, opener } = openerIn(dir, downloads)
+    await opener.open('id', 'a.odt')
+    change(opened[0], 'my own words')
+    const write = fs.writeFileSync
+    const full = vi.spyOn(fs, 'writeFileSync').mockImplementation((p, bytes, options) => {
+      if (!String(p).startsWith(downloads)) return write(p, bytes, options)
+      write(p, 'my', options)
+      throw Object.assign(new Error('full'), { code: 'ENOSPC' })
+    })
+    expect(opener.keepChanged()).toEqual([])
+    expect(openerIn(dir, downloads).opener.clean()).toEqual([])
+    expect(readdirSync(downloads)).toEqual([])
+    full.mockRestore()
+    expect(openerIn(dir, downloads).opener.clean()).toEqual(['a.odt'])
+    expect(readFileSync(join(downloads, 'a.odt'), 'utf8')).toBe('my own words')
+  })
+
+  it('keeps a file on a disk that has no modes', async () => {
+    const downloads = tmp()
+    const { opened, opener } = openerIn(tmp(), downloads)
+    await opener.open('id', 'a.odt')
+    change(opened[0], 'my own words')
+    const chmod = fs.chmodSync
+    vi.spyOn(fs, 'chmodSync').mockImplementation((p, mode) => {
+      if (String(p).startsWith(downloads)) throw Object.assign(new Error('no modes'), { code: 'EPERM' })
+      chmod(p, mode)
+    })
+    expect(opener.keepChanged()).toEqual(['a.odt'])
+    expect(readdirSync(downloads)).toEqual(['a.odt'])
+  })
+
+  it('takes none of an older Mail’s copies for changed as one of the mail’s files goes meanwhile', () => {
+    const dir = tmp()
+    const downloads = tmp()
+    const files = tmp()
+    for (const name of ['1', '2']) {
+      writeFileSync(join(files, name), `file ${name}`)
+      const into = join(dir, `${PREFIX}old`, `f-${name}`)
+      mkdirSync(into, { recursive: true })
+      writeFileSync(join(into, `${name}.pdf`), `file ${name}`)
+    }
+    writeFileSync(join(files, '.tmp-1'), '')
+    const stat = fs.statSync
+    vi.spyOn(fs, 'statSync').mockImplementation((p, options) => {
+      if (String(p).endsWith('.tmp-1')) rmSync(p, { force: true })
+      return stat(p, options)
+    })
+    expect(openerIn(dir, downloads, { mailFiles: () => [files] }).opener.clean()).toEqual([])
+    expect(readdirSync(downloads)).toEqual([])
     expect(readdirSync(dir)).toEqual([])
   })
 

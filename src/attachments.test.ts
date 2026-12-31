@@ -183,8 +183,8 @@ describe('files changed after they were opened from Mail (#819)', () => {
     return words
   }
   it('are said to be in Downloads, by name when there is one, and nothing when there is none', async () => {
-    expect(await said(['Plan (1).odt'])).toEqual(['You changed “Plan (1).odt” after opening it from Mail, so Mail kept it in your Downloads folder.'])
-    expect(await said(['a.odt', 'b.odt'])).toEqual(['You changed 2 files after opening them from Mail, so Mail kept them in your Downloads folder.'])
+    expect(await said(['Plan (1).odt'])).toEqual(['“Plan (1).odt”, opened from Mail, may have been changed since, so Mail kept it in your Downloads folder.'])
+    expect(await said(['a.odt', 'b.odt'])).toEqual(['2 files opened from Mail may have been changed since, so Mail kept them in your Downloads folder.'])
     expect(await said([])).toEqual([])
     // A browser tab opens no files in other apps.
     expect(await said(null)).toEqual([])

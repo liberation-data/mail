@@ -18,9 +18,10 @@ const OPENING_MS = 60 * 1000;
 /** Beside a run's opened files: each folder's, as Mail left them, for the next start to tell what was changed since. */
 const OPENED = 'opened.json';
 
-/** What a file is as it stands, to tell whether it was written since. */
+/** What a file is as it stands, or a folder all through, to tell whether it was written since. */
 const stamp = file => {
   const st = fs.lstatSync(file);
+  if (st.isDirectory()) return fs.readdirSync(file).sort().map(name => `${name} ${stamp(path.join(file, name))}`).join('\n');
   return `${st.size} ${st.mtimeMs}`;
 };
 /** An app's own files beside the one it has open: its lock, its swap file. */
@@ -28,12 +29,12 @@ const ofAnApp = name => /^(\.|~\$)/.test(name);
 
 /**
  * The files in [folder] that aren't as in [known] (name to [stamp]): the one opened, changed although it is read-only, or
- * one an app saved beside it. Somebody's work, not Mail's to delete.
+ * one an app saved beside it (a folder too: some documents are one, as Pages can save them). Somebody's work, not Mail's to delete.
  */
 const changedIn = (folder, known) =>
   fs
     .readdirSync(folder, { withFileTypes: true })
-    .filter(entry => entry.isFile() && !ofAnApp(entry.name) && stamp(path.join(folder, entry.name)) !== known[entry.name])
+    .filter(entry => (entry.isFile() || entry.isDirectory()) && !ofAnApp(entry.name) && stamp(path.join(folder, entry.name)) !== known[entry.name])
     .map(entry => entry.name);
 
 /** Whether the files [a] and [b], of one size, hold the same. */
@@ -57,36 +58,58 @@ function sameBytes(a, b) {
 function heldIn(folders) {
   let bySize = null;
   return file => {
+    if (!fs.lstatSync(file).isFile()) return false;
     if (!bySize) {
-      bySize = new Map();
+      const found = new Map();
       for (const folder of folders) {
         if (!fs.existsSync(folder)) continue;
         for (const entry of fs.readdirSync(folder, { withFileTypes: true, recursive: true })) {
           if (!entry.isFile()) continue;
           const p = path.join(entry.parentPath, entry.name);
-          const { size } = fs.statSync(p);
-          bySize.set(size, [...(bySize.get(size) ?? []), p]);
+          // The service is running: one it was still writing may have gone since.
+          const size = fs.statSync(p, { throwIfNoEntry: false })?.size;
+          if (size !== undefined) found.set(size, [...(found.get(size) ?? []), p]);
         }
       }
+      // Only once whole: with some missing, the mail's own files would count as changed.
+      bySize = found;
     }
     return (bySize.get(fs.statSync(file).size) ?? []).some(p => sameBytes(file, p));
   };
 }
 
-/** Copies [file] into the folder [to] under its name, or "name (1)" and so on where that is taken; gives the name. */
+/** Writes what [from] holds into [to], a file or a folder just made. Not copyFile, which gives the copy the read-only mode, and fails on a disk without modes. */
+function fill(from, to) {
+  if (!fs.lstatSync(from).isDirectory()) return fs.writeFileSync(to, fs.readFileSync(from), { mode: 0o600 });
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const into = path.join(to, entry.name);
+    if (entry.isDirectory()) fs.mkdirSync(into, { mode: 0o700 });
+    if (entry.isDirectory() || entry.isFile()) fill(path.join(from, entry.name), into);
+  }
+}
+
+/** Copies [file] (or a folder) into the folder [to] under its name, or "name (1)" and so on where that is taken; gives the name. */
 function copyInto(to, file) {
   fs.mkdirSync(to, { recursive: true });
   const { name, ext, base } = path.parse(file);
+  const folder = fs.lstatSync(file).isDirectory();
   for (let i = 0; ; i++) {
     const free = i ? `${name} (${i})${ext}` : base;
+    const copy = path.join(to, free);
     try {
-      fs.copyFileSync(file, path.join(to, free), fs.constants.COPYFILE_EXCL);
+      if (folder) fs.mkdirSync(copy, { mode: 0o700 });
+      else fs.closeSync(fs.openSync(copy, 'wx', 0o600));
     } catch (error) {
       if (error.code === 'EEXIST' && i < 1000) continue;
       throw error;
     }
-    // The copy is the person's own now, to be written in; the one opened was read-only.
-    fs.chmodSync(path.join(to, free), 0o600);
+    try {
+      fill(file, copy);
+    } catch (error) {
+      // Half a copy, on a full disk: it would be taken for the file, and another left at each start.
+      fs.rmSync(copy, { recursive: true, force: true });
+      throw error;
+    }
     return free;
   }
 }
@@ -310,7 +333,10 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
     return { ok: true };
   }
   /** Whether only the file is there, as it was written: an app's lock or swap file beside it says it is at work on it. */
-  const untouched = ({ into, target, known }) => fs.readdirSync(into).length === 1 && stamp(target) === known[path.basename(target)];
+  const untouched = ({ into, target, known }) => {
+    const [name, ...more] = fs.readdirSync(into);
+    return name === path.basename(target) && !more.length && stamp(target) === known[name];
+  };
   /**
    * Removes the files handed over (#819), as an account is signed out of and as Mail quits: those handed over [settled] ms
    * ago or more, and not changed or being worked on. An app that shows one goes on showing it. What stays goes at the next
@@ -357,22 +383,15 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
   }
   /**
    * Removes the folders earlier runs left (at start): only folders, owned by this user. What was changed in one is kept
-   * first; gives the names. One whose changed files couldn't be kept stays. A folder with no note of what was opened is
-   * of a Mail from before it made one, whose copies could be edited: a file there that isn't the same as one of the mail's
-   * own ([mailFiles]: their folders) counts as changed. An event's copy, which Mail makes anew each time, doesn't.
+   * first; gives the names. One whose changed files couldn't be kept stays. A file's folder that isn't in the note of what
+   * was opened is of a Mail from before it made one, whose copies could be edited, or of one that couldn't write it: a
+   * file there that isn't the same as one of the mail's own ([mailFiles]: their folders) counts as changed. An event's
+   * copy, which Mail makes anew each time, doesn't.
    */
   function clean() {
     const kept = [];
     const held = heldIn(mailFiles());
-    const unnoted = p => {
-      const of = {};
-      for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
-        if (!folder.isDirectory() || !folder.name.startsWith('f-')) continue;
-        const into = path.join(p, folder.name);
-        of[folder.name] = Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
-      }
-      return of;
-    };
+    const unnoted = into => Object.fromEntries(changedIn(into, {}).filter(name => held(path.join(into, name))).map(name => [name, stamp(path.join(into, name))]));
     for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
       if (!entry.name.startsWith(PREFIX) || !entry.isDirectory()) continue;
       const p = path.join(tmp, entry.name);
@@ -380,26 +399,33 @@ function createOpener({ service, openPath, fetcher = fetch, tmp = os.tmpdir(), l
       try {
         const st = fs.lstatSync(p);
         if (!st.isDirectory() || st.isSymbolicLink() || (typeof process.getuid === 'function' && st.uid !== process.getuid())) continue;
-        let opened = null;
+        let opened = {};
         try {
-          opened = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8'));
+          opened = JSON.parse(fs.readFileSync(path.join(p, OPENED), 'utf8')) ?? {};
         } catch {
           // None, or not whole.
         }
-        opened ??= unnoted(p);
-        try {
-          for (const [name, known] of Object.entries(opened)) {
-            const into = path.join(p, path.basename(name));
-            if (fs.existsSync(into)) keep(into, known, kept);
+        let failed = null;
+        for (const folder of fs.readdirSync(p, { withFileTypes: true })) {
+          if (!folder.isDirectory()) continue;
+          const into = path.join(p, folder.name);
+          try {
+            if (folder.name.startsWith('f-')) opened[folder.name] ??= unnoted(into);
+            if (opened[folder.name]) keep(into, opened[folder.name], kept);
+            remove(into);
+          } catch (error) {
+            // A changed file that couldn't be kept, or one held open, as Windows does. The others go all the same.
+            failed = error;
           }
-        } catch (error) {
+        }
+        if (failed) {
           // Those kept so far aren't kept again.
           fs.writeFileSync(path.join(p, OPENED), JSON.stringify(opened), { mode: 0o600 });
-          throw error;
+          throw failed;
         }
         remove(p);
       } catch (error) {
-        // Gone meanwhile, or a changed file that couldn't be kept.
+        // Gone meanwhile, or some of it has to stay.
         if (error.code !== 'ENOENT') log('Open: an earlier run’s files stay for now', error.code);
       }
     }
