@@ -10,7 +10,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /**
  * Signing out of one account leaves the other's own: its drafts as they were, the conversations they name found still,
@@ -53,13 +52,6 @@ class SignOutKeepsOthersTest {
     }
 
     @Test
-    fun `the other's conversation a thread of the one signed out of named is named by its own again`() {
-        val (_, tKept) = oneToBoth()
-        store.removeAccount(gone)
-        assertNull(store.thread(tKept)!!.conversation)
-    }
-
-    @Test
     fun `a draft of the other's naming its conversation by the one signed out of's thread still finds it`() {
         val (tGone, tKept) = oneToBoth()
         // As Compose keeps a reply begun in the conversation: named by its id, the one signed out of's thread.
@@ -67,15 +59,7 @@ class SignOutKeepsOthersTest {
         val before = store.draft("reply")
         store.removeAccount(gone)
         assertEquals(before, store.draft("reply"))
-        // Compose finds the conversation by the id the draft names (conversationById): the other's thread still has it.
-        assertEquals(tGone, store.thread(tKept)!!.conversationOf)
-    }
-
-    @Test
-    fun `a draft naming the conversation in its route only still finds it`() {
-        val (tGone, tKept) = oneToBoth()
-        store.saveDraftIfNewer(reply(tKept, "forward:$tGone", Ids.message(kept, "m1")).copy(kind = "forward"))
-        store.removeAccount(gone)
+        // Compose finds the conversation by the id the draft names (conversationById): the other's thread keeps it, its own.
         assertEquals(tGone, store.thread(tKept)!!.conversationOf)
     }
 

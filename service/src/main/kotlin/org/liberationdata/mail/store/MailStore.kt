@@ -220,8 +220,8 @@ class MailStore(
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
      * account itself, its discarded drafts' tombstones (a sent one's stays, without its account, as does a draft of no account's: without what they noted of this account's mail), and Message-IDs no other account's
      * message holds or points at ([dropUnheldMessageIds]). People stay while other accounts' mail names them ([forgetUnnamedPeople]); with no account left, they all go.
-     * The other accounts' drafts, and those of none, stay as they were, its mail's ids they name too (their own); their threads
-     * are named by their own where one of its threads named their conversation and no draft names it ([renameConversations]);
+     * The other accounts' drafts, and those of none, stay as they were, its mail's ids they name too (their own); so do their
+     * threads, the conversation id too, which may name one of its threads (Compose finds a draft's conversation by it);
      * and summaries of a conversation with it go. The files its drafts and sends
      * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
      */
@@ -262,11 +262,10 @@ class MailStore(
         // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again, as do those of
         // the other accounts' drafts: but not what they noted of this account's mail.
         forgetInTombstones(id)
-        renameConversations(id)
         // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
         // after ([forgetUnnamedPeople]).
         if (accounts().isEmpty()) exec("MATCH (n:Person) DETACH DELETE n", emptyMap())
-        // And those of another's part of a conversation named by a thread of this one's: named otherwise now, they'd go at the next sweep.
+        // And those of another's part of a conversation named by a thread of this one's: all its own now, they'd go at the next sweep.
         removeSummaries(summaries().filter { id == it.account || id in it.accounts || Ids.accountOf(it.conversation) == id })
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -303,25 +302,6 @@ class MailStore(
         val goneIn = goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
         // Found gone from its own Drafts, or another's still.
         val gone = this.goneIn != null || goneIn == null
-    }
-
-    /**
-     * The conversations named by a thread of [account]'s (by the smallest id of the threads joined: [mergeThreads]), its threads
-     * gone, named again by the smallest of those left in each, or none where one is left alone: no other account's thread
-     * names one of [account]'s. But not one a draft left names (its thread, or in its route), as Compose finds a draft's
-     * conversation by that name: the draft is the other's own, and stays as it is. Those moved are published, as
-     * [mergeThreads] does. Call in a transaction.
-     */
-    private fun renameConversations(account: String) {
-        val drafted = draftsAndGone().flatMap { listOfNotNull(it.threadId, it.route.substringAfter(':', "")) }.toHashSet()
-        val named = pairs("MATCH (t:Thread) WHERE t.conversation IS NOT NULL RETURN {a: t.id, b: t.conversation}", emptyMap())
-            .filter { Ids.accountOf(it.second) == account && it.second !in drafted }
-        if (named.isEmpty()) return
-        val (alone, joined) = named.groupBy({ it.second }, { it.first }).values.partition { it.size == 1 }
-        for (batch in alone.flatten().chunked(500)) exec("UNWIND \$ids AS id MATCH (t:Thread {id: id}) SET t.conversation = null, t.inConversation = null", mapOf("ids" to batch))
-        val rows = joined.flatMap { ts -> ts.map { mapOf("t" to it, "c" to ts.min()) } }
-        for (batch in rows.chunked(500)) exec("UNWIND \$rows AS r MATCH (t:Thread {id: r.t}) SET t.conversation = r.c, t.inConversation = true", mapOf("rows" to batch))
-        changed(Changes.Kind.CONTENT, named.map { it.first })
     }
 
     /**

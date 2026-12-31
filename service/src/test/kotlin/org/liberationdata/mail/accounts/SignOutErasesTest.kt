@@ -408,10 +408,12 @@ class SignOutErasesTest {
             assertEquals(6, mail.index.search(bea.body, 100).size)
             assertEquals(1, mail.passages.search(bea.passage, 10).size)
             assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
-            // Its first conversation keeps its name, the first's thread, as its reply names it so (Compose finds it by that);
+            // Its first conversation keeps its id, the first's thread, its own (its reply names it so: Compose finds it by
+            // that), though the summary of its part of it goes;
             // its drafts, and the one of no account, are as they were, byte for byte; and the address the message may have
             // gone from stays. What a tombstone of its own noted of the first's Drafts goes.
             assertEquals(Ids.thread(a, "t0"), mail.store.thread(Ids.thread(b, "t0"))!!.conversationOf)
+            assertNull(mail.store.summary("$b|${Ids.thread(a, "t0")}"))
             assertEquals(drafts, draftRows(a))
             assertEquals(a, mail.store.sends("send-moved").single().wentFrom)
             assertNull(mail.store.draftTombstone("dropped-${bea.owner}")!!.adopt)
@@ -506,8 +508,8 @@ class SignOutErasesTest {
             w.body to setOf("Draft.html"),
             // Its address: in the other's invitation to it, and as where the other's message may have gone from; in the
             // other's drafts' links to its mail (the conversation and message a reply answers, its route and the file it
-            // is to fetch, the draft one was opened from, where its copy went and was sent as), unchanged; and naming
-            // the other's conversation, as that reply names it.
+            // is to fetch, the draft one was opened from, where its copy went and was sent as), unchanged; and as the
+            // conversation id the other's threads keep, their own.
             w.owner to setOf(
                 "OrganisedEvent.calendar", "OrganisedEvent.guests", "Send.wentFrom", "Thread.conversation",
                 "Draft.threadId", "Draft.inReplyTo", "Draft.route", "Draft.attachments", "Draft.adopt", "Draft.bccFrom", "Draft.goneIn", "Draft.sentAs",

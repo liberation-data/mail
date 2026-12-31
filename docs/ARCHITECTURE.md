@@ -214,7 +214,7 @@ What holds an account's data (A) while another (B) stays, and what signing out o
 | `Send` of B | A message whose From was changed from A to B that may have gone from A (`wentFrom`) | Kept, as B's own: it names only A's address, so it isn't sent twice |
 | `OrganisedEvent`, `InviteAnswer` of B | B's invitation to A's address, B's answer to A's | Kept, as B's own |
 | `Person` | Someone in both accounts' mail, by the name A's mail gave | Kept, with the name B's mail gives, or the name kept where B's mail from before Mail kept To and Cc names may give it (anyone only A's mail names goes) |
-| `Thread` of B | Its conversation with A's, named by A's thread | Named by B's own again, unless a draft of B's or of no account names it so (its thread, or in its route): then kept, as Compose finds the draft's conversation by that name |
+| `Thread` of B | Its conversation with A's, named by A's thread | Kept, as B's own: the conversation id, which may name A's thread |
 | `Summary` | One of a conversation of both, or of B's part of one named by A's thread | Erased (written again) |
 | `MessageId` | A's messages' Message-IDs | Erased, but those B's mail is or points at, as B's own |
 | `ListingsKept`, `TimeSpansKept`, `PeopleKept`, `ReadsKept` | Nothing of A: the store's marks | Kept |
