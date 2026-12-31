@@ -195,6 +195,9 @@ describe('appHandler', () => {
     expect(patience('DELETE', '/api/accounts/gmail%3Aa')).toBe(5 * 60000)
     expect(patience('PUT', '/api/accounts/gmail%3Aa')).toBe(60000)
     expect(patience('GET', '/api/threads')).toBe(60000)
+    // A model that isn't loaded yet is loaded before it reads the person's words (#428).
+    expect(patience('POST', '/api/quiet-rules/suggest')).toBe(5 * 60000)
+    expect(patience('POST', '/api/quiet-rules/change')).toBe(60000)
   })
 
   it('lets through every write the page makes (#656)', async () => {

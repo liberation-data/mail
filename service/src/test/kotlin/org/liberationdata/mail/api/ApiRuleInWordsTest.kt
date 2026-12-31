@@ -89,6 +89,13 @@ class ApiRuleInWordsTest {
     }
 
     @Test
+    fun `of a conversation of several threads, it is about who its newest in Quiet is from, as the window says`() {
+        store.saveFetched(ada, listOf(Mapping.parse(ada, GmailMessage("m5", "t", listOf("INBOX", "CATEGORY_UPDATES"), null, 9000, 100, "text/plain", mapOf("from" to "Library <desk@library.example>", "subject" to "Your receipt", "message-id" to "<m5>")))))
+        for (threads in listOf(listOf("q", "t"), listOf("t", "q")))
+            assertEquals("desk@library.example", suggest(threads.map { Ids.thread(ada, it) }, "receipts").second.path("rules").path(0).path("from").asText())
+    }
+
+    @Test
     fun `only the app asks, of a conversation in Quiet, where there are models`() {
         val q = listOf(Ids.thread(ada, "q"))
         assertEquals(403, suggest(q, "x", withSecret = false).first)

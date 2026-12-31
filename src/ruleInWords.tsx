@@ -27,8 +27,8 @@ const reader = (s: ModelsStatus | null): string | null => {
 /** As last heard, so that the button is there with the next conversation at once. */
 let known: string | null = null
 
-/** The model that reads what is said, by name, or null: asked for as a conversation in Quiet is shown. */
-export function useWordsReader(): string | null {
+/** The model that reads what is said, by name, or null: asked for as each conversation in Quiet ([thread], its id) is shown. */
+export function useWordsReader(thread?: string): string | null {
   const [name, setName] = useState(SOURCE === 'service' ? known : jobModelName('summary'))
   useEffect(() => {
     if (SOURCE !== 'service') return
@@ -40,7 +40,7 @@ export function useWordsReader(): string | null {
     return () => {
       live = false
     }
-  }, [])
+  }, [thread])
   return name
 }
 
@@ -99,13 +99,15 @@ export function TellMailSheet({ thread, model, onSuggest, onDone }: { readonly t
     setAnswer(null)
     setError(null)
     const got = await suggest(thread, sender.email, said.trim())
-    const rules = typeof got === 'string' ? [] : got.rules.map(r => ({ ...ruleFor(r.from), subject: r.subject }))
+    const isMade = (r: Suggestion['rules'][number]) => quietRulesNow().some(k => k.from === r.from && k.subject.toLowerCase() === r.subject.toLowerCase())
+    const rules = typeof got === 'string' ? [] : got.rules.filter(r => !isMade(r)).map(r => ({ ...ruleFor(r.from), subject: r.subject, suggestedBy: got.model }))
     const change = rules.length ? await changeOf([...quietRulesNow(), ...rules]) : null
     if (!open.current) return
     setBusy(false)
     if (typeof got === 'string') setError(got)
     else if (typeof change === 'string') setError(change)
     else if (change) onSuggest({ rules, model: got.model, change })
+    else if (got.rules.length) setAnswer('There is a rule for that already, in Settings › Quiet.')
     else setAnswer(answerWords(got.answer === 'rule' ? 'which' : got.answer, who))
   }
   return (

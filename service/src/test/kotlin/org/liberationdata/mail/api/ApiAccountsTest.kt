@@ -187,7 +187,8 @@ class ApiAccountsTest {
         assertTrue("Your rules are saved" in said["error"].toString(), "$said")
         store.quietRules = { rules.get().rules }
         assertEquals(1, call("GET", path).second["rev"])
-        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\"}]}").first)
+        assertEquals(200, call("PUT", path, "{\"rev\":1,\"rules\":[{\"id\":\"a\",\"from\":\"tess@example.org\",\"suggestedBy\":\"Gemma 4 E4B\"}]}").first)
+        assertEquals("Gemma 4 E4B", ((call("GET", path).second["rules"] as List<*>).single() as Map<*, *>)["suggestedBy"])
         assertEquals(null, thread()["quiet"])
         assertEquals(false, "quietFrom" in thread())
     }

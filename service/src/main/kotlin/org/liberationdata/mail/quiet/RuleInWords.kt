@@ -34,8 +34,8 @@ object RuleInWords {
 
     /** What [said] asks for, of mail from [email] ([name]), whose newest [subjects] these are. Blocks while the model works. */
     fun read(models: Models, said: String, name: String?, email: String, subjects: List<String>): Suggestion {
-        val shown = subjects.take(SUBJECTS).map { it.take(LONGEST) }
-        val data = mapOf("said" to said, "sender" to "${name.orEmpty().take(LONGEST)} <$email>".trim(), "subjects" to shown)
+        val shown = subjects.take(SUBJECTS).map(::cut)
+        val data = mapOf("said" to said, "sender" to "${cut(name.orEmpty())} <$email>".trim(), "subjects" to shown)
         // Every "<" as JSON's code for it: a name or subject with the marks a model's own messages end with can't end this one.
         val sent = JSON.writeValueAsString(data).replace("<", "\\u003c")
         val done = models.chat(Role.SUMMARY, listOf(Message.system(TOLD), Message.user(sent)), SCHEMA, "rule", maxTokens = 300)
@@ -43,17 +43,20 @@ object RuleInWords {
         return Suggestion(answer, rules, done.model.shown)
     }
 
+    /** [text] as far as it is read, without half an emoji at the end. */
+    private fun cut(text: String) = text.take(LONGEST).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
+
     private fun checked(value: JsonNode, said: String, name: String?, email: String, subjects: List<String>): Pair<String, List<Rule>> {
         val everyone = value.path("who").asText() == "domain" && !DomainIcons.isMailProvider(domainOf(email))
         val wish = value.path("wish").asText()
         // Another's address is never a wish about this sender, whatever the model makes of it.
-        if (ADDRESS.findAll(said).any { !it.value.equals(email, ignoreCase = true) }) return "others" to emptyList()
+        if (ADDRESS.findAll(said).any { a -> !isOf(a.value, email) }) return "others" to emptyList()
         val from = if (everyone) "@${domainOf(email)}" else email.lowercase()
         return when {
             wish == "all" -> "rule" to listOf(Rule(from, ""))
             // "Everyone at the library", said of the library's mail: about this sender after all.
             wish == "others" && everyone && names(said, name, email) -> "rule" to listOf(Rule(from, ""))
-            wish == "some" -> value.path("about").mapNotNull { a -> a.asText().trim().takeIf { it.isNotEmpty() } }.distinct().take(KINDS).let { kinds ->
+            wish == "some" -> value.path("about").mapNotNull { a -> a.asText().trim().takeIf { it.isNotEmpty() } }.distinctBy(QuietRule::wordsOf).take(KINDS).let { kinds ->
                 if (kinds.isEmpty() || !kinds.all { k -> subjects.any { QuietRule("", email, k).keeps(email, it) } && QuietRule.wordsOf(k).isNotEmpty() }) "which" to emptyList()
                 else "rule" to kinds.map { Rule(from, it) }
             }
@@ -62,6 +65,9 @@ object RuleInWords {
             else -> "else" to emptyList()
         }
     }
+
+    /** Whether [address], as found in what was said, is [email]: also after a quote mark, which an address may have in it too. */
+    private fun isOf(address: String, email: String) = address.trimStart('\'', '`').equals(email.trimStart('\'', '`'), ignoreCase = true)
 
     /** Whether [said] has a word of the sender's name or domain, one long enough to mean them. */
     private fun names(said: String, name: String?, email: String): Boolean {
@@ -72,7 +78,7 @@ object RuleInWords {
     private fun domainOf(email: String) = email.substringAfterLast('@').lowercase()
 
     private const val KINDS = 3
-    private val ADDRESS = Regex("[\\p{L}\\p{N}._%+-]+@[\\p{L}\\p{N}-]+(\\.[\\p{L}\\p{N}-]+)+")
+    private val ADDRESS = Regex("[\\p{L}\\p{N}.!#$%&'*+/=?^_`{|}~-]+@[\\p{L}\\p{N}-]+(\\.[\\p{L}\\p{N}-]+)+")
     private val JSON = jacksonObjectMapper()
 
     /** What the model is told. Measured with made-up mail on #428: a change to it is to be measured again. */

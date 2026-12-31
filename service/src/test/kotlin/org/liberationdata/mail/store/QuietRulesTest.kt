@@ -50,9 +50,13 @@ class QuietRulesTest {
         assertEquals(kept, QuietRules(file).get())
         assertEquals(null, rules.put(0, emptyList()))
         assertEquals(kept, rules.get())
+        // Which model suggested one is kept with it.
+        val suggested = QuietRuleList(2, listOf(ada.copy(suggestedBy = "Gemma 4 E4B")))
+        assertEquals(suggested, rules.put(1, suggested.rules))
+        assertEquals(suggested, QuietRules(file).get())
         dir.toFile().deleteRecursively()
-        assertFailsWith<UncheckedIOException> { rules.put(1, emptyList()) }
-        assertEquals(kept, rules.get())
+        assertFailsWith<UncheckedIOException> { rules.put(2, emptyList()) }
+        assertEquals(suggested, rules.get())
     }
 
     @Test
@@ -61,6 +65,7 @@ class QuietRulesTest {
         val bad = listOf(
             listOf(ada.copy(id = "")), listOf(ada.copy(id = "x".repeat(QuietRules.LONGEST_ID + 1))), listOf(ada.copy(from = "")), listOf(ada.copy(from = "ada")), listOf(ada.copy(from = "@")),
             listOf(ada.copy(from = "@com")), listOf(ada.copy(from = "a@b@example.org")), listOf(ada.copy(subject = "!?")), listOf(ada.copy(subject = "x".repeat(QuietRules.LONGEST_SUBJECT + 1))),
+            listOf(ada.copy(suggestedBy = "x".repeat(QuietRules.LONGEST_MODEL + 1))),
             listOf(ada, ada), List(QuietRules.MOST + 1) { ada.copy(id = "$it") },
         )
         for (b in bad) assertFailsWith<IllegalArgumentException>("$b".take(80)) { rules.put(0, b) }

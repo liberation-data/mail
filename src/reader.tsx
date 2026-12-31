@@ -293,10 +293,10 @@ export const ReaderEmpty = ({ waiting }: { waiting: boolean }) => (
  * Why a conversation is in Quiet, in words, and the way out (#427): at the top of the reader, where it is opened on
  * purpose, rather than on every row of the list. Its buttons sit together at the end: Move to Inbox for this one, and
  * Always keep in Inbox for all its sender's mail, a rule (#428): with real mail it asks first, as that changes Gmail.
- * Tell Mail what's wrong, a rule in the person's own words, only while a model is there to read them ([onTell] is given its name).
+ * Tell Mail what's wrong, a rule in the person's own words, only while a model is there to read them ([onTell] is given its name), asked again for each [thread] (its id).
  */
-export function QuietBar({ quiet, onInbox, onAlways, onTell }: { readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void; readonly onTell?: (model: string) => void }) {
-  const wordsReader = useWordsReader()
+export function QuietBar({ thread, quiet, onInbox, onAlways, onTell }: { readonly thread?: string; readonly quiet: NonNullable<Thread['quiet']>; readonly onInbox: () => void; readonly onAlways?: () => void; readonly onTell?: (model: string) => void }) {
+  const wordsReader = useWordsReader(thread)
   const kind = quiet === 'newsletter' ? 'a newsletter' : 'a notification'
   /** [then], with the keyboard in the list, as after Archive: this bar goes, or stays for the next conversation, which Return would move too. */
   const toList = (then: () => void) => (e: MouseEvent<HTMLElement>) => {
@@ -489,7 +489,7 @@ export function Reader({
         <Button intent="quiet" size="small" icon={<Icon name="replyAll" />} onClick={() => onReply('replyAll', thread)}>Reply all</Button>
         <Button intent="quiet" size="small" icon={<Icon name="forward" />} onClick={() => onReply('forward', thread)}>Forward</Button>
       </div>
-      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} onTell={onTellMail && (model => onTellMail(thread, model))} />}
+      {onQuietToInbox && thread.quiet && placeOf(thread) === 'quiet' && <QuietBar thread={thread.id} quiet={thread.quiet} onInbox={() => onQuietToInbox(thread)} onAlways={onAlwaysInbox && (() => onAlwaysInbox(thread))} onTell={onTellMail && (model => onTellMail(thread, model))} />}
       <header className="reader-head">
         <h1>{thread.subject}</h1>
         <p className="reader-people">

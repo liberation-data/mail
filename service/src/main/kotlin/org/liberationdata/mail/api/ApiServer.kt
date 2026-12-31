@@ -325,7 +325,7 @@ data class MessageJson(
 data class AnsweredJson(val id: String, val thread: String)
 data class LatestJson(val id: String?, val from: PersonJson?, val to: List<PersonJson>, val at: String?, val snippet: String?)
 /** A [QuietRule], and how many conversations it keeps in the Inbox now ([keeps]). */
-data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val gmail: Boolean, val keeps: Int, val waiting: Int)
+data class QuietRuleJson(val id: String, val from: String, val subject: String, val madeAt: Long, val gmail: Boolean, val suggestedBy: String?, val keeps: Int, val waiting: Int)
 data class ThreadJson(
     val id: String,
     val subject: String?,
@@ -1031,7 +1031,7 @@ class ApiServer(
         val counted = quietCounts.now(shown(), list.rules)
         return mapOf("rev" to list.rev, "back" to counted.back, "rules" to list.rules.map { r ->
             val n = counted.byRule[r.id] ?: QuietCounts.Of()
-            QuietRuleJson(r.id, r.from, r.subject, r.madeAt, r.gmail, n.keeps, n.waiting)
+            QuietRuleJson(r.id, r.from, r.subject, r.madeAt, r.gmail, r.suggestedBy, n.keeps, n.waiting)
         })
     }
 
@@ -1052,7 +1052,7 @@ class ApiServer(
     /**
      * POST /api/quiet-rules/suggest {threads, said}: the rules a local model reads in what the person says of a conversation
      * in Quiet ([threads]: those the window shows as one), to be shown to them ([RuleInWords]): {answer, rules: [{from, subject}], model}. Whom they are about is
-     * from the conversation. Keeps and changes nothing, and the words aren't logged. 404: it isn't in Quiet, or this service
+     * from the conversation: its newest thread's sender, whom the window names. Keeps and changes nothing, and the words aren't logged. 404: it isn't in Quiet, or this service
      * has no models; 503 while the model can't answer, and why. The secret, as it sets a model to work.
      */
     private fun suggestQuietRules(ex: HttpExchange) {
@@ -1061,7 +1061,7 @@ class ApiServer(
         val said = body.path("said").asText().trim()
         if (said.isEmpty() || said.length > RuleInWords.LONGEST) return send(ex, 400, mapOf("error" to "Say it in ${RuleInWords.LONGEST} characters at most."))
         val shown = shown()
-        val thread = body.path("threads").take(100).firstNotNullOfOrNull { id -> shownThread(id.asText(), shown)?.takeIf { it.quiet != null } }
+        val thread = body.path("threads").take(100).mapNotNull { id -> shownThread(id.asText(), shown)?.takeIf { it.quiet != null } }.maxByOrNull { it.lastAt ?: 0 }
         val by = thread?.let { store.filedBy(listOf(it.id))[it.id] }?.let { store.messages(listOf(it.id)).firstOrNull() }
         val email = by?.fromEmail ?: return send(ex, 404, mapOf("error" to "This conversation isn’t in Quiet any more."))
         val suggestion = try {

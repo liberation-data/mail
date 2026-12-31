@@ -63,6 +63,30 @@ class RuleInWordsTest {
     }
 
     @Test
+    fun `the sender's own address is theirs, whatever marks it has or is written in`() {
+        for (email in listOf("o'brien@example.org", "news=shop&co@example.org", "_news_@example.org"))
+            for (said in listOf("keep $email", "keep '$email'", "keep <$email>."))
+                assertEquals("rule" to listOf(Rule(email, "")), read(said, "all", email = email), said)
+        assertEquals("others" to emptyList(), read("keep more-news@example.org", "all", email = "news@example.org"))
+    }
+
+    @Test
+    fun `one kind said twice in another case is one rule`() {
+        assertEquals("rule" to listOf(Rule("orders@northwind.example", "Receipt")), read("receipts", "some", about = listOf("Receipt", "receipt", "receipt…")))
+        assertEquals("rule" to listOf(Rule("@northwind.example", "receipt")), read("receipts from anyone there", "some", who = "domain", about = listOf("receipt")))
+    }
+
+    @Test
+    fun `an emoji where a long subject or name is cut is left out whole, as half of one is no character`() {
+        val model = SaysRule { """{"wish":"all","who":"sender","about":[]}""" }
+        val long = "x".repeat(RuleInWords.LONGEST - 1) + "\uD83D\uDE00"
+        RuleInWords.read(model, "I need these", long, "orders@northwind.example", listOf(long))
+        // As FornaxModels sends it.
+        val sent = jacksonObjectMapper().run { readTree(writeValueAsBytes(mapOf("content" to model.sent[1].text))) }.path("content").asText()
+        assertEquals("x".repeat(RuleInWords.LONGEST - 1), jacksonObjectMapper().readTree(sent).path("subjects").path(0).asText())
+    }
+
+    @Test
     fun `everyone at the sender's own company is about this sender, and everyone isn't`() {
         assertEquals("rule" to listOf(Rule("@northwind.example", "")), read("whoever writes from Northwind", "others", who = "domain"))
         assertEquals("others" to emptyList(), read("nothing from anyone in Quiet", "others", who = "domain"))

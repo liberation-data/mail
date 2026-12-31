@@ -787,6 +787,8 @@ export function MailWindow({
       if (filed.size) void refreshThreads([...filed.keys()]).catch(() => {})
       return failed
     }
+    // The service goes by the newest message's subject, which may not be the one shown: then some stay in Quiet.
+    if (filed.size && rules.some(r => r.subject)) void refreshThreads([...filed.keys()]).catch(() => {})
     // Refused (another window changed the rules), it can be pressed again: by then those there are have been read.
     const takeBack = async () => {
       const no = await saveQuietRules(quietRulesNow().filter(r => !rules.some(made => made.id === r.id)))

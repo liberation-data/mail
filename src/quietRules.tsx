@@ -27,6 +27,8 @@ export interface QuietRule {
   readonly madeAt: number
   /** Gmail is changed too: not by one made before rules did that, until it is saved again. */
   readonly gmail?: boolean
+  /** The model that suggested it from the person's own words, by name. */
+  readonly suggestedBy?: string | null
   /** How many conversations it keeps in the Inbox now. */
   readonly keeps?: number
   /** How many of them Gmail is still to be told of. */
@@ -154,7 +156,7 @@ export function QuietRulesSettings() {
               <div className="quiet-rule">
                 <span>{ruleWords(r)}</span>
                 <span className="desk-text-small desk-text-muted">
-                  {countWords(r.keeps ?? 0)} · Made on {dayWords(r.madeAt)}, from a conversation in Quiet
+                  {countWords(r.keeps ?? 0)} · Made on {dayWords(r.madeAt)}, {r.suggestedBy ? `suggested by ${r.suggestedBy} from your words` : 'from a conversation in Quiet'}
                 </span>
                 {SOURCE === 'service' && (
                   <span className="desk-text-small desk-text-muted">
