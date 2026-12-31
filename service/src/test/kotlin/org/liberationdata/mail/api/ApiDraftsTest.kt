@@ -8,6 +8,7 @@ import org.liberationdata.mail.gmail.SendRequest
 import org.liberationdata.mail.gmail.SendUncertainException
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.DraftCopyNode
+import org.liberationdata.mail.store.DraftNode
 import org.liberationdata.mail.store.DraftTombstoneNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
@@ -523,6 +524,21 @@ class ApiDraftsTest {
         store.removeAccount(other)
         assertEquals(acct, store.draftTombstone(draftId)!!.account)
         assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
+    }
+
+    @Test
+    fun `a tombstone of an account that stays forgets what it noted of the mail of one signed out of`() {
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        // A draft opened from one in the other account's Drafts, sent from this one, whose copy there was found gone; then discarded.
+        store.saveDraftIfNewer(DraftNode(id = draftId, rev = 3, account = acct, kind = "new", route = "new", html = "<p>Hi</p>", adopt = Ids.message(other, "m1"), modifiedAt = 1))
+        store.removeDraft(draftId, DraftTombstoneNode.DISCARDED, rev = 3)
+        store.noteGone(draftId, other, from = 1, at = 2)
+        store.removeAccount(other)
+        val kept = store.draftTombstone(draftId)!!
+        assertEquals(listOf(acct, DraftTombstoneNode.DISCARDED, 3L), listOf(kept.account, kept.reason, kept.rev))
+        assertEquals(listOf(null, null, null, null), listOf(kept.adopt, kept.goneIn, kept.goneAt, kept.goneFrom))
+        assertEquals(410, call(serve(), "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
     }
 
     @Test

@@ -822,7 +822,7 @@ data class DraftVersionNode(
  * after a Discard unless its revision is above [rev] (Undo). Never pruned by age: a copy the page kept may come any time
  * later. A discarded one goes as its [account] is signed out of: a save for an account signed out of is refused by that
  * instead. A sent one stays, without its account, so a copy can't send it twice once that is signed in to again; so does
- * one of a draft of no account, as the draft does. Those that stay forget what they noted of an account signed out of.
+ * one of a draft of no account, as the draft does. Those that stay, the other accounts' too, forget what they noted of an account signed out of.
  */
 @NodeFragment(labels = ["DraftTombstone"])
 data class DraftTombstoneNode(

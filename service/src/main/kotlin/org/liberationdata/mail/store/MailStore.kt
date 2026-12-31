@@ -257,8 +257,8 @@ class MailStore(
         exec("MATCH (g:DraftTombstone {account: \$a, reason: \$sent}) SET g.account = null", mapOf("a" to id, "sent" to DraftTombstoneNode.SENT))
         for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "DraftTombstone")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
-        // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again: but not what
-        // it noted of this account's mail.
+        // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again, as do those of
+        // the other accounts' drafts: but not what they noted of this account's mail.
         forgetInTombstones(id)
         // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
         // after ([forgetUnnamedPeople]).
@@ -271,15 +271,22 @@ class MailStore(
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
 
-    /** What tombstones of no account's drafts noted of [account]'s mail (the copy they were opened from, where they went), forgotten. */
+    /**
+     * What the tombstones left (of no account's drafts, or another's, opened from or copied to [account]'s Drafts) noted of
+     * [account]'s mail (the copy they were opened from, where they went), forgotten.
+     */
     private fun forgetInTombstones(account: String) {
-        val loose = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) WHERE g.account IS NULL RETURN properties(g)").transform(DraftTombstoneNode::class.java))
+        val left = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) RETURN properties(g)").transform(DraftTombstoneNode::class.java))
         fun its(id: String?) = id != null && Ids.accountOf(id) == account
-        for (g in loose) {
+        for (g in left) {
             val opened = its(g.adopt)
+            val goneIn = g.goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() }
+            // Found gone from its Drafts only: nothing is known of it gone from any other.
+            val gone = goneIn != null || g.goneIn == null
             val without = g.copy(
                 adopt = g.adopt.takeUnless { opened }, adopted = g.adopted.takeUnless { opened }, changedTo = g.changedTo.takeUnless { opened },
-                tookFiles = g.tookFiles.takeUnless { opened }, sentAs = g.sentAs.takeUnless(::its), goneIn = g.goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() },
+                tookFiles = g.tookFiles.takeUnless { opened }, sentAs = g.sentAs.takeUnless(::its), goneIn = goneIn,
+                goneFrom = g.goneFrom.takeIf { gone }, goneAt = g.goneAt.takeIf { gone },
             )
             if (without != g) gom.save(without, nullPolicy = NullPolicy.CLEAR)
         }
