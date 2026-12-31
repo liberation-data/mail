@@ -122,7 +122,8 @@ Paste into the verification form's "What does your app do?":
 > meeting invitations they write. If the user turns it on for an account, it also reads that account's Google contacts
 > (names, organisations, email addresses and photos, read only) to suggest people as they address a message and to show
 > who wrote to them. If the user turns it on (Settings › On-device AI, off by default), a language model on their own
-> computer summarises a long conversation they open; nothing is sent to a cloud model. It never deletes mail permanently
+> computer summarises long conversations: those from the last 90 days ahead of time, while Fornax4j is running, and older
+> ones when the user opens them; nothing is sent to a cloud model. It never deletes mail permanently
 > (only its own copies of the user's drafts, when they send or discard them) and never changes Gmail settings.
 >
 > Source code: https://github.com/liberation-data/mail (Apache 2.0).
@@ -341,7 +342,7 @@ From the [Google API Services User Data Policy](https://developers.google.com/te
 
 | Rule | Mail |
 |---|---|
-| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on) summarising a long conversation they open; nothing else. |
+| Use the data only to provide or improve user-facing features prominent in the app | Showing, searching, sending, organising and addressing mail, sending invitations, and (if the user turns it on) summarising long conversations, those from the last 90 days ahead of time and older ones when opened; nothing else. |
 | Transfer it only to provide those features, with the user's consent, for security, to comply with law, or in a merger with prior consent | Only for senders' pictures. By default, sender domains are looked up in DNS for verified logos (Look up sender pictures turns it off). Only with the user's opt-in: once they turn on Ask Gravatar and DuckDuckGo for pictures (off by default), Gravatar gets the SHA-256 hash of a sender's address and DuckDuckGo a sender's domain, to show that sender's picture. No other transfer, and none to us: there is no server. |
 | No humans read it, but with the user's explicit consent for specific messages, for security, to comply with law, or aggregated and anonymised for internal operations | No one at Liberation Data can see it: none of it is ever sent to us. |
 | No ads, no sale, no data brokers, no credit or lending decisions | None. |
@@ -364,15 +365,19 @@ See [GOOGLE-VERIFICATION-VIDEO.md](GOOGLE-VERIFICATION-VIDEO.md).
 ## 7. Privacy policy: what it says
 
 The policy at https://liberation-data.com/mail/privacy/ (`src/pages/mail/privacy.astro` in the site's repository) was
-updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59) and checked against the code on `main`:
+updated for Mail 0.1.6 on 30 December 2026 (liberation-data.github.io#59), and again on 31 December 2026 for summaries
+written ahead of time (#788), and checked against the code on `main`:
 
-- **AI**: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with), a long conversation
-  you open goes, as each message's sender name, date and its own words (what it quotes from earlier messages in the
-  conversation, and its signature, are left out), to a model on the same computer through Fornax4j; the summary stays
-  on the computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off.
+- **AI**: if you turn on Summarise long conversations (Settings › On-device AI; off to begin with), long conversations
+  go, as each message's sender name, date and its own words (what it quotes from earlier messages in the
+  conversation, and its signature, are left out), to a model on the same computer through Fornax4j: those from the last
+  90 days ahead of time, while Fornax4j is running, and older ones when you open them. The summary stays on the
+  computer, goes to no cloud model, trains no model, and is deleted when the setting is turned off. Mail's other AI
+  features come later, off until turned on.
 - **Everything stays on your computer** and the data folder include summaries.
 - **How Liberation Mail uses your Gmail data**: showing, searching, sending and organising your own mail, sending
-  meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations.
+  meeting invitations you make and counting the guests' replies, and, if turned on, summarising long conversations
+  (recent ones ahead of time, older ones when opened).
 - **Signing out** deletes the account's mail, files, search index, summaries, contacts and sender pictures.
 - Earlier corrections, kept: Google contacts and their photos (#178, #481), iCloud's and Zoho's contacts (#163),
   Outlook accounts and that Mail doesn't revoke at Microsoft, the update check (#20), drafts and contacts under what
