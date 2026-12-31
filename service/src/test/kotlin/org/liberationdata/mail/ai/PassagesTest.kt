@@ -4,8 +4,14 @@ import org.drivine.manager.PersistenceManager
 import org.drivine.query.QueryLanguage
 import org.drivine.query.QuerySpecification
 import org.drivine.query.Statement
+import org.liberationdata.mail.accounts.AccountList
+import org.liberationdata.mail.accounts.Accounts
+import org.liberationdata.mail.accounts.MemorySecrets
 import org.liberationdata.mail.aside
 import org.liberationdata.mail.gmail.Ids
+import org.liberationdata.mail.store.AccountNode
+import org.liberationdata.mail.store.ContentFiles
+import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.summaries.OwnMessage
 import java.nio.file.Files
 import java.nio.file.Path
@@ -126,6 +132,41 @@ class PassagesTest {
             assertEquals(emptyList(), ai.searchPassages("river"))
         } finally {
             ai.close()
+        }
+    }
+
+    /** Signing out takes an account from the store before the list: one still in the store wasn't signed out of (#834). */
+    @Test
+    fun `the passages of an account in the store stay, though the list of accounts was lost`() {
+        val imap = Ids.account("bob@example.org", "imap")
+        val list = dir.resolve("accounts.json")
+        MailStore(dir.resolve("mail.db")).use { store ->
+            store.saveAccount(AccountNode(imap, "imap", "bob@example.org"))
+            val accounts = Accounts(store, MemorySecrets(), AccountList(list), ContentFiles(dir), null, gmailFor = { error("no Gmail here") }, signIn = null, sync = false, log = {})
+            fun opened() {
+                val ai = Ai(FakeModels(), openPassages = { Passages(file) }, accounts = accounts::kept).start {}
+                try {
+                    ai.loaded.get(60, TimeUnit.SECONDS)
+                } finally {
+                    ai.close()
+                }
+            }
+            fun kept() = Passages(file).use { p -> p.search("boiler river").map { it.thread } }
+            Passages(file).use { p ->
+                p.keep("$ada:t:1", plumbing)
+                p.keep("$imap:t:2", picnic)
+            }
+            // Made again from the store, which names an IMAP account's address as a Gmail one's.
+            accounts.migrate(dir.resolve("none.json"))
+            opened()
+            assertEquals(listOf("$imap:t:2"), kept(), "only Ada's, in neither, went")
+            Files.writeString(list, "[]")
+            opened()
+            assertEquals(listOf("$imap:t:2"), kept())
+            // Signed out of: in neither.
+            store.removeAccount(imap)
+            opened()
+            assertEquals(emptyList(), kept())
         }
     }
 

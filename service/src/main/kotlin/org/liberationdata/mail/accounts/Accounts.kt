@@ -1156,6 +1156,13 @@ class Accounts(
     /** The ids of the accounts whose mail is shown: every account in the list. */
     fun ids(): List<String> = list.all().map { it.id }
 
+    /**
+     * The ids of the accounts what is kept apart from the store is kept for: those signed in to, or whose mail is here. The
+     * list alone may have been lost ([migrate] makes it again as Gmail accounts); signing out takes an account from the
+     * store first, then from the list, so one in either wasn't signed out of. Throws when the list can't be read.
+     */
+    fun kept(): Set<String> = store.accounts().mapTo(HashSet()) { it.id } + ids()
+
     /** The id of the account with the address [email], whatever its provider; null when Mail has none. */
     fun idOf(email: String): String? = list.all().firstOrNull { it.email == email.trim().lowercase() }?.id
 
@@ -1172,8 +1179,8 @@ class Accounts(
     /** A draft was kept, discarded or sent (#43): each account's uploader reads the store again. */
     fun draftsChanged() = runs.values.forEach { it.drafts?.wake() }
 
-    /** What the rules over Quiet moved is kept for the accounts signed in to, or whose mail is here, alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
-    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else store.accounts().mapTo(HashSet()) { it.id } + list.all().map { it.id })
+    /** What the rules over Quiet moved is kept for [kept] accounts alone. After signing out of one, at each start, as that may have been cut short, and before the first rule is made, as those before may have been lost since ([rulesLost]). */
+    fun forgetQuietMoves() = quietMoved.keepOnly(if (rulesLost()) emptySet() else kept())
 
     /**
      * Whether the file of the rules was lost or damaged: something was moved by one, and none was ever made. Nobody removed
