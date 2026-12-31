@@ -182,6 +182,40 @@ class SummariserTest {
     }
 
     @Test
+    fun `a short message by itself before a very long one stays whole`() {
+        val models = StandIn()
+        Summariser(null, listOf(message(1, "The hut is booked."), message(2, words(20_000)), message(3, "Thanks."))).write(models)
+        assertEquals("The hut is booked.", models.asked.last().texts().first())
+        assertTrue(models.picks.none { 1 in it.numbers() })
+    }
+
+    @Test
+    fun `of a quote longer than is looked for, the first whole words count`() {
+        val long = (1..200).joinToString(" ") { "thing$it" }
+        val models = StandIn()
+        models.cite = { _, _ -> listOf(1 to long) }
+        val cite = Summariser(null, listOf(message(1, long))).write(models)!!.sentences.single().cites.single().words
+        assertTrue(cite.length in 300..400 && long.startsWith("$cite "), cite)
+    }
+
+    @Test
+    @Timeout(20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+    fun `whatever is picked, a very long conversation takes no more calls than its length asks for`() {
+        val mail = (1..600).map { message(it, "$it ${words(if (it % 7 == 0) 5_000 else 200)}") }
+        val most = mail.sumOf(Summariser::tokens) / (Summariser.PART / 4)
+        val answers = listOf<(JsonNode) -> List<Pair<Int, String>>>(
+            { emptyList() },
+            { a -> List(12) { a.numbers().first() to "word word" } },
+            { a -> a.path("messages").map { it.path("n").asInt() to it.path("text").asText().take(400) } },
+        )
+        for (pick in answers) {
+            val s = Summariser(null, mail)
+            s.write(StandIn().apply { this.pick = pick })
+            assertTrue(s.calls <= most, "${s.calls} calls, at most $most")
+        }
+    }
+
+    @Test
     @Timeout(20, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
     fun `a message with more around it than a call takes comes to an end`() {
         val models = StandIn()

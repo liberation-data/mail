@@ -1,4 +1,5 @@
 import { parsedIn } from './mailHtml'
+import { holdPlace } from './readingPlace'
 
 /*
  * The words a sentence of a summary rests on, shown where the message has them (#736): found in the message as drawn,
@@ -117,7 +118,9 @@ export function showWords(item: HTMLElement, words: string, reader: { readonly p
   const frameIn = () => item.querySelector<HTMLIFrameElement>('iframe.mail-html')
   const scrollTo = (top: number) => {
     const pane = reader.pane()
-    if (pane) pane.scrollTop += top - reader.edge(pane)
+    if (!pane) return
+    pane.scrollTop += top - reader.edge(pane)
+    holdPlace(pane)
   }
   const look = () => {
     const late = performance.now() > until

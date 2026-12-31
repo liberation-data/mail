@@ -94,6 +94,11 @@ class Summariser(
             // What goes around it is more than a part by itself.
             run = from.take(1)
         }
+        // A few words by themselves, as before a message too long to go with them: half their room has none for a quote, so they stay whole.
+        if (run.none { items[it].picked } && run.sumOf { items[it].message.text.length } <= FIRST) {
+            for (i in run) items[i] = Item(items[i].message, picked = true)
+            return
+        }
         try {
             pickFrom(models, run)
         } catch (e: ModelsException.TooLong) {
@@ -125,7 +130,7 @@ class Summariser(
         val there = Citations(mail.mapIndexed { i, m -> m.copy(key = "$i") }, zone, language)
         val quotes = answer.value.path("quotes").mapNotNull { q ->
             val key = keys[q.path("n").asInt()]
-            there.found(q.path("words").asText().take(MOST_PICKED), mail.indexOfFirst { it.key == key }.toString())?.cite
+            there.found(words(q), mail.indexOfFirst { it.key == key }.toString())?.cite
         }.distinct().ifEmpty { mail.mapIndexed { i, m -> Cite("$i", line(m.text, FIRST)) } }
         var left = mail.sumOf(::tokens) / 2
         val kept = mail.map { ArrayList<String>() }
@@ -189,8 +194,11 @@ class Summariser(
         // Marks of its own a model leaves in the text: an email's number.
         val text = line(s.path("text").takeIf { it.isTextual }?.asText().orEmpty(), MOST_SHOWN).replace(MARK, "").trim()
         if (text.none(Char::isLetter)) return null
-        return Line(place, text, s.path("cites").mapNotNull { c -> citations.found(c.path("words").asText().take(MOST_PICKED), keys[c.path("n").asInt()]) }.take(CITES))
+        return Line(place, text, s.path("cites").mapNotNull { c -> citations.found(words(c), keys[c.path("n").asInt()]) }.take(CITES))
     }
+
+    /** The words [q] quotes: of too many the first, up to a whole one, as part of a word is nowhere in the mail. */
+    private fun words(q: JsonNode): String = q.path("words").asText().let { if (it.length <= MOST_PICKED) it else line(it, MOST_PICKED) }
 
     /** What is wrong with [l], told to the model; null if nothing is. */
     private fun wrong(l: Line): String? =

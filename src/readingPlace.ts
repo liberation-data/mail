@@ -60,7 +60,7 @@ class Place {
   }
 
   /** Remembers the words at the edge now. */
-  private readonly look = () => {
+  readonly look = () => {
     clearTimeout(this.moving)
     this.moving = undefined
     this.mark = this.pane.scrollTop > 0 ? markIn(this.pane) : null
@@ -184,6 +184,9 @@ function placeIn(pane: HTMLElement): Place {
 export const settlePlace = (pane: HTMLElement | null): void => {
   if (pane) placeIn(pane).settle()
 }
+
+/** [pane] was scrolled for the person, to words they asked for: those are kept now, or a frame just grown would put back the ones before. */
+export const holdPlace = (pane: HTMLElement): void => places.get(pane)?.look()
 
 /** A frame in [pane] has another height: what was at the pane's edge is put back there. */
 export const keepPlace = (pane: HTMLElement | null): void => {
