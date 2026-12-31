@@ -211,7 +211,8 @@ object Headers {
             // As copied (#776): in quote marks of any kind, with marks that don't show at its ends, or as a mail link.
             var e = bare(rawAddr)
             if (isMailto(e)) e = bare(mailtoAddress(e.substring(7)) ?: return null)
-            e.lowercase(Locale.ROOT)
+            // A letter at a time, as Compose lowercases it: a whole string's final sigma is read by context, which JavaScript reads otherwise.
+            buildString { e.codePoints().forEach { append(String(Character.toChars(it)).lowercase(Locale.ROOT)) } }
         } else {
             rawAddr.trim().removePrefix("mailto:").trim().trim('\'', '"').lowercase(Locale.ROOT)
         }

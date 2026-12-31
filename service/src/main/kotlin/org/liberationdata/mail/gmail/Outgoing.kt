@@ -77,11 +77,12 @@ object Addresses {
     private val EMAIL = Regex("""^[^\s@<>(),;:"\[\]\\]+@[^\s@<>(),;:"\[\]\\?#]+\.[^\s@<>(),;:"\[\]\\?#]+$""")
 
     /**
-     * In an address, what doesn't show (format characters) and quote marks other than ASCII's (#776). Control characters
-     * are named as it is sent, more nearly ([whole]): a misread address (Sending), a character Mail can't send
-     * ([unsendable]), or one Outlook can't take (GraphOutbox).
+     * In an address, what doesn't show (format characters, and Unicode's other default-ignorable ones: the combining
+     * grapheme joiner, Hangul fillers, Khmer inherent vowels, variation selectors) and quote marks other than ASCII's
+     * (#776). Control characters are named as it is sent, more nearly ([whole]): a misread address (Sending), a character
+     * Mail can't send ([unsendable]), or one Outlook can't take (GraphOutbox).
      */
-    private val HIDDEN = Regex("""[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
+    private val HIDDEN = Regex("""[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\x{E0000}-\x{E0FFF}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]""")
 
     /**
      * Bidi embeddings, overrides and isolates: they reorder text as it is shown, so an address could be shown as another
@@ -97,6 +98,9 @@ object Addresses {
 
     /** An address Mail would send to, with nothing in it that doesn't show. */
     fun valid(email: String): Boolean = written(email) && !HIDDEN.containsMatchIn(email)
+
+    /** An address Mail would send to that can go into a header as it is: the one rule for every address put in one ([valid], [whole]). */
+    fun sendable(email: String): Boolean = valid(email) && whole(email)
 
     /**
      * Whether [email] can go into a header as it is: no control character (NUL, U+0085, any C0 or C1), which [valid]
@@ -116,7 +120,7 @@ object Addresses {
      */
     fun parse(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
-        for (part in Headers.splitList(field.replace(';', ','), copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
+        for (part in Headers.splitList(field, copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
             val a = addressOf(part) ?: throw IllegalArgumentException("not an email address: $part")
             seen.putIfAbsent(a.email, a)
         }
@@ -129,16 +133,16 @@ object Addresses {
      */
     fun lenient(field: String): List<Address> {
         val seen = LinkedHashMap<String, Address>()
-        for (part in Headers.splitList(field.replace(';', ','), copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
+        for (part in Headers.splitList(field, copied = true).map { it.trim() }.filter { it.isNotEmpty() }) {
             // One that can't go into a header ([whole]) is left out too: the copy is written as a message is.
-            val a = addressOf(part)?.takeIf { whole(it.email) } ?: continue
+            val a = addressOf(part)?.takeIf { sendable(it.email) } ?: continue
             seen.putIfAbsent(a.email, a)
         }
         return seen.values.toList()
     }
 
     /** Whether [field] holds something that isn't an address (yet), or can't go into a header ([whole]): what [lenient] leaves out. */
-    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.getOrNull()?.all { whole(it.email) } != true
+    fun halfTyped(field: String): Boolean = runCatching { parse(field) }.getOrNull()?.all { sendable(it.email) } != true
 }
 
 object Outgoing {
@@ -248,7 +252,7 @@ object Outgoing {
     private fun headers(m: OutgoingMessage, date: ZonedDateTime, contentType: String, bcc: Boolean): String {
         require(m.draft || m.to.isNotEmpty() || m.cc.isNotEmpty() || m.bcc.isNotEmpty()) { "a message needs someone to go to" }
         // Checked here too, so no caller can put a line break or a second address into From, To, Cc or Bcc.
-        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.valid(it.email) && Addresses.whole(it.email)) { "not an email address: ${it.email.filterNot(Char::isISOControl)}" } }
+        (listOf(m.from) + m.to + m.cc + m.bcc).forEach { require(Addresses.sendable(it.email)) { "not an email address: ${it.email.filterNot(Char::isISOControl)}" } }
         val headers = buildList {
             add("From: ${address(m.from)}")
             if (m.to.isNotEmpty()) add("To: ${m.to.joinToString(",\r\n ") { address(it) }}")

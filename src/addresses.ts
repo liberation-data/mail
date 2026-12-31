@@ -167,7 +167,8 @@ function mailbox(text: string): string | null {
     if (email === null) return null
     email = bare(email)
   }
-  email = email.toLowerCase()
+  // A letter at a time, as the service lowercases it: a whole string's final sigma is read by context, which Java reads otherwise.
+  email = [...email].map(c => c.toLowerCase()).join('')
   if (!email.includes('@') || email.startsWith('@') || email.endsWith('@') || [...email].some(c => SPACE.test(c))) return null
   return email
 }
@@ -175,10 +176,13 @@ function mailbox(text: string): string | null {
 /** Addresses.valid: Java's \s is these six alone. A domain has no `?` or `#` (a link's subject or part left on it, #776). */
 const EMAIL = /^[^ \t\n\v\f\r@<>(),;:"[\]\\]+@[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+\.[^ \t\n\v\f\r@<>(),;:"[\]\\?#]+$/
 /**
- * In an address, what doesn't show (format characters) and quote marks other than ASCII's (#776). Control characters are
- * the service's to name as it sends (a misread address, a character Outlook can't take).
+ * In an address, what doesn't show (format characters, and Unicode's other default-ignorable ones: the combining
+ * grapheme joiner, Hangul fillers, Khmer inherent vowels, variation selectors) and quote marks other than ASCII's
+ * (#776), Addresses.HIDDEN. Control characters are the service's to name as it sends (a misread address, a character
+ * Outlook can't take).
  */
-const HIDDEN = /[\p{Cf}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]/u
+const HIDDEN =
+  /[\p{Cf}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2065\u3164\ufe00-\ufe0f\uffa0\ufff0-\ufff8\u{e0000}-\u{e0fff}\u2018-\u201f\u00ab\u00bb\u2039\u203a\u300c-\u300f\u301d-\u301f\uff02\uff07]/u
 /** Addresses.written: an address as a header has it, read as written, which may hold what doesn't show. */
 const written = (email: string): boolean => email.length <= 254 && EMAIL.test(email)
 const valid = (email: string): boolean => written(email) && !HIDDEN.test(email)

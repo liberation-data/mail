@@ -44,6 +44,12 @@ class AddressCasesTest {
     }
 
     @Test
+    fun `a semicolon in a quoted name or a comment is sent as typed, as Compose shows it (#776)`() {
+        assertEquals("Reed; Priya", Addresses.parse("\"Reed; Priya\" <priya@example.net>").single().name)
+        assertEquals("Reed; Priya", Addresses.lenient("priya@example.net (Reed; Priya)").single().name)
+    }
+
+    @Test
     fun `a long paste is read in time - a link's scheme is looked for once an entry, not at each colon after it (#776)`() {
         val started = System.nanoTime()
         assertEquals(emptyList(), Addresses.lenient("\u200B".repeat(100_000) + "mailto:" + ":".repeat(100_000)))

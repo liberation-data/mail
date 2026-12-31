@@ -1,5 +1,6 @@
 package org.liberationdata.mail.contacts
 
+import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.Ids
 import org.liberationdata.mail.imap.SmtpAddress
 import org.liberationdata.mail.store.Changes
@@ -158,7 +159,7 @@ class MailContacts(
         fun contactsOf(heard: List<Heard>, written: List<WrittenTo>): List<Named> {
             val from = heard.filter { People.heardCounts(it.labels) }.groupBy { it.email }
             val to = written.groupBy { it.email }
-            return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && usable(it) }.map { email ->
+            return (from.keys + to.keys).filter { (it in to || !Automated.address(it)) && Addresses.sendable(it) }.map { email ->
                 val h = from[email].orEmpty()
                 val w = to[email].orEmpty()
                 // As they sign themselves, the latest first; else as the mail sent to them last named them; else as anyone did.

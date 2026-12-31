@@ -125,7 +125,7 @@ object VCards {
 
     private fun address(value: String): String? {
         val email = value.trim().let { if (it.startsWith("mailto:", ignoreCase = true)) it.drop(7) else it }.lowercase()
-        return email.takeIf { it.length <= 254 && usable(it) }
+        return email.takeIf { it.length <= 254 && Addresses.sendable(it) }
     }
 
     /** On one line, with nothing in it that controls and no half of a character (the JSON it is kept in can't hold one), not too long; null: nothing left. */
@@ -258,5 +258,3 @@ object VCards {
     }
 }
 
-/** An address Mail would send to, with nothing in it that doesn't show, and that can go into a header ([Addresses.whole]). */
-internal fun usable(email: String) = Addresses.valid(email) && Addresses.whole(email)
