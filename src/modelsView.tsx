@@ -2,7 +2,7 @@ import { Button, CodeBlock, Section } from '@liberation-data/desk/react'
 import { size } from './source'
 import { useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
-import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelDoes, modelName, roleState, useModelsStatus } from './models'
+import { JOBS_WITH_REAL_MAIL, ROLE_LABELS, modelDoes, modelName, roleState, serverCommand, useModelsStatus } from './models'
 import type { ModelJob, Models, ModelsStatus, RoleStatus } from './models'
 import { useFornaxInstall } from './fornaxInstall'
 import type { Install } from './fornaxInstall'
@@ -134,7 +134,7 @@ function absent({ stuck, version, needs, restart, launcher }: ModelsStatus): rea
       return ['Fornax4j hasn’t started', 'It is installed, and Mail tried to start it, but it isn’t running yet. Mail keeps looking for it. If it doesn’t come, start it again here.']
     case 'all-users':
       // Fornax4j Studio's package puts it there, and fornax-api doesn't start that one yet (fornax4j#1457).
-      return ['Fornax4j isn’t running', `Fornax4j is installed for all users on this computer${launcher ? `, at ${launcher},` : ','} but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself.`]
+      return ['Fornax4j isn’t running', `Fornax4j’s fornax command is ${launcher ? `at ${launcher}` : 'installed for all users'}, but Mail can’t start that one yet. Start it in a terminal, and Mail finds it by itself:`]
     case 'not-here':
       return ['Fornax4j isn’t running', 'Mail can’t start it on Windows yet. Start it in a terminal, and Mail finds it by itself.']
     default:
@@ -173,7 +173,9 @@ function Summary({ status }: { readonly status: ModelsStatus | null }) {
         <div className="models-absent" role="status">
           <p className="models-absent-title">{title}</p>
           <p className="desk-text-small desk-text-muted">Mail’s AI runs on Fornax4j, on this computer. {text}</p>
-          {(status.stuck === 'not-here' || status.stuck === 'all-users') && <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />}
+          {status.stuck === 'not-here' && <CodeBlock code="fornax server" language="shell" label="Start Fornax4j in a terminal" />}
+          {/* The launcher's own path, as fornax-api never looks on PATH: there, another fornax could come first. */}
+          {status.stuck === 'all-users' && <CodeBlock code={serverCommand(status.launcher)} language="shell" label="Start Fornax4j in a terminal" />}
         </div>
       )
     }

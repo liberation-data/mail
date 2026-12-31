@@ -8,7 +8,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Checklist, CodeBlock, Sheet } from '@liberation-data/desk/react'
 import type { TaskProgress } from '@liberation-data/desk/react'
-import { fetchModels } from './models'
+import { fetchModels, serverCommand } from './models'
 import type { ModelsStatus } from './models'
 import { once, useKeepsFocus } from './fornaxInstallView'
 
@@ -74,7 +74,7 @@ export function checked(s: ModelsStatus | null, view: RestartView): Checked {
     if (s.state === 'running') return { say: `Fornax4j ${now} is still running.` }
     // Settings' words for why none could be started.
     if (s.stuck === 'not-installed') return { say: 'Fornax4j isn’t running now, and it isn’t installed. You can get it at fornax4j.org, then check again.' }
-    if (s.stuck === 'all-users') return { say: `Fornax4j isn’t running now. The one installed for all users${s.launcher ? `, at ${s.launcher},` : ''} is one Mail can’t start yet: start it in a terminal with fornax server, then check again.` }
+    if (s.stuck === 'all-users') return { say: `Fornax4j isn’t running now. Its fornax command is ${s.launcher ? `at ${s.launcher}` : 'installed for all users'}, but Mail can’t start that one yet. Start it in a terminal with ${serverCommand(s.launcher)}, then check again.` }
     if (s.stuck === 'too-old') return { say: 'Fornax4j isn’t running now, and the one installed is too old for Mail to start. Update Fornax4j the way you installed it, then check again.' }
     return { say: `Fornax4j isn’t running now, but ${next} didn’t start. Check again, or start it in a terminal with fornax server.` }
   }

@@ -121,7 +121,8 @@ data class ModelsStatus(
         return when (state) {
             RUNNING -> "Fornax4j ${version ?: ""} is running on this computer$newer"
             NEEDS_UPDATE -> "Mail needs an update for this Fornax4j"
-            else -> if (stuck == Stuck.ALL_USERS.json) "Fornax4j is installed for all users${launcher?.let { " at $it" }.orEmpty()}, which Mail can't start yet: run fornax server"
+            // By the launcher's own path, as fornax-api never looks on PATH, where another fornax could come first.
+            else -> if (stuck == Stuck.ALL_USERS.json) "Fornax4j's fornax command is ${launcher?.let { "at $it" } ?: "installed for all users"}, but Mail can't start that one yet: run ${launcher ?: "fornax"} server"
                 else if (version != null) "Fornax4j $version is running on this computer, and Mail needs $needs or newer$newer"
                 else "No Fornax4j running on this computer: Mail starts it as it opens, or run fornax server"
         }

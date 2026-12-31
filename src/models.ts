@@ -58,6 +58,12 @@ export interface ModelsStatus {
   readonly launcher?: string | null
 }
 
+/**
+ * The command that starts Fornax4j's server from [launcher], the one installed for all users (#805): by its own path,
+ * as fornax-api never looks on PATH, where another fornax could come first. Without one, the command's name.
+ */
+export const serverCommand = (launcher: string | null | undefined): string => `${launcher || 'fornax'} server`
+
 /** What each role does, in Settings' words, in the order shown. */
 export const ROLE_LABELS: readonly (readonly [ModelJob, string])[] = [
   ['understand', 'Understanding searches'],

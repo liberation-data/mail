@@ -324,7 +324,7 @@ describe('Restart Fornax4j (#752)', () => {
       ['not installed now', { ...old, stuck: 'not-installed', needs: null, version: null, installed: null, restart: false },
         { say: 'Fornax4j isn’t running now, and it isn’t installed. You can get it at fornax4j.org, then check again.' }],
       ['installed for all users, where Mail can’t start it (#805)', { ...old, stuck: 'all-users', launcher: '/usr/bin/fornax', needs: null, version: null, installed: null, restart: false },
-        { say: 'Fornax4j isn’t running now. The one installed for all users, at /usr/bin/fornax, is one Mail can’t start yet: start it in a terminal with fornax server, then check again.' }],
+        { say: 'Fornax4j isn’t running now. Its fornax command is at /usr/bin/fornax, but Mail can’t start that one yet. Start it in a terminal with /usr/bin/fornax server, then check again.' }],
       ['the one installed too old now', { ...old, version: null, installed: '0.4.9', restart: false },
         { say: 'Fornax4j isn’t running now, and the one installed is too old for Mail to start. Update Fornax4j the way you installed it, then check again.' }],
       ['usable, a pre-release of the one installed', running('0.4.11-rc.1', true),
