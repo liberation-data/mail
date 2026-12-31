@@ -113,9 +113,50 @@ internal class Checkpoints(private val file: Path, private val lock: ReentrantLo
         const val OFF = "?wal_autocheckpoint=0"
 
         /**
-         * What [file] is opened by, with [OFF]. Not one with a `?` in its path: the driver takes what follows the first for
-         * settings, and makes another file, named with [OFF], of it. SQLite does that one's copying too, as it would without this.
+         * After the file's name too, for every connection to each of Mail's SQLite files (the store, the search index, the AI's
+         * passages): what is deleted is overwritten with zeros where that costs no write more, in a page written anyway. FAST,
+         * not ON: ON also writes every page freed whole again, as zeros, which made a new account's batches of headers take
+         * twice as long (SaveFetchedBench: 310 ms to 670 ms), and what is left in pages freed whole goes as the file is
+         * rewritten after signing out ([erase]).
          */
-        fun name(file: Path) = if ('?' in file.toString()) file.toString() else "$file$OFF"
+        const val SECURE = "secure_delete=fast"
+
+        /**
+         * What [file] is opened by, with [OFF] and [SECURE]. Not one with a `?` in its path: the driver takes what follows the
+         * first for settings, and makes another file, named with them, of it. SQLite does that one's copying too, as it would
+         * without this, and leaves what is deleted in free space till [erase] rewrites the file.
+         */
+        fun name(file: Path) = if ('?' in file.toString()) file.toString() else "$file$OFF&$SECURE"
+
+        /** [file] with [SECURE] alone, for a store that leaves its copying to SQLite (the AI's passages); as [name], not one with a `?`. */
+        fun secure(file: Path) = if ('?' in file.toString()) file.toString() else "$file?$SECURE"
+
+        /** How long [erase] waits for reads going on, in ms. */
+        const val ERASE_WAIT = 10_000
+
+        /**
+         * What was deleted from [file] gone from the disk too (signing out): the file written again whole (VACUUM), with no
+         * free space, so without what was deleted, then its log copied in and cut to nothing, as the log holds the pages from
+         * before each change. A store of 10,000 messages, 50 MB, took 0.4 s to 2.5 s on a busy computer. With no write going on:
+         * its writers' lock held, or nothing else writing it. True when the log was cut; false when a read went on for
+         * [ERASE_WAIT] ms, which keeps the pages it reads in the log.
+         */
+        fun erase(file: Path): Boolean {
+            // Opening it would make an empty one.
+            if (!Files.exists(file)) return true
+            return DriverManager.getConnection("jdbc:sqlite:${name(file)}").use(::erase)
+        }
+
+        /** The same on [conn], a connection to the file with no transaction open: how long it waits for others is as it was after. */
+        fun erase(conn: Connection): Boolean = conn.createStatement().use { st ->
+            val was = st.executeQuery("PRAGMA busy_timeout").use { it.next(); it.getInt(1) }
+            st.execute("PRAGMA busy_timeout=$ERASE_WAIT")
+            try {
+                st.execute("VACUUM")
+                st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)").use { it.next(); it.getInt(1) == 0 }
+            } finally {
+                st.execute("PRAGMA busy_timeout=$was")
+            }
+        }
     }
 }

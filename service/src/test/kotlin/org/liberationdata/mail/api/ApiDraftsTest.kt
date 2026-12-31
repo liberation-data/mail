@@ -484,18 +484,30 @@ class ApiDraftsTest {
     }
 
     @Test
-    fun `a tombstone outlasts a sign-out, and a Discard naming no revision or a bad one counts the kept draft's`() {
+    fun `a Discard naming no revision or a bad one counts the kept draft's, and its tombstone goes with its account`() {
         val port = serve()
         call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
         assertEquals(200, call(port, "DELETE", "/api/drafts/$draftId?rev=abc").first)
         assertEquals(3L, store.draftTombstone(draftId)!!.rev)
         call(port, "DELETE", "/api/drafts/$draftId?rev=-7")
         assertEquals(3L, store.draftTombstone(draftId)!!.rev)
-        // Signed out: an Undo is refused for its account; signed in again, an old copy is still refused as discarded.
+        // Signed out: signing out erases the account's data from disk, its tombstones too, and a save of the draft, an old
+        // copy or an Undo, is refused as its account isn't signed in.
         store.removeAccount(acct)
-        assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
+        assertNull(store.draftTombstone(draftId))
+        assertEquals(422, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
         assertEquals(422, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 4)).first)
-        store.saveAccount(AccountNode(id = acct, provider = "gmail", email = "me@example.com"))
+    }
+
+    @Test
+    fun `a tombstone stays while its account does, though another is signed out of`() {
+        val port = serve()
+        call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3))
+        call(port, "DELETE", "/api/drafts/$draftId?rev=3")
+        val other = Ids.account("other@example.com")
+        store.saveAccount(AccountNode(id = other, provider = "gmail", email = "other@example.com"))
+        store.removeAccount(other)
+        assertEquals(acct, store.draftTombstone(draftId)!!.account)
         assertEquals(410, call(port, "PUT", "/api/drafts/$draftId", draft(rev = 3)).first)
     }
 

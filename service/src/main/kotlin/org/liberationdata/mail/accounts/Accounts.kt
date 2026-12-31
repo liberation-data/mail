@@ -1607,11 +1607,26 @@ class Accounts(
             // Off the list: what else is kept of it goes, outside the store's lock (the AI's passages are written apart).
             runCatching { forgetQuietMoves() }.onFailure { log("What Mail noted of its changes in Gmail couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
             runCatching { signedOut(entry.id) }.onFailure { log("What Mail's AI kept of an account couldn't be removed (${it.javaClass.simpleName}): removed at the next start") }
+            erase()
         } finally {
             // Also when the index or the list couldn't be written, and the account stays in the list: the store has forgotten these.
             left += files.deleteEach(kept)
             if (left > 0) log("$left files of ${entry.email} couldn't be deleted: tried again after the next start")
         }
+    }
+
+    /**
+     * Signing out erases the account's data from disk, not only from Mail's view: once it is off the list, the people only
+     * its mail named go ([MailStore.forgetUnnamedPeople], some at a time), then what SQLite kept of everything deleted goes
+     * from the store and the search index too ([MailStore.erase], [SearchIndex.erase]); the AI's passages do that as they
+     * forget it. Each part goes on whatever the one before did; one that fails is logged, by its kind only.
+     */
+    private fun erase() {
+        runCatching { store.forgetUnnamedPeople() }.onFailure { log("Who only an account's mail named couldn't all be removed (${it.javaClass.simpleName})") }
+        runCatching { if (!store.erase()) log("What was deleted from the store is still in its log: a read kept it there") }
+            .onFailure { log("What was deleted from the store couldn't be erased from the disk (${it.javaClass.simpleName})") }
+        runCatching { if (index?.erase() == false) log("What was deleted from the search index is still in its log: a search kept it there") }
+            .onFailure { log("What was deleted from the search index couldn't be erased from the disk (${it.javaClass.simpleName})") }
     }
 
     /**
@@ -1788,6 +1803,7 @@ class Accounts(
      *  3. Everything of the account goes ([forget]): its messages some at a time; then, with the store's lock held throughout, the rest of
      *     the store's nodes, the search index, then the list; and after each the files those nodes named. The store's other writers (a label change, a send, a draft, a thumbnail, a
      *     sender's picture) look under that same lock whether the message or the account is still there, and write nothing.
+     *     Then it is erased from the disk, not only from Mail's view ([erase]).
      *  4. Files the store doesn't know are looked for ([signOut]).
      *
      * All of 1 to 3 under this object's lock, which a sign-in takes too: it starts on an empty account, with a run of its

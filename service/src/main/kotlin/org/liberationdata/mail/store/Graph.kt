@@ -819,7 +819,9 @@ data class DraftVersionNode(
 /**
  * What is left of a draft removed by a send or a Discard (#42): its id, never its text. A save that comes after (a late
  * one, or a copy the page kept) is refused by it, so the draft isn't made again: always once its message was sent, and
- * after a Discard unless its revision is above [rev] (Undo). Never pruned: a copy the page kept may come any time later.
+ * after a Discard unless its revision is above [rev] (Undo). Never pruned by age: a copy the page kept may come any time
+ * later. It goes as its [account] is signed out of: a save for an account signed out of is refused by that instead. One of
+ * a draft of no account stays, as the draft does, but forgets what it noted of an account signed out of.
  */
 @NodeFragment(labels = ["DraftTombstone"])
 data class DraftTombstoneNode(
@@ -846,6 +848,8 @@ data class DraftTombstoneNode(
     val goneAt: Long? = null,
     val goneIn: List<String>? = null,
     val sentAs: String? = null,
+    /** The draft's account, when it had one: the tombstone goes as that is signed out of ([MailStore.removeAccount]). Null: of no account, or kept before this was. */
+    val account: String? = null,
 ) {
     companion object {
         const val SENT = "sent"

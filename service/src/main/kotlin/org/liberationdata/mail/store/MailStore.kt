@@ -215,7 +215,8 @@ class MailStore(
 
     /**
      * Everything of one account gone (signing out): its messages, threads, labels, bodies, files' records and the
-     * account itself, and Message-IDs no other account's message holds or points at ([dropUnheldMessageIds]). People stay, as other accounts share them. The files its drafts and sends
+     * account itself, its drafts' tombstones (a draft of no account's stays, without what it noted of this account's mail), and Message-IDs no other account's
+     * message holds or points at ([dropUnheldMessageIds]). People stay while other accounts' mail names them ([forgetUnnamedPeople]); with no account left, they all go. The files its drafts and sends
      * named go too, unless another account's do. Gives the paths of its kept files (bodies' HTML, fetched files, files to send), for [ContentFiles] to delete.
      */
     fun removeAccount(id: String): List<String> = transaction {
@@ -247,8 +248,14 @@ class MailStore(
         for (batch in messages.chunked(500)) exec("UNWIND \$ids AS id MATCH (f:Attachment {messageId: id}) DETACH DELETE f", mapOf("ids" to batch))
         // A draft of no account stays, and what was kept of its sends doesn't: no longer known not to have been sent.
         exec("UNWIND \$ids AS id MATCH (d:Draft {sendId: id}) SET d.pressedAt = null", mapOf("ids" to sendsOf(id).map { it.sendId }))
-        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
+        for (label in listOf("Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send", "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan", "DraftTombstone")) exec("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to id))
         exec("MATCH (a:Account {id: \$a}) DETACH DELETE a", mapOf("a" to id))
+        // A draft of no account outlasts it, and so does its tombstone, which keeps one sent from going again: but not what
+        // it noted of this account's mail.
+        forgetInTombstones(id)
+        // The last account gone, nobody's mail is left to name anyone. With others left, the people no message names go
+        // after ([forgetUnnamedPeople]).
+        if (accounts().isEmpty()) exec("MATCH (n:Person) DETACH DELETE n", emptyMap())
         removeSummaries(summaries().filter { id == it.account || id in it.accounts })
         departed.keys.removeIf { Ids.accountOf(it) == id }
         dropUnheldMessageIds(linked)
@@ -256,6 +263,46 @@ class MailStore(
         removeOutgoing(free)
         bodyFiles + files.distinct() + pictureFiles + free.map(OutgoingFiles::pathOf)
     }
+
+    /** What tombstones of no account's drafts noted of [account]'s mail (the copy they were opened from, where they went), forgotten. */
+    private fun forgetInTombstones(account: String) {
+        val loose = pm.query(QuerySpecification.withStatement("MATCH (g:DraftTombstone) WHERE g.account IS NULL RETURN properties(g)").transform(DraftTombstoneNode::class.java))
+        fun its(id: String?) = id != null && Ids.accountOf(id) == account
+        for (g in loose) {
+            val opened = its(g.adopt)
+            val without = g.copy(
+                adopt = g.adopt.takeUnless { opened }, adopted = g.adopted.takeUnless { opened }, changedTo = g.changedTo.takeUnless { opened },
+                tookFiles = g.tookFiles.takeUnless { opened }, sentAs = g.sentAs.takeUnless(::its), goneIn = g.goneIn?.filter { it != account }?.takeIf { it.isNotEmpty() },
+            )
+            if (without != g) gom.save(without, nullPolicy = NullPolicy.CLEAR)
+        }
+    }
+
+    /**
+     * People no message names any more, gone (signing out: those only the account's mail named, its owner among them, and
+     * any whose mail went before): [batch] at a time, each in a write of its own, so other writes go between (#678). One a
+     * message names as it is looked at stays, as the look is in the write. How many.
+     */
+    fun forgetUnnamedPeople(batch: Int = 500): Int {
+        val all = pm.query(QuerySpecification.withStatement("MATCH (p:Person) RETURN p.id").transform(String::class.java))
+        return all.chunked(batch).sumOf { some ->
+            transaction {
+                val named = ids("UNWIND \$ids AS id MATCH (p:Person {id: id})-[e]-(:Message) WHERE type(e) IN ['SENT', 'TO', 'CC'] RETURN DISTINCT p.id", some).toHashSet()
+                val unnamed = some.filter { it !in named }
+                if (unnamed.isNotEmpty()) exec("UNWIND \$ids AS id MATCH (p:Person {id: id}) DETACH DELETE p", mapOf("ids" to unnamed))
+                unnamed.size
+            }
+        }
+    }
+
+    /**
+     * Signing out erases the account's data from disk, not only from Mail's view: once its nodes are deleted, what SQLite
+     * kept of them goes too. A deleted row's bytes stay in the file's free space, and the log beside it (`mail.db-wal`)
+     * holds the pages as they were before, so the store is rewritten whole and the log cut to nothing ([Checkpoints.erase]).
+     * With the store's lock held, so nothing is written between: the other accounts' writes wait for it once (10,000
+     * messages, 50 MB: 0.4 s to 2.5 s). True when the log was cut; false when a long read kept it from being, for [Checkpoints.ERASE_WAIT].
+     */
+    fun erase(): Boolean = alone { Checkpoints.erase(file) }
 
     // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
 
@@ -761,6 +808,7 @@ class MailStore(
                 tookFiles = if (kept != null) kept.tookFiles else before?.tookFiles,
                 goneFrom = if (kept != null) kept.goneFrom else before?.goneFrom, goneAt = if (kept != null) kept.goneAt else before?.goneAt, goneIn = if (kept != null) kept.goneAccounts() else before?.goneIn,
                 sentAs = if (kept != null) kept.sentAs else before?.sentAs,
+                account = kept?.account ?: before?.account,
             ),
         )
         kept != null
