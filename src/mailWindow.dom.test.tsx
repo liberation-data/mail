@@ -357,7 +357,7 @@ describe('the Mail window', () => {
     it('with the keyboard in the list below, they act on the conversation selected there', () => {
       act(() => screen.getByRole('listbox').focus())
       const at = selected()!.replace(/^row-/, '')
-      expect(offered()).toEqual(expect.arrayContaining([expect.stringMatching(/^Archive/), expect.stringMatching(/^Reply/)]))
+      expect(offered()).toEqual(expect.arrayContaining([expect.stringMatching(/^Move to Trash/), expect.stringMatching(/^Reply/)]))
       key(TRASH)
       expect(allThreads().find(t => t.id === at)!.mailbox).toBe('trash')
       expect(written()).toHaveLength(2)
