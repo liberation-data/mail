@@ -57,14 +57,17 @@ export const replaceThreads = (threads: readonly Thread[]) => {
 
 /**
  * Contacts turned off or an account signed out of (accounts.ts): the photos from them (#481) that loaded mail names go at
- * once, as the service's do, not when that mail is next loaded. Mail loaded again brings those still kept.
+ * once, as the service's do, not when that mail is next loaded, nor from an answer asked for before then that comes
+ * after (#828). Mail loaded again brings those still kept.
  */
 export function dropPhotos() {
-  const has = (t: Thread) => t.messages.some(m => m.photo)
-  if (!state.threads.some(has)) return
-  const without = ({ photo: _, ...m }: Message): Message => m
-  set({ ...state, threads: state.threads.map(t => (has(t) ? { ...t, messages: t.messages.map(without) } : t)) })
+  photosFrom = asking()
+  if (state.threads.some(hasPhoto)) set({ ...state, threads: state.threads.map(withoutPhotos) })
 }
+/** What was asked for before this has no photos to show ([dropPhotos]). */
+let photosFrom = 0
+const hasPhoto = (t: Thread) => t.messages.some(m => m.photo)
+const withoutPhotos = (t: Thread): Thread => (hasPhoto(t) ? { ...t, messages: t.messages.map(({ photo: _, ...m }): Message => m) } : t)
 
 /**
  * Threads changed in this window (moved, flagged, read) whose change hasn't been settled: when the service sends one
@@ -274,7 +277,7 @@ export function mergeThreads(incoming: readonly Thread[], removed: readonly stri
   if (!incoming.length && !removed.length) return
   const byId = new Map(state.threads.map(t => [t.id, t]))
   const gone = new Set(removed.filter(id => asked >= knownAt(id)))
-  for (const t of incoming) {
+  for (const t of asked < photosFrom ? incoming.map(withoutPhotos) : incoming) {
     const old = byId.get(t.id)
     if (asked >= knownAt(t.id)) {
       byId.set(t.id, old ? keepLocal(old, t) : t)

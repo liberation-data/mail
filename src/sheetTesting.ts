@@ -22,6 +22,8 @@ const KEYS: readonly KeyboardEventInit[] = [
  * menu bar: nothing of [behind], what those would change, is changed, and the sheet stays open.
  */
 export async function reachesNothingBehind(sheet: HTMLElement, behind: () => unknown) {
+  // What was under way as it opened first: an address field still making addresses of what was typed.
+  await act(async () => {})
   const before = JSON.stringify(behind())
   const at = document.activeElement as HTMLElement | null
   const buttons = [...sheet.querySelectorAll<HTMLElement>('button:not(:disabled)')]

@@ -13,6 +13,21 @@ beforeEach(async () => {
 const get = (id: string) => store.threadById(id)!
 const all = (): readonly Thread[] => THREADS.map(t => get(t.id))
 
+describe('photos from the address books', () => {
+  it('stay gone once contacts are turned off, though mail asked for before then comes after (#828)', () => {
+    const photo = `/api/pictures/${'a'.repeat(64)}`
+    const falls = get('t-falls')
+    const has = { ...falls, messages: falls.messages.map(m => ({ ...m, photo })) }
+    const asked = store.asking()
+    store.dropPhotos()
+    store.mergeThreads([has], [], asked)
+    expect(get('t-falls').messages.some(m => m.photo)).toBe(false)
+    // Asked for since: from other address books, still on.
+    store.mergeThreads([has])
+    expect(get('t-falls').messages.every(m => m.photo === photo)).toBe(true)
+  })
+})
+
 describe('changes and undo', () => {
   it('moves, and Undo puts it back', () => {
     expect(store.moveTo(['t-falls'], 'trash')).toBe('Move to Trash')

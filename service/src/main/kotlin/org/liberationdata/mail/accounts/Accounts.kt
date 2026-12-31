@@ -759,6 +759,8 @@ class Accounts(
     private val outdated = HashSet<String>()
 
     init {
+        // The window's mail names its sender's photo: told whose are new, as the address books are read (#828).
+        for (books in listOfNotNull(addressBooks, computerContacts)) books.photosChanged { store.changes.publish(Changes.Kind.PHOTOS, it) }
         store.aliases = { list.all().flatMapTo(HashSet()) { it.aliases } }
         keyring.changed = { now ->
             if (now == KeyringState.OPEN) opened()

@@ -46,12 +46,14 @@ import java.nio.file.Path
 import java.sql.DriverManager
 import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
+import kotlin.concurrent.thread
 import kotlin.io.path.deleteRecursively
 import kotlin.io.path.isRegularFile
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -728,6 +730,42 @@ class SignOutErasesTest {
 
     /** The id of [w]'s account. */
     private fun id(w: Words) = Ids.account(w.email)
+
+    @Test
+    fun `an erase the store is closed in the middle of leaves erasing, and is over at the next start`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        val stopped = Mail()
+        try {
+            val id = stopped.signIn(ada)
+            // A read of the store going on keeps its erase going, so the store is closed in the middle of it.
+            val read = DriverManager.getConnection("jdbc:sqlite:${data.resolve("mail.db")}").apply {
+                autoCommit = false
+                createStatement().use { st -> st.executeQuery("SELECT count(*) FROM sqlite_master").use { it.next() } }
+            }
+            try {
+                var removed: Boolean? = null
+                val signingOut = thread { removed = stopped.accounts.remove(id) }
+                until("the store's erase begins") { signingOut.stackTrace.any { it.className == "org.liberationdata.mail.store.Checkpoints" && it.methodName.startsWith("erase") } }
+                stopped.store.close()
+                signingOut.join(60_000)
+                assertFalse(signingOut.isAlive, "the erase never ended")
+                assertEquals(true, removed)
+            } finally {
+                read.close()
+            }
+            assertTrue(Files.exists(data.resolve(Accounts.ERASING)), "erasing went with the erase not over")
+            Mail().use { next ->
+                next.accounts.eraseLeft()
+                next.passages.keepAccounts(next.accounts.ids())
+                assertFalse(Files.exists(data.resolve(Accounts.ERASING)))
+                assertEquals(emptyList(), found(ada))
+            }
+        } finally {
+            runCatching { stopped.close() }
+        }
+        assertEquals(emptyList(), found(ada), "once the stores are closed")
+    }
 
     /** The files and folders directly under [dir], a folder's name ending with a slash. */
     private fun filesIn(dir: Path): Set<String> = Files.list(dir).use { l -> l.map { if (Files.isDirectory(it)) "${it.fileName}/" else "${it.fileName}" }.toList().toSet() }

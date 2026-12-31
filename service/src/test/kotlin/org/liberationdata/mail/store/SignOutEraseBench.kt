@@ -14,7 +14,8 @@ import kotlin.test.Test
  * Not part of the normal run: `MAIL_BENCH_ERASE=1100 ./gradlew test --tests '*SignOutEraseBench*'`. Builds a store of
  * about that many MB (made-up bodies, two accounts, one a tenth of it), deletes the small account's, then times
  * [MailStore.erase] on it while another thread writes to the other account's mail every 50 ms, as the window marking
- * mail read or moving it does: how long the store's lock is held, and the longest any of those writes waited.
+ * mail read or moving it does: how long the erase takes, and the longest any of those writes waited (the store's lock
+ * is held for the rewrite and the cut of its log, not for the copy between: #821).
  */
 class SignOutEraseBench {
     @OptIn(ExperimentalPathApi::class)

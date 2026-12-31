@@ -415,11 +415,13 @@ class MailStore(
      * kept of them goes too. A deleted row's bytes stay in the file's free space; copies of rows moved between pages before
      * (as pages split and fill) stay in the unused part of pages still used, which deleting never overwrites; and the log
      * beside it (`mail.db-wal`) holds the pages as they were before. So the file is written again whole and its log cut to
-     * nothing ([Checkpoints.erase]), with the store's lock held: the other accounts' writes wait for it (1.1 GB: 4.3 s,
-     * SignOutEraseBench). Giving back the free pages in steps, with writes between, left those copies. True when it is all
-     * done; false when a long read kept the log from being cut, for [Checkpoints.ERASE_WAIT].
+     * nothing ([Checkpoints.erase]): the other accounts' writes wait for the rewrite and the cut, with the store's lock held,
+     * not for the copy of the rewrite from the log into the store between (SignOutEraseBench). Giving back the free pages
+     * in steps, with writes between, left those copies. True when it is all done; false when a long read kept the log from
+     * being cut, for [Checkpoints.ERASE_WAIT]. Not with the store's lock held: the copying after a write, which the erase
+     * waits for, may be waiting for that lock.
      */
-    fun erase(): Boolean = alone { Checkpoints.erase(file) }
+    fun erase(): Boolean = checkpoints.erase { alone(it) }
 
     // ---- summaries by a local model (#12) ---------------------------------------------------------------------------
 
