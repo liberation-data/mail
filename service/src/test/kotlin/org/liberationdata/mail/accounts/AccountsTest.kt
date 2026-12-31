@@ -310,6 +310,79 @@ class AccountsTest {
         assertNull(secrets.get("other@example.com"))
     }
 
+    /** The list lost (#837): made again from the store, which says whose each account is, but not an IMAP account's servers. */
+    @Test
+    fun `a list made again from the store keeps each account's kind, and one whose servers were in the list is to be signed in to again`() {
+        val gmail = Ids.account("ada@example.org")
+        val imap = Ids.account("bo@example.net", "imap")
+        val microsoft = Ids.account("cy@example.com", "microsoft")
+        for (id in listOf(gmail, imap, microsoft)) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        // The keyring still has each one's sign-in, under its kind.
+        secrets.put("ada@example.org", json.writeValueAsString(token("ada@example.org")))
+        secrets.put(imap, "a password")
+        secrets.put(microsoft, json.writeValueAsString(token("cy@example.com")))
+        val accounts = accounts()
+        accounts.migrate(dir.resolve("no-token.json"))
+        accounts.startAll()
+        assertEquals(listOf(gmail to "signed-in", imap to "signed-out", microsoft to "signed-in"), accounts.all().map { it.id to it.state })
+        assertEquals("the mail server", accounts.serviceOf(imap))
+        assertNull(accounts.run(imap), "nothing to connect to")
+        assertEquals(emptyList(), logged.filter { "bo@example.net" in it }, "nor tried")
+        // Signing out reaches the account's own mail and sign-in.
+        for (id in listOf(imap, microsoft)) {
+            assertTrue(accounts.remove(id))
+            assertNull(store.account(id))
+            assertNull(secrets.get(id))
+        }
+        assertEquals(listOf(gmail), accounts.ids())
+    }
+
+    @Test
+    fun `a list an older Mail made again as Gmail's is put right, its names kept, and an account with mail of its own as listed is left alone`() {
+        val node = { id: String -> store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id))) }
+        listOf("imap:bo@example.net", "microsoft:cy@example.com", "gmail:ada@example.org").forEach(node)
+        val file = AccountList(dir.resolve("accounts.json"))
+        // Di's is in the store as nothing: signed in to, its account not yet written there.
+        file.save(listOf(AccountEntry("di@example.org"), AccountEntry("bo@example.net", name = "Bo"), AccountEntry("ada@example.org"), AccountEntry("cy@example.com")))
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals(
+            listOf(AccountEntry("di@example.org"), AccountEntry("bo@example.net", name = "Bo", provider = "imap"), AccountEntry("ada@example.org"), AccountEntry("cy@example.com", provider = "microsoft")),
+            file.all(),
+        )
+    }
+
+    @Test
+    fun `with a Gmail and an IMAP account at one address in the store, the Gmail one is listed, and left as it is`() {
+        for (id in listOf("imap:bo@example.net", "gmail:bo@example.net")) store.saveAccount(AccountNode(id, Ids.providerOf(id), Ids.emailOf(id)))
+        val file = AccountList(dir.resolve("accounts.json"))
+        repeat(2) {
+            // Made again first, then as it was listed.
+            accounts().migrate(dir.resolve("no-token.json"))
+            assertEquals(listOf(AccountEntry("bo@example.net")), file.all())
+        }
+        assertNotNull(store.account("imap:bo@example.net"))
+    }
+
+    @Test
+    fun `a list that can't be read is left as it is`() {
+        store.saveAccount(AccountNode("imap:bo@example.net", "imap", "bo@example.net"))
+        Files.writeString(dir.resolve("accounts.json"), "[{")
+        accounts().migrate(dir.resolve("no-token.json"))
+        assertEquals("[{", Files.readString(dir.resolve("accounts.json")))
+    }
+
+    @Test
+    fun `a token from before is a Gmail account's, never another kind's in the store`() {
+        val imap = Ids.account("bo@example.net", "imap")
+        store.saveAccount(AccountNode(imap, "imap", "bo@example.net"))
+        val file = dir.resolve("token.json")
+        Files.writeString(file, json.writeValueAsString(token("bo@example.net").apply { remove("account") }))
+        val accounts = accounts()
+        accounts.migrate(file)
+        assertEquals(listOf(imap), accounts.ids())
+        assertNull(secrets.get("bo@example.net"))
+    }
+
     @Test
     fun `with no sign-in kept, an account from the store shows as signed out`() {
         store.saveAccount(AccountNode(Ids.account("me@example.com"), "gmail", "me@example.com"))

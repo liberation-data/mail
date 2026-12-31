@@ -39,6 +39,7 @@ import {
   sentAs,
   signIn,
   signInAgainForm,
+  serversLost,
   signInProblem,
   signedOut,
   signOut,
@@ -157,7 +158,6 @@ function OtherAccountChoice({
   const anchor = useRef<HTMLButtonElement>(null)
   const [choosing, setChoosing] = useState(false)
   const [adding, setAdding] = useState<ImapService | null>(null)
-  const imap = (service: ImapService) => ({ label: service === 'other' ? 'Another IMAP server' : IMAP_SERVICES[service].name, onSelect: () => setAdding(service) })
   return (
     <>
       <Button ref={anchor} intent={onGoogle ? undefined : 'quiet'} disabled={disabled} onClick={() => setChoosing(true)}>
@@ -171,15 +171,17 @@ function OtherAccountChoice({
         actions={[
           ...(onGoogle ? [{ label: 'Google', onSelect: onGoogle }] : []),
           ...(onMicrosoft ? [{ label: 'Outlook.com or Microsoft 365', onSelect: onMicrosoft }] : []),
-          imap('zoho'),
-          imap('icloud'),
-          imap('other'),
+          ...imapChoices(setAdding),
         ]}
       />
       {adding && <ImapSheet service={adding} onDone={() => setAdding(null)} />}
     </>
   )
 }
+
+/** Whose servers an IMAP account's mail is on, to choose from. */
+const imapChoices = (choose: (service: ImapService) => void) =>
+  (['zoho', 'icloud', 'other'] as const).map(service => ({ label: service === 'other' ? 'Another IMAP server' : IMAP_SERVICES[service].name, onSelect: () => choose(service) }))
 
 /**
  * Adding an IMAP account: the address and app password, Zoho's data centre, or another server's names. Add signs in
@@ -439,7 +441,11 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
   const again = useSignIn(undefined, ms ? { again: account.email } : undefined)
   const waitingFor = ms ? 'Microsoft' : 'Google'
   const imap = account.provider === 'imap'
-  const [reentering, setReentering] = useState(false)
+  const [reentering, setReentering] = useState<ImapService | null>(null)
+  // Whose servers it is on is asked first when Mail no longer knows.
+  const againAnchor = useRef<HTMLButtonElement>(null)
+  const [choosing, setChoosing] = useState(false)
+  const reenter = () => (serversLost(account) ? setChoosing(true) : setReentering(account.service ?? 'other'))
   const kind = providerName(account)
   const problem = signInProblem(account)
   // As pressed, until the service has answered.
@@ -509,7 +515,7 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
         <SignInStatus phase={again.phase} onCancel={again.cancel} waiting={ms ? WAITING_FOR_MICROSOFT : undefined} />
         <div className="account-actions">
           {!account.gnome && (problem || (imap && contacts && account.contacts?.problem === 'refused')) && (
-            <Button onClick={() => (imap ? setReentering(true) : void again.start())} disabled={again.phase.k === 'waiting'}>
+            <Button ref={againAnchor} onClick={() => (imap ? reenter() : void again.start())} disabled={again.phase.k === 'waiting'}>
               {again.phase.k === 'waiting' ? `Waiting for ${waitingFor}…` : 'Sign in again…'}
             </Button>
           )}
@@ -549,7 +555,8 @@ function AccountRow({ account, oneName, onNotice }: { readonly account: AccountJ
           else onNotice(notice)
         }}
       />
-      {reentering && <ImapSheet service={account.service ?? 'other'} again={account} onDone={() => setReentering(false)} />}
+      <ActionSheet open={choosing} anchor={againAnchor} title={`Sign in to ${account.email} again`} onDismiss={() => setChoosing(false)} actions={imapChoices(setReentering)} />
+      {reentering && <ImapSheet service={reentering} again={{ ...account, service: reentering }} onDone={() => setReentering(null)} />}
     </Section>
   )
 }
