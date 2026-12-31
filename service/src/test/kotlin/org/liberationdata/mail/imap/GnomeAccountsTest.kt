@@ -111,11 +111,14 @@ class GnomeAccountsTest {
     fun `one whose servers were lost with the list of accounts (#837) is offered, and goes on with GNOME's`() {
         addImap()
         list.update { it + AccountEntry(email, provider = "imap") }
+        // From when it was signed in to by hand.
+        secrets.put(id, "from-before")
         assertEquals("signed-out", accounts.all().single().state)
         assertEquals(listOf(row("i1", email, "imap", "127.0.0.1", false)), offered())
         val (code, view) = call("POST", "/api/accounts/gnome", mapOf("id" to "i1"))
         assertEquals(listOf(200, id, "signed-in", true), listOf(code, view["id"], view["state"], view["gnome"]))
         assertEquals(1, accounts.all().size)
+        assertNull(secrets.get(id), "GNOME's is used now, and signing out would leave Mail's own")
     }
 
     @Test

@@ -381,6 +381,12 @@ class AccountsTest {
         accounts.migrate(file)
         assertEquals(listOf(imap), accounts.ids())
         assertNull(secrets.get("bo@example.net"))
+        // Nor when it names that address itself.
+        Files.delete(dir.resolve("accounts.json"))
+        Files.writeString(file, json.writeValueAsString(token("bo@example.net")))
+        accounts.migrate(file)
+        assertEquals(listOf(imap), accounts.ids())
+        assertNull(secrets.get("bo@example.net"))
     }
 
     @Test

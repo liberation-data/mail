@@ -1589,8 +1589,11 @@ class Accounts(
             throw ImapSettingsException(notKept(e, "password"))
         }
         addressBooks?.signedIn(entry.id)
+        // The password it had from before its servers were lost: with GNOME's in use, signing out would leave it in the keyring.
+        val before = if (entry.gnome != null) list.all().firstOrNull { it.email == email && it.serversLost } else null
         list.update { now -> if (now.any { it.email == email }) now.map { if (it.email == email) it.copy(imap = settings, gnome = entry.gnome) else it } else now + entry }
         if (store.account(entry.id) == null) store.saveAccount(AccountNode(id = entry.id, provider = "imap", email = email, subjectsJoined = true, siblingsJoined = true))
+        before?.let(::removeSignIn)
         startKept(list.all().first { it.email == email })
         log("Signed in as $email (${Presets.label(settings)})")
         return all().first { it.id == entry.id }
