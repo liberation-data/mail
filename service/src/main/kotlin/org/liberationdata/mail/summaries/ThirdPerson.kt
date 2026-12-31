@@ -36,15 +36,18 @@ class ThirdPerson(names: List<String>) {
         fun sentences(text: String): List<String> =
             text.split(Regex("(?<!\\b(?:Mr|Mrs|Ms|Dr|St|Nr|vs|bzw|ca|z\\.B|e\\.g|i\\.e)\\.)(?<=[.!?…。！？])\\s+(?![\\s\\p{Ll}])")).map { it.trim() }.filter { it.isNotEmpty() }
 
-        /** A name as a whole word, its first letter a capital as the name has it, "Mr" with a full stop or none. */
+        /**
+         * A name as a whole word, its first letter a capital as the name has it, "Mr" with a full stop or none, either
+         * apostrophe for one ("O'Brien", "O’Brien"); not one half of a double name ("Anne" in "Anne-Marie").
+         */
         private fun pattern(name: String): Regex {
             val words = name.split(' ').map { w ->
                 val title = w in TITLES
                 val first = w.first()
                 val head = if (first.isUpperCase()) Regex.escape(first.toString()) else "[${Regex.escape(first.toString())}${Regex.escape(first.uppercase())}]"
-                head + Regex.escape(w.substring(1)) + if (title) "\\.?" else ""
+                head + w.substring(1).split('\'', '’').joinToString("['’]", transform = Regex::escape) + if (title) "\\.?" else ""
             }
-            return Regex("(?<![\\p{L}\\p{N}])" + words.joinToString("\\s+") + "(?![\\p{L}\\p{N}])")
+            return Regex("(?<![\\p{L}\\p{N}])(?<!\\p{L}-)" + words.joinToString("\\s+") + "(?![\\p{L}\\p{N}]|-\\p{L})")
         }
 
         /** What "you" says for [verb] said of one person, where that is known. */

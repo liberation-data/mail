@@ -393,6 +393,15 @@ class SummariserTest {
     }
 
     @Test
+    fun `a name is not part of a double name, and either apostrophe is the same`() {
+        val check = ThirdPerson(listOf("Anne", "Ms O'Brien"))
+        assertNull(check.named("Anne-Marie will let the plumber in."))
+        assertNull(check.named("The plumber calls Marie-Anne."))
+        assertEquals("Anne", check.named("Anne's plumber comes on Monday."))
+        assertEquals("Ms O'Brien", check.named("The invoice is for Ms O’Brien."))
+    }
+
+    @Test
     fun `a month that is the reader's name too isn't the reader in a date`() {
         val check = ThirdPerson(listOf("May Blake", "May"))
         assertNull(check.named("The plumber comes on 3 May."))
