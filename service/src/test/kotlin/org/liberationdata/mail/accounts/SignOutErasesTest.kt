@@ -507,15 +507,16 @@ class SignOutErasesTest {
      * Signs out of [a] (signed in as [w]) as Mail 0.1.8 and earlier did: its messages with their files and words, then its
      * other nodes (those kinds 0.1.8 deleted), its summaries, its words, its place in the list and its passages, each
      * deleted, and nothing erased from the disk. The people only its mail named, its tombstones, what the others' noted of
-     * it, and a summary of the other's part of a conversation named by its thread stay.
+     * it, and a summary of the other's part of a conversation named by its thread stay. Not [index]: its words stay in the
+     * search index too, as one of 0.1.8's writes there that failed left them.
      */
-    private fun Mail.signOutAsBefore(a: String) {
+    private fun Mail.signOutAsBefore(a: String, index: Boolean = true) {
         accounts.run(a)?.stop(signedOut = true)
-        store.removeMessages(a, named = {}) { ids, paths -> files.deleteEach(paths); index.removeMessages(ids) }
+        store.removeMessages(a, named = {}) { ids, paths -> files.deleteEach(paths); if (index) this.index.removeMessages(ids) }
         for (label in KINDS_BEFORE) store.execForTest("MATCH (n:$label) WHERE n.account = \$a DETACH DELETE n", mapOf("a" to a))
         store.execForTest("MATCH (n:Account {id: \$a}) DETACH DELETE n", mapOf("a" to a))
         store.execForTest("MATCH (s:Summary) WHERE s.account = \$a DETACH DELETE s", mapOf("a" to a))
-        index.removeAccount(a)
+        if (index) this.index.removeAccount(a)
         list.update { now -> now.filterNot { it.id == a } }
         preferences.update { it.copy(contactsOff = it.contactsOff - a, aliasesRead = it.aliasesRead - a) }
         passages.forget(Ids.thread(a, "t1"))
@@ -523,9 +524,13 @@ class SignOutErasesTest {
         store.execForTest("MATCH (k:LeftoversErased) DETACH DELETE k")
     }
 
-    /** As the service starts: what an earlier Mail left of accounts signed out of is erased, then the AI's passages are opened. */
+    /**
+     * As the service starts: a sign-out's erase left over is done, and, after the start's other work, what an earlier Mail
+     * left of accounts signed out of is erased; then the AI's passages are opened.
+     */
     private fun Mail.start() {
         accounts.eraseLeft()
+        accounts.eraseLeftovers()
         passages.keepAccounts(accounts.ids())
     }
 
@@ -638,7 +643,7 @@ class SignOutErasesTest {
         for (list in listOf("[{\"email\": ".toByteArray(), ByteArray(0))) {
             Files.write(listFile, list)
             Mail().use { mail ->
-                mail.accounts.eraseLeft()
+                mail.accounts.eraseLeftovers()
                 assertEquals(kept, people(mail.store) to tombstones(mail.store), "nothing done")
                 assertEquals(false, mail.store.leftoversErased())
                 assertEquals(emptySet(), filesIn(data).filter { it in TRANSIENT_FILES }.toSet(), "nothing owed")
@@ -647,7 +652,7 @@ class SignOutErasesTest {
         }
         Files.write(listFile, listed)
         Mail().use { mail ->
-            mail.accounts.eraseLeft()
+            mail.accounts.eraseLeftovers()
             assertEquals(true, mail.store.leftoversErased(), "done once the list can be read")
             assertEquals(6, mail.index.search(bea.body, 100).size)
         }
@@ -664,7 +669,7 @@ class SignOutErasesTest {
         }
         Files.writeString(listFile, "[]")
         Mail().use { mail ->
-            mail.accounts.eraseLeft()
+            mail.accounts.eraseLeftovers()
             val b = id(bea)
             assertEquals(6L, mail.store.counts(b).fetched)
             assertEquals(6, mail.index.search(bea.body, 100).size)
@@ -672,6 +677,53 @@ class SignOutErasesTest {
             assertTrue(mail.store.summary(mail.store.thread(Ids.thread(b, "t1"))!!.conversationOf) != null)
             assertNull(mail.store.draftTombstone("gone-${ada.owner}"), "the other's left over goes")
         }
+    }
+
+    @Test
+    fun `the words an earlier Mail left in the search index of an account signed out of go, and the other's stay`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada), index = false)
+            assertEquals(6, mail.index.search(ada.body, 100).size, "as Mail 0.1.8 left it")
+        }
+        Mail().use { mail ->
+            mail.start()
+            assertEquals(0 to 0, mail.index.search(ada.body, 100).size to mail.index.searchFiles(ada.fileName, 100).size)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+            assertTrue(mail.index.searchFiles(bea.fileName, 100).isNotEmpty())
+        }
+        assertEquals(listOf("${ada.owner} in mail.db"), found(ada).sorted(), "once the stores are closed")
+    }
+
+    @Test
+    fun `a new store beside a search index from before has what an earlier Mail left there erased, once`() {
+        server.createContext("/gmail") { ex -> ex.use { runCatching { handle(it) } } }
+        server.start()
+        Mail().use { mail ->
+            mail.signIn(bea)
+            mail.signOutAsBefore(mail.signIn(ada), index = false)
+        }
+        // The store made again (deleted, say), beside the search index and the passages it had.
+        for (f in listOf("mail.db", "mail.db-wal", "mail.db-shm")) Files.deleteIfExists(data.resolve(f))
+        Mail().use { mail ->
+            assertEquals(false, mail.store.leftoversErased(), "not marked as it is made")
+            mail.start()
+            assertEquals(true, mail.store.leftoversErased())
+            assertEquals(0, mail.index.search(ada.body, 100).size)
+            assertEquals(6, mail.index.search(bea.body, 100).size)
+        }
+    }
+
+    @Test
+    fun `a new store is marked as it is made only when the search index and the passages are new too`() {
+        for (beside in listOf("search.db", Passages.FILE)) {
+            val other = Files.createTempDirectory(dir, "beside")
+            Files.write(other.resolve(beside), ByteArray(0))
+            MailStore(other.resolve("mail.db")).use { assertEquals(false, it.leftoversErased(), beside) }
+        }
+        MailStore(Files.createTempDirectory(dir, "alone").resolve("mail.db")).use { assertEquals(true, it.leftoversErased()) }
     }
 
     /** The id of [w]'s account. */

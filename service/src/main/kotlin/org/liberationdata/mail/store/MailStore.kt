@@ -8,6 +8,7 @@ import org.drivine.manager.NullPolicy
 import org.drivine.query.QuerySpecification
 import org.drivine.schema.SchemaCatalog
 import org.drivine.schema.SchemaManager
+import org.liberationdata.mail.ai.Passages
 import org.liberationdata.mail.gmail.Addresses
 import org.liberationdata.mail.gmail.GmailMessage
 import org.liberationdata.mail.gmail.Headers
@@ -49,8 +50,11 @@ class MailStore(
     checkpointMillis: Long = Checkpoints.WAIT,
 ) : AutoCloseable {
 
-    /** Whether the store is made now: it has nothing of an earlier Mail's ([leftoversErased]). */
-    private val made = !Files.exists(file)
+    /**
+     * Whether the store is made now, beside no search index or passages of an earlier Mail's: it has nothing of an earlier
+     * Mail's ([leftoversErased]). Made again beside those, they may hold what that Mail left.
+     */
+    private val made = (listOf(file) + BESIDE.map(file::resolveSibling)).none(Files::exists)
 
     private val drivine = Drivine(DataSourceMap(mapOf(DB to ConnectionProperties(type = DatabaseType.SQLITE, databaseName = Checkpoints.name(file)))))
     private val gom = TimedSaves(drivine.graphObjectManager(DB), writeTimes)
@@ -307,7 +311,7 @@ class MailStore(
      * ([leftoversErased]). The people go after, as with a sign-out ([forgetUnnamedPeople]), then the store is erased
      * ([erase]). The other accounts' drafts and threads stay as they are. How many nodes of each kind went or changed.
      */
-    fun eraseLeftovers(signedIn: Collection<String>): Map<String, Int> = transaction {
+    fun eraseLeftovers(signedIn: Collection<String>): MutableMap<String, Int> = transaction {
         val mine = accounts().mapTo(HashSet()) { it.id } + signedIn
         val gone = LinkedHashMap<String, Int>()
         for (label in ACCOUNT_NODES) {
@@ -3436,6 +3440,9 @@ class MailStore(
             "Message", "Thread", "Label", "Body", "Attachment", "ImapFolder", "Picture", "WebPicture", "Split", "Draft", "DraftCopy", "DraftVersion", "Send",
             "InviteAnswer", "OrganisedEvent", "EventTry", "Listing", "ListingSpan", "ThreadPeople", "Correspondent", "ThreadReads", "AccountReads", "DmarcDomain", "UnbodiedSpan",
         )
+
+        /** Beside the store: the search index and the AI's passages, which keep an account's words too. */
+        private val BESIDE = listOf("search.db", Passages.FILE)
 
         /** [LeftoversErasedNode]'s id. */
         private const val LEFTOVERS = "leftovers-1"

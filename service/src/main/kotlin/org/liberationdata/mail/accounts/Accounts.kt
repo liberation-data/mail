@@ -1640,12 +1640,20 @@ class Accounts(
 
     /**
      * At the start: an erase that Mail stopping, or a read going on, kept from being over ([ERASING] still there) is done
-     * now; and, once per store, what Mail 0.1.8 and earlier left of the accounts they signed out of ([eraseLeftovers]).
-     * Never throws.
+     * now. Never throws.
      */
     @Synchronized
     fun eraseLeft() {
-        runCatching { if (!store.leftoversErased()) eraseLeftovers() }
+        if (Files.exists(files.root.resolve(ERASING))) erase()
+    }
+
+    /**
+     * At the start, once its other work is done, and once per store: what Mail 0.1.8 and earlier left of the accounts they
+     * signed out of ([eraseLeftoversNow]). Never throws.
+     */
+    @Synchronized
+    fun eraseLeftovers() {
+        runCatching { if (!store.leftoversErased()) eraseLeftoversNow() }
             .onFailure { log("What an earlier Mail left of accounts signed out of couldn't be erased (${it.javaClass.simpleName}): tried again at the next start") }
         if (Files.exists(files.root.resolve(ERASING))) erase()
     }
@@ -1653,19 +1661,25 @@ class Accounts(
     /**
      * Mail 0.1.8 and earlier signed out without erasing: the account's deleted words stayed in the stores' free space and
      * logs, and the people only its mail named, its tombstones and what the others' noted of it stayed in the store. Done
-     * once per store, as a sign-out now does it, for every account neither listed nor in the store: what is left of them
-     * goes ([MailStore.eraseLeftovers], which marks the store done), then [erase] (the people, the store and the search
-     * index), and the AI's passages are erased too. [ERASING] and the passages' own mark are written first, so Mail
-     * stopping partway finishes it at the next start; before the store is marked, the next start does it all again.
+     * once per store, as a sign-out now does it, for every account neither listed nor in the store: its words left in the
+     * search index ([SearchIndex.removeAccount]) and what is left of it in the store go ([MailStore.eraseLeftovers], which
+     * marks the store done), in one hold of the store's lock, then [erase] (the people, the store and the search index),
+     * and the AI's passages are erased too. [ERASING] and the passages' own mark are written first, so Mail stopping
+     * partway finishes it at the next start; before the store is marked, the next start does it all again.
      */
-    private fun eraseLeftovers() {
+    private fun eraseLeftoversNow() {
         // The list read first: one that can't be read, or isn't written yet ([migrate] waiting for the keyring), leaves
         // it all, unmarked, for a later start, as an account signed in to might be taken for one signed out of.
         if (!list.exists()) return log("What an earlier Mail left of accounts signed out of isn't erased yet: their list isn't written (tried again at the next start)")
         val listed = list.all().map { it.id }
         Files.write(files.root.resolve(ERASING), ByteArray(0))
         runCatching { erasePassages() }.onFailure { log("What Mail's AI forgot before isn't erased from the disk yet (${it.javaClass.simpleName}): done as it is next opened") }
-        val gone = store.eraseLeftovers(listed)
+        val gone = store.alone {
+            // Every account whose words a search index can have: no sign-in or sign-out goes on, as both hold this one's lock.
+            val mine = store.accounts().mapTo(HashSet()) { it.id } + listed
+            val words = index?.let { i -> (i.accounts() - mine).onEach(i::removeAccount).size } ?: 0
+            store.eraseLeftovers(listed).also { if (words > 0) it["search index's accounts"] = words }
+        }
         log("Erasing what an earlier Mail left on the disk of accounts signed out of" + if (gone.isEmpty()) "" else ": " + gone.entries.joinToString { (kind, n) -> "$n $kind" })
     }
 
