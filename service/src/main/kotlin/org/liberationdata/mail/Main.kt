@@ -297,6 +297,10 @@ fun main(args: Array<String>) {
                     store.keepTimeSpans().takeIf { it > 0 }?.let { say("Kept when $it messages and files are from") }
                 }.onFailure { say("Keeping when the mail is from stopped: ${it.javaClass.simpleName}") }
             }
+            // A sign-out's erase from the disk that Mail stopping kept from being over, done once the first pages are shown.
+            Thread.ofPlatform().daemon().name("erase-left").priority(Thread.MIN_PRIORITY).start {
+                runCatching { firstPages.await(); accounts.eraseLeft() }
+            }
             // Summaries of conversations or messages no longer here.
             Thread.ofPlatform().daemon().name("summary-sweep").priority(Thread.MIN_PRIORITY).start {
                 runCatching {
