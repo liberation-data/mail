@@ -139,8 +139,8 @@ data class GuestJson(val email: String, val name: String?, val answer: String?, 
  */
 data class ReplyJson(val email: String, val name: String?, val answer: String?, val passedTo: PartyJson? = null, val answeredFor: PartyJson? = null, @get:JsonInclude(JsonInclude.Include.NON_NULL) val date: String? = null, @get:JsonInclude(JsonInclude.Include.NON_EMPTY) val dates: List<DateAnswerJson> = emptyList())
 
-/** A METHOD:REPLY's event: what Mail reads of a guest's answer. [recurrenceId]: the one date it is about, as written, with the zones it may name (#242). */
-data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>, val recurrenceId: Prop? = null, val zones: Map<String, Component> = emptyMap()) {
+/** A METHOD:REPLY's event: what Mail reads of a guest's answer. [recurrenceId]: the one date it is about, as written, with the zones it may name (#242). [time]: its start and end as written, where it has no SEQUENCE to say which version it answers (Zoho Calendar's, #804). */
+data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: List<Attendee>, val recurrenceId: Prop? = null, val zones: Map<String, Component> = emptyMap(), val time: Pair<Prop, Prop>? = null) {
     companion object {
         /** The answers in a reply, all to one event: to the whole of it first, if there is one, then those for single dates (#576), [Organised.MOST_DATES] at most. Empty for no reply. */
         fun read(bytes: ByteArray): List<ReplyCalendar> = runCatching {
@@ -160,6 +160,7 @@ data class ReplyCalendar(val uid: String, val sequence: Long, val attendees: Lis
                 },
                 recurrenceId = event.first("RECURRENCE-ID"),
                 zones = zones,
+                time = if (event.first("SEQUENCE") == null) event.first("DTSTART")?.let { s -> event.first("DTEND")?.let { s to it } } else null,
             ) }
         }.getOrDefault(emptyList())
     }
@@ -999,6 +1000,9 @@ class Organised(
         return null to all
     }
 
+    /** Whether [from] is a calendar service's own address, which it sends its users' answers from: Zoho Calendar's, by region (noreply@eu-sender.zohocalendar.com). Google's and Microsoft's come from the guest's. */
+    private fun answersForGuests(from: String): Boolean = from.lowercase(Locale.ROOT).let { it.substringBeforeLast('@') == "noreply" && ".${it.substringAfterLast('@')}".endsWith(".zohocalendar.com") }
+
     /** What a reply says of a guest: their own answer, which counts; or that it was passed on, which doesn't. */
     internal enum class Said { ANSWER, PASSED_ON, FOR_GUEST }
 
@@ -1009,20 +1013,41 @@ class Organised(
      */
     internal data class Heard(val guest: Int, val said: Said, val line: Attendee, val answer: Answer?, val delegate: Party?, val date: String? = null)
 
+    /** Whether [reply], which doesn't say which version it answers, is to one at the time [e] is at now: guests are asked again only when that changes. */
+    private fun atItsTime(e: OrganisedEventNode, reply: ReplyCalendar): Boolean {
+        val (start, end) = reply.time ?: return false
+        val now = Invitation.read(e.calendar.toByteArray(), here()) ?: return false
+        fun same(p: Prop, t: EventTime) = Invitation.time(p, reply.zones, here())?.let { it.instant == t.instant && it.date == t.date } == true
+        return !now.cancelled && same(start, now.start) && same(end, now.end)
+    }
+
+    /**
+     * The ATTENDEE line of [reply] that is its sender's own. Some calendar services send a guest's answer from an address of
+     * theirs ([answersForGuests], #804): then the one line that answers, the organiser's aside; none where several do, as
+     * whose answer it is can't be told.
+     */
+    private fun lineOf(e: OrganisedEventNode, r: SeenReply, reply: ReplyCalendar): Attendee? {
+        val from = r.from ?: return null
+        reply.attendees.firstOrNull { Invites.normal(it.party.email) == Invites.normal(from) }?.let { return it }
+        if (!answersForGuests(from)) return null
+        val organiser = setOfNotNull(Ids.emailOf(e.account), whole(e)?.organizer?.email).map(Invites::normal)
+        return reply.attendees.filter { it.partstat != "NEEDS-ACTION" && Invites.normal(it.party.email) !in organiser }.distinctBy { Invites.normal(it.party.email) }.singleOrNull()
+    }
+
     /**
      * What [reply], one of [r]'s answers, says of [e]'s [guests], by the From rule: only the ATTENDEE line whose address is the one the reply came
-     * from is read. A guest's own line gives their answer; a guest's PARTSTAT=DELEGATED, and a delegate's own line
+     * from is read, or the one guest a calendar service answers for ([lineOf]). A guest's own line gives their answer; a guest's PARTSTAT=DELEGATED, and a delegate's own line
      * naming a guest in DELEGATED-FROM, only who it went to. A reply from anyone else for a guest (a forward, a line for
      * another guest) says nothing. One about a single date of a repeating event (#242) is an answer for that date alone;
      * passed on for one, it says nothing.
      */
     private fun heard(e: OrganisedEventNode, guests: List<Guest>, r: SeenReply, reply: ReplyCalendar): Heard? {
         if (reply.uid != e.uid) return null
-        val from = r.from?.let(Invites::normal) ?: return null
-        val line = reply.attendees.firstOrNull { Invites.normal(it.party.email) == from } ?: return null
+        val line = lineOf(e, r, reply) ?: return null
+        val from = Invites.normal(line.party.email)
         // The series' own come first in [guests] ([people]).
         val series = guests(e).size
-        val asked = reply.sequence >= (e.askedAt ?: e.sequence)
+        val asked = reply.sequence >= (e.askedAt ?: e.sequence) || atItsTime(e, reply)
         fun guest(email: String) = guests.take(series).indexOfFirst { Invites.normal(it.email) == Invites.normal(email) }.takeIf { it >= 0 }
         /** The first address of a DELEGATED-TO or DELEGATED-FROM, with the name the reply gives it, if any. */
         fun named(param: String?): Party? {
@@ -1183,7 +1208,7 @@ class Organised(
         val h = c.heard.firstOrNull() ?: return null
         val dates = c.heard.drop(1).mapNotNull { d -> d.date?.let { DateAnswerJson(dateNow(e, it), d.answer!!.json) } }
         val g = people(e)[h.guest]
-        val name = h.line.party.name ?: m.fromName?.takeIf { it.isNotBlank() }
+        val name = h.line.party.name ?: m.fromName?.takeIf { it.isNotBlank() && m.fromEmail?.let(::answersForGuests) != true }
         return e to when (h.said) {
             Said.ANSWER -> ReplyJson(g.email, name ?: g.name, h.answer!!.json, date = h.date?.let { dateNow(e, it) }, dates = dates)
             Said.PASSED_ON -> ReplyJson(g.email, name ?: g.name, null, passedTo = h.delegate!!.let { PartyJson(it.email, it.name) }, dates = dates)

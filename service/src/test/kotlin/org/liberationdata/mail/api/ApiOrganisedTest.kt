@@ -221,6 +221,29 @@ class ApiOrganisedTest {
     private fun answers(copy: String) = (banner(copy)!!["guestAnswers"] as List<Map<String, Any?>>).map { it["answer"] }
 
     @Test
+    fun `an answer from Zoho Calendar, which never says which version it is to, is to the one at its time (#804)`() {
+        val eventId = OrganisedEventNode.idOf(acct, "zoho-000000000-1@example.org")
+        assertEquals(200, invite("zoho-000000000-1", to = "bo@example.net").first)
+        /** Bo's answer once [calendar] has come [from]: read as its banner is. */
+        fun after(id: String, at: Long, calendar: String, from: String = "noreply@zohocalendar.com"): String? {
+            banner(message(id, at, from, calendar))
+            return answersOf(eventId).single().second
+        }
+        // Its times in UTC, no SEQUENCE.
+        fun zoho(partstat: String, vararg times: String) = reply("zoho-000000000-1@example.org", "bo@example.net" to partstat).replace("SEQUENCE:0", times.joinToString("\r\n"))
+        val at8 = arrayOf("DTSTART:20261221T210000Z", "DTEND:20261221T220000Z")
+        val at10 = arrayOf("DTSTART:20261221T230000Z", "DTEND:20261222T000000Z")
+        assertEquals("accepted", after("z1", 2_000_000_100_000, zoho("ACCEPTED", *at8)))
+        // Moved to 10:00: everyone is asked again, and an answer to the 8:00 it was, come late, isn't one to that; nor one that gives no time.
+        assertEquals(200, change("zoho-000000000-2", eventId, 0, "bo@example.net", meeting.replace("09:00", "11:00").replace("08:00", "10:00")).first)
+        assertEquals(null, after("z2", 2_000_000_200_000, zoho("ACCEPTED", *at8)))
+        assertEquals(null, after("z3", 2_000_000_300_000, zoho("ACCEPTED", "PRIORITY:5")))
+        assertEquals("declined", after("z4", 2_000_000_400_000, zoho("DECLINED", *at10)))
+        // One that does say which it is to, the version before, is to that.
+        assertEquals("declined", after("z5", 2_000_000_500_000, zoho("ACCEPTED", "SEQUENCE:0", *at10), from = "bo@example.net"))
+    }
+
+    @Test
     fun `a reply counts as it arrives, its own banner never opened, however many calendar parts come after it (#244)`() {
         val sendId = "late-000000000-1"
         assertEquals(200, invite(sendId).first)

@@ -413,6 +413,36 @@ class GuestRepliesTest {
         assertEquals("kai@example.com", guests(acct)[0].delegate?.email)
     }
 
+    @Test
+    fun `an answer Zoho Calendar sends for a guest, from its own address, counts for the one it names (#804)`() {
+        val acct = account()
+        event(acct)
+        val organised = Organised(store, { null }, onDisk = ::onDisk)
+        fun banner(mid: String) = organised.reply(store.messages(listOf(mid)).single(), store.attachmentsOf(listOf(mid))[mid].orEmpty())?.second
+        val organiser = "ATTENDEE;PARTSTAT=ACCEPTED:mailto:ada.lovelace@example.org"
+        // Named by the guest as invited, not by the service, where the reply gives no name.
+        val hers = stored(acct, "z1", sentAt + 60_000, "Zoho Calendar <noreply@zohocalendar.com>", reply("ATTENDEE;PARTSTAT=ACCEPTED:mailto:sushila.rao@example.com", organiser, attendee("bo@example.net", "NEEDS-ACTION")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", null), answers(acct))
+        assertEquals(ReplyJson("sushila.rao@example.com", "Sushila Rao", "accepted"), banner(hers))
+        // By region, an address under it.
+        stored(acct, "z2", sentAt + 120_000, "noreply@eu-sender.zohocalendar.com", reply(attendee("bo@example.net", "DECLINED")))
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", "declined"), answers(acct))
+        // Two that answer: whose it is can't be told. Nor from another at Zoho's domain, one that only ends like it, or another guest.
+        val none = listOf(
+            stored(acct, "z3", sentAt + 180_000, "noreply@zohocalendar.com", reply(attendee("sushila.rao@example.com", "DECLINED"), attendee("bo@example.net", "ACCEPTED"))),
+            stored(acct, "z4", sentAt + 240_000, "someone@zohocalendar.com", reply(attendee("bo@example.net", "ACCEPTED"))),
+            stored(acct, "z5", sentAt + 300_000, "noreply@notzohocalendar.com", reply(attendee("bo@example.net", "ACCEPTED"))),
+            stored(acct, "z6", sentAt + 360_000, "sushila.rao@example.com", reply(attendee("bo@example.net", "ACCEPTED"))),
+            // Nor for someone who isn't invited.
+            stored(acct, "z7", sentAt + 420_000, "noreply@zohocalendar.com", reply(attendee("kai@example.com", "ACCEPTED"))),
+        )
+        organised.countReplies(acct, ::onDisk)
+        assertEquals(listOf("accepted", "declined"), answers(acct))
+        for (m in none) assertNull(banner(m), m)
+    }
+
     /** A file fetch that doesn't heed the interrupt (a blocking socket read): it goes on until [release] opens. */
     private fun deaf(release: java.util.concurrent.CountDownLatch, opened: java.util.concurrent.CountDownLatch): (AttachmentNode) -> java.nio.file.Path? = {
         opened.countDown()
