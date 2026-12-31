@@ -34,6 +34,11 @@ class ComputerContacts(
     private var people: List<Contact> = emptyList()
     private val photos = PhotosInMemory()
     private var photosBy: Pair<List<Contact>, Map<String, String>>? = null
+    @Volatile private var photosTold: (Set<String>) -> Unit = {}
+
+    override fun photosChanged(told: (Set<String>) -> Unit) {
+        photosTold = told
+    }
 
     /** The same for every account: they are the person's, not an account's. */
     override fun people(accounts: Set<String>): List<Contact> = synchronized(lock) { people }
@@ -116,13 +121,17 @@ class ComputerContacts(
         }
 
         /** Unless turned off meanwhile. The list stays the same one while the people do ([ContactSource.people]). */
-        private fun keep(books: Map<String, List<Card>>, reading: PhotosInMemory.Reading) = synchronized(lock) {
-            if (reader !== this) return@synchronized
-            kept = books
-            photos.keep(reading, books.values.flatten().mapNotNullTo(HashSet()) { it.photo })
-            // No more than an account's may have, as they are looked through at each letter.
-            val now = books.values.flatten().filter { it.emails.isNotEmpty() }.take(CardDav.MOST_CARDS).map(Card::contact)
-            if (now != people) people = now
+        private fun keep(books: Map<String, List<Card>>, reading: PhotosInMemory.Reading) {
+            val changed = synchronized(lock) {
+                if (reader !== this) return
+                kept = books
+                photos.keep(reading, books.values.flatten().mapNotNullTo(HashSet()) { it.photo })
+                // No more than an account's may have, as they are looked through at each letter.
+                val now = books.values.flatten().filter { it.emails.isNotEmpty() }.take(CardDav.MOST_CARDS).map(Card::contact)
+                if (now == people) return
+                photosChanged(photosOf(people), photosOf(now)).also { people = now }
+            }
+            if (changed.isNotEmpty()) photosTold(changed)
         }
     }
 

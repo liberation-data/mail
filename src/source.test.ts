@@ -360,6 +360,61 @@ describe('the service, live', () => {
     expect(es.close).toHaveBeenCalled()
   })
 
+  it('photos come to the address books (#828): the mail here from those they are of is asked for again, and has them', async () => {
+    const HASH = 'a'.repeat(64)
+    let photo: string | null = null
+    const from = (id: string, email: string) => thread({ id, messages: [{ ...thread({}).messages![1]!, id: `${id}-m`, from: { email, name: null }, ...(email === 'ada@example.org' ? { photo } : {}) }] })
+    const all = () => [from('t1', 'ada@example.org'), from('t2', 'bo@example.net')]
+    const { f, asked } = fakeFetch({
+      '/api/threads?ids=': url => ({ threads: all().filter(t => url.includes(t.id)), next: null }),
+      '/api/threads?place=': () => ({ threads: all(), next: null }),
+    })
+    await source.loadFromService(f)
+    const listeners: Record<string, (e: unknown) => void> = {}
+    const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+    const stop = source.connectEvents(f, () => es as unknown as EventSource)
+    expect(store.threadById('t1')!.messages[0]!.photo).toBeUndefined()
+    photo = HASH
+    listeners.photos!({ data: JSON.stringify({ ids: ['ada@example.org', 'nobody@example.com'] }) })
+    await vi.waitFor(() => expect(store.threadById('t1')!.messages[0]!.photo).toBe(`/api/pictures/${HASH}`))
+    expect(asked.filter(u => u.startsWith('/api/threads?ids='))).toEqual(['/api/threads?ids=t1'])
+    stop()
+  })
+
+  it('photos of your own address come to the mail from you (#828), and to mail that was on its way from further down', async () => {
+    vi.useFakeTimers()
+    try {
+      const photo = 'a'.repeat(64)
+      const from = (id: string, email: string, own?: string) => thread({ id, messages: [{ ...thread({}).messages[0]!, id: `${id}-m`, from: { email, name: null }, ...(own ? { photo: own } : {}) }] })
+      let has: string | undefined
+      let older = (_: ThreadsJson) => {}
+      const { f, asked } = fakeFetch({
+        '/api/threads?ids=': url => ({ me: 'me@example.com', threads: ['t1', 't2'].filter(id => url.includes(id)).map(id => from(id, id === 't1' ? 'Me@Example.com' : 'ada@example.org', has)), next: null }),
+        '/api/threads?place=': url => ({ me: 'me@example.com', threads: url.includes('place=inbox') ? [from('t1', 'Me@Example.com', has)] : [], next: url.includes('place=inbox') ? '100' : null }),
+      })
+      const slow = ((url: string) => (url.includes('before=') ? new Promise<Response>(resolve => (older = p => resolve(new Response(JSON.stringify(p))))) : f(url))) as typeof fetch
+      await source.loadFromService(slow)
+      const listeners: Record<string, (e: unknown) => void> = {}
+      const es = { addEventListener: (k: string, l: (e: unknown) => void) => (listeners[k] = l), close: vi.fn() }
+      const stop = source.connectEvents(slow, () => es as unknown as EventSource)
+      const more = source.loadMore('inbox', slow)
+      has = photo
+      listeners.photos!({ data: JSON.stringify({ ids: ['me@example.com', 'ada@example.org'] }) })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(asked.filter(u => u.includes('?ids='))).toEqual(['/api/threads?ids=t1'])
+      expect(store.threadById('t1')!.messages[0]).toMatchObject({ from: ME, photo: `/api/pictures/${photo}` })
+      // Asked for before the photos were read, it comes without.
+      older({ me: 'me@example.com', threads: [from('t2', 'ada@example.org')], next: null })
+      await more
+      expect(store.threadById('t2')!.messages[0]!.photo).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(source.RECOUNT_AFTER)
+      expect(store.threadById('t2')!.messages[0]!.photo).toBe(`/api/pictures/${photo}`)
+      stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('guests’ answers counted (#244) are told by event, and as any after the stream opens again', async () => {
     const { f } = fakeFetch({ '/api/threads?place=': () => page(['t1'], null) })
     await source.loadFromService(f)
