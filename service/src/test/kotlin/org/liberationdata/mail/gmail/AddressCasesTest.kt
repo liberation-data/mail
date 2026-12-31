@@ -51,7 +51,8 @@ class AddressCasesTest {
             assertFailsWith<IllegalArgumentException>(entry) { Addresses.parse(entry) }
             assertEquals(why, Addresses.whyNot(entry), entry)
         }
-        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "a\u200bd\uE000a@example.org", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
+        // The last is 255 long, one too many, though 254 with a plain letter for its astral character.
+        for (entry in listOf("ada", "ad\u200ba@example.org", "ada\uE000", "a\u200bd\uE000a@example.org", "Ada \u2067 <a\uE000da@example.org>", "ada@example.org", "a".repeat(241) + "\uDBFF\uDFFD@example.org")) assertEquals(null, Addresses.whyNot(entry), entry)
     }
 
     @Test
