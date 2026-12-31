@@ -2089,7 +2089,7 @@ class ApiServer(
     /**
      * Server-Sent Events: a `threads` event names threads that changed, as each write commits (a burst is gathered
      * for [coalesceMillis] into one), an `accounts` event the accounts whose sign-in changed, an `answers` event the events
-     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the summaries ([SummaryView.id]) that were written, or couldn't be (#12), and a comment every [heartbeatMillis] keeps the stream open.
+     * organised here whose guests' answers changed (#244) or a later version of which may have gone (#314), a `summaries` event the summaries ([SummaryView.id]) that were written, or couldn't be (#12), a `photos` event the addresses whose photo in the address books changed (#828), and a comment every [heartbeatMillis] keeps the stream open.
      */
     private fun events(ex: HttpExchange) {
         ex.responseHeaders.set("Content-Type", "text/event-stream; charset=utf-8")
@@ -2118,6 +2118,7 @@ class ApiServer(
                 byKind.remove(Changes.Kind.ACCOUNTS)?.let { write("event: accounts\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 byKind.remove(Changes.Kind.ANSWERS)?.let { write("event: answers\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 byKind.remove(Changes.Kind.SUMMARIES)?.let { write("event: summaries\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
+                byKind.remove(Changes.Kind.PHOTOS)?.let { write("event: photos\ndata: ${json.writeValueAsString(mapOf("ids" to it))}\n\n") }
                 for ((kind, ids) in byKind) for (chunk in ids.chunked(200)) {
                     write("event: threads\ndata: ${json.writeValueAsString(mapOf("kind" to kind.name.lowercase(), "ids" to chunk))}\n\n")
                 }

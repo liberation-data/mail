@@ -284,6 +284,43 @@ class AddressBooksTest {
     }
 
     @Test
+    fun `whose photo came, changed or went is told, and nothing where only names did (#828)`() {
+        val round = AtomicInteger()
+        val at = "ada@home.example"
+        fun card(name: String, photo: String?) = mapOf("book" to KeptBook(cards = mapOf("1" to KeptCard("e", Card(name, emails = listOf(at), photo = photo)))))
+        val rounds = listOf(card("Ada", null), card("Ada", "a"), card("Ada L", "a"), card("Ada L", "b"), card("Ada L", null))
+        val told = CopyOnWriteArrayList<Pair<Set<String>, String?>>()
+        val b = books(every = 10)
+        b.photosChanged { told += it to b.photos(setOf(id))[at] }
+        b.start(id, object : AccountContacts {
+            override val name = "a made-up one"
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper) =
+                rounds[minOf(round.getAndIncrement(), rounds.lastIndex)]
+        })
+        until("every round") { round.get() > rounds.size + 1 }
+        assertEquals(listOf<Pair<Set<String>, String?>>(setOf(at) to "a", setOf(at) to "b", setOf(at) to null), told.toList())
+    }
+
+    @Test
+    fun `whose photo came is told where the folder can't be written to, and again once contacts are turned off and on (#828)`() {
+        folder.writeText("in the way")
+        val told = CopyOnWriteArrayList<Set<String>>()
+        val b = books()
+        b.photosChanged { told += it }
+        val contacts = object : AccountContacts {
+            override val name = "a made-up one"
+            override fun read(kept: Map<String, KeptBook>, stop: () -> Boolean, save: (Map<String, KeptBook>) -> Unit, photos: PhotoKeeper) =
+                mapOf("book" to KeptBook(cards = mapOf("1" to KeptCard("e", Card("Ada", emails = listOf("ada@home.example"), photo = "a")))))
+        }
+        b.start(id, contacts)
+        until("it to be told") { told.size == 1 }
+        runCatching { b.forget(id) }
+        b.start(id, contacts)
+        until("it to be told again") { told.size == 2 }
+        assertEquals(List(2) { setOf("ada@home.example") }, told.toList())
+    }
+
+    @Test
     fun `photos are kept for the user alone, made safe, and go with the cards that name them and with the account`() {
         val face = org.liberationdata.mail.store.Samples.picture(300, 200)
         val b64 = java.util.Base64.getEncoder().encodeToString(face)
@@ -351,7 +388,10 @@ class AddressBooksTest {
         val b = books(every = 600_000)
         b.start(id, contacts)
         until("the photo") { b.photos(setOf(id)).isNotEmpty() }
+        val told = CopyOnWriteArrayList<Set<String>>()
+        b.photosChanged { told += it }
         b.notAllowed(id)
+        assertEquals(listOf(setOf("ada@home.example")), told.toList())
         assertEquals(emptyMap(), b.photos(setOf(id)))
         assertEquals(emptyList(), Files.walk(folder).use { all -> all.filter { it.toString().endsWith(".jpg") }.toList() })
     }

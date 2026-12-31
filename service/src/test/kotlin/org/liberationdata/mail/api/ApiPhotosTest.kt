@@ -20,6 +20,7 @@ import org.liberationdata.mail.gmail.OAuthToken
 import org.liberationdata.mail.pictures.DomainIcons
 import org.liberationdata.mail.pictures.Gravatar
 import org.liberationdata.mail.pictures.SenderPictures
+import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
 import org.liberationdata.mail.store.PictureNode
@@ -121,6 +122,36 @@ class ApiPhotosTest {
         for (id in listOf("forged", "unsaid", "other", "lower", "uma")) assertNull(all.getValue(id).text("photo"), id)
         // No logo was looked up for example.com, so the photo is the only picture.
         assertNull(all.getValue("real").text("picture"))
+    }
+
+    @Test
+    fun `turned on after the mail came, contacts are told of by an event, naming whose photos are new (#828)`() {
+        computer.stop()
+        assertNull(messages().getValue("real").text("photo"))
+        http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/events")).build(), HttpResponse.BodyHandlers.ofLines()).body().use { stream ->
+            val lines = stream.iterator()
+            assertEquals("retry: 3000", lines.next())
+            computer.start()
+            var line = lines.next()
+            while (!line.startsWith("event:")) line = lines.next()
+            assertEquals("event: photos", line)
+            // Uma is in the book too, without one.
+            assertEquals(listOf("tess@example.com"), json.readTree(lines.next().removePrefix("data: ")).path("ids").map { it.asText() })
+        }
+        assertEquals(hash, messages().getValue("real").text("photo"))
+    }
+
+    @Test
+    fun `a whole address book's photos are told in one event, as the page asks for its people again at each (#828)`() {
+        val all = (1000..1500).map { "p$it@example.com" }
+        http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/api/events")).build(), HttpResponse.BodyHandlers.ofLines()).body().use { stream ->
+            val lines = stream.iterator()
+            assertEquals("retry: 3000", lines.next())
+            store.changes.publish(Changes.Kind.PHOTOS, all.toSet())
+            var line = lines.next()
+            while (!line.startsWith("data:")) line = lines.next()
+            assertEquals(all, json.readTree(line.removePrefix("data: ")).path("ids").map { it.asText() })
+        }
     }
 
     @Test
