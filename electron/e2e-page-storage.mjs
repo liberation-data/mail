@@ -80,6 +80,9 @@ export async function pageStorage() {
     await flush()
     assert.ok(inLevelDb(profile, REMOVED_MARK), 'a removed value is still in the files (Chromium compacts them later)')
 
+    // What the page writes while it is written anew is seen through Storage's prototype (pageStorage.ts): so Chromium's is.
+    assert.equal(await mail.page(`Object.getPrototypeOf(localStorage) === Storage.prototype && !Object.hasOwn(localStorage, 'setItem') && localStorage.setItem === Storage.prototype.setItem`), true, 'localStorage’s methods are Storage’s')
+
     // 3. Signed out of: its copies' folder goes, and the page's storage is written anew.
     await test({ holdSaves: false })
     await mail.main(`win.webContents.send('mail:open-accounts')`)

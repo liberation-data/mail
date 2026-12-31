@@ -63,6 +63,15 @@ describe('the page’s copies in the app’s files', () => {
     expect(files()).toEqual([])
   })
 
+  it('refuses a copy over 32 MiB, keeping the one before, and logs it, as the page is told it isn’t kept', () => {
+    const logError = vi.fn()
+    const c = createPageCopies(dir, { logError })
+    c.put('outbox', 'send-1', ADA, '{"before":1}')
+    expect(c.put('outbox', 'send-1', ADA, 'x'.repeat(32 * 1024 * 1024 + 1))).toBe(false)
+    expect(logError).toHaveBeenCalledTimes(1)
+    expect(c.list()).toEqual([{ kind: 'outbox', id: 'send-1', value: '{"before":1}' }])
+  })
+
   it('replaces a copy with a newer one, and moves it when its account changes', () => {
     const c = createPageCopies(dir)
     c.put('draft', 'd-1', ADA, draft('d-1', ADA, 'first'))

@@ -39,7 +39,9 @@
 //                   Outbox's messages that are no draft, kept by the app in files (page-copies.cjs, #814): { list(kind),
 //                   put(kind, id, account, value), remove(kind, id), adopt(copies) }. Read once, then kept here, so each
 //                   call is at once, as localStorage's are; each change goes to the app in order. adopt: copies from
-//                   localStorage, true once the app has each in a file
+//                   localStorage, true once the app has each in a file; onUnkept(fn): fn(kind, id) for a put the
+//                   app couldn't keep (the disk refused it, or it was too large), unless one put or removed since
+//                   followed it. Returns an unsubscribe
 //   clearPageStorage()  clears the page's whole localStorage, for the page to write again what it keeps: Chromium then
 //                   writes its files anew, without the values removed (src/pageStorage.ts)
 //   swipeLog        true when the app runs with MAIL_SWIPE_LOG=1: the page records each swipe's wheel steps to the
@@ -94,6 +96,30 @@ function heldCopies() {
   return copies;
 }
 const accountOf = account => (typeof account === 'string' && account ? account.toLowerCase() : null);
+// A put the app answers false for (the disk refused it, or it was too large) is told to the page, unless a newer one of
+// that copy was put, or it was removed, since: then that one's answer counts. The app answers in the order it is told.
+let puts = 0;
+const latestPut = new Map();
+const unkeptListeners = new Set();
+function putCopy(c) {
+  const key = copyKey(c.kind, c.id);
+  const n = ++puts;
+  latestPut.set(key, n);
+  Promise.resolve(ipcRenderer.invoke('mail:page-copy-put', c.kind, c.id, c.account, c.value))
+    .catch(() => false)
+    .then(kept => {
+      if (latestPut.get(key) !== n) return;
+      latestPut.delete(key);
+      if (kept === true) return;
+      for (const listener of unkeptListeners) {
+        try {
+          listener(c.kind, c.id);
+        } catch {
+          // The others are told all the same.
+        }
+      }
+    });
+}
 
 contextBridge.exposeInMainWorld('mailNative', {
   platform: process.platform,
@@ -115,10 +141,11 @@ contextBridge.exposeInMainWorld('mailNative', {
     put: (kind, id, account, value) => {
       const c = { kind: String(kind), id: String(id), account: accountOf(account), value: String(value) };
       heldCopies().set(copyKey(c.kind, c.id), c);
-      ipcRenderer.send('mail:page-copy-put', c.kind, c.id, c.account, c.value);
+      putCopy(c);
     },
     remove: (kind, id) => {
       heldCopies().delete(copyKey(String(kind), String(id)));
+      latestPut.delete(copyKey(String(kind), String(id)));
       ipcRenderer.send('mail:page-copy-remove', String(kind), String(id));
     },
     adopt: list => {
@@ -128,6 +155,10 @@ contextBridge.exposeInMainWorld('mailNative', {
       // Those kept already stay as they are, as the app keeps them.
       for (const c of given) if (!held.has(copyKey(c.kind, c.id))) held.set(copyKey(c.kind, c.id), c);
       return true;
+    },
+    onUnkept: listener => {
+      unkeptListeners.add(listener);
+      return () => void unkeptListeners.delete(listener);
     },
   },
   clearPageStorage: () => ipcRenderer.invoke('mail:clear-page-storage'),

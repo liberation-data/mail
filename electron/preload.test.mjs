@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 
 const source = readFileSync(new URL('./preload.cjs', import.meta.url), 'utf8')
 
-function load({ argv = [], answers = {} } = {}) {
+function load({ argv = [], answers = {}, invokes = {} } = {}) {
   class Element {
     constructor(textField) { this.textField = textField }
     closest() { return this.textField ? this : null }
@@ -18,7 +18,7 @@ function load({ argv = [], answers = {} } = {}) {
   const heard = {}
   const electron = {
     contextBridge: { exposeInMainWorld: (name, api) => (exposed[name] = api) },
-    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: (channel, ...args) => (args.length && sent.push([channel, ...args]), channel in answers ? answers[channel](...args) : null), on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => void invoked.push(args) },
+    ipcRenderer: { send: (channel, ...args) => sent.push([channel, ...args]), sendSync: (channel, ...args) => (args.length && sent.push([channel, ...args]), channel in answers ? answers[channel](...args) : null), on: (channel, fn) => (heard[channel] = fn), removeListener() {}, invoke: (...args) => (invoked.push(args), args[0] in invokes ? Promise.resolve(invokes[args[0]](...args.slice(1))) : Promise.resolve()) },
   }
   const window = { addEventListener: (type, fn) => (listeners[type] = fn) }
   runInNewContext(source, { require: () => electron, process: { platform: 'darwin', argv }, window, document, Element, setTimeout: fn => fn() })
@@ -211,11 +211,38 @@ describe('preload, the page’s copies in the app’s files (#814)', () => {
   })
 
   it('changes them at once for the page, and tells the app each change in order', () => {
-    const { native, sent } = load({ answers: { 'mail:page-copies': () => kept } })
+    const { native, sent, invoked } = load({ answers: { 'mail:page-copies': () => kept } })
     native.pageCopies.put('draft', 'd-2', 'Ada@Example.org', '{"rev":2}')
     native.pageCopies.remove('draft', 'd-1')
     expect(native.pageCopies.list('draft')).toEqual([{ id: 'd-2', value: '{"rev":2}' }])
-    expect(sent).toEqual([['mail:page-copy-put', 'draft', 'd-2', 'ada@example.org', '{"rev":2}'], ['mail:page-copy-remove', 'draft', 'd-1']])
+    // A put is answered (below); Electron keeps a send and an invoke in the order they are made.
+    expect(invoked).toEqual([['mail:page-copy-put', 'draft', 'd-2', 'ada@example.org', '{"rev":2}']])
+    expect(sent).toEqual([['mail:page-copy-remove', 'draft', 'd-1']])
+  })
+
+  it('tells the page of a copy the app couldn’t write, unless a newer one of it was put or it was removed since', async () => {
+    const answers = []
+    const { native } = load({ answers: { 'mail:page-copies': () => [] }, invokes: { 'mail:page-copy-put': () => new Promise(done => answers.push(done)) } })
+    const told = []
+    const off = native.pageCopies.onUnkept((kind, id) => told.push(`${kind}:${id}`))
+    native.pageCopies.put('outbox', 'send-1', null, '{"a":1}')
+    native.pageCopies.put('outbox', 'send-2', null, '{"a":1}')
+    native.pageCopies.put('outbox', 'send-2', null, '{"a":2}')
+    native.pageCopies.put('outbox', 'send-3', null, '{"a":1}')
+    native.pageCopies.remove('outbox', 'send-3')
+    native.pageCopies.put('draft', 'd-1', null, '{}')
+    answers[0](false) // send-1: not kept
+    answers[1](false) // send-2's first: a newer one follows
+    answers[2](true)
+    answers[3](false) // send-3: removed since
+    answers[4](true)
+    await new Promise(done => setImmediate(done))
+    expect(told).toEqual(['outbox:send-1'])
+    off()
+    native.pageCopies.put('outbox', 'send-4', null, '{}')
+    answers[5](false)
+    await new Promise(done => setImmediate(done))
+    expect(told).toEqual(['outbox:send-1'])
   })
 
   it('takes those of localStorage only once the app has kept them, the ones it had already staying', () => {

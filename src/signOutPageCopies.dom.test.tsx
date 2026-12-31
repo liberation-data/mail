@@ -104,6 +104,8 @@ describe('signing out drops what the page keeps of the account', () => {
     let cleared: string[][]
     let told: string[]
     let adopts: boolean
+    /** Told by the app of a copy it couldn't write. */
+    let unkept: ((kind: string, id: string) => void)[]
     const fileKeys = () => [...files.keys()].sort()
 
     beforeEach(() => {
@@ -111,6 +113,7 @@ describe('signing out drops what the page keeps of the account', () => {
       cleared = []
       told = []
       adopts = true
+      unkept = []
       localStorage.setItem('mail.newestFirst', '0')
       localStorage.setItem(FOLD(ADA), 'folded')
       localStorage.setItem(FOLD(BOB), 'folded')
@@ -120,6 +123,10 @@ describe('signing out drops what the page keeps of the account', () => {
           list: (kind: string) => [...files].filter(([k]) => k.startsWith(`${kind}:`)).map(([k, c]) => ({ id: k.slice(kind.length + 1), value: c.value })),
           put: (kind: string, id: string, account: string | null, value: string) => files.set(`${kind}:${id}`, { account, value }),
           remove: (kind: string, id: string) => files.delete(`${kind}:${id}`),
+          onUnkept: (listener: (kind: string, id: string) => void) => {
+            unkept.push(listener)
+            return () => unkept.splice(unkept.indexOf(listener), 1)
+          },
           adopt: (list: { kind: string; id: string; account: string | null; value: string }[]) => {
             if (!adopts) return false
             for (const c of list) if (!files.has(`${c.kind}:${c.id}`)) files.set(`${c.kind}:${c.id}`, { account: c.account, value: c.value })
@@ -144,11 +151,11 @@ describe('signing out drops what the page keeps of the account', () => {
       expect(fileKeys()).toEqual(['draft:d-00000000000000a1', 'draft:d-00000000000000b1', 'outbox:send-0000000000a1', 'outbox:send-0000000000b1'])
       expect(files.get('draft:d-00000000000000a1')!.account).toBe(ADA)
       expect(files.get('outbox:send-0000000000b1')!.account).toBe(BOB)
-      // Cleared once each had moved its own (here imported one after the other: twice). None of the copies moved is
-      // written back, the rest is.
-      await waitFor(() => expect(cleared).toHaveLength(2))
-      expect(cleared[0]).not.toContain('mail.draftCopy:d-00000000000000a1')
-      expect(cleared[1]).not.toContain('mail.outbox:send-0000000000a1')
+      // Cleared once both had moved their own: here imported one after the other, the first finds the Outbox's still
+      // kept only in localStorage, so it isn't cleared then, as Mail stopping before they were written back would lose
+      // them. None of the copies moved is written back, the rest is.
+      await waitFor(() => expect(cleared).toHaveLength(1))
+      expect(cleared[0]).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', 'mail.whereLeft'])
       await waitFor(() => expect(Object.keys(localStorage).sort()).toEqual([FOLD(ADA), FOLD(BOB), 'mail.newestFirst', 'mail.whereLeft']))
     })
 
@@ -169,11 +176,43 @@ describe('signing out drops what the page keeps of the account', () => {
       await signOutOfAda()
       await waitFor(() => expect(told).toEqual([ADA]))
       expect(fileKeys()).toEqual(['draft:d-00000000000000b1', 'outbox:send-0000000000b1'])
-      await waitFor(() => expect(cleared).toHaveLength(3))
+      await waitFor(() => expect(cleared).toHaveLength(2))
       // What it held as it was cleared: the account's fold and where Mail was left removed already, so not written back.
-      expect(cleared[2]).toEqual([FOLD(BOB), 'mail.newestFirst'])
+      expect(cleared[1]).toEqual([FOLD(BOB), 'mail.newestFirst'])
       expect(Object.keys(localStorage).sort()).toEqual([FOLD(BOB), 'mail.newestFirst'])
       expect(localStorage.getItem('mail.newestFirst')).toBe('0')
+    })
+
+    it('a message in the Outbox the app couldn’t write isn’t called kept, as Mail tells of one before quitting', async () => {
+      const { outbox } = await import('./outbox')
+      const { drafts } = await import('./drafts')
+      const told: number[] = []
+      ;(globalThis as unknown as { mailNative: Record<string, unknown> }).mailNative.outbox = (_count: number, _large: number, notKept: number) => told.push(notKept)
+      const { OutboxToasts } = await import('./outboxView')
+      const { ToastProvider } = await import('@liberation-data/desk/react')
+      render(<ToastProvider><OutboxToasts /></ToastProvider>)
+      outbox.add({ message: invitation('send-0000000000b2', BOB).message, route: 'invite', toShown: 'Kai Lund' })
+      const safe = () => outbox.isSafe(outbox.items.find(i => i.message.sendId === 'send-0000000000b2')!, id => Boolean(drafts.get(id)))
+      expect(safe()).toBe(true)
+      expect(told.at(-1)).toBe(0)
+      for (const l of [...unkept]) l('outbox', 'send-0000000000b2')
+      expect(safe()).toBe(false)
+      expect(told.at(-1)).toBe(1)
+      // None kept that no longer says how it is.
+      expect(fileKeys()).not.toContain('outbox:send-0000000000b2')
+      // One of another kind by the same id changes nothing of the Outbox's.
+      outbox.add({ message: invitation('send-0000000000b3', BOB).message, route: 'invite', toShown: 'Kai Lund' })
+      for (const l of [...unkept]) l('draft', 'send-0000000000b3')
+      expect(outbox.isSafe(outbox.items.find(i => i.message.sendId === 'send-0000000000b3')!, () => false)).toBe(true)
+    })
+
+    it('keeps what names another account whose address holds the one signed out of', async () => {
+      // Made-up neighbours of Ada's address: one ending in it, one beginning with it.
+      localStorage.setItem(FOLD('nada@example.org'), 'folded')
+      localStorage.setItem(FOLD('ada@example.org.au'), 'folded')
+      await signOutOfAda()
+      await waitFor(() => expect(cleared).toHaveLength(2))
+      expect(Object.keys(localStorage).sort()).toEqual([FOLD('ada@example.org.au'), FOLD(BOB), FOLD('nada@example.org'), 'mail.newestFirst'])
     })
 
     it('a draft of the other account whose save fails after is kept in the app’s files, none of the account signed out of', async () => {

@@ -24,7 +24,7 @@ import { draftIdOf, draftRoute, drafts, elsewhereRoute, serverDraftOf } from './
 import type { Draft, Drafts } from './drafts'
 import type { ChangeStart } from './invites'
 import { quietStorage } from './storage'
-import { COPY_PREFIXES, copyStorage } from './pageStorage'
+import { COPY_PREFIXES, copyStorage, whenCopyUnkept } from './pageStorage'
 import { messageHolding } from './store'
 
 /** How long a sent message waits, with Undo, before it goes. */
@@ -119,6 +119,11 @@ export interface KeptMessages {
   readonly put: (item: Kept) => boolean
   readonly remove: (sendId: string) => void
   readonly list: () => readonly Kept[]
+  /**
+   * [listener] told of one whose `put` turned out not to be kept, after it answered true: the desktop app writes its
+   * files after the page has gone on (pageStorage.ts).
+   */
+  readonly onUnkept?: (listener: (sendId: string) => void) => void
 }
 
 const KEPT_KEY = COPY_PREFIXES.outbox
@@ -161,7 +166,7 @@ export const pageMessages = (): KeptMessages => {
     const message = (v as Partial<Kept> | null)?.message
     return message && typeof message === 'object' ? accountOfMessage(message) : null
   })
-  return storedMessages(files ? () => files : undefined)
+  return files ? { ...storedMessages(() => files), onUnkept: listener => void whenCopyUnkept('outbox', listener) } : storedMessages()
 }
 
 /** Kept in a Storage: localStorage unless given another. */
@@ -246,6 +251,13 @@ export function createOutbox({
       kept.remove(sendId)
     }
   }
+  // The app couldn't write it after all: as when `put` says so at once, none kept that no longer says how it is, and the
+  // app told so (outboxView.tsx). One taken back into a window stays as it is, as its window may still send it.
+  kept?.onUnkept?.(sendId => {
+    if (!safe.delete(sendId) || !find(sendId)) return
+    kept.remove(sendId)
+    set(items)
+  })
   /** As it is now, kept before anyone is told of it, so the app hears of it as kept, or not (outboxView.tsx). */
   const settle = (sendId: string, item: Queued) => {
     items = changed(sendId, () => item)

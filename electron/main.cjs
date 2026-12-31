@@ -862,7 +862,8 @@ const pageCopies = createPageCopies(path.join(app.getPath('userData'), 'page-cop
 ipcMain.on('mail:page-copies', event => {
   event.returnValue = fromPage(event) ? pageCopies.list() : [];
 });
-ipcMain.on('mail:page-copy-put', (event, kind, id, account, value) => fromPage(event) && pageCopies.put(kind, id, account, value));
+// Answered, kept or not, so the page can say of a message that isn't (preload.cjs onUnkept).
+ipcMain.handle('mail:page-copy-put', (event, kind, id, account, value) => fromPage(event) && pageCopies.put(kind, id, account, value));
 ipcMain.on('mail:page-copy-remove', (event, kind, id) => fromPage(event) && pageCopies.remove(kind, id));
 // Copies the page kept in its localStorage before: answered once each is in a file, so the page removes them only then.
 ipcMain.on('mail:page-copies-adopt', (event, copies) => {

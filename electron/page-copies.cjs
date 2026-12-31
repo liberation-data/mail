@@ -151,7 +151,12 @@ function createPageCopies(dir, { fs = require('fs'), logError = () => {} } = {})
 
   function put(kind, id, account, value, { unlessKept = false } = {}) {
     const folder = folderOf(account);
-    if (!valid(kind, id) || folder === null || typeof value !== 'string' || value.length > MOST_BYTES) return false;
+    if (!valid(kind, id) || folder === null || typeof value !== 'string') return false;
+    if (Buffer.byteLength(value) > MOST_BYTES) {
+      // Told to the page as not kept (preload.cjs onUnkept), as one the disk refused is.
+      logError(`A copy of the page’s was too large to keep (${kind}, over ${MOST_BYTES} bytes)`);
+      return false;
+    }
     const key = `${kind}-${id}`;
     const before = index().get(key);
     if (unlessKept && before !== undefined) return true;

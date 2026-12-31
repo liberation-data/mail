@@ -513,7 +513,9 @@ export async function signOut(id: string, fetcher: typeof fetch = fetch): Promis
   native()?.signedOut?.(address)
   // Then the page's localStorage is written anew, without the bytes of what was removed of it (where Mail was left, the
   // account's fold), which Chromium's files would keep until they next compact (#814). Nothing else there names it.
-  await rewritePageStorage(undefined, key => key.toLowerCase().includes(address))
+  // Its fold's key, exactly: another account's address may hold this one's (nada@…, ada@….au).
+  const fold = deskStorageKey('mail', 'sidebar', accountFold(address))
+  await rewritePageStorage(undefined, key => key.toLowerCase() === fold)
   forgetSavedPeople()
   dropPhotos()
   await changed(fetcher)
