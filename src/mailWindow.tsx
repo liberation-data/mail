@@ -745,6 +745,14 @@ export function MailWindow({
     announce(backToInbox(rowThreads(t)))
   }
 
+  /**
+   * Whether Move to Inbox can put [t] in the Inbox (#803): from Quiet (its reason gone), the Archive or the Trash, which
+   * every service moves back. Not from Sent or Drafts, which IMAP and Microsoft leave where they are, nor the Inbox.
+   */
+  const canBackIn = (t: Thread) => placeOf(t) === 'quiet' || t.mailbox === 'archive' || t.mailbox === 'trash'
+  /** Back to the Inbox, as [canBackIn] has it: the Message menu's and the row's menu's. */
+  const backIn = (t: Thread, row?: string) => (t.mailbox === 'inbox' ? toInbox(t, row) : move(t, 'inbox', row))
+
   // Always keep in Inbox (#428): a rule for all the sender's mail, this one's too; Undo, and Settings › Quiet, take it back.
   const canAlways = (t: Thread) => {
     const who = quietSender(t)
@@ -837,10 +845,10 @@ export function MailWindow({
     menuAction('Reply all', () => onCompose(answerRoute('replyAll', t.id, answering)), { shortcut: 'mod+shift+r' }),
     menuAction('Forward', () => onCompose(answerRoute('forward', t.id, answering)), { shortcut: 'mod+shift+f' }),
     menuSeparator(),
-    // Quiet's Move to Inbox, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
-    ...(placeOf(t) === 'quiet' ? [menuAction('Move to Inbox', () => toInbox(t, row), { shortcut: TO_INBOX_KEY })] : []),
+    // Move to Inbox, from Quiet or the Archive, as the reader's Quiet bar and Message › Move to Inbox have it (HIG §6 Lists).
+    ...(canBackIn(t) && t.mailbox !== 'trash' ? [menuAction('Move to Inbox', () => backIn(t, row), { shortcut: TO_INBOX_KEY })] : []),
     ...(t.mailbox === 'archive' ? [] : [menuAction('Archive', () => archive(t, row), { shortcut: archiveKey() })]),
-    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => move(t, 'inbox', row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
+    t.mailbox === 'trash' ? menuAction('Move to Inbox', () => backIn(t, row), { shortcut: TO_INBOX_KEY }) : menuAction('Move to Trash', () => trash(t, row), { shortcut: 'mod+backspace' }),
   ]
 
   /** The person opens a place (the sidebar, a shortcut): the only list change that picks its first row (selection.ts). */
@@ -960,9 +968,7 @@ export function MailWindow({
 
   useCommand(Commands.trash, () => thread && trash(thread), { enabled: Boolean(thread && thread.mailbox !== 'trash') })
   useCommand(Commands.archive, () => thread && archive(thread), { enabled: Boolean(thread && thread.mailbox !== 'archive') })
-  // Back to the Inbox from Quiet (with its reason gone) or from the Trash, as the row's menu has it for each.
-  const backIn = (t: Thread) => (t.mailbox === 'trash' ? move(t, 'inbox') : toInbox(t))
-  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && (placeOf(thread) === 'quiet' || thread.mailbox === 'trash')) })
+  useCommand(Commands.toInbox, () => thread && backIn(thread), { enabled: Boolean(thread && canBackIn(thread)) })
   useCommand(Commands.flag, () => thread && flag(thread), { enabled: Boolean(thread) })
   // The chosen one not yet read as the reader draws it (#520) is read first, as choosing read it before: the toggle then
   // leaves it unread, as arrowing onto a row and pressing Shift-Command-M always has.
