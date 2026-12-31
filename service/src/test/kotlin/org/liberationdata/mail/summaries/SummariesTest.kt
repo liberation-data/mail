@@ -14,6 +14,7 @@ import org.liberationdata.mail.store.BodyNode
 import org.liberationdata.mail.store.Changes
 import org.liberationdata.mail.store.ContentFiles
 import org.liberationdata.mail.store.MailStore
+import org.liberationdata.mail.store.MessageNode
 import org.liberationdata.mail.store.SummaryNode
 import org.liberationdata.mail.store.conversationOf
 import java.nio.file.Files
@@ -62,8 +63,9 @@ class SummariesTest {
     private fun words(tag: String, n: Int) = (1..n).joinToString(" ") { "$tag$it" }
 
     /** A message stored with its body, [n] days in. */
-    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n", answers: String? = null) {
-        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", mapOf("from" to from, "message-id" to "<$messageId>") + (answers?.let { mapOf("in-reply-to" to "<$it>") } ?: emptyMap())))))
+    private fun put(n: Int, text: String = words("word${n}x", 150), thread: String = "t", acct: String = ada, from: String = "Tess <tess@example.com>", labels: List<String> = listOf("INBOX"), body: Boolean = true, html: String? = null, at: Long = n * 86_400_000L, messageId: String = "$n@x", id: String = "m$n", answers: String? = null, to: String? = null, cc: String? = null) {
+        val headers = mapOf("from" to from, "message-id" to "<$messageId>") + listOfNotNull(answers?.let { "in-reply-to" to "<$it>" }, to?.let { "to" to it }, cc?.let { "cc" to it })
+        store.saveFetched(acct, listOf(Mapping.parse(acct, GmailMessage(id, thread, labels, null, at, 100, "text/plain", headers))))
         val mid = Ids.message(acct, id)
         if (body) store.saveContent(listOf(MailStore.Content(mid, Ids.thread(acct, thread), BodyNode(id = mid, threadId = Ids.thread(acct, thread), account = acct, text = text, plain = html == null, htmlFile = html?.let { files.saveHtml(mid, it) }), emptyList())))
     }
@@ -608,5 +610,25 @@ class SummariesTest {
         assertEquals(1, store.sweepSummaries())
         assertNull(store.summary(kept.id))
         assertFalse(store.saveSummary(SummaryNode("x", "x", "gmail:nobody@example.org", "x", emptyList(), emptyList(), 0, "", "", "", null, 0)))
+    }
+
+    @Test
+    fun `who each message went to, the reader as "you", and the reader's names less one someone else has here (#783)`() {
+        val named = Summaries(store, files, models, work, preferences, { logs += it }, { now }, readers = { _, mine -> Reader.of(mine, listOf("Alex Blake")) })
+        put(1, to = "Ada <ada@example.org>")
+        put(2, from = "Alex Morgan <alexm@example.com>", to = "Tess <tess@example.com>", cc = "ada@example.org, Sam <sam@example.com>")
+        put(3, from = "ada@example.org", to = "Tess <tess@example.com>, Alex Morgan <alexm@example.com>")
+        assertTrue(models.beforeAnswering { named.ask(node(), setOf(ada, bob), setOf("ada@example.org")) }.writing)
+        await("written") { !named.read(node(), setOf(ada, bob), setOf("ada@example.org")).writing }
+        assertEquals(listOf("you", "Tess, cc: you, Sam", "Tess, Alex Morgan"), models.asked.single().path("messages").map { it.path("to").asText() })
+        val told = models.sent.single().first().text
+        assertTrue(Summariser.TO in told)
+        assertTrue(Summariser.named(listOf("Alex Blake")) in told, "\"Alex\" is someone else here: $told")
+    }
+
+    @Test
+    fun `a To whose names aren't one for each address gives none of them`() {
+        val m = MessageNode(id = "m", account = ada, providerId = "p", threadId = "t", toEmails = listOf("ada@example.org", "tess@example.com", "sam@example.com"), toNames = listOf("Tess", "Sam"))
+        assertEquals("you, tess@example.com, sam@example.com", Summaries.to(m, setOf("ada@example.org")))
     }
 }

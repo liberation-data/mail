@@ -57,6 +57,7 @@ import org.liberationdata.mail.store.OwnerOnly
 import org.liberationdata.mail.store.QuietRules
 import org.liberationdata.mail.store.StoreInUseException
 import org.liberationdata.mail.store.StoreLock
+import org.liberationdata.mail.summaries.Readers
 import org.liberationdata.mail.summaries.Summaries
 import org.liberationdata.mail.summaries.SummariesAhead
 import org.liberationdata.mail.sync.ContentFetcher
@@ -212,7 +213,9 @@ fun main(args: Array<String>) {
             val secret = System.getenv("MAIL_SERVICE_SECRET")?.takeIf { it.length >= 32 }
             store.accounts().forEach { a -> store.resummarise(a.id).takeIf { it > 0 }?.let { say("Summarised $it threads again") } }
             // Written as a long conversation is opened (#12), or ahead of that (below), and only with a Fornax4j running.
-            val summaries = Summaries(store, files, models, modelWork, preferences, ::say)
+            // Who reads the mail, by the names it calls them (#783), for the summaries.
+            val readers = Readers(store, accountName = { accounts.nameOf(it) }, log = ::say)
+            val summaries = Summaries(store, files, models, modelWork, preferences, ::say, readers = readers::of)
             runCatching { summaries.keepOn() }.onFailure { say("Summaries may be off until the next start, as whether they were on couldn't be read or saved: ${it.javaClass.simpleName}") }
             runCatching { summaries.dropOld() }.onSuccess { if (it > 0) say("Removed $it summaries another model wrote, or an older Mail: they are written again") }
                 .onFailure { say("Summaries of another model stay until the next start: ${it.javaClass.simpleName}") }
