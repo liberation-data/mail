@@ -17,6 +17,11 @@ import org.liberationdata.mail.store.People
  *    at least, and none with the first name of someone else who sends from their addresses. This is how a child's "Papa" is found, which no setting holds.
  * Of one letter, an address, or "you": none. Kept in memory only.
  *
+ * An account named for a company or a team ("Acme Support", [isOrganisation]) has no first name (#792): "Acme" is in
+ * every colleague's "Sam at Acme". Its whole name is the reader's, and nothing is learned from mail to or from its
+ * address but under a name of theirs that another account gives, as anyone there may write it or be greeted in it. An
+ * account with no name goes by the one most used on its sent mail.
+ *
  * The same reader is the one a summary is told about ([namesIn]) and the user Dice's extraction is told about ([asCurrentUser]).
  */
 class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()) {
@@ -33,12 +38,13 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
     }
 
     /**
-     * The reader as Dice's extraction is told of its user (#735, #754): named by their first display name, else their
-     * address, with every other name and form as an alias, so that a proposition about "Papa" is bound to them.
+     * The reader as Dice's extraction is told of its user (#735, #754): named by their longest display name (a person's before a
+     * company's), else their address, with every other name and form as an alias, so that a proposition about "Papa" is bound to them.
      */
     fun asCurrentUser(): KnownEntity {
         val address = addresses.sorted().firstOrNull().orEmpty()
-        val name = names.firstOrNull { ' ' in it } ?: names.firstOrNull() ?: address
+        val people = names.filterNot(::isOrganisation).ifEmpty { names }
+        val name = people.firstOrNull { ' ' in it } ?: people.firstOrNull() ?: address
         val entity = SimpleNamedEntityData(id = "reader:$address", name = name, description = "The person reading this mail", labels = setOf("Person"), properties = emptyMap())
         return KnownEntity.asCurrentUser(entity, names.filter { it != name })
     }
@@ -54,14 +60,23 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
 
         /**
          * The names of the reader with [accountNames] and [displayNames] (on their sent mail, the most used first) that
-         * are theirs ([theirs]), with [learned] names seen [SEEN] times at least.
+         * are theirs ([theirs], by [firstNames]), with [learned] names seen [SEEN] times at least.
          */
-        fun of(addresses: Set<String>, displayNames: Collection<String>, accountNames: Collection<String> = emptyList(), learned: Collection<String> = emptyList()): Reader {
-            val firstNames = firstNames(accountNames, displayNames)
-            val shown = (accountNames + displayNames.filter { theirs(it, firstNames) }).map(::oneLine).map(::turned).filter(::isName)
-            // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr").
-            val first = shown.mapNotNull { n -> n.split(' ').dropWhile(Names::isTitle).takeIf { it.size > 1 }?.first() }
-            val surnames = accountNames.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
+        fun of(addresses: Set<String>, displayNames: Collection<String>, accountNames: Collection<String> = emptyList(), learned: Collection<String> = emptyList(),
+            firstNames: Set<String> = firstNames(accountNames, displayNames)): Reader {
+            val people = accountNames.filterNot(::isOrganisation)
+            val sent = when {
+                !companiesOnly(firstNames, accountNames, displayNames) -> displayNames.filter { theirs(it, firstNames) }
+                // Whoever else is named on the mail may be a colleague.
+                accountNames.any(::isOrganisation) -> emptyList()
+                else -> displayNames.filter(::isName).take(1)
+            }
+            val shown = (accountNames + sent).map(::oneLine).map(::turned).filter(::isName)
+            // The first word after any title ("Dr Alex Blake" is "Alex", never "Dr"); with a company or a team named too, only a
+            // first name of theirs ("Acme - Alex" gives no "Acme"). With none, "Elizabeth (Liz) Blake" gives "Elizabeth" as well.
+            val company = (accountNames + displayNames).any(::isOrganisation)
+            val first = shown.mapNotNull { n -> n.split(' ').dropWhile(Names::isTitle).takeIf { it.size > 1 }?.first() }.filter { !company || Names.words(it).firstOrNull() in firstNames }
+            val surnames = people.map(::oneLine).map(::turned).filter(::isName).mapNotNull { n -> n.split(' ').takeIf { it.size > 1 }?.last() }
                 .flatMap { s -> TITLES.map { "$it $s" } }
             // The first names of others who send from the reader's addresses: a greeting or sign-off with one of them is theirs.
             val others = displayNames.filterNot { theirs(it, firstNames) }.mapNotNullTo(HashSet()) { Names.words(turned(oneLine(it))).firstOrNull() } - firstNames
@@ -76,27 +91,45 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
          */
         fun learn(store: MailStore, accounts: Collection<String>, mine: Set<String>, accountName: (String) -> String?): Reader {
             // Only what the reader sent: spam, or any mail, can claim their address as its From.
+            val sent = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine && it.name != null && MailStore.isSent(it.labels) } }
             // Each name's count over every set of labels it went out with; of two used as often, the newer first, then by name.
-            val sentNames = accounts.flatMap { a -> store.heardFrom(a).filter { it.email.lowercase() in mine && it.name != null && MailStore.isSent(it.labels) } }
-                .groupBy { it.name!! }.map { (name, rows) -> Triple(name, rows.sumOf { it.count }, rows.maxOf { it.last }) }
+            fun namesOn(from: (String) -> Boolean) = sent.filter { from(it.email.lowercase()) }.groupBy { it.name!! }.map { (name, rows) -> Triple(name, rows.sumOf { it.count }, rows.maxOf { it.last }) }
                 .sortedWith(compareByDescending<Triple<String, Int, Long>> { it.second }.thenByDescending { it.third }.thenBy { it.first }).map { it.first }
-            val accountNames = mine.mapNotNull(accountName)
-            val firstNames = firstNames(accountNames, sentNames)
+            val sentNames = namesOn { true }
+            // Asked for once an address: each reads the accounts' file.
+            val named = mine.associateWith(accountName)
+            val accountNames = named.values.filterNotNull()
+            // Beside a team's account, a person's own may have no name set: the sent mail of the others says it.
+            val firstNames = firstNames(accountNames, sentNames).ifEmpty { firstNames(emptyList(), namesOn { a -> named[a]?.let(::isOrganisation) != true }) }
+            if (companiesOnly(firstNames, accountNames, sentNames)) return of(mine, sentNames, accountNames, firstNames = firstNames)
+            val teams = mine.filterTo(HashSet()) { a -> (named[a]?.takeIf(::isName) ?: namesOn { it == a }.firstOrNull(::isName))?.let(::isOrganisation) == true }
             // Signed by the reader: sent, under no name or under theirs.
             val own = store.messages(store.newestMessageIds(accounts, mine, null, null, OWN).map { it.first })
-                .filter { m -> MailStore.isSent(m.labelIds.orEmpty()) && (m.fromName.isNullOrBlank() || theirs(m.fromName, firstNames)) }
+                .filter { m -> MailStore.isSent(m.labelIds.orEmpty()) && (if (m.fromName.isNullOrBlank()) m.fromEmail?.lowercase() !in teams else theirs(m.fromName, firstNames)) }
             val bodies = store.bodies(own.map { it.id })
             val signed = own.mapNotNull { m -> bodies[m.id]?.text?.takeIf { !it.isBlank() }?.let { signOff(OwnWords().of(it, null, answersHeld = true)) } }
             val toThem = store.messages(store.newestMessageIds(accounts, emptyList(), null, null, ALL).map { it.first })
-                .filter { m -> m.fromEmail?.lowercase() !in mine && People.heardCounts(m.labelIds.orEmpty()) && toReaderAlone(m.toEmails.orEmpty(), mine) }
+                .filter { m -> m.fromEmail?.lowercase() !in mine && People.heardCounts(m.labelIds.orEmpty()) && toReaderAlone(m.toEmails.orEmpty(), mine - teams) }
             val theirs = store.bodies(toThem.map { it.id })
             val greeted = toThem.mapNotNull { m -> (theirs[m.id]?.text?.takeIf { !it.isBlank() } ?: m.snippet)?.let(::greeting) }
-            return of(mine, sentNames, accountNames, greeted + signed)
+            return of(mine, sentNames, accountNames, greeted + signed, firstNames)
         }
 
-        /** The reader's first names: of the accounts' display names, else of the name most used on their sent mail. */
+        /** The reader's first names: of the accounts' display names, else of the name most used on their sent mail; none of a company's or a team's ([isOrganisation]). */
         internal fun firstNames(accountNames: Collection<String>, sentNames: Collection<String>): Set<String> =
-            accountNames.filter(::isName).ifEmpty { sentNames.filter(::isName).take(1) }.mapNotNullTo(HashSet()) { Names.words(turned(oneLine(it))).firstOrNull() }
+            accountNames.filter(::isName).ifEmpty { sentNames.filter(::isName).take(1) }.filterNot(::isOrganisation).mapNotNullTo(HashSet()) { Names.words(turned(oneLine(it))).firstOrNull() }
+
+        /** Whether no one but a company or a team is named, by the accounts or on most sent mail: no other name on it is known to be the reader's. */
+        private fun companiesOnly(firstNames: Set<String>, accountNames: Collection<String>, sentNames: Collection<String>) =
+            firstNames.isEmpty() && (accountNames + sentNames.filter(::isName).take(1)).any(::isOrganisation)
+
+        /**
+         * Whether [name] is a company's or a team's, by a word of it no one is called ([ORGANISATION]): "Acme Support", "Blake GmbH".
+         * One of a single made-up word ("Acme") can't be told from a first name, and "Alex Sales" is read as a team's: a
+         * person so named is only learned less about, where a team read as a person has colleagues told as "you".
+         * Each part of a joined word counts ("Support-Team", "L'Équipe"); an address ("info@example.org") is no name.
+         */
+        internal fun isOrganisation(name: String) = '@' !in name && Names.words(name).any { w -> w.split('-', '\'').any { it in ORGANISATION } }
 
         /** Whether [name], on mail from one of the reader's addresses, is the reader's: it has one of their [firstNames], or nobody's is known. */
         internal fun theirs(name: String, firstNames: Set<String>) = firstNames.isEmpty() || Names.words(turned(oneLine(name))).any { it in firstNames }
@@ -130,6 +163,14 @@ class Reader(val addresses: Set<String>, names: Collection<String> = emptyList()
         private fun turned(s: String) = s.split(", ").takeIf { it.size == 2 && ' ' !in it[0] && ' ' !in it[1] }?.let { "${it[1]} ${it[0]}" } ?: s
 
         private fun isName(s: String) = s.count(Char::isLetter) > 1 && '@' !in s && !s.equals("you", ignoreCase = true) && s.length <= 60
+
+        /** Words in a company's or a team's name, in lower case: English, German and French. Left out are those that are surnames as often (Church, Banks, Price). */
+        private val ORGANISATION = setOf("support", "helpdesk", "team", "sales", "info", "office", "billing", "accounts", "accounting", "admin", "administration", "service", "services", "customer", "customers",
+            "marketing", "careers", "jobs", "recruiting", "media", "news", "newsletter", "contact", "reception", "bookings", "orders", "shop", "store", "studio", "studios", "department",
+            "ltd", "limited", "llc", "llp", "inc", "incorporated", "corp", "corporation", "plc", "pty", "company", "group", "association", "society", "foundation", "club", "committee", "council", "community",
+            "agency", "partners", "consulting", "solutions", "systems", "software", "technology", "technologies", "labs", "school", "university", "college", "institute", "clinic", "hotel", "restaurant", "library",
+            "gmbh", "ohg", "verein", "stiftung", "büro", "vertrieb", "kundenservice", "kundendienst", "buchhaltung", "praxis", "kanzlei", "firma", "schule", "gemeinde", "hausverwaltung",
+            "équipe", "ventes", "comptabilité", "société", "sarl", "mairie", "école", "cabinet", "agence", "secrétariat")
 
         private val TITLES = listOf("Mr", "Ms", "Mrs", "Dr")
         private const val NAME = "(?:Mr\\.?|Mrs\\.?|Ms\\.?|Dr\\.?|Herr|Frau|Monsieur|Madame)?\\s*\\p{L}[\\p{L}'’-]*(?:\\s+\\p{Lu}[\\p{L}'’-]*){0,2}"
