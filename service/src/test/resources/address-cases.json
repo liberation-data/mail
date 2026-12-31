@@ -138,6 +138,14 @@
     { "field": "ada@example.org\nbo@example.net", "emails": [], "bad": ["ada@example.org\nbo@example.net"] },
     { "field": "Team:;", "emails": [], "bad": [] }
   ],
+  "aboutStrange": "Entries that would be an address but for a character Mail doesn't know or one for private use, and what is said of each after its text (#797): Addresses.whyNot, src/addresses.ts's whyNot.",
+  "strange": [
+    { "entry": "a\u0378da@example.org", "why": "has a character this version of Mail doesn’t know (U+0378), so it can’t send to it. A newer Mail may know it." },
+    { "entry": "Ada <ada@exam\u0378ple.org>", "why": "has a character this version of Mail doesn’t know (U+0378), so it can’t send to it. A newer Mail may know it." },
+    { "entry": "a\ue000da@example.org", "why": "has a private-use character (U+E000), which computers show differently, so Mail doesn’t send to it. Type the address without it." },
+    { "entry": "ada@example.org\ue000", "why": "has a private-use character (U+E000), which computers show differently, so Mail doesn’t send to it. Type the address without it." },
+    { "entry": "mailto:a\udbff\udffdda@example.org", "why": "has a private-use character (U+10FFFD), which computers show differently, so Mail doesn’t send to it. Type the address without it." }
+  ],
   "aboutRecipients": "Who a message goes to, To, Cc and Bcc read together (SendRequest.recipients, and recipients in src/addresses.ts): someone in any of them is enough, as in Apple Mail (#248, #254), each once; with no one in all three it isn't sent, and the service says noOne. A case with no bcc has an empty one.",
   "noOne": "Add someone to send this to, in To, Cc or Bcc.",
   "recipients": [
