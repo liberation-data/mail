@@ -306,6 +306,20 @@ class ApiOrganisedTest {
     }
 
     @Test
+    fun `an answer that never says which version it is to, for a date a repeating event no longer has, is to none of it (#804)`() {
+        val uid = "zohogone-000000-1@example.org"
+        val eventId = OrganisedEventNode.idOf(acct, uid)
+        assertEquals(200, invite("zohogone-000000-1", to = "bo@example.net", event = weekly).first)
+        // At the same time and on the same weekday, but from 5 January.
+        assertEquals(200, change("zohogone-000000-2", eventId, 0, "bo@example.net", weekly.replace("2026-12-22", "2027-01-05")).first)
+        assertNull(zohoSays("g1", 2_000_000_100_000, uid, "DECLINED", "RECURRENCE-ID:20261228T210000Z", "DTSTART:20261228T210000Z", "DTEND:20261228T220000Z"))
+        // One named by another time than it has, as when all were at 7:00 and it alone had been moved to 8:00.
+        assertNull(zohoSays("g2", 2_000_000_100_000, uid, "DECLINED", "RECURRENCE-ID:20270111T200000Z", "DTSTART:20270111T210000Z", "DTEND:20270111T220000Z"))
+        assertEquals("declined", zohoSays("g3", 2_000_000_100_000, uid, "DECLINED", "RECURRENCE-ID:20270111T210000Z", "DTSTART:20270111T210000Z", "DTEND:20270111T220000Z"))
+        assertEquals(listOf("2027-01-11T21:00:00Z"), Organised(store, { null }).guests(store.organisedEvent(eventId)!!).single().dates.map { it.date })
+    }
+
+    @Test
     fun `a reply counts as it arrives, its own banner never opened, however many calendar parts come after it (#244)`() {
         val sendId = "late-000000000-1"
         assertEquals(200, invite(sendId).first)

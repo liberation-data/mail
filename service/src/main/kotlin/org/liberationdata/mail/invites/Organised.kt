@@ -1027,11 +1027,12 @@ class Organised(
         return atItsTime(reply, whole(e)) && rule(reply.event) == rule(Invitation.read(e.calendar.toByteArray(), here())?.event)
     }
 
-    /** [atItsTime] for the date of [e] replies name [key], [own] as it was changed on its own. */
+    /** [atItsTime] for the date of [e] replies name [key], [own] as it was changed on its own; never to one [e] no longer has, though it was at that time of day. */
     private fun atItsTime(e: OrganisedEventNode, reply: ReplyCalendar, key: String, own: OneDate?): Boolean {
         val whole = whole(e.takeIf { reply.event != null } ?: return false) ?: return false
         val day = own?.let { LocalDate.parse(it.day) } ?: if ('T' !in key) LocalDate.parse(key) else Instant.parse(key).atZone(whole.zone).toLocalDate()
-        return atItsTime(reply, own?.event?.let { whole.on(day, it) } ?: whole.on(day))
+        if (!atItsTime(reply, own?.event?.let { whole.on(day, it) } ?: whole.on(day))) return false
+        return whole.on(day).dateKey == key && whole.repeat?.days(whole.first)?.firstOrNull { it >= day } == day
     }
 
     /**
