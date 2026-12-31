@@ -77,6 +77,8 @@ function scan(value: string, lines = false): { readonly entries: string[]; reado
   let comment = 0
   // Whether cur holds an '@': kept as it grows, as looking for one at every ':' takes a long paste quadratic time.
   let at = false
+  // Whether cur is a mail link: its scheme looked for once, so a long paste of colons after it isn't quadratic either.
+  let link = false
   for (let i = 0; i < value.length; i++) {
     const c = value[i]!
     if (c === '@' || (quoted && c === '\\' && value[i + 1] === '@')) at = true
@@ -106,11 +108,14 @@ function scan(value: string, lines = false): { readonly entries: string[]; reado
     } else if (angle > 0) cur += c
     // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
     // A mail link's `mailto:` is no group: its entry keeps it, so its `?…` and %-escapes are read as a link's (#776).
-    else if (c === ':' && !at) cur = isMailto(`${bare(cur)}:`) ? cur + c : ''
-    else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
+    else if (c === ':' && !at) {
+      link ||= isMailto(`${bare(cur)}:`)
+      cur = link ? cur + c : ''
+    } else if (c === ',' || c === ';' || (lines && (c === '\n' || c === '\r'))) {
       out.push(cur)
       cur = ''
       at = false
+      link = false
     } else cur += c
   }
   out.push(cur)

@@ -258,7 +258,5 @@ object VCards {
     }
 }
 
-private val HIDDEN = Regex("""[\p{Cf}\p{Cc}]""")
-
-/** An address Mail would send to, with nothing in it that doesn't show. */
-internal fun usable(email: String) = Addresses.valid(email) && !HIDDEN.containsMatchIn(email)
+/** An address Mail would send to, with nothing in it that doesn't show, and that can go into a header ([Addresses.whole]). */
+internal fun usable(email: String) = Addresses.valid(email) && Addresses.whole(email)

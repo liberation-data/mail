@@ -97,6 +97,11 @@ describe('an address pasted as it was copied (#776)', () => {
     // A comma in the query parts the field there, as it does anywhere: the address after it is a token of its own, shown.
     expect(enteredOf('mailto:ada@example.org?cc=eve@example.net,bo@example.net')).toEqual(['mailto:ada@example.org?cc=eve@example.net', 'bo@example.net'])
   })
+  it('is read in time however long a paste is: a link’s scheme is looked for once an entry, not at each colon after it', () => {
+    const t = performance.now()
+    expect(readField(`${'\u200b'.repeat(20_000)}mailto:${':'.repeat(20_000)}`).emails).toEqual([])
+    expect(performance.now() - t).toBeLessThan(1000)
+  })
   it('is no address when what is inside it doesn’t show or reorders it as shown, or a line break is escaped in it', () => {
     for (const entry of ['ad\u200ba@example.org', 'ada@\u202egro.elpmaxe', 'Ada \u2067 <ada@example.org>', 'o’brien@example.org', 'mailto:ada@example.org%0D%0ABcc:eve@example.net']) {
       expect([entry, notAddress(entry), entryParts(entry).email]).toEqual([entry, true, null])

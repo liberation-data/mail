@@ -44,6 +44,13 @@ class AddressCasesTest {
     }
 
     @Test
+    fun `a long paste is read in time - a link's scheme is looked for once an entry, not at each colon after it (#776)`() {
+        val started = System.nanoTime()
+        assertEquals(emptyList(), Addresses.lenient("\u200B".repeat(100_000) + "mailto:" + ":".repeat(100_000)))
+        assertTrue(System.nanoTime() - started < 2_000_000_000L, "${(System.nanoTime() - started) / 1_000_000} ms")
+    }
+
+    @Test
     fun `To, Cc and Bcc are read together, someone in any enough, as the table says (#248, #254)`() {
         assertTrue(table.recipients.any { it.to.isBlank() && it.emails.isNotEmpty() })
         assertTrue(table.recipients.any { it.to.isBlank() && it.cc.isBlank() && it.emails.isNotEmpty() })

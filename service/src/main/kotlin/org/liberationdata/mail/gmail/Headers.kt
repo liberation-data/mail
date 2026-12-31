@@ -108,6 +108,8 @@ object Headers {
         var angle = 0
         var comment = 0
         var at = false
+        // Whether cur is a mail link: its scheme looked for once, so a long paste of colons after it isn't quadratic.
+        var link = false
         var i = 0
         while (i < value.length) {
             val c = value[i]
@@ -123,8 +125,11 @@ object Headers {
                 angle > 0 -> cur.append(c)
                 // A group's display name ends at ':' (when no '@' came yet), and the group at ';'.
                 // A mail link's `mailto:` is no group: its entry keeps it, so its `?…` and %-escapes are read as a link's (#776).
-                c == ':' && !at -> if (copied && isMailto(bare(cur.toString()) + ":")) cur.append(c) else cur.clear()
-                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false }
+                c == ':' && !at -> {
+                    link = link || copied && isMailto(bare(cur.toString()) + ":")
+                    if (link) cur.append(c) else cur.clear()
+                }
+                c == ',' || c == ';' -> { out += cur.toString(); cur.clear(); at = false; link = false }
                 else -> cur.append(c)
             }
             at = at || c == '@'
