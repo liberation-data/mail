@@ -1269,7 +1269,7 @@ class ApiServer(
                 if (!authorized(ex)) return send(ex, 403, mapOf("error" to "Only the Mail app can change drafts."))
                 if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
                 val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
-                if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This draft is too large to keep."))
+                if (bytes.size > MAX_SEND_BYTES) return refuse(ex, 413, "This draft is too large to keep.")
                 val given = try {
                     json.readValue<DraftJson>(bytes)
                 } catch (_: Exception) {
@@ -1449,13 +1449,7 @@ class ApiServer(
             }
             send(ex, 200, kept.json())
         } catch (e: FileRefusedException) {
-            // The rest of it read and dropped first: cut off as it sends, the app would never read why.
-            runCatching {
-                val buffer = ByteArray(64 * 1024)
-                var left = DRAIN_BYTES
-                while (left > 0) left -= ex.requestBody.read(buffer).also { if (it < 0) return@runCatching }
-            }
-            send(ex, e.status, mapOf("error" to e.message))
+            refuse(ex, e.status, e.message)
         }
     }
 
@@ -1466,7 +1460,7 @@ class ApiServer(
         }
         if (!jsonBody(ex)) return send(ex, 415, mapOf("error" to "JSON only"))
         val bytes = ex.requestBody.readNBytes(MAX_SEND_BYTES + 1)
-        if (bytes.size > MAX_SEND_BYTES) return send(ex, 413, mapOf("error" to "This message is too large to send."))
+        if (bytes.size > MAX_SEND_BYTES) return refuse(ex, 413, "This message is too large to send.")
         val asked = try {
             json.readValue<SendRequest>(bytes)
         } catch (_: Exception) {
@@ -2211,7 +2205,7 @@ class ApiServer(
 
         /** The most other addresses the person can give an account (#275). */
         const val MAX_ALIASES = 50
-        /** The most read and dropped of a file turned down. */
+        /** The most read and dropped of a body turned down ([refuse]). */
         const val DRAIN_BYTES = 1024L * 1024 * 1024
         /** A send id, and a draft's id: Compose makes both (UUIDs). */
         private val SEND_ID = Regex("[A-Za-z0-9-]{16,64}")
@@ -2225,6 +2219,16 @@ class ApiServer(
         const val THROUGH_AFTER = 50
         private val ISO = DateTimeFormatterBuilder().appendInstant(3).toFormatter()
         private val DRAFT_KINDS = setOf("new", "reply", "replyAll", "forward")
+    }
+
+    /** Refuses a body not read to its end (too large, or no room for it): the rest of it is read and dropped first, as the app, cut off while it sends, would never read why. */
+    private fun refuse(ex: HttpExchange, status: Int, why: String?) {
+        runCatching {
+            val buffer = ByteArray(64 * 1024)
+            var left = DRAIN_BYTES
+            while (left > 0) left -= ex.requestBody.read(buffer).also { if (it < 0) return@runCatching }
+        }
+        send(ex, status, mapOf("error" to why))
     }
 
     private fun send(ex: HttpExchange, status: Int, body: Any?) {

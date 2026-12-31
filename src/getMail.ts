@@ -1,9 +1,9 @@
 /*
  * Get new mail (#75): asks the service to check every signed-in account now. Quiet when all is well; an account that
- * couldn't be checked is named, with what to do.
+ * couldn't be checked is named, with what to do. Pulling a message list down past its top does the same (#749).
  */
-import { useState } from 'react'
-import { openSettings, useDesk, useToast } from '@liberation-data/desk/react'
+import { useSyncExternalStore } from 'react'
+import { openSettings, useDesk, useToast, type Pull } from '@liberation-data/desk/react'
 import { hasSignIn, KEYRING_LOCKED, refreshAccounts, unlockKeyring, useAccounts } from './accounts'
 import { SOURCE } from './source'
 
@@ -44,15 +44,37 @@ const TOAST = 'get-mail'
 /** The message is up at least this long, so a quick check doesn't flash it. */
 const SHOWN_MS = 1000
 
+/** Whether a check asked for is going on: one for the whole app, whichever window or the menu asked. */
+let checking = false
+const listeners = new Set<() => void>()
+const setChecking = (on: boolean) => {
+  checking = on
+  listeners.forEach(l => l())
+}
+const watch = (l: () => void) => {
+  listeners.add(l)
+  return () => void listeners.delete(l)
+}
+
+export interface GetMail {
+  readonly run: () => void
+  readonly enabled: boolean
+  /** The same by pulling a message list down: its spinner says it is checking, in place of the message. Undefined where there is nothing to check. */
+  readonly pull: Pull | undefined
+}
+
 /** The command: what it does, and whether it can. Off with the made-up mail, with no account, and while it is checking. */
-export function useGetMail(): { readonly run: () => void; readonly enabled: boolean } {
+export function useGetMail(): GetMail {
   const toast = useToast()
   const desk = useDesk()
   const accounts = useAccounts()
-  const [checking, setChecking] = useState(false)
-  const check = async () => {
+  const busy = useSyncExternalStore(watch, () => checking, () => false)
+  const check = async (pulled: boolean) => {
+    if (checking) return
     setChecking(true)
-    toast.show({ id: TOAST, message: 'Checking for new mail…', duration: 0 })
+    // Pulled, the list says so itself; what the last check said goes either way.
+    if (pulled) toast.dismiss(TOAST)
+    else toast.show({ id: TOAST, message: 'Checking for new mail…', duration: 0 })
     const [failed] = await Promise.all([getMail(), new Promise(done => setTimeout(done, SHOWN_MS))])
     setChecking(false)
     const signIn = failed?.some(f => f.problem === 'sign-in')
@@ -72,5 +94,10 @@ export function useGetMail(): { readonly run: () => void; readonly enabled: bool
           : {}),
     })
   }
-  return { run: () => void check(), enabled: SOURCE === 'service' && !checking && Boolean(accounts?.accounts.some(hasSignIn)) }
+  const can = SOURCE === 'service' && Boolean(accounts?.accounts.some(hasSignIn))
+  return {
+    run: () => void check(false),
+    enabled: can && !busy,
+    pull: can ? { label: 'Checking for new mail', busy, onPull: () => void check(true) } : undefined,
+  }
 }

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { heedGestures, keepPlace, REST_MS, settlePlace } from './readingPlace'
+import { showWords } from './citedWords'
+import { edgeOf, heedGestures, keepPlace, REST_MS, settlePlace } from './readingPlace'
 
 /*
  * The words at the top of the reader kept there as a message's frame is laid out again (#525). happy-dom lays nothing
@@ -71,6 +72,29 @@ describe('the place in a long message', () => {
     line = 20
     keepPlace(pane)
     expect(pane.scrollTop).toBe(40 * 20)
+  })
+
+  it('is at the words a summary’s sentence led to at once, not where it was before (#736)', () => {
+    scroll(40 * 20)
+    rest()
+    const d = frame.contentDocument!
+    Object.defineProperty(d, 'URL', { value: 'about:srcdoc' })
+    Object.defineProperty(d, 'readyState', { value: 'complete' })
+    Object.defineProperty(frame, 'clientHeight', { value: lines.length * line })
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([box(0, 16)] as unknown as DOMRectList)
+    vi.spyOn(Range.prototype, 'getBoundingClientRect').mockImplementation(function (this: Range) {
+      return box(lines.indexOf(this.startContainer as Text) * line, 16)
+    })
+    const done = vi.fn()
+    const stop = showWords(pane, 'line 80', { pane: () => pane, edge: edgeOf }, done)
+    expect(done).toHaveBeenCalledWith(true)
+    const there = pane.scrollTop
+    expect(there).toBe(80 * 20 - 48)
+    // The frame it is in grew in the same moment: told of before the scroll is.
+    resized()
+    expect(pane.scrollTop).toBe(there)
+    stop()
+    vi.restoreAllMocks()
   })
 
   it('is kept here alone, not by the browser too, while it is in a message’s frame', () => {

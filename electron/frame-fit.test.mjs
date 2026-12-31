@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { SANDBOX, srcdoc, whenParsed } from '../src/mailHtml.ts'
+import { parsedIn, SANDBOX, srcdoc, whenParsed } from '../src/mailHtml.ts'
 import { XVFB_RUN } from './xvfb-run.mjs'
 
 const require = createRequire(import.meta.url)
@@ -65,6 +65,7 @@ async function run() {
     const frame = document.querySelector('iframe');
     let loaded = false;
     frame.addEventListener('load', () => (loaded = true));
+    ${parsedIn.toString()}
     ${whenParsed.toString()}
     whenParsed(frame, () => {
       const d = frame.contentDocument;

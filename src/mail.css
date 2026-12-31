@@ -952,6 +952,34 @@ textarea {
   border-inline-start: 3px solid var(--desk-accent-mark);
 }
 
+/* A sentence leads to its words in the messages below: a paragraph of links in the link colour would be hard to read. */
+.summary-cited {
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--desk-link);
+  text-underline-offset: 0.25em;
+}
+
+.summary-cited:hover {
+  color: var(--desk-link);
+  text-decoration-style: solid;
+}
+
+/* Those words (citedWords.ts), in plain text; an HTML message's page has its own (mailHtml.ts). */
+::highlight(mail-cited) {
+  background-color: color-mix(in srgb, var(--desk-accent) 42%, var(--desk-surface));
+  color: var(--desk-ink);
+}
+
+@media (forced-colors: active) {
+  ::highlight(mail-cited) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}
+
 /* About the room a summary takes, kept while it is written so the messages below hardly move. */
 .summary-writing {
   min-block-size: 4lh;
@@ -2482,14 +2510,6 @@ button.attached-open:focus-visible {
   text-transform: none;
   letter-spacing: normal;
   font-weight: 600;
-}
-
-/* An account's heading folds its mailboxes away (#734): its name is in Desk's fold button, which cuts it with an
-   ellipsis on one line. It wraps as the other headings do (#709), whole, the count and the chevron beside it. */
-.mail-side .desk-sidebar-fold-label {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
 }
 
 /* The settings for every account at once, under Add account; nothing, not even a gap, while there are none. */

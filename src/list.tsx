@@ -1,7 +1,7 @@
 import { isValidElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { matchesShortcut, parseShortcut } from '@liberation-data/desk'
-import { Loading, useContextMenu } from '@liberation-data/desk/react'
-import type { MenuItem } from '@liberation-data/desk/react'
+import { Loading, useContextMenu, usePull } from '@liberation-data/desk/react'
+import type { MenuItem, Pull } from '@liberation-data/desk/react'
 import type { KeyboardEvent, ReactNode } from 'react'
 import { calledIn } from './data'
 import type { Attachment, Thread } from './data'
@@ -127,6 +127,8 @@ export interface ListProps {
   readonly onDelete: () => void
   /** A row double-clicked, or Return on the selected one. */
   readonly onOpen?: (t: Thread) => void
+  /** Pulled down past its top, on a trackpad or a touch screen: checks for new mail (getMail.ts). */
+  readonly pull?: Pull | undefined
   /** Scrolled near the end: real mail loads its next page. */
   readonly onEndReached?: () => void
   /**
@@ -136,8 +138,9 @@ export interface ListProps {
   readonly menu?: (t: Thread, row: string) => readonly MenuItem[]
 }
 
-export function MessageList({ threads, selected, selectedRow = null, onSelect, top = NO_THREADS, actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, still = false, onDelete, onOpen, onEndReached, menu }: ListProps) {
+export function MessageList({ threads, selected, selectedRow = null, onSelect, top = NO_THREADS, actions, extra, badge, detail, empty, label, name = label, atTop = false, reaching = false, still = false, onDelete, onOpen, onEndReached, menu, pull }: ListProps) {
   const list = useRef<HTMLDivElement>(null)
+  const pulled = usePull(list, pull)
   // One menu for the list: for the row right-clicked, else the selected one.
   const menuFor = useRef<string | null>(null)
   // As it opened with them: its row may leave the list, or another be selected, while it is open.
@@ -245,76 +248,79 @@ export function MessageList({ threads, selected, selectedRow = null, onSelect, t
   }
 
   return (
-    <div
-      ref={list}
-      // Desk's accent fill for the white words on the focused selection and a swipe's neutral button (mail.css).
-      className="list desk-accent-filled"
-      role="listbox"
-      aria-label={label}
-      tabIndex={0}
-      aria-activedescendant={shown ? `row-${shown}` : undefined}
-      onKeyDown={e => {
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = pressed.current = null
-        // A key the open menu shows acts on the menu's row: left to the list or the window, it would act on the selected one.
-        if (!e.defaultPrevented && !e.currentTarget.contains(e.target as Node)) {
-          const is = (shortcut: string) => matchesShortcut(e.nativeEvent, parseShortcut(shortcut))
-          const item = menuShows.current.find(i => i.type === 'action' && i.shortcut && is(i.shortcut))
-          if (item?.type === 'action') {
-            e.preventDefault()
-            return item.onSelect()
+    <>
+      {pulled}
+      <div
+        ref={list}
+        // Desk's accent fill for the white words on the focused selection and a swipe's neutral button (mail.css).
+        className="list desk-accent-filled"
+        role="listbox"
+        aria-label={label}
+        tabIndex={0}
+        aria-activedescendant={shown ? `row-${shown}` : undefined}
+        onKeyDown={e => {
+          if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) menuFor.current = pressed.current = null
+          // A key the open menu shows acts on the menu's row: left to the list or the window, it would act on the selected one.
+          if (!e.defaultPrevented && !e.currentTarget.contains(e.target as Node)) {
+            const is = (shortcut: string) => matchesShortcut(e.nativeEvent, parseShortcut(shortcut))
+            const item = menuShows.current.find(i => i.type === 'action' && i.shortcut && is(i.shortcut))
+            if (item?.type === 'action') {
+              e.preventDefault()
+              return item.onSelect()
+            }
+            // Its row is archived, in Trash or in the Inbox already, so the menu has no such item: nor may the window move the selected one.
+            if (is(archiveKey()) || is('mod+backspace') || is(TO_INBOX_KEY)) e.preventDefault()
           }
-          // Its row is archived, in Trash or in the Inbox already, so the menu has no such item: nor may the window move the selected one.
-          if (is(archiveKey()) || is('mod+backspace') || is(TO_INBOX_KEY)) e.preventDefault()
-        }
-        context.target.onKeyDown(e)
-        // Nor does a key the menu doesn't show, Ctrl+Delete say, file the selected one from there.
-        if (!e.defaultPrevented && e.currentTarget.contains(e.target as Node)) onKeyDown(e)
-      }}
-      onContextMenu={e => {
-        // On Windows it comes as the button is let go: for the row pressed, whichever has slid there since.
-        const on = rowAt(e.target)
-        menuFor.current = on && (heldOn(e) ?? on)
-        if (on) pressed.current = null
-        if (menuFor.current) context.target.onContextMenu(e)
-      }}
-      onPointerDown={e => {
-        const row = rowAt(e.target)
-        pressed.current = row ? { row, button: Boolean((e.target as HTMLElement).closest('button')), touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY } : null
-        presses.current = [presses.current.at(-1) ?? null, row]
-        context.target.onPointerDown(e)
-      }}
-      // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
-      // browser then gives a mouse's click to what holds both rows, and a finger's tap to the row there now, which must
-      // not have it. A key's click, or assistive technology's (detail 0), is of no press: one let go elsewhere before it, or
-      // a touch that became a scroll, has no part in it.
-      onClickCapture={e => {
-        const p = pressed.current
-        const held = heldOn(e)
-        pressed.current = null
-        const on = rowAt(e.target)
-        if (!p || !e.detail || on === p.row) return
-        if (on) e.stopPropagation()
-        const r = p.button ? undefined : rows.find(r => r.key === held)
-        if (r) onSelect(r.thread.id, r.key)
-      }}
-      data-desk-context-menu
-      // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
-      onScroll={e => {
-        const el = e.currentTarget
-        if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
-      }}
-    >
-      {top.length ? (
-        <>
-          <Section id="list-section-top" title="Top hits">{drawnRows.slice(0, top.length)}</Section>
-          <Section id="list-section-all" title="All results">{drawnRows.slice(top.length)}</Section>
-        </>
-      ) : (
-        drawnRows
-      )}
-      <div className={LEAVING} aria-hidden="true" />
-      {context.menu}
-    </div>
+          context.target.onKeyDown(e)
+          // Nor does a key the menu doesn't show, Ctrl+Delete say, file the selected one from there.
+          if (!e.defaultPrevented && e.currentTarget.contains(e.target as Node)) onKeyDown(e)
+        }}
+        onContextMenu={e => {
+          // On Windows it comes as the button is let go: for the row pressed, whichever has slid there since.
+          const on = rowAt(e.target)
+          menuFor.current = on && (heldOn(e) ?? on)
+          if (on) pressed.current = null
+          if (menuFor.current) context.target.onContextMenu(e)
+        }}
+        onPointerDown={e => {
+          const row = rowAt(e.target)
+          pressed.current = row ? { row, button: Boolean((e.target as HTMLElement).closest('button')), touch: e.pointerType === 'touch', x: e.clientX, y: e.clientY } : null
+          presses.current = [presses.current.at(-1) ?? null, row]
+          context.target.onPointerDown(e)
+        }}
+        // One click on the row pressed, though it slid from under a still pointer before the release (HIG §9, Pointer): the
+        // browser then gives a mouse's click to what holds both rows, and a finger's tap to the row there now, which must
+        // not have it. A key's click, or assistive technology's (detail 0), is of no press: one let go elsewhere before it, or
+        // a touch that became a scroll, has no part in it.
+        onClickCapture={e => {
+          const p = pressed.current
+          const held = heldOn(e)
+          pressed.current = null
+          const on = rowAt(e.target)
+          if (!p || !e.detail || on === p.row) return
+          if (on) e.stopPropagation()
+          const r = p.button ? undefined : rows.find(r => r.key === held)
+          if (r) onSelect(r.thread.id, r.key)
+        }}
+        data-desk-context-menu
+        // The next page is asked for three screens ahead, so a fling runs on into it rather than into the end.
+        onScroll={e => {
+          const el = e.currentTarget
+          if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - Math.max(800, el.clientHeight * 3)) onEndReached()
+        }}
+      >
+        {top.length ? (
+          <>
+            <Section id="list-section-top" title="Top hits">{drawnRows.slice(0, top.length)}</Section>
+            <Section id="list-section-all" title="All results">{drawnRows.slice(top.length)}</Section>
+          </>
+        ) : (
+          drawnRows
+        )}
+        <div className={LEAVING} aria-hidden="true" />
+        {context.menu}
+      </div>
+    </>
   )
 }
 

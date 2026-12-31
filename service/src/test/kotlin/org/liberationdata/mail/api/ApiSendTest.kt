@@ -14,6 +14,7 @@ import org.liberationdata.mail.gmail.SignInEndedException
 import org.liberationdata.mail.store.AccountNode
 import org.liberationdata.mail.store.MailStore
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -158,7 +159,25 @@ class ApiSendTest {
         // Every send names itself, so it can't go twice.
         assertEquals(400, post(port, body = message.replace(""","sendId":"0b5b1a52-6c6e-4c1f"""", "")).first)
         assertEquals(400, post(port, body = message.replace("0b5b1a52-6c6e-4c1f", "short")).first)
-        assertEquals(413, post(port, body = """{"to":"x@example.org","subject":"","text":"${"a".repeat(11 * 1024 * 1024)}","html":""}""").first)
+        assertTrue(sent.isEmpty())
+    }
+
+    /** The status and body given to a client that sends all of [body] before it reads anything, and so finds a connection closed on it meanwhile. */
+    private fun sentWhole(port: Int, request: String, body: ByteArray): Pair<Int, Map<String, Any?>> = Socket("127.0.0.1", port).use { s ->
+        s.soTimeout = 60_000
+        val head = "$request HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Mail-Secret: $secret\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+        s.getOutputStream().apply { write(head.toByteArray()); write(body); flush() }
+        val said = String(s.getInputStream().readAllBytes())
+        said.split(' ')[1].toInt() to json.readValue(said.substringAfter("\r\n\r\n"))
+    }
+
+    @Test
+    fun `a message or a draft too large is said so to an app still sending it (#823)`() {
+        val port = serve()
+        // More than the connection's own buffers hold beyond the limit, and made once: as a string it would be held three times.
+        val large = ByteArray(60 * 1024 * 1024) { 'a'.code.toByte() }
+        assertEquals(413 to mapOf<String, Any?>("error" to "This message is too large to send."), sentWhole(port, "POST /api/send", large))
+        assertEquals(413 to mapOf<String, Any?>("error" to "This draft is too large to keep."), sentWhole(port, "PUT /api/drafts/0b5b1a52-6c6e-4c1f", large))
         assertTrue(sent.isEmpty())
     }
 

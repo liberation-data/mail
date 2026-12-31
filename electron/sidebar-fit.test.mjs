@@ -127,8 +127,10 @@ window.measure = () => {
   const list = nav.getBoundingClientRect();
   // Where the mailboxes' room ends: the scroll bar's edge, which takes its own room.
   const listEnd = list.left + nav.clientLeft + nav.clientWidth;
-  const boxes = [...side.querySelectorAll('*')].filter(e => !(e instanceof SVGElement) && e.getClientRects().length > 0
-    && [...e.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim()));
+  // Words in an inline element (Desk's, for their direction) are in the box round it: an inline one has no width to crop them by.
+  const boxOf = e => (getComputedStyle(e).display === 'inline' && side.contains(e.parentElement) ? boxOf(e.parentElement) : e);
+  const boxes = [...new Set([...side.querySelectorAll('*')].filter(e => !(e instanceof SVGElement) && e.getClientRects().length > 0
+    && [...e.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim())).map(boxOf))];
   return {
     textScale: Number(getComputedStyle(document.documentElement).getPropertyValue('--desk-text-scale') || 1),
     width: edge.width,
@@ -138,7 +140,8 @@ window.measure = () => {
     scrolls: nav.scrollHeight > nav.clientHeight,
     // An account's heading folds (#734): its words are in its fold button's label, beside the count and the chevron.
     headings: [...nav.querySelectorAll('.desk-sidebar-heading')].map(heading => heading.querySelector('.desk-sidebar-fold-label') ?? heading).map(h => {
-      const text = h.firstChild;
+      // In an element of their own, which gives them their direction.
+      const text = document.createTreeWalker(h, NodeFilter.SHOW_TEXT).nextNode();
       const style = getComputedStyle(h);
       // The line's own width: the heading's (or the label's), inside its padding, unrounded as the words' are.
       const line = h.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
