@@ -147,6 +147,50 @@ class QuietAtGmailTest {
     }
 
     @Test
+    fun `moved for one rule and then for another, the first one gone leaves it where the second keeps it`() {
+        val bank = QuietRule("r2", "mail@bank.example", gmail = true)
+        set(shop)
+        pass()
+        // The person files it otherwise, and then mail comes that the other rule keeps.
+        filed("m1", "INBOX", "CATEGORY_FORUMS")
+        mail("m5", "t1", "mail@bank.example", "Statement", "INBOX", "CATEGORY_UPDATES")
+        set(shop, bank)
+        pass()
+        asked.clear()
+        assertEquals(QuietCounts.Change(0, 1), change(bank))
+        set(bank)
+        pass()
+        assertEquals(listOf("undo m2"), asked)
+        assertEquals(setOf("INBOX", "CATEGORY_PERSONAL"), labels("m1"))
+        set()
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_FORUMS"), labels("m1"))
+        assertEquals(setOf("INBOX", "CATEGORY_UPDATES"), labels("m5"))
+        assertEquals(emptyList(), QuietMoved(file).all())
+    }
+
+    @Test
+    fun `put back only halfway and the rule made again, it is moved again`() {
+        mail("m4", "t1", "news@shop.example", "Sale", "INBOX", "CATEGORY_PROMOTIONS")
+        set(shop)
+        pass()
+        // Gmail takes one of its two messages back, and refuses the other.
+        refuseUndo += "m1"
+        set()
+        pass()
+        filed("m4", "INBOX", "CATEGORY_PROMOTIONS")
+        refuseUndo.clear()
+        moved = QuietMoved(file)
+        set(shop)
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_PERSONAL"), labels("m4"))
+        set()
+        pass()
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m1"))
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m4"))
+    }
+
+    @Test
     fun `signed out of, what was noted of the account goes, from the file too, and no other's`() {
         set(shop)
         pass()
@@ -438,6 +482,39 @@ class QuietAtGmailTest {
         assertEquals(1, asked.size)
         pass()
         assertEquals(listOf("t1", "t2", "t3"), quiet())
+    }
+
+    @Test
+    fun `a rule taken away and made again while the sync works puts nothing back, nor moves what the person moved back`() {
+        set(shop)
+        pass()
+        filed("m1", "INBOX", "CATEGORY_PROMOTIONS")
+        val notes = moved.all()
+        set()
+        asked.clear()
+        var rests = 0
+        // Undone, and done again, as it waits to put the first back.
+        worker().pass { if (++rests == 2) set(shop) }
+        assertEquals(emptyList(), asked)
+        assertEquals(setOf("INBOX", "CATEGORY_PROMOTIONS"), labels("m1"))
+        assertEquals(notes, moved.all())
+    }
+
+    @Test
+    fun `a conversation split here since it was moved is counted as the two it is, and not moved again for the same message`() {
+        mail("m4", "t1", "news@shop.example", "More", "INBOX", "CATEGORY_PROMOTIONS")
+        set(shop.copy(subject = "more"))
+        pass()
+        assertEquals(listOf("move t1"), asked)
+        assertTrue(store.splitOff(Ids.message(a, "m4")) is MailStore.SplitResult.Done)
+        assertEquals(QuietCounts.Change(0, 2), change())
+        // The person moves it back in Gmail: it stays there.
+        filed("m4", "INBOX", "CATEGORY_PROMOTIONS")
+        assertEquals(QuietCounts.Of(1, 0), counts().byRule["r1"])
+        asked.clear()
+        pass()
+        assertEquals(emptyList(), asked)
+        assertEquals(QuietCounts.Change(0, 1), change())
     }
 
     @Test

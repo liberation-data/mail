@@ -14,7 +14,8 @@ import java.nio.file.StandardOpenOption
 /**
  * What a rule over Quiet had Mail change in Gmail for one conversation (#428): [did] to each message, by its id, for the
  * message [by], the one that would have put it in Quiet. Whose rule it was isn't kept: rules change, so who [by] is from
- * and what it is about say whether one keeps it still. [done] once Gmail has taken it.
+ * and what it is about say whether one keeps it still. [done] once Gmail has taken it. A message is noted in one of them at
+ * most, the last that changed it: found in a category of Quiet again, what was noted before is no longer how to put it back.
  */
 data class QuietMove(val account: String, val thread: String, val by: String, val did: Map<String, Did> = emptyMap(), val done: Boolean = false)
 
@@ -29,20 +30,32 @@ class QuietMoved(private val file: Path?) {
 
     // What a later Mail adds is passed over, not the line with it.
     private val json = jacksonObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
-    private var held: LinkedHashMap<Pair<String, String>, QuietMove>? = null
+    /** By the message each is for, whose thread may be split or joined here since. */
+    private var held: LinkedHashMap<String, QuietMove>? = null
+    /** Which of them each message noted is in. */
+    private val heldBy = HashMap<String, String>()
 
     /** All of them, the oldest first. @throws UncheckedIOException the file can't be read: that isn't none. */
     @Synchronized
     fun all(): List<QuietMove> = moves().values.toList()
 
-    /** Whether Gmail has moved [thread] for [by]. */
+    /** Whether Gmail has moved a conversation for [by]. */
     @Synchronized
-    fun isDone(thread: String, by: String): Boolean = moves()[thread to by]?.done == true
+    fun isDone(by: String): Boolean = moves()[by]?.done == true
+
+    /** Whether [message] is noted as changed, so that no category in Gmail now doesn't mean that it had none. */
+    @Synchronized
+    fun has(message: String): Boolean = moves().let { message in heldBy }
 
     /** Notes what is about to be done to a message of [thread] for [by]. Before Gmail is asked, so nothing it does goes unknown. */
     fun note(account: String, thread: String, by: String, did: Did) = add(Line(account, thread, by, did = did))
 
     fun done(account: String, thread: String, by: String) = add(Line(account, thread, by, done = true))
+
+    /** [move] is about to be taken back, which may fail halfway: it is no longer done, so that a rule made meanwhile has it moved again. */
+    fun undoing(move: QuietMove) {
+        if (move.done) add(Line(move.account, move.thread, move.by, done = false))
+    }
 
     /** Taken back, or there is nothing left to take back. */
     fun gone(move: QuietMove) = add(Line(move.account, move.thread, move.by, gone = true))
@@ -56,6 +69,7 @@ class QuietMoved(private val file: Path?) {
         // Written first: gone from memory alone, they would be back at the next start.
         if (file != null) onDisk { write(kept) }
         moves.keys.retainAll(kept.keys)
+        heldBy.values.retainAll(kept.keys)
     }
 
     @Synchronized
@@ -69,20 +83,25 @@ class QuietMoved(private val file: Path?) {
         moves.take(line)
     }
 
-    private fun LinkedHashMap<Pair<String, String>, QuietMove>.take(line: Line) {
-        val key = line.thread to line.by
+    private fun LinkedHashMap<String, QuietMove>.take(line: Line) {
+        val key = line.by
         if (line.gone == true) {
-            remove(key)
+            remove(key)?.did?.keys?.forEach { heldBy -= it }
             return
+        }
+        line.did?.let { d ->
+            val before = heldBy.put(d.message, key)
+            if (before != null && before != key) this[before] = getValue(before).let { it.copy(did = it.did - d.message) }
         }
         val was = this[key] ?: QuietMove(line.account, line.thread, line.by)
         // Asked again after a failure, the last says how a message was: had the one before been made, it would have nothing
         // to change, unless the message was filed otherwise since.
-        this[key] = was.copy(did = line.did?.let { was.did + (it.message to it) } ?: was.did, done = was.done || line.done == true)
+        this[key] = was.copy(did = line.did?.let { was.did + (it.message to it) } ?: was.did, done = line.done ?: was.done)
     }
 
-    private fun moves(): LinkedHashMap<Pair<String, String>, QuietMove> = held ?: onDisk {
-        val moves = LinkedHashMap<Pair<String, String>, QuietMove>()
+    private fun moves(): LinkedHashMap<String, QuietMove> = held ?: onDisk {
+        val moves = LinkedHashMap<String, QuietMove>()
+        heldBy.clear()
         if (file != null && Files.exists(file)) {
             for (l in String(Files.readAllBytes(file), Charsets.UTF_8).lineSequence()) if (l.isNotBlank()) runCatching { json.readValue<Line>(l) }.onSuccess { moves.take(it) }
             try {
@@ -94,7 +113,7 @@ class QuietMoved(private val file: Path?) {
         moves
     }.also { held = it }
 
-    private fun write(moves: Map<Pair<String, String>, QuietMove>) {
+    private fun write(moves: Map<String, QuietMove>) {
         val lines = moves.values.flatMap { m -> m.did.values.map { Line(m.account, m.thread, m.by, did = it) } + if (m.done) listOf(Line(m.account, m.thread, m.by, done = true)) else emptyList() }
         OwnerOnly.write(file!!, lines.joinToString("") { json.writeValueAsString(it) + "\n" }.toByteArray())
     }
