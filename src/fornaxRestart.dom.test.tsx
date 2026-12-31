@@ -123,6 +123,38 @@ describe('Restart Fornax4j (#752)', () => {
     expect(asked.filter(a => a === 'POST /api/models/check')).toHaveLength(2)
   })
 
+  it('by keyboard: Escape is Cancel, Return is Restart, and focus stays in the sheet as its buttons change', async () => {
+    await open()
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+    await settle()
+    expect(screen.queryByText('Restart Fornax4j?')).toBeNull()
+    expect(asked.some(a => a.startsWith('POST'))).toBe(false)
+    then = [{ ...base, state: 'stopping' }, { ...base, state: 'restarted' }]
+    fireEvent.click(screen.getByRole('button', { name: 'Restart Fornax4j…' }))
+    await settle()
+    // Return anywhere in the sheet but on another button: its default, Restart.
+    fireEvent.keyDown(screen.getByText('Loaded now: Gemma 4 E4B.'), { key: 'Enter' })
+    await settle()
+    expect(asked.at(-1)).toBe('POST /api/models/restart')
+    expect(screen.getByText('Restarting Fornax4j')).toBeTruthy()
+    // The button pressed is gone: the keyboard is in the sheet, not on nothing.
+    expect(document.activeElement).toBe(screen.getByRole('dialog'))
+  })
+
+  it('stops asking once the sheet is closed, the restart going on in the background', async () => {
+    then = [{ ...base, state: 'stopping' }]
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+    await settle()
+    await settle(1_000)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue in the background' }))
+    expect(changed).toHaveBeenCalledTimes(1)
+    const n = asked.length
+    await settle(5_000)
+    expect(asked).toHaveLength(n)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('under a login service, names the service to stop instead', async () => {
     then = [{ ...base, state: 'stop-yourself', pid: 4242, process: 'java', unit: 'fornax4j-0.4.service' }]
     await open()

@@ -10,7 +10,7 @@ import { Button, Checklist, CodeBlock, Sheet } from '@liberation-data/desk/react
 import type { TaskProgress } from '@liberation-data/desk/react'
 import { fetchModels } from './models'
 import type { ModelsStatus } from './models'
-import { once } from './fornaxInstallView'
+import { once, useKeepsFocus } from './fornaxInstallView'
 
 /** GET and POST /api/models/restart. */
 export interface RestartView {
@@ -77,6 +77,9 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
   const [still, setStill] = useState(false)
   const [checking, setChecking] = useState(false)
   const live = useRef(true)
+  // The button pressed goes as the sheet moves on (Restart, Check again): the keyboard stays in the sheet.
+  const body = useRef<HTMLDivElement>(null)
+  useKeepsFocus(() => body.current?.closest<HTMLElement>('[role="dialog"]') ?? null, `${asked} ${view?.state ?? ''}`)
   useEffect(() => {
     live.current = true
     void restartView(fetcher('/api/models/restart?offer=1')).then(v => live.current && setView(v))
@@ -121,7 +124,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
     if (state === 'none') {
       return (
         <Sheet open onDismiss={onDone} title="Fornax4j is up to date" actions={<Button intent="default" onClick={onDone}>Done</Button>}>
-          <p>The Fornax4j running is the one installed, so there’s nothing to restart.</p>
+          <div ref={body} className="fornax-restart-sheet"><p>The Fornax4j running is the one installed, so there’s nothing to restart.</p></div>
         </Sheet>
       )
     }
@@ -137,7 +140,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
           </Fragment>
         }
       >
-        <div className="fornax-restart-sheet">
+        <div ref={body} className="fornax-restart-sheet">
           <p>{`Fornax4j ${now} stops, and ${next} starts in its place.`}</p>
           <p>Other apps that use Fornax4j pause until it’s back. This usually takes less than a minute. Models load again when they’re next used.</p>
           <Activity view={view} />
@@ -159,7 +162,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
           </Fragment>
         }
       >
-        <div className="fornax-restart-sheet">
+        <div ref={body} className="fornax-restart-sheet">
           <p>{`This version is from before apps could ask Fornax4j to stop, so Mail left it running. Stop it yourself, then check again, and Mail starts ${next}.`}</p>
           <CodeBlock code={command} language="shell" label="Stop it in a terminal" />
           {!view.unit && view.pid !== null && (
@@ -185,7 +188,7 @@ export function RestartSheet({ fetcher = fetch, onDone }: { readonly fetcher?: t
           : <Button key="going" intent="default" onClick={onDone}>Continue in the background</Button>
       }
     >
-      <div className="fornax-restart-sheet" aria-live="polite">
+      <div ref={body} className="fornax-restart-sheet" aria-live="polite">
         <Checklist items={steps(view)} label="Restarting Fornax4j" onRetry={restart} />
         {done && <p>{`Fornax4j ${next} is running. Mail uses it again, and so can your other apps.`}</p>}
         {!done && !failed && <p className="desk-text-small desk-text-muted">It goes on if you close this.</p>}

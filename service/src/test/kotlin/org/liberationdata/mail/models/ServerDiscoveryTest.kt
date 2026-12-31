@@ -566,7 +566,21 @@ class ServerDiscoveryTest {
         assertEquals("fornax4j-0.4.service", ServerDiscovery.unitOf(1, cgroup))
         assertNull(ServerDiscovery.unitOf(1, Files.writeString(dir.resolve("cgroup2"), "0::/user.slice/user-1000.slice/session-2.scope\n")))
         assertNull(ServerDiscovery.unitOf(1, dir.resolve("none")))
+        fun unit(line: String) = ServerDiscovery.unitOf(1, Files.writeString(dir.resolve("cgroup-x"), "$line\n"))
+        // `fornax server --detach`'s own transient unit, named for its data directory: shown as a command, so only one of
+        // Fornax4j's own names, whole, under the user's service manager (`systemctl --user`).
+        assertEquals("fornax4j-0.4-0123abcd.service", unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4-0123abcd.service"))
+        assertNull(unit("0::/system.slice/fornax4j-0.4.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/myfornax4j-0.4.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4.service.d/x.scope"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-0.4;rm -rf ~.service"))
+        assertNull(unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/fornax4j-\$(id).service"))
         assertTrue(ServerDiscovery.later("0.4.11", "0.4.10"))
+        // A release is later than its own pre-release, and a pre-release no later than its release.
+        assertTrue(ServerDiscovery.later("0.4.11", "0.4.11-rc.1"))
+        assertFalse(ServerDiscovery.later("0.4.11-rc.1", "0.4.11"))
+        assertFalse(ServerDiscovery.later("0.4.11-rc.2", "0.4.11-rc.1"))
+        assertTrue(ServerDiscovery.later("0.4.12-rc.1", "0.4.11"))
         assertTrue(ServerDiscovery.later("0.4.100", "0.4.11"))
         assertTrue(ServerDiscovery.later("1.0.0", "0.9.9"))
         for ((a, b) in listOf("0.4.10" to "0.4.11", "0.4.11" to "0.4.11", "dev" to "0.4.10", "0.4.11" to "dev")) assertFalse(ServerDiscovery.later(a, b), "$a $b")

@@ -210,9 +210,10 @@ class ServerDiscovery(
      * The server running now, proved as fornax-api proves it, whatever its version: a server too old for Mail to use is
      * still asked what it is doing before it is restarted. Null when none runs.
      */
-    fun running(): FornaxServer? = if (ownTestsOnly) null else runCatching {
-        Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null)?.let(::server)
-    }.getOrNull()
+    fun running(): FornaxServer? = if (ownTestsOnly) null else runCatching { proved()?.let(::server) }.getOrNull()
+
+    /** fornax-api's find, in this data directory: the server its discovery file names, once it has proved it holds its token. */
+    private fun proved(): RunningServer? = Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null)
 
     /**
      * Asks the server running to stop, as fornax-api's SharedServer.stop does it (POST /v1/shutdown with the discovery
@@ -313,7 +314,7 @@ class ServerDiscovery(
      * token. Asked before every request that carries the key.
      */
     fun stillRunning(server: FornaxServer): Boolean = !ownTestsOnly && runCatching {
-        val now = Fornax4jDiscovery.find((dataDir ?: Fornax4jDiscovery.dataDir()).toAbsolutePath()).orElse(null) ?: return false
+        val now = proved() ?: return false
         now.url() == server.url && now.pid() == server.pid && server.key.sameAs(now.token().reveal())
     }.getOrDefault(false)
 
@@ -341,22 +342,35 @@ class ServerDiscovery(
         }
 
         /** Whether [version] is of [VERSIONS]' line and before [STARTS_FROM]; "dev" and the like are not. */
-        internal fun older(version: String): Boolean {
-            val patch = Regex("^0\\.4\\.(\\d+)").find(version)?.groupValues?.get(1)?.toLongOrNull() ?: return false
-            return patch < STARTS_FROM.substringAfterLast('.').toLong()
-        }
+        internal fun older(version: String): Boolean = ofLine(version) && below(version, STARTS_FROM)
 
         /** Whether Mail uses [version]: of [VERSIONS]' line, from [STARTS_FROM]. */
-        internal fun usable(version: String): Boolean = Regex("^0\\.4\\.\\d+").containsMatchIn(version) && !older(version)
+        internal fun usable(version: String): Boolean = ofLine(version) && !older(version)
+
+        /** Whether [version] is a release of [VERSIONS]' line, by its numbers. */
+        private fun ofLine(version: String): Boolean = release(version)?.let { it[0] == 0L && it[1] == 4L } == true
 
         /** Whether [a] is a later release than [b], by their numbers (major, minor, patch); false when either has none. */
         internal fun later(a: String, b: String): Boolean {
-            fun parts(v: String) = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)").find(v)?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return null }
-            val x = parts(a) ?: return false
-            val y = parts(b) ?: return false
-            for (i in 0..2) if (x[i] != y[i]) return x[i] > y[i]
+            if (release(a) == null || release(b) == null || below(a, b)) return false
+            if (below(b, a)) return true
+            // The same numbers: a release is later than a pre-release of it ("0.4.11-rc.1"), and two pre-releases aren't ordered here.
+            return a.length == RELEASE.find(a)!!.value.length && b.length > RELEASE.find(b)!!.value.length
+        }
+
+        /** Whether [a]'s numbers (major, minor, patch) are below [b]'s; false when either has none. */
+        private fun below(a: String, b: String): Boolean {
+            val x = release(a) ?: return false
+            val y = release(b) ?: return false
+            for (i in 0..2) if (x[i] != y[i]) return x[i] < y[i]
             return false
         }
+
+        private val RELEASE = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)")
+
+        /** [version]'s numbers (major, minor, patch); null when it has none ("dev"). */
+        private fun release(version: String): List<Long>? =
+            RELEASE.find(version)?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return null }
 
         /** What fornax-api's stop says of a server from before POST /v1/shutdown. */
         private const val PREDATES_STOP = "predates stop"
@@ -371,10 +385,18 @@ class ServerDiscovery(
          * process's cgroup. Stopped through it, it isn't started again by it. Null for none, or elsewhere.
          */
         internal fun unitOf(pid: Long, cgroup: Path = Path.of("/proc/$pid/cgroup")): String? = runCatching {
-            Files.readAllLines(cgroup).firstNotNullOfOrNull { UNIT.find(it)?.value }
+            // The process's own unit is the path's last part; under the user's service manager (user@<uid>.service), as
+            // `systemctl --user` stops only those. The name is shown as a command to run, so only one of Fornax4j's own,
+            // whole: the installed unit, or `fornax server --detach`'s transient one for a data directory.
+            Files.readAllLines(cgroup).firstNotNullOfOrNull { line ->
+                val parts = line.substringAfter("::", "").split('/')
+                parts.lastOrNull()?.takeIf { UNIT.matches(it) && parts.dropLast(1).any { p -> USER_MANAGER.matches(p) } }
+            }
         }.getOrNull()
 
-        private val UNIT = Regex("fornax4j-[A-Za-z0-9.]+\\.service")
+        /** Fornax4j's units: `fornax4j-<line>.service` installed, `fornax4j-<line>-<8 hex>.service` started by `server --detach`. */
+        private val UNIT = Regex("fornax4j-[0-9]+\\.[0-9]+(-[0-9a-f]{8})?\\.service|fornax4j-dev-[0-9a-f]{8}\\.service")
+        private val USER_MANAGER = Regex("user@[0-9]+\\.service")
 
         /** A failure's first line: what fornax-api says, without a launcher's output after it. */
         internal fun firstLine(message: String?): String =
