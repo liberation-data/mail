@@ -69,8 +69,8 @@ describe('the first look at what Mail does by default', () => {
     // Settings' alone (#739).
     expect(screen.queryByRole('button', { name: 'Write summaries again' })).toBeNull()
     expect(on(summarise)).toBe('true')
-    // What it costs, said plainly, as on its home in Settings › On-device AI (#719).
-    expect(document.body.textContent).toContain('Runs a model on this computer while Fornax4j is running')
+    // What it costs, said plainly: here, where nothing else says where Mail's AI runs, it says so (#719, #782).
+    expect(document.body.textContent).toContain('Summaries are written on this computer, and your mail doesn’t leave it. Recent conversations get one ahead of time while Fornax4j is running')
     fireEvent.click(summarise)
     expect(on(summarise)).toBe('false')
     await screen.findByText('The disk is full.')

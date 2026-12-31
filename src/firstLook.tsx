@@ -87,7 +87,7 @@ export function FirstLook({ onContinue }: { readonly onContinue: () => void }) {
             <ComputerContactsSetting />
             <LoadPictures />
             <ServicePictureLookups />
-            <ServiceSummaries firstLook />
+            <ServiceSummaries />
             <AutomaticUpdates />
             <MailSounds />
           </div>

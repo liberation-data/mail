@@ -58,7 +58,7 @@ describe('the summary above a long conversation', () => {
   it('is asked for once the conversation has been open for two seconds, and shown when the service says it is written', async () => {
     await open()
     expect(calls).toEqual(['GET /api/threads/t:1/summary'])
-    expect(box()!.textContent).toContain('Summarising 3 messages, on this computer')
+    expect(box()!.textContent).toBe('Summarising 3 messages…')
     await pass(1999)
     expect(posts()).toEqual([])
     await pass(1)
@@ -70,7 +70,7 @@ describe('the summary above a long conversation', () => {
     expect(box()!.textContent).toContain('Summarising')
     await told(['c:1'])
     expect(box()!.textContent).toContain('Tess booked the hall.')
-    expect(box()!.textContent).toContain('Summarised by Qwen3 4B Instruct 2507, on this computer · from 3 messages · ')
+    expect(box()!.textContent).toContain('Summarised by Qwen3 4B Instruct 2507 · from 3 messages · ')
     expect(box()!.textContent).not.toContain('newer')
     await pass(10_000)
     expect(posts()).toHaveLength(1)

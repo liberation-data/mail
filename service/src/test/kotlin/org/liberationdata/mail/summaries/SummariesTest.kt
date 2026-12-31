@@ -170,7 +170,8 @@ class SummariesTest {
         put(3)
         assertEquals(SummaryView(node().conversationOf, null, writing = false, due = true), read())
         assertTrue(models.asked.isEmpty(), "reading asks nothing of a model")
-        assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B Instruct 2507", now, 3, 0), written())
+        // The model as people say it (models.json), not as Fornax4j titled it.
+        assertEquals(SummaryShown("Ada waits for you.", "Qwen3 4B", now, 3, 0), written())
         assertEquals(listOf("Tess", "you", "Tess"), models.asked.single().path("messages").map { it.path("from").asText() })
         assertEquals(listOf(Priority.INTERACTIVE), models.priorities.toList())
         // Told of just after it stops being written.
@@ -182,6 +183,11 @@ class SummariesTest {
         // A model with no name of its own goes by its id.
         models.model = ModelName("qwen3-8b", null)
         assertEquals("qwen3-8b", written(again = true).model)
+        // One Mail names goes by its name as people say it, not by Fornax4j's title from its file, kept or not.
+        models.model = ModelName("gemma4-e4b-q4", "gemma-4-E4B-it")
+        assertEquals("Gemma 4 E4B", written(again = true).model)
+        store.saveSummary(store.summary(node().conversationOf)!!.copy(modelTitle = "Gemma 4 E4B (Q4_0, text only)"))
+        assertEquals("Gemma 4 E4B", read().summary!!.model)
     }
 
     @Test
@@ -235,7 +241,7 @@ class SummariesTest {
         assertEquals("Ada waits for you." to 1, meanwhile.summary!!.let { it.text to it.newer })
         gate.countDown()
         await("written") { !read().writing }
-        assertEquals(SummaryShown("Tess has one more thing.", "Qwen3 4B Instruct 2507", now, 4, 0), read().summary)
+        assertEquals(SummaryShown("Tess has one more thing.", "Qwen3 4B", now, 4, 0), read().summary)
         assertEquals(listOf("notes of 2"), models.asked.last().path("notes").map { it.asText() })
         assertEquals(listOf("One more thing"), models.asked.last().path("messages").map { it.path("text").asText() })
         // One that says nothing itself is covered with no model asked.

@@ -2,6 +2,7 @@ package org.liberationdata.mail.models
 
 import com.fasterxml.jackson.annotation.JsonValue
 import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
 
 /*
  * The one interface for Mail's local models. Every model runs on this computer, in a separate Fornax4j server
@@ -37,25 +38,28 @@ data class RoleModels(val ids: Map<Role, String>) {
     operator fun get(role: Role): String = ids.getValue(role)
 
     companion object {
-        /** Gemma 4 E4B for summaries, as Qwen3 4B told what was only proposed as agreed (#663); Qwen3 4B Instruct 2507, Qwen3 Embedding 0.6B and Qwen3-VL 4B for the rest, as Fornax4j's catalogue names them. */
-        val DEFAULT = RoleModels(mapOf(
-            Role.UNDERSTAND to "qwen3-4b",
-            Role.SUMMARY to "gemma4-e4b-q4",
-            Role.DRAFT to "qwen3-4b",
-            Role.EMBED to "qwen3-embedding-0.6b",
-            Role.VISION to "qwen3-vl-4b",
-        ))
+        /**
+         * Mail's models by role, and each one's name as people say it ("Gemma 4 E4B"): models.json beside this class, the one
+         * list of them, which the UI reads too (src/models.ts) for the made-up mailbox and Settings › On-device AI. Gemma 4 E4B
+         * for summaries, as Qwen3 4B told what was only proposed as agreed (#663); Qwen3 4B, Qwen3-Embedding 0.6B and
+         * Qwen3-VL 4B for the rest.
+         */
+        private val MANIFEST: JsonNode = RoleModels::class.java.getResourceAsStream("models.json").use { input ->
+            ObjectMapper().readTree(input ?: error("models.json is missing beside RoleModels"))
+        }
+
+        val DEFAULT = RoleModels(Role.entries.associateWith { role ->
+            MANIFEST.path("roles").path(role.json).asText().ifEmpty { error("models.json names no model for ${role.json}") }
+        })
+
+        /** Each model's name as people say it, by its Fornax4j id in lower case. */
+        val NAMES: Map<String, String> = MANIFEST.path("names").fields().asSequence().associate { (id, name) -> id.lowercase() to name.asText() }
 
         /**
-         * Names to show for the default models before a running Fornax4j has listed its own (`title` in GET /v1/models),
-         * so Settings names them even with no server.
+         * A model's name to show: models.json's for the models Mail names, which Fornax4j's own titles, read from the
+         * model's file ("gemma-4-E4B-it", "Qwen3Vl 4b Instruct"), don't say as people do; else Fornax4j's [title], if any.
          */
-        val KNOWN_TITLES = mapOf(
-            "gemma4-e4b-q4" to "Gemma 4 E4B (Q4_0, text only)",
-            "qwen3-4b" to "Qwen3 4B Instruct 2507",
-            "qwen3-embedding-0.6b" to "Qwen3 Embedding 0.6B",
-            "qwen3-vl-4b" to "Qwen3-VL 4B",
-        )
+        fun nameOf(id: String, title: String?): String? = NAMES[id.lowercase()] ?: title
 
         /** What each default model Mail uses is to download, as Fornax4j's catalogue has it: its server says only once it downloads. */
         val KNOWN_BYTES = mapOf("gemma4-e4b-q4" to 4_590_807_392L, "qwen3-4b" to 2_497_281_120L)
@@ -77,9 +81,9 @@ data class Message(val role: String, val text: String, val pictures: List<Pictur
     }
 }
 
-/** The model that did a piece of work: its id, and the name Fornax4j gives it to show people when it said one. */
+/** The model that did a piece of work: its id, and its name to show people ([RoleModels.nameOf]), where known. */
 data class ModelName(val id: String, val title: String?) {
-    /** What the UI shows: "Qwen3 4B Instruct 2507", or the id. */
+    /** What the UI shows: "Qwen3 4B", or the id. */
     val shown: String get() = title ?: id
 }
 
@@ -110,7 +114,7 @@ data class ModelsStatus(
 }
 
 /**
- * A role's model: its id, the name Fornax4j gives it ([title], once it has listed it), whether it is on this computer
+ * A role's model: its id, its name to show ([title]: [RoleModels.nameOf]), whether it is on this computer
  * for Fornax4j to run ([available]; null when that isn't known, with no server running) and whether it is loaded now.
  */
 data class RoleStatus(
@@ -153,11 +157,11 @@ enum class DownloadProblem(@get:JsonValue val json: String) {
 /** Why a model couldn't do the work, in words the UI can show. Never holds the token or the server's URL. */
 sealed class ModelsException(message: String) : RuntimeException(message) {
     /** No Fornax4j server is running on this computer (or the one found has gone, or no longer takes Mail's token). */
-    class NoServer(detail: String = "") : ModelsException("Mail’s AI needs Fornax4j running on this computer.${if (detail.isBlank()) "" else " ($detail)"}")
+    class NoServer(detail: String = "") : ModelsException("Mail’s AI needs Fornax4j running.${if (detail.isBlank()) "" else " ($detail)"}")
     /** The server running is of a newer Fornax4j line than this Mail uses. */
     class NeedsUpdate : ModelsException("Mail needs an update for this Fornax4j.")
     /** The model isn't on this computer (not downloaded), or the server won't load it. */
-    class NotAvailable(val model: String) : ModelsException("The model $model isn’t on this computer. Get it in Fornax4j Studio’s Models window, or with fornax pull $model.")
+    class NotAvailable(val model: String) : ModelsException("The model $model isn’t downloaded. Get it in Fornax4j Studio’s Models window, or with fornax pull $model.")
     /** The server is busy, short of memory, or took too long ([timedOut]): worth asking again later. */
     class Busy(detail: String, val timedOut: Boolean = false) : ModelsException("Fornax4j is busy: $detail")
     /** What was sent is more than the model can read at once. */

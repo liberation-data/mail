@@ -303,7 +303,7 @@ export function QuietBar({ quiet, onInbox, onAlways }: { readonly quiet: NonNull
   return (
     <div className="quiet-bar" role="group" aria-label="Quiet">
       <Icon name="quiet" />
-      <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet}, on this computer, takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
+      <p>{modelDoes('quiet') ? `In Quiet: ${MODELS.quiet} takes this for ${kind}.` : `In Quiet: Gmail files this as ${kind}.`}</p>
       <div className="quiet-bar-actions">
         {onAlways && <Button size="small" onClick={toList(onAlways)}>Always keep in Inbox</Button>}
         <Button size="small" onClick={toList(onInbox)}>Move to Inbox</Button>
